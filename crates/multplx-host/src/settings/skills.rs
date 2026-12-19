@@ -3,6 +3,7 @@
 mod copies;
 use super::{ENCODE, PROVIDERS, primary, profiles, sensitive, workspace};
 use crate::attachments::Attachment;
+use crate::library;
 use crate::protocol::SettingsAction;
 use multplx_core::{
     filesystem::read_bounded_regular,
@@ -37,6 +38,7 @@ fn display(value: &str) -> bool {
 
 pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Value, String> {
     let mut catalog = catalog(root, home, projects)?;
+    library::skills::apply_legacy_policy(root, &mut catalog.skills, None, None);
     copies::identify(home, &mut catalog.skills);
     for row in &mut catalog.skills {
         row.path.clear();
@@ -74,8 +76,38 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
     if !catalog.warnings.is_empty() {
         catalog.warnings = vec!["Some skills could not be read safely.".into()];
     }
-    catalog.notice = "Use in Chat adds the selected SKILL.md to your draft. Only its instructions are sent. Scripts and adjacent files stay local.";
-    serde_json::to_value(catalog).map_err(|_| ENCODE.into())
+    catalog.notice = "Use in main chat adds instructions to a draft. Skills from the library also include their approved text references. Manage those copies in Skills and MCP.";
+    let mut result = serde_json::to_value(catalog).map_err(|_| ENCODE)?;
+    let rows = match library::skill_rows(root, projects) {
+        Ok(rows) => rows,
+        Err(_) => {
+            result["warnings"]
+                .as_array_mut()
+                .ok_or(ENCODE)?
+                .push(json!("Could not read the reviewed skill library."));
+            return Ok(result);
+        }
+    };
+    let skills = result["skills"].as_array_mut().ok_or(ENCODE)?;
+    for row in rows {
+        let project = row
+            .project
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .filter(|name| display(name));
+        let invocation = (row.enabled
+            && row.project.is_none()
+            && row.roles.iter().any(|role| role == "orchestrator"))
+        .then(|| library::skills::invocation(&row.id, &row.revision, &row.name));
+        skills.push(json!({
+            "source":"library", "id":row.id, "name":row.name, "description":row.summary,
+            "path":"", "aliases":[], "providers":row.providers, "nativeProviders":[],
+            "enabled":row.enabled, "explicitOnly":row.manual, "available":true,
+            "reason":"", "project":project, "invocation":invocation
+        }));
+    }
+    Ok(result)
 }
 
 pub(super) fn import(root: &Path, home: &Path, path: &Path) -> Result<Value, String> {
@@ -134,6 +166,15 @@ pub fn resolve_skills(
     project: Option<&Path>,
     refs: &[String],
 ) -> Result<(Vec<String>, Vec<Attachment>), String> {
+    resolve_in_checkout(root, project, project, refs)
+}
+
+pub(crate) fn resolve_in_checkout(
+    root: &Path,
+    project: Option<&Path>,
+    registered: Option<&Path>,
+    refs: &[String],
+) -> Result<(Vec<String>, Vec<Attachment>), String> {
     let (skills, files): (Vec<_>, Vec<_>) = refs
         .iter()
         .cloned()
@@ -147,6 +188,7 @@ pub fn resolve_skills(
     let home = workspace(root, false)?;
     let project = project.map(Path::to_owned);
     let mut catalog = catalog(root, &home, project.as_slice())?;
+    library::skills::apply_legacy_policy(root, &mut catalog.skills, registered, project.as_deref());
     copies::identify(&home, &mut catalog.skills);
     let row = catalog
         .skills
@@ -196,9 +238,19 @@ pub fn file_refs(
 }
 
 pub fn skill_guidance(root: &Path, role: &str, project: Option<&Path>) -> Result<String, String> {
+    checkout_guidance(root, role, project, project)
+}
+
+pub(crate) fn checkout_guidance(
+    root: &Path,
+    role: &str,
+    project: Option<&Path>,
+    registered: Option<&Path>,
+) -> Result<String, String> {
     let home = workspace(root, false)?;
     let projects = project.map(Path::to_path_buf);
-    let catalog = catalog(root, &home, projects.as_slice())?;
+    let mut catalog = catalog(root, &home, projects.as_slice())?;
+    library::skills::apply_legacy_policy(root, &mut catalog.skills, registered, project);
     guidance(&catalog, role)
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 
-fn read(host: &mut Host, action: Value) -> Value {
+pub(super) fn read(host: &mut Host, action: Value) -> Value {
     let target = main_target(&host.read("snapshot")).clone();
     let reply = host.ask(json!({"op":"settings","target":target,"action":action}));
     assert_eq!(reply["type"], "settings", "{reply}");

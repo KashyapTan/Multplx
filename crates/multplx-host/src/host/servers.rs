@@ -11,6 +11,9 @@ pub(super) enum Purpose {
 /// during an ID-only upgrade check which does not set the account probe flag.
 pub(super) fn prepare(home: &Path, config: &mut Config, purpose: Purpose) -> Result<(), String> {
     config.mcp_servers.clear();
+    if config.provider == "cursor" {
+        settings::prepare_cursor_profile(home)?;
+    }
     if config.provider == "codex" && config.existing_codex.is_none() {
         settings::prepare_codex_profile(home)?;
         if matches!(purpose, Purpose::Turn)
@@ -234,4 +237,61 @@ fn account_probes_and_saved_session_verification_exclude_even_enabled_servers() 
     };
     prepare(&host.home, &mut unknown, Purpose::Turn).unwrap();
     assert!(unknown.mcp_servers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn cursor_verification_moves_only_owned_legacy_servers_and_keeps_them_inactive() {
+    use multplx_core::mcp::{self, Provider};
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let old = host
+        .home
+        .join("artifacts/providers/cursor/profile/.cursor/mcp.json");
+    let receipt = host.home.join("artifacts/settings/config/mcp.json");
+    let request = serde_json::json!({
+        "name": "books", "transport": "http", "url": "https://example.invalid",
+        "targets": ["cursor"]
+    });
+    let inventory = mcp::manage(
+        mcp::Action::Add,
+        request.to_string().as_bytes(),
+        &receipt,
+        &BTreeMap::from([(Provider::Cursor, old.clone())]),
+    )
+    .unwrap();
+    let revision = inventory["servers"][0]["revision"].as_str().unwrap();
+    let mut config = Config {
+        provider: "cursor".into(),
+        probe: true,
+        ..Default::default()
+    };
+    let execute = |action| {
+        settings::execute(
+            &host.home,
+            &host.home.join("artifacts/providers"),
+            &[],
+            &action,
+        )
+    };
+    assert_eq!(
+        execute(SettingsAction::Mcp).unwrap()["servers"][0]["revision"],
+        revision
+    );
+    assert!(old.exists());
+    prepare(&host.home, &mut config, Purpose::Verification).unwrap();
+    assert!(!old.exists());
+    assert!(config.mcp_servers.is_empty());
+    execute(SettingsAction::RemoveMcp {
+        name: "books".into(),
+        revision: revision.into(),
+    })
+    .unwrap();
+    prepare(&host.home, &mut config, Purpose::Turn).unwrap();
+    assert!(!old.exists());
+    std::fs::write(&receipt, b"damaged detached receipt").unwrap();
+    prepare(&host.home, &mut config, Purpose::Verification).unwrap();
+    std::fs::write(&old, b"{}").unwrap();
+    assert!(prepare(&host.home, &mut config, Purpose::Turn).is_err());
+    assert_eq!(std::fs::read(&old).unwrap(), b"{}");
 }

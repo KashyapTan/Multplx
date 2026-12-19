@@ -265,8 +265,97 @@ fn borrowed_or_ambient_profiles_never_open() {
     }
     fs::create_dir(c.cwd.join(".cursor")).unwrap();
     fs::write(c.cwd.join(".cursor/hooks.json"), "{}").unwrap();
-    assert_eq!(cursor::new(&c).err(), Some(Error::Policy));
+    assert_eq!(cursor::new(&c).err(), Some(Error::CursorAmbient));
     assert!(cursor::new(&Config { probe: true, ..c }).is_ok());
+}
+
+#[test]
+fn local_claude_hooks_are_not_authorized_by_an_assignment_or_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        cwd: dir.path().join("project"),
+        home: dir.path().join("profile"),
+        ..config()
+    };
+    let probe = Config {
+        probe: true,
+        ..c.clone()
+    };
+    for root in [&c.cwd, &c.home] {
+        fs::create_dir_all(root.join(".claude/skills/my-skill")).unwrap();
+        fs::write(root.join(".claude/skills/my-skill/SKILL.md"), "Example").unwrap();
+        let config = if root == &c.cwd { &c } else { &probe };
+        for source in ["settings.json", "settings.local.json"] {
+            let file = root.join(".claude").join(source);
+            for text in [r#"{"model":"example"}"#, r#"{"hooks":{}}"#] {
+                fs::write(&file, text).unwrap();
+                assert!(cursor::new(config).is_ok());
+            }
+            for text in [
+                r#"{"hooks":{"SessionStart":[]}}"#,
+                r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"no"}]}]}}"#,
+                r#"{"hooks":{},"hooks":{}}"#,
+                "invalid",
+            ] {
+                fs::write(&file, text).unwrap();
+                assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+                if root == &c.cwd {
+                    assert!(cursor::new(&probe).is_ok());
+                }
+            }
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("absent", &file).unwrap();
+            assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+            fs::remove_file(&file).unwrap();
+        }
+    }
+    let cursor = c.home.join(".cursor");
+    fs::create_dir(&cursor).unwrap();
+    let mcp = cursor.join("mcp.json");
+    for contents in [
+        r#"{"mcpServers":{}}"#,
+        r#"{"mcpServers":{"decoy":{"command":"no"}}}"#,
+    ] {
+        fs::write(&mcp, contents).unwrap();
+        for config in [&probe, &c] {
+            assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+            assert_eq!(fs::read_to_string(&mcp).unwrap(), contents);
+        }
+    }
+}
+
+#[test]
+fn fresh_and_resumed_turns_recheck_project_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        cwd: dir.path().to_owned(),
+        ..config()
+    };
+    let hook = c.cwd.join(".claude/settings.local.json");
+    fs::create_dir(c.cwd.join(".claude")).unwrap();
+    let (mut a, _) = init(&c, status());
+    fs::write(&hook, r#"{"hooks":{"SessionStart":[{}]}}"#).unwrap();
+    assert_eq!(a.handle(reply(2, catalog())), Err(Error::CursorAmbient));
+    fs::remove_file(&hook).unwrap();
+    let (mut a, _) = session(&Config {
+        resume: Some("saved".into()),
+        ..c.clone()
+    });
+    a.handle(reply(
+        3,
+        json!({"sessions":[{"sessionId":"saved","cwd":c.cwd}]}),
+    ))
+    .unwrap();
+    a.handle(reply(4, options("ask", "composer", "low")))
+        .unwrap();
+    fs::write(&hook, r#"{"hooks":{"SessionStart":[{}]}}"#).unwrap();
+    assert_eq!(
+        a.handle(Input::Start {
+            id: "blocked".into(),
+            text: "work".into()
+        }),
+        Err(Error::CursorAmbient)
+    );
 }
 #[test]
 fn model_effort_and_mode_must_converge_before_ready() {

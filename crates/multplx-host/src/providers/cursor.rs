@@ -12,6 +12,7 @@ mod session;
 pub(crate) use agent::{check_cli_launch, supports_cli_login, use_cli_profile};
 mod tools;
 use tools::Activity;
+pub(super) use tools::permission_id;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {

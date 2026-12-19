@@ -21,6 +21,50 @@ fn denial(id: &str) -> Output {
 }
 
 impl Adapter {
+    pub(super) fn inventory_request(&mut self) -> Option<Output> {
+        if !self.listed || self.phase != Phase::Listing {
+            return None;
+        }
+        self.phase = Phase::Inventory(0);
+        Some(rpc("inventory-0", json!({"subtype":"mcp_status"})))
+    }
+
+    fn inventory(&mut self, r: &Value, attempt: u8) -> Reply {
+        let servers = r["mcpServers"].as_array().ok_or(Error::ClaudeInventory)?;
+        // The CLI may publish the completed list one event later. Only an
+        // empty snapshot can be transient. Never accept another source.
+        if servers.is_empty() && attempt < 3 {
+            self.phase = Phase::Inventory(attempt + 1);
+            return Ok(vec![rpc(
+                &format!("inventory-{}", attempt + 1),
+                json!({"subtype":"mcp_status"}),
+            )]);
+        }
+        let [server] = servers.as_slice() else {
+            return Err(Error::ClaudeInventory);
+        };
+        let tools = server["tools"].as_array().ok_or(Error::ClaudeInventory)?;
+        let names: HashSet<_> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        if server["name"] != "multplx"
+            || server["source"] != "sdk"
+            || server["transport"] != "sdk"
+            || server["status"] != "connected"
+            || names.len() != tools.len()
+            || names.len() != self.config.tools.len()
+            || self
+                .config
+                .tools
+                .iter()
+                .any(|tool| !tool["name"].as_str().is_some_and(|n| names.contains(n)))
+        {
+            return Err(Error::ClaudeInventory);
+        }
+        Ok(self.ready())
+    }
+
     pub(super) fn control_response(&mut self, v: &Value) -> Reply {
         let id = token(&v["request_id"])?;
         // --replay-user-messages also echoes our own control responses.
@@ -40,6 +84,11 @@ impl Adapter {
             return Err(Error::Uncertain);
         }
         let r = &v["response"];
+        if let Phase::Inventory(attempt) = self.phase
+            && id == format!("inventory-{attempt}")
+        {
+            return self.inventory(r, attempt);
+        }
         match id {
             "init" if self.phase == Phase::Initializing => self.initialized(r),
             "settings" if self.phase == Phase::Checking => self.settings(r),
@@ -68,6 +117,7 @@ impl Adapter {
             return Ok(vec![]);
         }
         if matches!(id, "init" | "settings" | "hooks" | "usage")
+            || id.starts_with("inventory-")
             || id.starts_with("stop-")
             || !self.seen.insert(format!("rpc:{id}"))
         {
@@ -117,7 +167,14 @@ impl Adapter {
                     .receive(msg.clone(), &self.config.tools)
                     .map_err(|_| Error::Protocol)?
                 {
-                    McpEvent::Reply(reply) => Ok(vec![response(id, json!({"mcp_response":reply}))]),
+                    McpEvent::Reply(reply) => {
+                        let mut out = vec![response(id, json!({"mcp_response":reply}))];
+                        if msg["method"] == "tools/list" && reply["result"]["tools"].is_array() {
+                            self.listed = true;
+                            out.extend(self.inventory_request());
+                        }
+                        Ok(out)
+                    }
                     McpEvent::Notification => Ok(vec![response(id, json!({}))]),
                     McpEvent::Call {
                         id: rpc_id,

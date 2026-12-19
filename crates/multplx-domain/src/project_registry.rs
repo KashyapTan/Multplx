@@ -298,6 +298,22 @@ fn identity(path: &Path) -> Result<String, String> {
     Ok(format!("{}:{}:{created:?}", metadata.dev(), metadata.ino()))
 }
 
+impl ProjectBinding {
+    /// A passive identity check for readers that must not invoke Git. This
+    /// does not replace full checkout verification before a Git operation.
+    pub fn at_registered_location(&self) -> bool {
+        [
+            (&self.canonical_path, &self.checkout_identity),
+            (&self.common_git_dir, &self.common_git_identity),
+        ]
+        .into_iter()
+        .all(|(path, expected)| {
+            fs::canonicalize(path).as_ref().ok() == Some(path)
+                && identity(path).as_ref().ok() == Some(expected)
+        })
+    }
+}
+
 fn stable_id(prefix: &str, value: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{prefix}-{:x}", Sha256::digest(value.as_bytes()))

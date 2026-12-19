@@ -12,6 +12,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case projects = "Projects"
     case models = "Models"
     case usage = "Usage"
+    case library = "Skills and MCP"
     case mcp = "MCP"
     case skills = "Skills"
     case tools = "Updates & recovery"
@@ -37,6 +38,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .projects: "folder"
         case .models: "cpu"
         case .usage: "chart.bar"
+        case .library: "square.stack.3d.up"
         case .mcp: "powerplug"
         case .skills: "shippingbox"
         case .tools: "arrow.triangle.2.circlepath"
@@ -49,11 +51,12 @@ enum SetupSection: String, CaseIterable, Identifiable {
 
     static var navigation: [Self] {
         [.chat, .workspace, .graph, .widgets, .tasks, .projects, .github, .browser, .terminal,
-         .models, .skills, .mcp, .usage, .preferences, .appearance, .notifications, .menuBar, .tools]
+         .models, .library, .skills, .mcp, .usage, .preferences, .appearance, .notifications, .menuBar, .tools]
     }
     var identifier: String {
         switch self {
         case .models, .usage, .mcp, .skills, .chat, .graph, .widgets, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
+        case .library: "settings-library"
         case .preferences: "settings-user-preferences"
         case .terminal: "settings-terminal"
         default: "settings-" + icon
@@ -81,6 +84,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .projects: "folders"
         case .models: "coding-agent"
         case .usage: "chart-pie"
+        case .library: "layout-grid"
         case .mcp: "network"
         case .skills: "file-code"
         case .tools: "rotate-cw"
@@ -185,8 +189,17 @@ struct RuntimeSetup: View {
                 .id(workspace.home)
         case .models: ModelsSettings(workspace: workspace).id(workspace.home)
         case .usage: UsageSettings(workspace: workspace).id(workspace.home)
-        case .mcp: MCPSettings(workspace: workspace).id(workspace.home)
-        case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
+        case .library: LibrarySettings(workspace: workspace).id(workspace.home)
+        case .mcp, .skills:
+            VStack(alignment: .leading, spacing: 12) {
+                if !workspace.demo {
+                    Button { select(.library) } label: {
+                        Label("Bring my tools", systemImage: "square.stack.3d.up")
+                    }.accessibilityIdentifier("library-open")
+                }
+                if section == .mcp { MCPSettings(workspace: workspace).id(workspace.home) }
+                else { SkillsSettings(workspace: workspace).id(workspace.home) }
+            }
         case .workspace:
             options { workspaceOptions }
         case .tools:
@@ -234,7 +247,9 @@ struct RuntimeSetup: View {
         case .browser: workspace.showTool(.browser)
         case .terminal: workspace.showTool(.terminal)
         case .tasks: workspace.showTasks()
-        default: section = item
+        default:
+            if item == .library { workspace.finishLibraryOffer(open: false) }
+            section = item
         }
     }
 

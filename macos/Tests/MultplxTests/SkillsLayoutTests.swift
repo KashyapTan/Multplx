@@ -56,7 +56,7 @@ private enum LayoutSample {
 }
 
 extension ExtensionSettingsTests {
-    private func captureLayout(_ view: NSView, name: String) async throws {
+    func captureLayout(_ view: NSView, name: String) async throws {
         guard let folder = ProcessInfo.processInfo.environment["MX_SETTINGS_LAYOUT_SCREENSHOTS"] else { return }
         try await Task.sleep(for: .milliseconds(120))
         view.layoutSubtreeIfNeeded()

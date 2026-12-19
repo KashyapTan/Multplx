@@ -3,6 +3,7 @@
 
 pub mod codex;
 mod config;
+pub mod cursor;
 mod storage;
 
 use std::collections::{BTreeMap, BTreeSet};

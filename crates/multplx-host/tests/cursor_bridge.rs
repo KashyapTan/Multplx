@@ -96,18 +96,35 @@ fn separate_execution(case: &str) {
                         assert_eq!(id, format!("mcp.{turn}-{index}"));
                         assert_eq!(
                             name,
-                            ["mx_delegate", "mx_ask", "mx_report_status", "mx_send"][index - 3]
+                            [
+                                "mx_delegate",
+                                "mx_ask",
+                                "mx_report_status",
+                                "mx_send",
+                                "mx_list_capabilities",
+                                "mx_read_skill",
+                                "mx_list_mcp_tools",
+                                "mx_call_mcp"
+                            ][index - 3]
                         );
-                        let text = if index == 3 {
-                            &args["items"][0]["text"]
-                        } else {
-                            &args["text"]
-                        };
-                        assert_eq!(text, case);
+                        match name.as_str() {
+                            "mx_delegate" => assert_eq!(args["items"][0]["text"], case),
+                            "mx_list_capabilities" => assert_eq!(args, json!({})),
+                            "mx_read_skill" => assert_eq!(args["reference"], case),
+                            "mx_list_mcp_tools" => assert_eq!(args["id"], "c".repeat(64)),
+                            "mx_call_mcp" => assert_eq!(
+                                serde_json::from_str::<serde_json::Value>(
+                                    args["arguments"].as_str().unwrap()
+                                )
+                                .unwrap(),
+                                json!({"text":case})
+                            ),
+                            _ => assert_eq!(args["text"], case),
+                        }
                         let reply = Input::ToolResult {
                             id,
                             result: json!({"source":case,"index":index}),
-                            error: name == "mx_send",
+                            error: matches!(name.as_str(), "mx_send" | "mx_call_mcp"),
                         };
                         assert!(d.input(reply.clone()).unwrap().is_empty());
                         assert_eq!(d.input(reply), Err(Error::Stale));
@@ -125,7 +142,7 @@ fn separate_execution(case: &str) {
                 break;
             }
         }
-        assert_eq!(index, 7);
+        assert_eq!(index, 11);
         let proof = d.stop().unwrap();
         assert_eq!(proof.code, Some(0));
         assert!(proof.output_closed && !proof.escalated);
@@ -164,6 +181,40 @@ fn missing_connection_wrong_token_or_pre_prompt_action_fail_closed() {
         );
         d.stop().unwrap();
     }
+}
+
+#[test]
+fn declined_acp_tool_cannot_return_on_the_stdio_channel() {
+    let (_tmp, config) = fixture("denied");
+    let mut d = start(config);
+    assert!(matches!(
+        next(&mut d).unwrap().as_slice(),
+        [Event::Account(_)]
+    ));
+    assert!(matches!(
+        next(&mut d).unwrap().last(),
+        Some(Event::Ready { .. })
+    ));
+    d.input(Input::Start {
+        id: "turn".into(),
+        text: "work".into(),
+    })
+    .unwrap();
+    assert!(matches!(
+        next(&mut d).unwrap().as_slice(),
+        [Event::Started { .. }, Event::Tool { .. }]
+    ));
+    let permission = next(&mut d).unwrap();
+    let [Event::Permission { id, .. }] = permission.as_slice() else {
+        panic!("Missing approval request")
+    };
+    d.input(Input::Decide {
+        id: id.clone(),
+        allow: false,
+    })
+    .unwrap();
+    assert_eq!(next(&mut d), Err(Error::Policy));
+    d.stop().unwrap();
 }
 
 #[test]

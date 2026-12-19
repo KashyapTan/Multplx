@@ -1,0 +1,126 @@
+//! Validate all choices against the same snapshot. No partial batch effects.
+use super::*;
+
+fn valid(values: &[String], allowed: &[&str]) -> bool {
+    values.len() <= allowed.len()
+        && values.iter().all(|v| allowed.contains(&v.as_str()))
+        && values.iter().collect::<BTreeSet<_>>().len() == values.len()
+}
+
+impl Choice {
+    fn save(&self, scope: Option<&Scope>, selection: &LibraryChoice) -> LibraryResult<Record> {
+        let row = &self.row;
+        if row.blocked.is_some()
+            || self.candidate.payload.is_none()
+            || (selection.enabled
+                && (row.disabled
+                    || selection
+                        .providers
+                        .iter()
+                        .any(|p| row.incompatible.contains_key(p))
+                    || (!row.environment.is_empty() && !selection.approve_environment)))
+        {
+            return Err(INVALID.into());
+        }
+        let mut record = Record {
+            project: scope.filter(|_| self.candidate.project).cloned(),
+            copy: self.candidate.clone(),
+            nonce: disk::nonce()?,
+            roles: selection.roles.clone(),
+            providers: selection.providers.clone(),
+            enabled: selection.enabled,
+            revision: String::new(),
+        };
+        record.revision = record.digest(&row.id)?;
+        Ok(record)
+    }
+}
+
+pub(crate) fn validate_choices(choices: &[LibraryChoice]) -> LibraryResult<()> {
+    if choices.is_empty() || choices.len() > LIMIT {
+        return Err(INVALID.into());
+    }
+    let mut seen = BTreeSet::new();
+    for choice in choices {
+        if !seen.insert(&choice.id)
+            || !valid(&choice.providers, &PROVIDERS)
+            || !valid(&choice.roles, &ROLES)
+            || (choice.enabled && (choice.providers.is_empty() || choice.roles.is_empty()))
+        {
+            return Err(INVALID.into());
+        }
+    }
+    Ok(())
+}
+
+fn apply(
+    catalog: &mut Catalog,
+    review: &Review,
+    scope: Option<&Scope>,
+    choices: &[LibraryChoice],
+) -> LibraryResult<()> {
+    for choice in choices {
+        // Revocation never grants a new source, role, or destination. Let
+        // the user turn off a pinned copy even after losing the source.
+        if !choice.enabled
+            && let Some(saved) = catalog.saved.get_mut(&choice.id)
+        {
+            review.check_saved(&choice.id, &choice.revision, saved, scope)?;
+            saved.enabled = false;
+            saved.nonce = disk::nonce()?;
+            saved.revision = saved.digest(&choice.id)?;
+            continue;
+        }
+        let item = review.find(&choice.id, &choice.revision)?;
+        let record = item.save(scope, choice)?;
+        if record.enabled
+            && catalog.saved.iter().any(|(id, r)| {
+                id != &choice.id
+                    && r.enabled
+                    && (r.project.is_none()
+                        || record.project.is_none()
+                        || r.project == record.project)
+                    && record.providers.iter().any(|p| r.providers.contains(p))
+                    && conflicts(&record.copy, &r.copy)
+            })
+        {
+            return Err("Choose one version of a conflicting tool per destination.".into());
+        }
+        catalog.saved.insert(choice.id.clone(), record);
+    }
+    Ok(())
+}
+
+pub(crate) fn execute(
+    root: &Path,
+    scope: Option<Scope>,
+    action: &SettingsAction,
+) -> LibraryResult<Value> {
+    use SettingsAction::*;
+    let mut catalog = disk::load(root)?;
+    let review = Review::build(root, scope.as_ref(), &catalog, action)?;
+    let changed = match action {
+        LibraryScan { .. } | LibraryList { .. } => return review.view(),
+        LibraryApply { choices, .. } => {
+            apply(&mut catalog, &review, scope.as_ref(), choices)?;
+            choices.iter().map(|c| &c.id).collect::<Vec<_>>()
+        }
+        LibraryRemove { id, revision, .. } => {
+            review.check_saved(
+                id,
+                revision,
+                catalog.saved.get(id).ok_or(STALE)?,
+                scope.as_ref(),
+            )?;
+            catalog.saved.remove(id).ok_or(STALE)?;
+            vec![id]
+        }
+        _ => return Err(INVALID.into()),
+    };
+    disk::save(root, &catalog)?;
+    for id in changed {
+        auth::forget(root, id);
+        secrets::forget(root, id);
+    }
+    Ok(Value::Null)
+}

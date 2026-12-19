@@ -278,3 +278,62 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
     assert!(!state.chats[MAIN].queue.ready());
     assert!(state.chats[MAIN].queue.items().is_empty());
 }
+
+#[test]
+fn library_project_switches_revoke_the_launch_even_after_selecting_the_same_root_again() {
+    let (tmp, mut host, main) = fixture();
+    let first = project(&tmp, &mut host, "library-first");
+    let other = project(&tmp, &mut host, "library-other");
+    let mut state = host.store.state().clone();
+    state.chat(&main).unwrap().agent.project_id = Some(first.clone());
+    let scope = bridge::Scope::new(&state.chats[MAIN]);
+    let access = scope.capture(&host.home, &state.projects, &main).unwrap();
+    let dispatch = state.chat(&main).unwrap().execution.as_mut().unwrap();
+    dispatch.library = Some(Arc::new(access));
+    dispatch.listed.insert("first".into(), Default::default());
+    host.store.commit(state).unwrap();
+    for (id, project_id, expected) in [
+        ("same", first.clone(), true),
+        ("switch", other, false),
+        ("back", first, false),
+    ] {
+        host.handle(&Request {
+            v: VERSION,
+            id: id.into(),
+            command: Command::SelectProject {
+                target: main.clone(),
+                project_id,
+            },
+        })
+        .unwrap_or_else(|e| panic!("{}", e.1));
+        let dispatch = host.store.state().chats[MAIN].execution.as_ref().unwrap();
+        assert_eq!(dispatch.library.is_some(), expected);
+        assert_eq!(!dispatch.listed.is_empty(), expected);
+        assert_eq!(!dispatch.library_revoked, expected);
+    }
+}
+
+#[test]
+fn library_requires_the_assigned_worktree_as_well_as_the_registered_checkout() {
+    let (tmp, mut host, main) = fixture();
+    let project = project(&tmp, &mut host, "library-scope");
+    call(
+        &mut host,
+        &main,
+        "scope",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"worker","name":"Worker","role":"researcher","text":"Use the project guide","project_id":project}
+        ]}),
+    );
+    let worker = child(&host, "worker");
+    let mut state = host.store.state().clone();
+    let checkout = state.projects.prepare(&worker).unwrap().unwrap();
+    let access = bridge::Scope::new(&state.chats[&worker.conversation_id])
+        .capture(&host.home, &state.projects, &worker)
+        .unwrap();
+    access.verify_project(&state.projects, &worker).unwrap();
+    std::fs::rename(checkout.path, tmp.path().join("moved-worktree")).unwrap();
+    state.projects.select(&project).unwrap();
+    assert!(access.verify_project(&state.projects, &worker).is_err());
+}

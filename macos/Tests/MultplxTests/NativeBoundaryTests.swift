@@ -87,6 +87,19 @@ struct NativeBoundaryTests {
                     #expect(remaining.count == lines.count - 1)
                     code = remaining.joined(separator: "\n")
                 }
+                if path == "HostBridge/DiscoveryProfiles.swift" {
+                    // Only literal reads in the three-entry discovery map are
+                    // permitted. Provider environment writes stay forbidden.
+                    let fields: Set<String> = [
+                        #""codex": environment["CODEX_HOME"],"#,
+                        #""claude": environment["CLAUDE_CONFIG_DIR"],"#,
+                        #""cursor": environment["CURSOR_CONFIG_DIR"]"#
+                    ]
+                    let lines = code.components(separatedBy: "\n")
+                    let remaining = lines.filter { !fields.contains($0.trimmingCharacters(in: .whitespaces)) }
+                    #expect(remaining.count == lines.count - fields.count)
+                    code = remaining.joined(separator: "\n")
+                }
                 let hits = Self.forbidden(in: code, path: path)
                 #expect(hits.isEmpty, "Disallowed process, provider or terminal access in \(path): \(hits)")
                 if let (executable, arguments) = Self.launches[path] {

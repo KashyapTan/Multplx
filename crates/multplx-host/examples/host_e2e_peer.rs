@@ -5,6 +5,9 @@
 //! and deliver-leaf, then release finish-scope before finish-leaf. After the
 //! leaf-held record, settle-leaf lets the terminal event reach the host.
 
+#[path = "host_e2e/library.rs"]
+mod library;
+
 use serde_json::{Value, json};
 use std::{
     env,
@@ -27,6 +30,7 @@ fn notify(method: &str, params: Value) {
 }
 
 struct Peer {
+    incoming: mpsc::Receiver<Value>,
     controls: PathBuf,
     cwd: PathBuf,
     writable: bool,
@@ -147,15 +151,30 @@ impl Peer {
                         response["config"][key] = Value::Null;
                     }
                 }
+                assert!(env::args().any(|a| a == "skills.include_instructions=false"));
+                assert!(env::args().any(|a| a == "features.skill_mcp_dependency_install=false"));
+                response["config"]["skills"] = json!({"include_instructions":false});
+                response["config"]["features"]["skill_mcp_dependency_install"] = json!(false);
                 if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
                     assert!(!env::args().any(|a| a.starts_with("forced_")
-                        || a.starts_with("cli_auth_credentials_store=")
-                        || a.starts_with("mcp_servers=")));
+                        || a.starts_with("cli_auth_credentials_store=")));
+                    if let Some(arg) = env::args().find(|a| a.starts_with("mcp_servers=")) {
+                        let rows = arg
+                            .strip_prefix("mcp_servers={")
+                            .unwrap()
+                            .strip_suffix('}')
+                            .unwrap();
+                        for row in rows.split(',') {
+                            let label = row.strip_suffix("={enabled=false}").unwrap();
+                            let name = serde_json::from_str::<String>(label).unwrap();
+                            response["config"]["mcp_servers"][&name] = json!({"enabled":false});
+                        }
+                        self.record("cli-servers-inactive", Value::Null);
+                    }
                     let home = PathBuf::from(env::var("HOME").unwrap());
                     assert!(home.ends_with("cli-process"));
                     assert_eq!(env::current_dir().unwrap(), home);
                     response["config"]["forced_login_method"] = Value::Null;
-                    response["config"]["skills"] = json!({"include_instructions":false});
                     for key in [
                         "mcp_connection_sharing",
                         "remote_plugin",
@@ -172,8 +191,7 @@ impl Peer {
                     if self.controls.join("ambiguous-auth-store").exists() {
                         response["config"]["cli_auth_credentials_store"] = json!("auto");
                     }
-                }
-                if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
+                } else if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
                     assert_eq!(
                         arg,
                         r#"mcp_servers={"docs"={url="https://example.invalid/mcp"}}"#
@@ -192,6 +210,10 @@ impl Peer {
                     self.record("reviewed-server", Value::Null);
                 }
                 response
+            }
+            "skills/list" => {
+                assert_eq!(p, &json!({"cwds":[self.cwd],"forceReload":true}));
+                json!({"data":[{"cwd":self.cwd,"errors":[],"skills":[]}]})
             }
             "mcpServerStatus/list" => {
                 assert_eq!(
@@ -333,6 +355,9 @@ impl Peer {
                 json!({"thread":self.thread()})
             }
             "thread/start" | "thread/resume" => {
+                if method == "thread/start" {
+                    library::check_tools(&p["dynamicTools"]);
+                }
                 if self.controls.join("selected-main").exists() {
                     assert!(
                         self.cwd.starts_with(
@@ -509,6 +534,9 @@ impl Peer {
         assert_eq!(p["threadId"], self.session);
         self.text = p["input"][0]["text"].as_str().unwrap().to_owned();
         self.record("input", json!(self.text));
+        if self.text == "library checkout" {
+            self.record("checkout", json!(self.cwd));
+        }
         for attachment in p["input"].as_array().unwrap().iter().skip(1) {
             let observed = match attachment["type"].as_str() {
                 Some("text") => attachment["text"].clone(),
@@ -528,6 +556,22 @@ impl Peer {
             json!({"threadId":self.session, "turnId":self.turn,
             "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3}}}),
         );
+        let mut sequence = 0;
+        if let Some(answer) = library::run(&self.text.clone(), |name, args| {
+            sequence += 1;
+            self.call_tool(format!("{}-{sequence}", self.turn), name, args);
+            let response = self.incoming.recv().unwrap();
+            assert_eq!(response["id"], self.call.take().unwrap());
+            let result = &response["result"];
+            let text = result["contentItems"][0]["text"].as_str().unwrap();
+            (
+                result["success"] == true,
+                serde_json::from_str(text).unwrap(),
+            )
+        }) {
+            self.text = answer;
+            return self.finish("completed");
+        }
         if let Ok(bytes) = fs::read(self.controls.join("delegations")) {
             let calls: Value = serde_json::from_slice(&bytes).unwrap();
             if let Some(items) = calls.get(&self.text).and_then(Value::as_array) {
@@ -890,7 +934,9 @@ fn main() {
     // Kernel releases this even on SIGKILL. The parent never signals a recorded PID.
     let lease = File::create_new(controls.join(format!("live-{pid}"))).unwrap();
     lease.lock().unwrap();
+    let (tx, incoming) = mpsc::sync_channel(8);
     let mut peer = Peer {
+        incoming,
         cwd: PathBuf::new(),
         controls,
         full: !env::args().any(|arg| arg.starts_with("default_permissions=")),
@@ -905,7 +951,6 @@ fn main() {
         history: Vec::new(),
         script: Vec::new(),
     };
-    let (tx, rx) = mpsc::sync_channel(8);
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             if tx
@@ -917,7 +962,7 @@ fn main() {
         }
     });
     loop {
-        match rx.recv_timeout(Duration::from_millis(10)) {
+        match peer.incoming.recv_timeout(Duration::from_millis(10)) {
             Ok(request) => peer.handle(request),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(mpsc::RecvTimeoutError::Disconnected) => {

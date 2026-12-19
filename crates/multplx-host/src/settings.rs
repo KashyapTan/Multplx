@@ -1,10 +1,13 @@
 //! Typed, private app settings. Only the host calls this module after checking
 //! the current main target and owner. Writes must have a durable intent first.
 //! Never resolve an ambient provider directory or return a filesystem error.
+mod history;
 mod servers;
 mod skills;
 use servers::inventory;
 pub use servers::{apply_mcp_status, codex_servers, prepare_codex_profile};
+pub(crate) use servers::{conflicts_native_codex, prepare_cursor_profile, same_server};
+pub(crate) use skills::{checkout_guidance, resolve_in_checkout};
 pub use skills::{file_refs, resolve_skills, skill_guidance};
 
 use crate::protocol::{MAX_FRAME_BYTES, SettingsAction};
@@ -57,7 +60,7 @@ fn profiles(root: &Path) -> Result<[(&'static str, PathBuf); 3], String> {
     Ok([codex, claude, ("cursor", cursor)])
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
@@ -223,6 +226,11 @@ pub fn execute(
     let value = match action {
         Models => serde_json::to_value(defaults(root)?).map_err(|_| ENCODE)?,
         SaveModels { defaults, expected } => save(&home, defaults, expected)?,
+        HistoryReview { .. }
+        | HistoryImport { .. }
+        | HistoryRead { .. }
+        | HistoryRemove { .. }
+        | HistoryList { .. } => history::execute(&home, action)?,
         Skills => skills::list(root, &home, projects)?,
         ImportSkill { path } => skills::import(root, &home, Path::new(path))?,
         ReviewSkill { skill_id, revision }

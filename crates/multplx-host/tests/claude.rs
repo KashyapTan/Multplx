@@ -367,6 +367,10 @@ mod native {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    fn version() -> String {
+        std::env::var("MULTPLX_TEST_CLAUDE_VERSION").unwrap_or_else(|_| "2.1.332".into())
+    }
+
     fn infer(mut socket: TcpStream, index: usize) {
         let mut reader = BufReader::new(&socket);
         let mut size = 0;
@@ -395,18 +399,19 @@ mod native {
             assert!(messages[0].to_string().contains("first question"));
             assert!(
                 messages
-                    .last()
-                    .unwrap()
-                    .to_string()
-                    .contains("replacement question")
+                    .iter()
+                    .any(|m| m.to_string().contains("replacement question"))
             );
+        }
+        if index == 1 || index == 4 {
+            assert!(messages.last().unwrap().to_string().contains("inspection"));
         }
         if index == 2 {
             assert!(messages[0].to_string().contains("first question"));
         }
-        let tool = index == 0;
+        let tool = matches!(index, 0 | 3);
         let block = if tool {
-            json!({"type":"tool_use","id":"toolu_1","name":"mcp__multplx__mx_inspect","input":{}})
+            json!({"type":"tool_use","id":format!("toolu_{index}"),"name":"mcp__multplx__mx_list_capabilities","input":{}})
         } else {
             json!({"type":"text","text":""})
         };
@@ -508,8 +513,8 @@ mod native {
                     }
                     Output::Event(Event::Call { id, name, .. }) => {
                         assert!(approved);
-                        assert_eq!(name, "mx_inspect");
-                        assert_eq!(id, "toolu_1");
+                        assert_eq!(name, "mx_list_capabilities");
+                        assert_eq!(id, if first { "toolu_0" } else { "toolu_3" });
                         called = true;
                         next = Some(Input::ToolResult {
                             id,
@@ -581,13 +586,13 @@ mod native {
         }
         drop(stdin);
         process.wait().unwrap();
-        assert_eq!(called, first);
+        assert_eq!(called, !stop);
         assert!(stop || final_seen);
         session
     }
 
     #[test]
-    #[ignore = "explicit MULTPLX_TEST_CLAUDE absolute path to isolated 2.1.332 macOS binary required"]
+    #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
     fn signed_out_no_prompt_probe_in_disposable_profile() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
@@ -598,7 +603,7 @@ mod native {
         assert!(executable.is_absolute());
         let mut a = signed(&Config {
             provider: "claude".into(),
-            version: "2.1.332".into(),
+            version: version(),
             home: home.clone(),
             probe: true,
             ..Default::default()
@@ -645,7 +650,7 @@ mod native {
     }
 
     #[test]
-    #[ignore = "explicit MULTPLX_TEST_CLAUDE absolute path to isolated 2.1.332 macOS binary required"]
+    #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
     fn real_cli_synthetic_identity_inference_mcp_resume_and_interrupt() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -655,18 +660,18 @@ mod native {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", endpoint.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            for i in 0..4 {
+            for i in 0..5 {
                 infer(endpoint.accept().unwrap().0, i);
             }
         });
         let mut c = config();
         c.executable = std::env::var("MULTPLX_TEST_CLAUDE").unwrap().into();
+        c.version = version();
         assert!(c.executable.is_absolute());
         c.home = home.canonicalize().unwrap();
         c.cwd = cwd.canonicalize().unwrap();
-        c.tools = vec![
-            json!({"name":"mx_inspect","description":"Fixture inspect","inputSchema":{"type":"object"}}),
-        ];
+        c.role = "reviewer".into();
+        c.tools = multplx_host::tools::schemas(&c.role);
         c.instructions = "Accepted fixture contract".into();
         c.resume = None;
         let id = session(c.clone(), &url, false);
@@ -787,6 +792,125 @@ fn mcp_uses_approved_provider_call_and_preserves_separate_rpc_ids() {
     }
 }
 
+#[test]
+fn sdk_routes_library_tools_through_role_inventory_and_one_shot_approval() {
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "reviewer",
+        "implementer",
+    ] {
+        let c = Config {
+            role: role.into(),
+            tools: multplx_host::tools::schemas(role),
+            ..config()
+        };
+        for (name, args) in [
+            ("mx_list_capabilities", json!({})),
+            (
+                "mx_read_skill",
+                json!({"id":"fixture","reference":"guide.md"}),
+            ),
+            ("mx_list_mcp_tools", json!({"id":"fixture"})),
+            (
+                "mx_call_mcp",
+                json!({"id":"fixture","tool":"sample","arguments":"{}","schema_digest":"a".repeat(64)}),
+            ),
+        ] {
+            approved_call(c.clone(), name, args, Some(true));
+        }
+        approved_call(c, "mx_call_mcp", json!({"id":"fixture"}), Some(false));
+    }
+}
+
+fn rpc(key: &str, message: Value) -> Value {
+    json!({"type":"control_request","request_id":key,"request":{"subtype":"mcp_message","server_name":"multplx","message":message}})
+}
+
+fn sdk_list(a: &mut Adapter, c: &Config) -> Vec<Output> {
+    frame(a,rpc("hello",json!({"id":0,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25"}}))).unwrap();
+    frame(
+        a,
+        rpc(
+            "initialized",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        ),
+    )
+    .unwrap();
+    let out = frame(
+        a,
+        rpc(
+            "list",
+            json!({"id":1,"jsonrpc":"2.0","method":"tools/list"}),
+        ),
+    )
+    .unwrap();
+    assert!(
+        matches!(&out[0],Output::Send(v) if v["response"]["response"]["mcp_response"]["result"]["tools"].as_array() == Some(&c.tools))
+    );
+    out
+}
+
+fn inventory(c: &Config) -> Value {
+    let tools: Vec<_> = c.tools.iter().map(|s| json!({"name":s["name"]})).collect();
+    json!({"mcpServers":[{"name":"multplx","source":"sdk","transport":"sdk","status":"connected","tools":tools}]})
+}
+
+#[test]
+fn sdk_requires_current_connected_role_inventory_after_discovery() {
+    let c = Config {
+        role: "reviewer".into(),
+        tools: multplx_host::tools::schemas("reviewer"),
+        ..config()
+    };
+    for tools in [
+        multplx_host::tools::schemas("orchestrator"),
+        vec![json!({"name":"mx_self_grant","inputSchema":{"type":"object"}})],
+    ] {
+        assert!(matches!(
+            new(&Config { tools, ..c.clone() }),
+            Err(Error::Policy)
+        ));
+    }
+    let delayed = || {
+        let mut a = opened(c.clone());
+        assert!(qualify(&mut a, false).is_empty());
+        assert_eq!(a.handle(start()), Err(Error::Busy));
+        let out = sdk_list(&mut a, &c);
+        assert!(
+            matches!(out.last(),Some(Output::Send(v)) if v["request"]["subtype"]=="mcp_status")
+        );
+        a
+    };
+    let mut a = delayed();
+    let retry = frame(&mut a, reply("inventory-0", json!({"mcpServers":[]}))).unwrap();
+    assert!(matches!(&retry[..],[Output::Send(v)] if v["request_id"]=="inventory-1"));
+    let ready = frame(&mut a, reply("inventory-1", inventory(&c))).unwrap();
+    assert!(matches!(
+        ready.last(),
+        Some(Output::Event(Event::Ready { .. }))
+    ));
+    for (field, bad) in [
+        ("name", json!("other")),
+        ("status", json!("failed")),
+        ("source", json!("user")),
+        ("transport", json!("stdio")),
+        ("tools", json!([])),
+        ("tools", json!([{"name":"mx_unavailable"}])),
+    ] {
+        let mut a = delayed();
+        let mut stale = inventory(&c);
+        stale["mcpServers"][0][field] = bad;
+        assert_eq!(
+            frame(&mut a, reply("inventory-0", stale)),
+            Err(Error::ClaudeInventory)
+        );
+        assert_eq!(a.handle(start()), Err(Error::Busy));
+    }
+}
+
 fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
     let full = format!("mcp__multplx__{name}");
     let mode = if c.full_access {
@@ -795,21 +919,13 @@ fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
         "default"
     };
     let mut a = opened(c.clone());
-    let rpc = |key: &str, message: Value| json!({"type":"control_request","request_id":key,"request":{"subtype":"mcp_message","server_name":"multplx","message":message}});
-    frame(&mut a,rpc("hello",json!({"id":0,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2025-11-25"}}))).unwrap();
-    frame(
-        &mut a,
-        rpc(
-            "initialized",
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        ),
-    )
-    .unwrap();
+    assert_eq!(sdk_list(&mut a, &c).len(), 1);
     if c.full_access {
         qualify_settings(&mut a, full_settings());
     } else {
         qualify(&mut a, false);
     }
+    frame(&mut a, reply("inventory-0", inventory(&c))).unwrap();
     let Output::Send(input) = a.handle(start()).unwrap().remove(0) else {
         panic!()
     };

@@ -25,6 +25,8 @@ enum Phase {
     Checking,
     Hooks,
     Usage,
+    Listing,
+    Inventory(u8),
     Ready,
     Sent,
     Running,
@@ -47,6 +49,7 @@ pub struct Adapter {
     lifecycle: Option<End>,
     initialized: bool,
     mcp: Mcp,
+    listed: bool,
     tools: HashMap<String, control::Tool>,
     pending: HashMap<String, String>,
     calls: HashMap<String, (String, Value)>,
@@ -160,10 +163,13 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     {
         return Err(Error::Model);
     }
-    for schema in &config.tools {
-        if !token(&schema["name"])?.starts_with("mx_") || !schema["inputSchema"].is_object() {
-            return Err(Error::Policy);
-        }
+    // As with the ACP bridge, the host's fixed role contract is the only
+    // permitted inventory. Probes never send tool definitions.
+    if !config.probe
+        && !config.tools.is_empty()
+        && config.tools != crate::tools::schemas(&config.role)
+    {
+        return Err(Error::Policy);
     }
     Ok(Adapter {
         config: config.clone(),
@@ -360,7 +366,12 @@ impl AdapterProtocol for Adapter {
                 if result.is_err()
                     && matches!(
                         self.phase,
-                        Phase::Initializing | Phase::Checking | Phase::Hooks | Phase::Usage
+                        Phase::Initializing
+                            | Phase::Checking
+                            | Phase::Hooks
+                            | Phase::Usage
+                            | Phase::Listing
+                            | Phase::Inventory(_)
                     )
                 {
                     self.discovery.clear();
@@ -557,8 +568,14 @@ impl Adapter {
         {
             return Err(Error::Billing);
         }
-        let mut out = std::mem::take(&mut self.discovery);
+        if !self.config.probe && !self.config.tools.is_empty() {
+            // SDK discovery runs concurrently with account checks. Never send
+            // a prompt until this particular process has the role inventory.
+            self.phase = Phase::Listing;
+            return Ok(self.inventory_request().into_iter().collect());
+        }
         if self.config.probe {
+            let mut out = std::mem::take(&mut self.discovery);
             if !self.config.usage_only {
                 out.push(event(Event::AccountDisplay(identity.display())));
             }
@@ -570,13 +587,18 @@ impl Adapter {
             }
             self.phase = Phase::Finished;
             out.push(event(Event::Probed));
-        } else {
-            self.phase = Phase::Ready;
-            out.push(event(Event::Ready {
-                session: self.session.clone(),
-                model: self.model.clone(),
-            }));
+            return Ok(out);
         }
-        Ok(out)
+        Ok(self.ready())
+    }
+
+    fn ready(&mut self) -> Vec<Output> {
+        let mut out = std::mem::take(&mut self.discovery);
+        self.phase = Phase::Ready;
+        out.push(event(Event::Ready {
+            session: self.session.clone(),
+            model: self.model.clone(),
+        }));
+        out
     }
 }

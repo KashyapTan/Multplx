@@ -3,6 +3,20 @@ import Darwin
 import Foundation
 
 enum NativeUITestHome {
+    // Only the fixture owner's private sibling profile may participate in
+    // discovery. Do not inherit a caller-supplied profile override.
+    static func libraryProfile(_ path: String? = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"],
+                               for workspace: URL,
+                               temporary: URL = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()) -> String? {
+        guard let path, let home = validate(path, temporary: temporary),
+              home.resolvingSymlinksInPath().path == workspace.path else { return nil }
+        let profile = home.deletingLastPathComponent().appending(path: "user").path
+        var info = stat()
+        guard lstat(profile, &info) == 0, info.st_uid == geteuid(),
+              info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o7777 == 0o700 else { return nil }
+        return profile
+    }
+
     static func validate(_ path: String, temporary: URL) -> URL? {
         // macOS moves XCTest-launched children into a per-service temporary
         // directory. The fixture owner is a sibling launched outside XCTest.

@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 mod events;
+mod library;
+pub use library::{LibraryChoice, SessionCredentials};
+pub(crate) use library::{LibraryItem, LibraryView};
 mod model_routes;
 pub use events::*;
 pub use model_routes::*;
@@ -360,6 +363,24 @@ pub enum SettingsAction {
     DetectProvider {
         provider: String,
     },
+    HistoryReview {
+        provider: HistoryProvider,
+        path: String,
+    },
+    HistoryImport {
+        provider: HistoryProvider,
+        path: String,
+        digest: String,
+    },
+    HistoryList {
+        query: PersonalText,
+    },
+    HistoryRead {
+        digest: String,
+    },
+    HistoryRemove {
+        digest: String,
+    },
     InspectLegacy {
         path: String,
     },
@@ -387,6 +408,35 @@ pub enum SettingsAction {
     SaveModels {
         defaults: serde_json::Value,
         expected: serde_json::Value,
+    },
+    LibraryEnvironment {
+        id: String,
+        revision: String,
+        values: SessionCredentials,
+    },
+    LibraryForgetEnvironment {
+        id: String,
+        revision: String,
+    },
+    LibraryAuth {
+        id: String,
+        revision: String,
+        step: ServiceSignIn,
+    },
+    LibraryList {
+        project_id: Option<String>,
+    },
+    LibraryScan {
+        project_id: Option<String>,
+    },
+    LibraryApply {
+        project_id: Option<String>,
+        choices: Vec<LibraryChoice>,
+    },
+    LibraryRemove {
+        project_id: Option<String>,
+        id: String,
+        revision: String,
     },
     Skills,
     ImportSkill {
@@ -453,6 +503,34 @@ pub enum UpdateAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryProvider {
+    Codex,
+    Claude,
+    Cursor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServiceSignIn {
+    Confirm {
+        attempt: String,
+    },
+    Review,
+    Authorize {
+        attempt: String,
+        client_id: Option<String>,
+    },
+    Poll {
+        attempt: String,
+    },
+    Cancel {
+        attempt: String,
+    },
+    Disconnect,
+}
+
 impl SettingsAction {
     pub fn is_read(&self) -> bool {
         matches!(
@@ -462,11 +540,21 @@ impl SettingsAction {
                 | Self::PersonalInstructions { .. }
                 | Self::DetectProvider { .. }
                 | Self::Models
+                // Service sign-in only changes a short-lived host session.
+                // Like inspections it must never be journaled or replayed.
+                | Self::LibraryEnvironment { .. }
+                | Self::LibraryForgetEnvironment { .. }
+                | Self::LibraryAuth { .. }
+                | Self::LibraryList { .. }
+                | Self::LibraryScan { .. }
                 | Self::Skills
                 | Self::ReviewSkill { .. }
                 | Self::Mcp
                 | Self::ReviewMcp { .. }
                 | Self::Usage { .. }
+                | Self::HistoryReview { .. }
+                | Self::HistoryList { .. }
+                | Self::HistoryRead { .. }
                 | Self::InspectLegacy { .. }
                 | Self::LegacyStatus { .. }
         )
@@ -1256,6 +1344,36 @@ impl Request {
                         }
                     }
                     SettingsAction::DetectProvider { provider } => identifier(provider)?,
+                    SettingsAction::LibraryList { project_id }
+                    | SettingsAction::LibraryScan { project_id }
+                    | SettingsAction::LibraryApply { project_id, .. }
+                    | SettingsAction::LibraryRemove { project_id, .. } => {
+                        if let Some(id) = project_id {
+                            identifier(id)?;
+                        }
+                        match action {
+                            SettingsAction::LibraryApply { choices, .. } => {
+                                crate::library::validate_choices(choices)?;
+                                for choice in choices {
+                                    archive_digest(&choice.id)?;
+                                    archive_digest(&choice.revision)?;
+                                }
+                            }
+                            SettingsAction::LibraryRemove { id, revision, .. } => {
+                                archive_digest(id)?;
+                                archive_digest(revision)?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    SettingsAction::LibraryEnvironment { id, revision, .. }
+                    | SettingsAction::LibraryForgetEnvironment { id, revision } => {
+                        for key in [id, revision] {
+                            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                return Err("invalid library selection".into());
+                            }
+                        }
+                    }
                     SettingsAction::ReviewSkill { skill_id, revision }
                     | SettingsAction::EditSkill {
                         skill_id, revision, ..
@@ -1283,13 +1401,20 @@ impl Request {
                             absolute_path(path)?;
                         }
                     }
-                    SettingsAction::ImportSkill { path }
+                    SettingsAction::HistoryList { query } if query.0.len() > 512 => {
+                        return Err("Search with a shorter phrase.".into());
+                    }
+                    SettingsAction::HistoryReview { path, .. }
+                    | SettingsAction::ImportSkill { path }
                     | SettingsAction::InspectLegacy { path } => absolute_path(path)?,
-                    SettingsAction::ImportLegacy { path, digest } => {
+                    SettingsAction::HistoryImport { path, digest, .. }
+                    | SettingsAction::ImportLegacy { path, digest } => {
                         absolute_path(path)?;
                         archive_digest(digest)?;
                     }
-                    SettingsAction::RollbackLegacy { digest }
+                    SettingsAction::HistoryRemove { digest }
+                    | SettingsAction::HistoryRead { digest }
+                    | SettingsAction::RollbackLegacy { digest }
                     | SettingsAction::LegacyStatus { digest } => archive_digest(digest)?,
                     _ => {}
                 }

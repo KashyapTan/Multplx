@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
 mod hooks;
-pub(crate) use setup::app_preferences;
+pub(crate) use mcp::validate_inactive;
+pub(crate) use setup::{app_preferences, skill_preferences};
 mod mcp;
 mod patch;
 mod requests;
@@ -70,6 +71,7 @@ enum Rpc {
     Cancel,
     Models,
     Quota,
+    Skills,
     Mcp,
     NewThread,
     Inventory,
@@ -95,6 +97,7 @@ impl Rpc {
             Self::Cancel => "account/login/cancel",
             Self::Models => "model/list",
             Self::Quota => "account/rateLimits/read",
+            Self::Skills => "skills/list",
             Self::Mcp => "mcpServerStatus/list",
             Self::NewThread => "thread/start",
             Self::Inventory => "thread/loaded/list",
@@ -256,6 +259,7 @@ impl Adapter {
                 Rpc::Login | Rpc::Account | Rpc::Cancel | Rpc::Sessions => Error::Auth,
                 Rpc::Logout | Rpc::ConfirmLogout => Error::Uncertain,
                 Rpc::Hooks => self.hooks.failure(),
+                Rpc::Skills => Error::CodexSkillIsolation,
                 Rpc::Models => Error::Model,
                 Rpc::Resume | Rpc::Interrupt | Rpc::Turn => Error::Uncertain,
                 _ if self.phase == Phase::Resuming => Error::Resume,

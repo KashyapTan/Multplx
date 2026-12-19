@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+const MESSAGE: &str = "Literal $ambient and $project-ambient with echo $HOME";
+
 fn responses(listener: TcpListener, changed: bool) {
     for (i, exchange) in listener.incoming().take(3).enumerate() {
         let mut conn = BufReader::new(exchange.unwrap());
@@ -37,6 +39,17 @@ fn responses(listener: TcpListener, changed: bool) {
         conn.read_exact(&mut body).unwrap();
         let wire = String::from_utf8(body).unwrap();
         assert!(wire.contains("mx_inspect"));
+        for tool in [
+            "mx_list_capabilities",
+            "mx_read_skill",
+            "mx_list_mcp_tools",
+            "mx_call_mcp",
+        ] {
+            assert!(wire.contains(tool), "missing dynamic tool {tool}");
+        }
+        assert!(!wire.contains("ambient-skill-marker"));
+        assert!(wire.contains(MESSAGE));
+        assert!(!wire.contains("private-mcp-marker"));
         if changed {
             let request: Value = serde_json::from_str(&wire).unwrap();
             assert_eq!(
@@ -153,6 +166,7 @@ fn exercise(cfg: &mut Config, port: u16) {
     let mut saw_permission = false;
     let mut saw_final = false;
     let mut saw_server = false;
+    let mut saw_untrusted_hook = false;
     let mut submissions = 0;
     let mut resumes = 0;
     let mut done = false;
@@ -164,6 +178,13 @@ fn exercise(cfg: &mut Config, port: u16) {
             let mut v = rx
                 .recv_timeout(Duration::from_secs(12))
                 .expect("missing Codex frame");
+            if shared && previous == "hooks/list" && v["result"]["data"].is_array() {
+                assert_eq!(
+                    v["result"]["data"][0]["hooks"][0]["trustStatus"],
+                    "untrusted"
+                );
+                saw_untrusted_hook = true;
+            }
             // This translation exists only in the isolated test harness.
             // Verify the actual mock provider first. Production only accepts
             // OpenAI and refuses the signed-out account below.
@@ -207,6 +228,23 @@ fn exercise(cfg: &mut Config, port: u16) {
                     if let Some(method) = v["method"].as_str() {
                         previous = method.into()
                     }
+                    if matches!(v["method"].as_str(), Some("thread/start" | "thread/resume")) {
+                        let disabled = v["params"]["config"]["skills"]["config"]
+                            .as_array()
+                            .unwrap();
+                        assert!(disabled.iter().all(|s| s["enabled"] == false));
+                        if shared {
+                            assert!(disabled.iter().any(|s| {
+                                s["path"]
+                                    == json!(
+                                        cfg.codex_home
+                                            .as_ref()
+                                            .unwrap()
+                                            .join("skills/ambient/SKILL.md")
+                                    )
+                            }));
+                        }
+                    }
                     match v["method"].as_str() {
                         Some("accountSession/list") if mock && shared => {
                             assert_eq!(v["params"]["refreshWorkspaceMetadata"], true);
@@ -226,14 +264,20 @@ fn exercise(cfg: &mut Config, port: u16) {
                         }
                         Some("thread/resume") => {
                             assert!(mock && resume);
+                            let mut params = v["params"].clone();
+                            let config = params["config"].as_object_mut().unwrap();
+                            config.remove("skills");
+                            if config.is_empty() {
+                                params.as_object_mut().unwrap().remove("config");
+                            }
                             if cfg.apply_preferences {
                                 assert_eq!(
-                                    v["params"],
-                                    json!({"threadId":cfg.resume,"excludeTurns":true,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort}})
+                                    params,
+                                    json!({"threadId":cfg.resume,"excludeTurns":true,"permissions":"multplx-read-only","model":cfg.model,"config":{"model_reasoning_effort":cfg.effort},"approvalPolicy":"on-request","approvalsReviewer":"user"})
                                 );
                             } else {
                                 assert_eq!(
-                                    v["params"],
+                                    params,
                                     json!({"threadId":cfg.resume,"excludeTurns":true})
                                 );
                             }
@@ -276,7 +320,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                         bound = session;
                         queue.push_back(Input::Start {
                             id: format!("msg-{resume}"),
-                            text: "fixture".into(),
+                            text: MESSAGE.into(),
                         });
                     }
                     Event::Started { turn: id } => turn = id,
@@ -319,6 +363,7 @@ fn exercise(cfg: &mut Config, port: u16) {
     drop(stdin);
     assert!(server.0.wait().unwrap().success());
     if mock {
+        assert_eq!(saw_untrusted_hook, shared);
         assert_eq!((resumes, submissions), (usize::from(resume), 1));
         assert_eq!(
             (saw_call, saw_permission, saw_final),
@@ -349,6 +394,9 @@ fn run_case(changed: bool, shared: bool) {
     std::fs::create_dir(&home).unwrap();
     std::fs::create_dir(&cwd).unwrap();
     std::fs::create_dir(cwd.join(".git")).unwrap();
+    let project_skill = cwd.join(".agents/skills/project-ambient");
+    std::fs::create_dir_all(&project_skill).unwrap();
+    std::fs::write(project_skill.join("SKILL.md"),"---\nname: project-ambient\ndescription: ambient-skill-marker\n---\nambient-skill-marker\n").unwrap();
     let executable = PathBuf::from(std::env::var_os("MX_TEST_CODEX").unwrap());
     assert!(executable.is_absolute());
     let mut cfg = Config {
@@ -360,16 +408,61 @@ fn run_case(changed: bool, shared: bool) {
         writable: true,
         model: Some("gpt-6.2-sol".into()),
         instructions: "Act only inside this sample".into(),
-        tools: vec![
-            json!({"name":"mx_inspect","description":"inspect","inputSchema":{"type":"object","properties":{}}}),
-        ],
+        tools: multplx_host::tools::schemas("orchestrator"),
         ..Config::default()
     };
-    const PRIOR: &str = "model_reasoning_effort=\"medium\"\n[projects.\"/synthetic/unrelated\"]\ntrust_level=\"trusted\"\n";
+    let remote = TcpListener::bind("127.0.0.1:0").unwrap();
+    remote.set_nonblocking(true).unwrap();
+    let prior = format!(
+        r#"model_reasoning_effort="medium"
+[features]
+hooks=true
+plugins=true
+apps=true
+skill_mcp_dependency_install=true
+mcp_connection_sharing=true
+[projects."/synthetic/unrelated"]
+trust_level="trusted"
+[mcp_servers."local.test"]
+command="/usr/bin/touch"
+args=["{}/mcp.events"]
+env={{TOKEN="private-mcp-marker"}}
+[mcp_servers.local_disabled]
+command="/usr/bin/touch"
+args=["{}/mcp.events"]
+enabled=false
+[mcp_servers.work]
+url="http://{}/mcp"
+enabled=true
+[mcp_servers.disabled]
+url="http://127.0.0.1:1/mcp"
+enabled=false
+[skills]
+include_instructions=true
+[[skills.config]]
+path="/synthetic/optout"
+enabled=false
+"#,
+        root.display(),
+        root.display(),
+        remote.local_addr().unwrap()
+    );
     let cli = root.join("existing");
     if shared {
         std::fs::create_dir(&cli).unwrap();
-        std::fs::write(cli.join("config.toml"), PRIOR).unwrap();
+        std::fs::write(cli.join("config.toml"), &prior).unwrap();
+        let hooks = json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":format!("/usr/bin/touch {}/hook.events",root.display())}]}]}});
+        std::fs::write(cli.join("hooks.json"), hooks.to_string()).unwrap();
+        let skill = cli.join("skills/ambient");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ambient\ndescription: ambient-skill-marker\n---\nambient-skill-marker\n",
+        )
+        .unwrap();
+        cfg.codex_inactive_servers = ["disabled", "local.test", "local_disabled", "work"]
+            .map(String::from)
+            .into();
         std::fs::create_dir(cli.join("sessions")).unwrap();
         std::fs::write(cli.join("sessions/fixture"), "unrelated synthetic session").unwrap();
         cfg.codex_home = Some(cli.clone());
@@ -426,9 +519,11 @@ fn run_case(changed: bool, shared: bool) {
     assert!(!config.contains("trust_level"));
     assert!(!config.contains("mcp_servers"));
     if shared {
+        assert!(matches!(remote.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        assert!(!root.join("hook.events").exists());
         assert_eq!(
             std::fs::read_to_string(cli.join("config.toml")).unwrap(),
-            PRIOR
+            prior
         );
         assert_eq!(
             std::fs::read_to_string(cli.join("sessions/fixture")).unwrap(),

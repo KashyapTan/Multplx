@@ -111,7 +111,7 @@ impl Policy {
                     self.automatic_approval = true;
                     // Sign-in and account checks send no tools or prompts.
                     // Full access without MCP has no interactive policy gates.
-                    if !c.probe && (!c.full_access || !c.mcp_servers.is_empty()) {
+                    if !c.probe && (!c.full_access || !c.mcp_servers.is_empty() || c.library_mcp) {
                         return Err(Error::CodexPermissionHook);
                     }
                 }

@@ -17,6 +17,56 @@ fn no_auth_changes(lab: &Lab) {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn shared_login_and_new_and_resumed_turns_leave_cli_servers_off() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    let profile = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let path = profile.join("config.toml");
+    let settings = r#"
+        [mcp_servers."local.test"]
+        command="/usr/bin/false"
+        env={SECRET="private"}
+        [mcp_servers.remote]
+        url="https://example.invalid"
+        enabled=false
+        [skills]
+        include_instructions=true
+    "#;
+    fs::write(&path, settings).unwrap();
+    connect(&mut h);
+    h.select_model();
+    h.queue("first");
+    let first = h.idle();
+    // New names must be suppressed on rebind without changing the account.
+    let changed = format!("{settings}\n[mcp_servers.another]\ncommand='/usr/bin/false'\n");
+    fs::write(&path, &changed).unwrap();
+    h.queue("second");
+    let second = h.idle();
+    assert_eq!(
+        main_target(&first)["session_id"],
+        main_target(&second)["session_id"]
+    );
+    h.quit();
+    let events = lab.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["event"] == "cli-servers-inactive")
+            .count(),
+        3
+    );
+    assert!(!events.iter().any(|e| e["event"] == "mcpServerStatus/list"));
+    assert_eq!(lab.inputs(), ["first", "second"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), changed);
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
 fn disconnect_is_local_after_restart_and_preserves_the_thread_binding() {
     let lab = Lab::new();
     let mut h = lab.adopt();

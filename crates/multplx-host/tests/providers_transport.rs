@@ -50,11 +50,12 @@ for line in sys.stdin:
     elif method=="initialized": pass
     elif method=="config/read":
         cwd=p["cwd"]
-        reply(config=dict(agents=dict(enabled=False),features=dict(hooks=False,apps=False,plugins=False,goals=False,multi_agent=False,multi_agent_v2=False),
+        reply(config=dict(agents=dict(enabled=False),features=dict(hooks=False,apps=False,plugins=False,goals=False,multi_agent=False,multi_agent_v2=False,skill_mcp_dependency_install=False),skills=dict(include_instructions=False),
             model_provider="openai",forced_login_method="chatgpt",cli_auth_credentials_store="file",approval_policy="on-request",
             approvals_reviewer="user",sandbox_mode=None,default_permissions="multplx-read-only",
             permissions={"multplx-read-only":dict(network={"enabled":False},filesystem={":minimal":"read",cwd:"read"})},mcp_servers={},projects={cwd:dict(trust_level="untrusted")}))
     elif method=="configRequirements/read": reply(requirements=None)
+    elif method=="skills/list": reply(data=[dict(cwd=cwd,errors=[],skills=[])])
     elif method=="account/read":
         if account: reply(account=dict(type="chatgpt",email="test@example.invalid",planType="plus"),userId="u1",workspaceRouting=dict(chatgptAccountId="personal-1"),requiresOpenaiAuth=True)
         else: reply(account=None,requiresOpenaiAuth=True)

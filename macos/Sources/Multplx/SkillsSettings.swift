@@ -206,7 +206,9 @@ struct SkillsSettingsPane: View {
         let expected = model.target
         ForEach(skills) { skill in
             SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard,
-                             busy: !editable || panel != nil, manage: { action, copy in
+                             busy: !editable || panel != nil,
+                             canUse: skill.source != "library" || skill.providers.contains(host.snapshot?.main?.provider ?? ""),
+                             manage: { action, copy in
                 Task { await model.begin(action, skill: copy, host: host, expected: expected) }
             }, useInChat: {
                 if let useInChat {
@@ -225,6 +227,7 @@ struct SkillSettingsRow: View {
     let checkout: String?
     let pasteboard: NSPasteboard
     let busy: Bool
+    var canUse = true
     var manage: @MainActor (SkillsSettingsModel.Action, ManagedSkill) -> Void = { _, _ in }
     let useInChat: @MainActor () -> Void
     let setEnabled: @MainActor @Sendable (Bool) -> Void
@@ -251,11 +254,15 @@ struct SkillSettingsRow: View {
                                     expanded: expanded) { expanded.toggle() }
                     .accessibilityIdentifier("skills-row-" + skill.controlID)
                     .accessibilityLabel(rowLabel)
-                Toggle("Enable \(title)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
-                    .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
-                    .accessibilityIdentifier("skills-toggle-" + skill.controlID)
-                    .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
-                    .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : skill.reason)
+                if skill.source == "library" {
+                    Text(skill.enabled ? "Enabled" : "Disabled").font(.callout).foregroundStyle(AstraStyle.muted)
+                } else {
+                    Toggle("Enable \(title)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
+                        .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
+                        .accessibilityIdentifier("skills-toggle-" + skill.controlID)
+                        .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
+                        .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : skill.reason)
+                }
             }
             if expanded { details.padding(.leading, 29).padding(.bottom, 8) }
         }.padding(.leading, 8).padding(.trailing, 16).padding(.vertical, 6)
@@ -276,7 +283,10 @@ struct SkillSettingsRow: View {
                 }.disabled(busy)
             } else {
                 useButton.disabled(busy)
-                if skill.source == "custom" {
+                if skill.source == "library" {
+                    Text("Manage access or choose a chat in Skills and MCP. Adding a copy to a draft includes its approved text references.")
+                    if let project = skill.project { Text("Project · " + project) }
+                } else if skill.source == "custom" {
                     Text("Only verified imports can be edited or removed here.")
                 }
             }
@@ -319,7 +329,7 @@ struct SkillSettingsRow: View {
     }
 
     @ViewBuilder private var useButton: some View {
-        if skill.usableInvocation != nil {
+        if canUse && skill.usableInvocation != nil {
             Button("Use in main chat", action: useInChat)
                 .help("Add this skill to your main chat draft without sending it")
                 .accessibilityIdentifier("skills-use-" + skill.controlID)

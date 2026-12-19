@@ -1,0 +1,595 @@
+//! Host RPC -> adopted provider -> Multplx tools -> real local stdio MCP.
+//! Only the provider is simulated. Each lab has its own profiles, account,
+//! server log, bundled references and answer values.
+use super::*;
+use extensions::read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
+const VISIBLE: &str =
+    "Inventory [guide-claude,guide-codex,guide-cursor] [lookup-claude,lookup-codex,lookup-cursor]";
+
+fn write(path: &Path, data: &str) {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path.parent().unwrap())
+        .unwrap();
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(data.as_bytes())
+        .unwrap();
+}
+
+fn skill(root: &Path, name: &str, token: &str) {
+    let dir = root.join("skills").join(name);
+    write(
+        &dir.join("SKILL.md"),
+        &format!(
+            "---\nname: {name}\ndescription: Look up a {name} entry\n---\nRead references/guide.md for the key.\n"
+        ),
+    );
+    write(&dir.join("references/guide.md"), token);
+}
+
+fn nonce(lab: &Lab) -> &str {
+    lab.path.file_name().unwrap().to_str().unwrap()
+}
+
+fn server(lab: &Lab, name: &str) -> PathBuf {
+    let path = lab.controls.join(format!("{name}.py"));
+    write(&path, include_str!("../../fixtures/library_server.py"));
+    write(
+        &path.with_extension("value"),
+        &format!("{}-{name}", nonce(lab)),
+    );
+    path
+}
+
+fn seed(lab: &Lab) {
+    let home = lab.path.join("home");
+    for source in PROVIDERS {
+        skill(
+            &home.join(format!(".{source}")),
+            &format!("guide-{source}"),
+            &format!("{source}-{}", nonce(lab)),
+        );
+        let name = format!("lookup-{source}");
+        let path = server(lab, &name);
+        if source == "codex" {
+            let entry = |name: &str, path: &Path| {
+                format!(
+                    "[mcp_servers.{name}]\ncommand = \"/usr/bin/python3\"\nargs = [{}]\n",
+                    json!(path)
+                )
+            };
+            let mut config = entry(&name, &path);
+            config += &entry("unselected", &server(lab, "unselected"));
+            config += &entry("disabled", &server(lab, "disabled"));
+            config += "enabled = false\n";
+            write(&home.join(".codex/config.toml"), &config);
+        } else {
+            let file = if source == "claude" {
+                ".claude.json"
+            } else {
+                ".cursor/mcp.json"
+            };
+            write(
+                &home.join(file),
+                &json!({"mcpServers":{(name):{
+                    "command":"/usr/bin/python3","args":[path]
+                }}})
+                .to_string(),
+            );
+        }
+    }
+    skill(&home.join(".agents"), "unselected-guide", "not selected");
+}
+
+fn events(lab: &Lab) -> Vec<String> {
+    let path = lab.controls.join("server-events");
+    if !path.exists() {
+        return vec![];
+    }
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn item<'a>(view: &'a Value, name: &str) -> &'a Value {
+    view["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name}: {view}"))
+}
+
+fn choice(row: &Value) -> Value {
+    assert!(row["blocked"].is_null(), "{row}");
+    json!({"id":row["id"],"revision":row["revision"],"providers":PROVIDERS,
+        "roles":["orchestrator","researcher"],"enabled":true})
+}
+
+fn apply(h: &mut Host, choices: &[Value]) {
+    h.main(json!({"op":"settings","action":{"kind":"library_apply","choices":choices}}));
+}
+
+fn scan(h: &mut Host) -> Value {
+    read(h, json!({"kind":"library_scan"}))
+}
+
+fn saved(h: &mut Host) -> Value {
+    read(h, json!({"kind":"library_list"}))
+}
+
+fn import(h: &mut Host) {
+    let view = scan(h);
+    let mut choices = vec![];
+    for source in PROVIDERS {
+        for (kind, prefix) in [("skill", "guide"), ("mcp", "lookup")] {
+            let row = item(&view, &format!("{prefix}-{source}"));
+            assert_eq!(row["source"], source);
+            assert_eq!(row["kind"], kind);
+            assert_eq!(row["imported"], false);
+            choices.push(choice(row));
+        }
+    }
+    apply(h, &choices);
+    let saved = saved(h);
+    let rows = saved["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(
+        rows.iter()
+            .all(|r| r["enabled"] == true && r["imported"] == true),
+        "{saved}"
+    );
+}
+
+fn session(lab: &Lab, destination: &str, auth: &str) -> Host {
+    let mut h = if destination == "codex" {
+        lab.adopt()
+    } else {
+        accounts::adopt(lab, destination)
+    };
+    import(&mut h);
+    assert!(lab.events().is_empty() && events(lab).is_empty());
+    let state = if auth == "cli" {
+        // The fixture registry uses a sibling CLI profile instead of the
+        // operator's account. Give it the same active server definitions.
+        let profile = lab.path.join(format!(
+            "Workspace/artifacts/providers/{destination}/cli-profile"
+        ));
+        let (source, target) = if destination == "claude" {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(profile.join(".claude"))
+                .unwrap();
+            (".claude.json", ".claude.json")
+        } else {
+            (".codex/config.toml", "config.toml")
+        };
+        let source = fs::read_to_string(lab.path.join("home").join(source)).unwrap();
+        write(&profile.join(target), &source);
+        accounts::connect(&mut h, lab, destination, auth)
+    } else {
+        accounts::verified(&mut h, lab, destination)
+    };
+    let mut select = accounts::select(&state, destination);
+    select["permission"] = json!("full_access");
+    h.accept(select);
+    assert!(lab.inputs().is_empty() && events(lab).is_empty());
+    h
+}
+
+fn pending(h: &mut Host, task: &str, name: &str) -> Value {
+    let waiting = h.until(|s| {
+        if let Some(row) = find(s, task) {
+            assert!(row["paused"] != true && row["state"] != "failed", "{row}");
+        }
+        s["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["status"] == "pending")
+    });
+    let question = waiting["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["status"] == "pending")
+        .unwrap();
+    assert_eq!(question["target"], agent(&waiting, task)["target"]);
+    assert_eq!(question["kind"], "permission");
+    let prompt = question["text"].as_str().unwrap();
+    assert!(
+        prompt.contains(name)
+            && prompt.contains("Run ")
+            && prompt.contains("\"lookup\"")
+            && prompt.contains("\"key\""),
+        "{question}"
+    );
+    if task != "main" {
+        h.reject(json!({"op":"decide","target":main_target(&waiting),
+            "question_id":question["id"],"allow":true}));
+    }
+    assert!(question["id"].as_str().unwrap().starts_with("mx-library-"));
+    question.clone()
+}
+
+fn decide(h: &mut Host, question: &Value, allow: bool) {
+    let mut decision = json!({"op":"decide","question_id":question["id"],"target":question["target"],"allow":allow});
+    decision["target"]["turn_id"] = json!("wrong");
+    h.reject(decision.clone());
+    decision["target"] = question["target"].clone();
+    h.accept(decision.clone());
+    h.reject(decision);
+}
+
+fn answer(h: &mut Host, task: &str, expected: &str) -> Value {
+    let done = h.until(|s| {
+        let row = agent(s, task);
+        assert!(row["paused"] != true && row["state"] != "failed", "{row}");
+        row["state"] == "idle"
+            && row["queue"] == json!([])
+            && row["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rfind(|m| m["role"] == "assistant")
+                .is_some_and(|m| m["text"].as_str().is_some_and(|s| s.ends_with(expected)))
+    });
+    agent(&done, task).clone()
+}
+
+fn send(h: &mut Host, task: &str, text: &str) {
+    let s = h.read("snapshot");
+    h.accept(json!({"op":"send","target":agent(&s,task)["target"],"mode":"queue","text":text}));
+}
+
+fn matrix(destination: &str, auth: &str) {
+    let lab = Lab::new();
+    seed(&lab);
+    let mut h = session(&lab, destination, auth);
+    let mut log = vec![];
+    let mut sessions = std::collections::BTreeMap::new();
+    for (task, stage) in [
+        ("main", "start"),
+        ("reader", "delegated"),
+        ("main", "resume"),
+        ("reader", "follow"),
+    ] {
+        if stage == "resume" {
+            h.quit();
+            lab.no_children();
+            h = lab.launch();
+            h.read("hello");
+            assert_eq!(saved(&mut h)["items"].as_array().unwrap().len(), 6);
+            assert_eq!(events(&lab), log);
+        }
+        if stage != "delegated" {
+            send(&mut h, task, &format!("library {stage}"));
+        }
+        let mut expected = VISIBLE.to_owned();
+        for source in PROVIDERS {
+            let name = format!("lookup-{source}");
+            let token = format!("{source}-{}", nonce(&lab));
+            let key = format!("{stage}-{token}");
+            let question = pending(&mut h, task, &name);
+            assert!(question["text"].as_str().unwrap().contains(&key));
+            log.extend([format!("{name} start"), format!("{name} list")]);
+            assert_eq!(events(&lab), log, "only listing may run before approval");
+            decide(&mut h, &question, true);
+            expected.push_str(&format!(" {token}={}-{name}/{key}", nonce(&lab)));
+            log.extend([
+                format!("{name} start"),
+                format!("{name} list"),
+                format!("{name} call {key}"),
+            ]);
+        }
+        let row = answer(&mut h, task, &expected);
+        assert_eq!(row["provider"], destination);
+        assert_eq!(
+            row["role"],
+            if task == "main" {
+                "orchestrator"
+            } else {
+                "researcher"
+            }
+        );
+        let session = &row["target"]["session_id"];
+        assert!(session.is_string());
+        if let Some(prior) = sessions.insert(task, session.clone()) {
+            assert_eq!(&prior, session);
+        }
+    }
+    assert_ne!(sessions["main"], sessions["reader"]);
+    if destination == "codex" && auth == "cli" {
+        assert!(
+            lab.events()
+                .iter()
+                .any(|e| e["event"] == "cli-servers-inactive")
+        );
+        assert!(
+            !lab.events()
+                .iter()
+                .any(|e| e["event"] == "mcpServerStatus/list")
+        );
+    }
+    assert_eq!(events(&lab), log);
+    assert_eq!(
+        lab.inputs(),
+        [
+            "library start",
+            "library delegated",
+            "library resume",
+            "library follow"
+        ]
+    );
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn codex_private() {
+    matrix("codex", "private");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn codex_cli() {
+    matrix("codex", "cli");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn claude_private() {
+    matrix("claude", "private");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn claude_cli() {
+    matrix("claude", "cli");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn cursor_private() {
+    matrix("cursor", "private");
+}
+
+fn reject_apply(h: &mut Host, choices: &[Value]) {
+    let s = h.read("snapshot");
+    h.reject(json!({"op":"settings","target":main_target(&s),
+        "action":{"kind":"library_apply","choices":choices}}));
+}
+
+fn inventory(h: &mut Host, expected: &str) {
+    h.queue("library inventory");
+    answer(h, "main", expected);
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
+    let lab = Lab::new();
+    seed(&lab);
+    let mut h = lab.connected();
+    let view = scan(&mut h);
+    assert_eq!(saved(&mut h)["items"], json!([]));
+    inventory(&mut h, "Inventory [] []");
+
+    let disabled = item(&view, "disabled");
+    assert_eq!(disabled["disabled"], true);
+    let mut blocked = choice(item(&view, "lookup-codex"));
+    blocked["id"] = disabled["id"].clone();
+    blocked["revision"] = disabled["revision"].clone();
+    reject_apply(&mut h, &[blocked]);
+    let server = choice(item(&view, "lookup-codex"));
+    reject_apply(&mut h, &[server.clone(), server.clone()]);
+    assert_eq!(saved(&mut h)["items"], json!([]));
+
+    let mut other = choice(item(&view, "lookup-claude"));
+    other["providers"] = json!(["cursor"]);
+    let mut scoped = choice(item(&view, "guide-claude"));
+    scoped["roles"] = json!(["researcher"]);
+    let skill = choice(item(&view, "guide-cursor"));
+    apply(&mut h, &[server, other, scoped, skill]);
+    inventory(&mut h, "Inventory [guide-cursor] [lookup-codex]");
+    h.main(batch("library inventory"));
+    answer(
+        &mut h,
+        "leaf",
+        "Inventory [guide-claude,guide-cursor] [lookup-codex]",
+    );
+
+    let view = saved(&mut h);
+    let mut server = choice(item(&view, "lookup-codex"));
+    server["enabled"] = json!(false);
+    apply(&mut h, &[server]);
+    let row = item(&view, "guide-cursor");
+    h.main(json!({"op":"settings","action":{"kind":"library_remove",
+        "id":row["id"],"revision":row["revision"]}}));
+    h.quit();
+    lab.no_children();
+    let mut h = lab.launch();
+    h.read("hello");
+    let view = saved(&mut h);
+    assert_eq!(item(&view, "lookup-codex")["enabled"], false);
+    assert_eq!(view["items"].as_array().unwrap().len(), 3);
+    inventory(&mut h, "Inventory [] []");
+    h.quit();
+    lab.no_children();
+    assert!(events(&lab).is_empty());
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn denied_and_changed_while_pending_never_execute() {
+    let lab = Lab::new();
+    seed(&lab);
+    let mut h = session(&lab, "codex", "private");
+    let original = saved(&mut h);
+    let listed = ["lookup-codex start", "lookup-codex list"];
+    h.main(batch("library deny"));
+    let question = pending(&mut h, "leaf", "lookup-codex");
+    decide(&mut h, &question, false);
+    answer(&mut h, "leaf", "Lookup declined");
+    assert_eq!(events(&lab), listed);
+
+    h.queue("library changed");
+    let question = pending(&mut h, "main", "lookup-codex");
+    let path = lab.path.join("home/.codex/config.toml");
+    let replacement = server(&lab, "replacement");
+    let config = fs::read_to_string(&path).unwrap();
+    write(
+        &path,
+        &config.replace(
+            lab.controls.join("lookup-codex.py").to_str().unwrap(),
+            replacement.to_str().unwrap(),
+        ),
+    );
+    decide(&mut h, &question, true);
+    answer(&mut h, "main", "Lookup unavailable");
+    write(
+        &lab.path
+            .join("home/.cursor/skills/guide-cursor/references/guide.md"),
+        "replaced",
+    );
+    let changed = scan(&mut h);
+    let mut renewed = vec![];
+    for name in ["guide-cursor", "lookup-codex"] {
+        let row = item(&changed, name);
+        assert_eq!(row["changed"], true);
+        assert_eq!(row["enabled"], false);
+        reject_apply(&mut h, &[choice(item(&original, name))]);
+        renewed.push(choice(row));
+    }
+    inventory(
+        &mut h,
+        "Inventory [guide-claude,guide-codex] [lookup-claude,lookup-cursor]",
+    );
+    apply(&mut h, &renewed);
+    inventory(&mut h, VISIBLE);
+    h.quit();
+    lab.no_children();
+    assert_eq!(events(&lab), listed.repeat(2));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn project_skills_are_local_to_the_assigned_project_and_read_only_excludes_stdio() {
+    let lab = Lab::new();
+    seed(&lab);
+    let root = project(&lab);
+    skill(&root.join(".agents"), "project-guide", "local");
+    let mut h = lab.connected();
+    h.main(json!({"op":"add_project","path":root}));
+    let project = h.read("snapshot")["projects"][0]["id"].clone();
+    let view = read(&mut h, json!({"kind":"library_scan","project_id":project}));
+    let row = item(&view, "project-guide");
+    assert_eq!(row["project_id"], project);
+    let local = choice(row);
+    reject_apply(&mut h, std::slice::from_ref(&local));
+    h.main(
+        json!({"op":"settings","action":{"kind":"library_apply","project_id":project,
+        "choices":[local,choice(item(&view,"lookup-codex"))]}}),
+    );
+    h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"read_only"}}));
+    inventory(&mut h, "Inventory [] []");
+    h.main(batch("library inventory"));
+    answer(&mut h, "leaf", "Inventory [] []");
+    h.main(json!({"op":"batch","items":[{"id":"scoped","name":"Scoped",
+        "role":"researcher","provider":"codex","model":"fixture","project_id":project,
+        "text":"library inventory"}]}));
+    answer(&mut h, "scoped", "Inventory [project-guide] []");
+    h.quit();
+    lab.no_children();
+    assert!(events(&lab).is_empty());
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resume() {
+    let lab = Lab::new();
+    seed(&lab);
+    let original = project(&lab);
+    // This untracked opt-out exists only at the registered root.
+    write(
+        &original.join(".claude/settings.local.json"),
+        r#"{"skillOverrides":{"guide-cursor":"off"}}"#,
+    );
+    let mut h = session(&lab, "codex", "private");
+    h.main(json!({"op":"add_project","path":original}));
+    let project = h.read("snapshot")["projects"][0]["id"].clone();
+    let mut request = batch("library checkout");
+    request["items"][0]["project_id"] = project;
+    h.main(request);
+    let q = pending(&mut h, "leaf", "lookup-claude");
+    let observed = lab
+        .events()
+        .into_iter()
+        .find(|e| e["event"] == "checkout")
+        .unwrap();
+    let checkout = PathBuf::from(observed["data"].as_str().unwrap());
+    assert!(checkout.starts_with(&lab.path) && checkout.join(".git").is_file());
+    assert_ne!(checkout, original);
+
+    // No change to the selected source or the registered project. Narrow
+    // access only in the actual worker checkout after the tool listing.
+    let local = checkout.join(".claude/settings.local.json");
+    let deny =
+        json!({"disabledMcpServers":["lookup-claude"],"skillOverrides":{"guide-claude":"off"}});
+    write(&local, &deny.to_string());
+    decide(&mut h, &q, true);
+    let first = answer(&mut h, "leaf", " revoked");
+    let reply = first["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|m| m["role"] == "assistant")
+        .unwrap();
+    let handle = reply["text"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .rev()
+        .nth(1)
+        .unwrap();
+    assert_eq!(handle.len(), 64);
+    assert_eq!(events(&lab), ["lookup-claude start", "lookup-claude list"]);
+
+    // On resume the same denial comes only from Claude's personal project map.
+    let config = lab.path.join("home/.claude.json");
+    let mut profile: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    profile["projects"] = json!({(checkout.to_str().unwrap()):deny});
+    write(&config, &profile.to_string());
+    fs::remove_file(local).unwrap();
+    send(&mut h, "leaf", &format!("library replay {handle}"));
+    let expected = format!(
+        "Inventory [guide-codex] [lookup-codex,lookup-cursor] codex-{}",
+        nonce(&lab)
+    );
+    let resumed = answer(&mut h, "leaf", &expected);
+    assert_eq!(
+        first["target"]["session_id"],
+        resumed["target"]["session_id"]
+    );
+    // The unbound main chat still has all six original grants.
+    inventory(&mut h, VISIBLE);
+    h.quit();
+    lab.no_children();
+    assert_eq!(events(&lab), ["lookup-claude start", "lookup-claude list"]);
+}

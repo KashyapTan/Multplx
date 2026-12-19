@@ -97,6 +97,32 @@ fn only_exact_role_schemas_get_a_private_one_launch_server() {
 }
 
 #[test]
+fn a_denied_permission_cannot_be_bypassed_on_the_separate_mcp_channel() {
+    let args = json!({"id":"a".repeat(64)});
+    for allowed in [false, true] {
+        let mut calls = Calls::default();
+        calls
+            .observe(&json!({"id":3,"method":"session/request_permission",
+            "params":{"toolCall":{"toolCallId":"read"}}}))
+            .unwrap();
+        calls
+            .observe(&frame("read", "mx_read_skill", args.clone()))
+            .unwrap();
+        calls
+            .receive(json!(7), "mx_read_skill".into(), args.clone(), 128)
+            .unwrap();
+        assert_eq!(calls.next(true), Ok(None));
+        assert_eq!(calls.decide("str-3", true), Err(Error::Stale));
+        calls.decide("num-3", allowed).unwrap();
+        if allowed {
+            assert!(matches!(calls.next(true), Ok(Some(Event::Call { .. }))));
+        } else {
+            assert_eq!(calls.next(true), Err(Error::Policy));
+        }
+    }
+}
+
+#[test]
 fn rpc_order_is_independent_of_active_acp_call_ids() {
     let mut calls = Calls::default();
     let ask = json!({"text":"Which?", "choices":["one","two"]});

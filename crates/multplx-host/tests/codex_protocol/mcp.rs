@@ -159,6 +159,8 @@ fn binary_drift_stops_both_new_and_existing_threads_before_startup() {
             p.until("thread/queue/list");
             p.result(empty()).unwrap();
         }
+        assert_eq!(p.method(), "skills/list");
+        p.result(defaults("skills/list", false)).unwrap();
         blocked(&p, "changed");
         assert!(
             p.sent

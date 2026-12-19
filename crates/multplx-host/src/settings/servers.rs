@@ -39,6 +39,54 @@ fn safe(entry: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn cursor_file(home: &Path) -> PathBuf {
+    home.join("config/cursor-mcp.json")
+}
+
+pub(crate) fn prepare_cursor_profile(root: &Path) -> Result<(), String> {
+    let [_, _, (_, cursor)] = profiles(root)?;
+    let source = cursor.join("mcp.json");
+    // A damaged, inactive Settings copy must not block sign-in. If the
+    // migration was interrupted, the next edit can repair its receipt.
+    if source
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(());
+    }
+    let home = workspace(root, false)?;
+    mcp::cursor::isolate_profile(&files(&home).0, &source, &cursor_file(&home))
+        .map_err(String::from)
+}
+
+/// A native approval and a library destination must never expose the same
+/// server twice. Compare just the transport, ignoring UI and review metadata.
+pub(crate) fn same_server(name: &str, entry: &Value, other_name: &str, other: &Value) -> bool {
+    let key = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    if key(name) == key(other_name) {
+        return true;
+    }
+    let url = |v: &Value| v["url"].as_str().and_then(|url| url::Url::parse(url).ok());
+    if let Some(endpoint) = url(entry) {
+        return Some(endpoint) == url(other);
+    }
+    let empty = json!([]);
+    entry["command"].is_string()
+        && entry["command"] == other["command"]
+        && entry.get("args").unwrap_or(&empty) == other.get("args").unwrap_or(&empty)
+}
+
+pub(crate) fn conflicts_native_codex(
+    root: &Path,
+    name: &str,
+    entry: &Value,
+) -> Result<bool, String> {
+    let (receipt, path) = files(&workspace(root, false)?);
+    Ok(codex::reserved(&receipt, &path)?
+        .iter()
+        .any(|(existing, config)| same_server(name, entry, existing, config)))
+}
+
 pub fn prepare_codex_profile(root: &Path) -> Result<(), String> {
     let home = workspace(root, false)?;
     let (receipt, path) = files(&home);
@@ -69,6 +117,11 @@ pub fn codex_servers(root: &Path) -> Result<Vec<ApprovedServer>, String> {
 }
 
 fn check_room(root: &Path, name: &str, entry: &Value) -> Result<(), String> {
+    if crate::library::conflicts_bridge_codex(root, name, entry)? {
+        return Err(
+            "Disable the matching server for Codex in the library before enabling it here.".into(),
+        );
+    }
     let existing = codex_servers(root)?;
     let bytes: usize = existing
         .iter()
@@ -134,10 +187,20 @@ pub(super) fn inventory(
     } else {
         path
     };
+    let detached = cursor_file(home);
+    let original = cursor.join("mcp.json");
+    let cursor_path = if read_only && !detached.try_exists().map_err(|_| super::UNSAFE)? {
+        original
+    } else {
+        if !read_only {
+            mcp::cursor::isolate_profile(&receipt, &original, &detached)?;
+        }
+        detached
+    };
     let paths = BTreeMap::from([
         (Provider::Codex, path),
         (Provider::Claude, claude.join(".claude.json")),
-        (Provider::Cursor, cursor.join("mcp.json")),
+        (Provider::Cursor, cursor_path),
     ]);
     let mut body = body.clone();
     if action == mcp::Action::Add {
@@ -243,5 +306,94 @@ pub fn apply_mcp_status(inventory: &mut Value, observed: &[McpStatus]) {
                     .collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_and_library_duplicates_include_aliases_and_transport_copies() {
+        let definition = json!({"command":"/opt/books","args":[]});
+        assert!(same_server(
+            "Book-Search",
+            &definition,
+            "book_search",
+            &json!({"url":"https://example.invalid"})
+        ));
+        assert!(same_server(
+            "books",
+            &definition,
+            "other",
+            &json!({"command":"/opt/books","revision":"copy"})
+        ));
+        assert!(!same_server(
+            "books",
+            &definition,
+            "other",
+            &json!({"command":"/opt/books","args":["extra"]})
+        ));
+        assert!(same_server(
+            "books",
+            &json!({"url":"https://example.invalid:443"}),
+            "other",
+            &json!({"url":"https://example.invalid/"})
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("home");
+        crate::store::private_directory(&root).unwrap();
+        let home = workspace(&root, true).unwrap();
+        let add = json!({"name":"Test-Books","url":"https://example.invalid","transport":"http","targets":["codex"],"enable_codex":true});
+        inventory(&root, &home, mcp::Action::Add, &add).unwrap();
+        assert!(conflicts_native_codex(&root, "test_books", &definition).unwrap());
+        assert!(
+            conflicts_native_codex(&root, "other", &json!({"url":"https://example.invalid"}))
+                .unwrap()
+        );
+        assert!(!conflicts_native_codex(&root, "other", &definition).unwrap());
+    }
+
+    #[test]
+    fn native_and_library_approvals_cannot_race_to_claim_the_same_codex_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("home");
+        crate::store::private_directory(&root).unwrap();
+        let home = workspace(&root, true).unwrap();
+        let source = root.join("test-user/.codex");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("config.toml"),
+            "[mcp_servers.alias]\nurl='https://example.org:443/mcp'\n",
+        )
+        .unwrap();
+        let library = |v| crate::library::execute(&root, None, &serde_json::from_value(v).unwrap());
+        let scan = || library(json!({"kind":"library_scan"})).unwrap()["items"][0].clone();
+        let approve = |row: &Value| {
+            library(json!({"kind":"library_apply","choices":[{
+                "id":row["id"], "revision":row["revision"], "enabled":true,
+                "providers":["codex"], "roles":["reviewer"]
+            }]}))
+        };
+        let prior = scan();
+        let native = json!({
+            "name":"docs", "url":"https://example.org/mcp", "transport":"http",
+            "targets":["codex"], "enable_codex":true
+        });
+        inventory(&root, &home, mcp::Action::Add, &native).unwrap();
+        assert!(approve(&prior).is_err());
+        let incompatible = &scan()["incompatible"];
+        assert!(incompatible["codex"].is_string());
+        assert!(incompatible["claude"].is_null());
+        let revision = &codex_servers(&root).unwrap()[0].revision;
+        activate(&root, &home, "docs", revision, false).unwrap();
+        approve(&scan()).unwrap();
+        let mut duplicate = native;
+        duplicate["name"] = json!("third");
+        let error = inventory(&root, &home, mcp::Action::Add, &duplicate).unwrap_err();
+        assert!(error.contains("library"));
+        assert!(codex_servers(&root).unwrap().is_empty());
+        let list = inventory(&root, &home, mcp::Action::List, &Value::Null).unwrap();
+        assert_eq!(list["servers"].as_array().unwrap().len(), 1);
     }
 }

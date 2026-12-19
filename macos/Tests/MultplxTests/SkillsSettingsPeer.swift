@@ -70,7 +70,9 @@ actor ExtensionSettingsPeer: NativeHostTransport {
             let reply = replies.removeFirst()
             switch reply {
             case .catalog(let json):
-                #expect(["mcp", "skills", "review_mcp", "review_skill"].contains(kind))
+                #expect(["mcp", "skills", "review_mcp", "review_skill", "library_scan", "library_auth",
+                         "library_environment", "library_forget_environment",
+                         "history_review", "history_list", "history_read"].contains(kind))
                 response["type"] = "settings"
                 response["value"] = try JSONSerialization.jsonObject(with: Data(json.utf8))
             case .saved, .uncertain:

@@ -40,6 +40,10 @@ pub struct Config {
     /// cwd remain private to this workspace.
     pub codex_home: Option<PathBuf>,
     pub codex_store: Option<String>,
+    /// Registration names only. Never pass shared server definitions to tools.
+    pub codex_inactive_servers: std::collections::BTreeSet<String>,
+    /// This turn has access to external MCP through the host library.
+    pub library_mcp: bool,
     /// Registry-verified existing native profile. The hash binds the
     /// selection, not the user's login or permission to start a turn.
     pub existing_native: Option<String>,
@@ -251,6 +255,18 @@ pub enum Error {
     )]
     CodexApps,
     #[error(
+        "Multplx cannot safely share this Codex profile. Check {0} or choose a separate sign-in if your organization allows it."
+    )]
+    CodexPreference(&'static str),
+    #[error(
+        "Multplx could not confirm that all CLI MCP servers are off for this session. Review the Codex MCP settings or choose a separate sign-in."
+    )]
+    CodexMcpIsolation,
+    #[error(
+        "Multplx could not isolate Codex skills. Review the project and CLI skills, check managed policy, or choose a separate sign-in for personal settings."
+    )]
+    CodexSkillIsolation,
+    #[error(
         "The Codex CLI hooks directory is not a safe, user-owned directory. Choose a separate sign-in."
     )]
     CodexHooksDirectory,
@@ -272,6 +288,14 @@ pub enum Error {
         "Multplx cannot verify included usage and policy for this Claude plan. If permitted, choose a Claude CLI profile signed in with Pro, Max or Ultra."
     )]
     ClaudePlan,
+    #[error(
+        "Claude Code could not confirm the Multplx tools for this session. Retry or choose a compatible Claude Code installation."
+    )]
+    ClaudeInventory,
+    #[error(
+        "Cursor Agent cannot isolate this profile or project’s hooks, plugins or servers. Check the Cursor and Claude settings or use another provider."
+    )]
+    CursorAmbient,
     #[error("The saved conversation needs recovery")]
     Resume,
     #[error("Unexpected response from the provider")]

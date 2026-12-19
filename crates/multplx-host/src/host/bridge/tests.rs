@@ -1,0 +1,416 @@
+use super::*;
+use crate::library;
+use std::fs;
+
+#[test]
+fn launch_scope_is_a_ceiling_and_each_read_requires_a_current_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let user = host.home.join("test-user");
+    let skill = user.join(".codex/skills/flags");
+    fs::create_dir_all(skill.join("references")).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: flags\ndescription: Check flags\n---\nRead references/list.md.",
+    )
+    .unwrap();
+    let file = skill.join("references/list.md");
+    fs::write(&file, "red flag").unwrap();
+    let manual = user.join(".claude/skills/private-flags");
+    fs::create_dir_all(&manual).unwrap();
+    fs::write(manual.join("SKILL.md"),"---\nname: private-flags\ndescription: User selection only\ndisable-model-invocation: true\n---\nExplicit selection only.").unwrap();
+    let active = &host.store.state().chats[MAIN];
+    let projects = &host.store.state().projects;
+    let target = &active.agent.target;
+    let capture = |chat: &Chat| {
+        Scope::new(chat)
+            .capture(&host.home, projects, &chat.agent.target)
+            .unwrap()
+    };
+    let run =
+        |access: &Access, action| access.execute(&host.home, projects, target, action, &|| false);
+    let start = capture(active);
+    let scan = library::execute(
+        &host.home,
+        None,
+        &SettingsAction::LibraryScan { project_id: None },
+    )
+    .unwrap();
+    let rows = scan["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{scan}");
+    let choices = rows
+        .iter()
+        .map(|row| LibraryChoice {
+            id: row["id"].as_str().unwrap().into(),
+            revision: row["revision"].as_str().unwrap().into(),
+            providers: vec!["codex".into()],
+            roles: vec!["orchestrator".into()],
+            enabled: true,
+            approve_environment: false,
+        })
+        .collect();
+    library::execute(
+        &host.home,
+        None,
+        &SettingsAction::LibraryApply {
+            project_id: None,
+            choices,
+        },
+    )
+    .unwrap();
+    let current = capture(active);
+    assert!(!current.has_mcp());
+    assert_eq!(
+        run(&start, LibraryAction::Inventory).unwrap()["skills"],
+        json!([])
+    );
+    let inventory = run(&current, LibraryAction::Inventory).unwrap();
+    assert_eq!(inventory["skills"].as_array().unwrap().len(), 1);
+    assert!(!inventory.to_string().contains("private-flags"));
+    let id = inventory["skills"][0]["id"].as_str().unwrap();
+    let read = |name: Option<&str>| LibraryAction::Read {
+        id: id.into(),
+        reference: name.map(String::from),
+    };
+    assert_eq!(
+        run(&current, read(None)).unwrap()["references"],
+        json!(["references/list.md"])
+    );
+    assert_eq!(
+        run(&current, read(Some("references/list.md"))).unwrap()["text"],
+        "red flag"
+    );
+    assert!(run(&current, read(Some("../SKILL.md"))).is_err());
+    assert!(
+        current
+            .execute(&host.home, projects, target, read(None), &|| true)
+            .is_err()
+    );
+    let mut resumed = active.clone();
+    resumed.agent.target.execution_id = "next-run".into();
+    assert!(!current.matches(&resumed));
+    assert!(run(&capture(&resumed), read(None)).is_err());
+    resumed.agent.provider = "claude".into();
+    assert_eq!(
+        run(&capture(&resumed), LibraryAction::Inventory).unwrap()["skills"],
+        json!([])
+    );
+    resumed.agent.provider = "codex".into();
+    resumed.agent.role = "implementer".into();
+    assert_eq!(
+        run(&capture(&resumed), LibraryAction::Inventory).unwrap()["skills"],
+        json!([])
+    );
+    fs::write(file, "new contents").unwrap();
+    assert!(run(&current, read(None)).is_err());
+    assert_eq!(
+        run(&current, LibraryAction::Inventory).unwrap()["skills"],
+        json!([])
+    );
+}
+
+#[test]
+fn exact_review_and_scoped_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let mut state = host.store.state().clone();
+    let id = format!("{PREFIX}fixture");
+    let mut question = Question {
+        id: id.clone(),
+        target: target.clone(),
+        kind: "permission".into(),
+        choices: vec![],
+        status: "pending".into(),
+        text: "MCP call".into(),
+    };
+    state
+        .chat(&target)
+        .unwrap()
+        .permissions
+        .push(question.clone());
+    host.store.commit(state).unwrap();
+    host.bridge.reviews.insert(
+        id,
+        Review {
+            grant: Grant::default(),
+            target: target.clone(),
+            call: "test".into(),
+            preview: "argument-preview".into(),
+            action: LibraryAction::Inventory,
+        },
+    );
+    assert!(
+        !serde_json::to_string(host.store.state())
+            .unwrap()
+            .contains("argument-preview")
+    );
+    assert_eq!(host.snapshot().questions[0].text, "argument-preview");
+    question.target.turn_id = Some("other".into());
+    host.decorate_bridge_prompts(std::slice::from_mut(&mut question));
+    assert_eq!(question.text, "MCP call");
+    assert!(host.library_decision(&target, &question.id, true).is_err());
+    assert!(host.bridge.running.is_empty());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    host.bridge.running.insert(
+        "test".into(),
+        Job {
+            grant: None,
+            target: target.clone(),
+            call: "test".into(),
+            item: Some("sample".into()),
+            listing: None,
+            cancelled: cancelled.clone(),
+        },
+    );
+    let remove = |id: &str| SettingsAction::LibraryRemove {
+        project_id: None,
+        id: id.into(),
+        revision: "first".into(),
+    };
+    host.interrupt_library_io(&remove("unrelated"));
+    assert!(!cancelled.load(Ordering::Acquire));
+    host.interrupt_library_io(&remove("sample"));
+    assert!(cancelled.load(Ordering::Acquire));
+}
+
+#[test]
+fn replacing_or_forgetting_credentials_invalidates_listed_and_pending_calls() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let service = library::Server::Http {
+        url: "https://example.invalid/mcp".into(),
+        bearer_env: Some("DIRECTORY_TOKEN".into()),
+        allow: None,
+        deny: vec![],
+    };
+    let supply = |account: &str| {
+        library::secrets::fixture(
+            home,
+            "directory",
+            "r1",
+            &service,
+            BTreeMap::from([("DIRECTORY_TOKEN".into(), account.into())]),
+        )
+    };
+    let list = || Listed {
+        grant: Grant::capture(home, "directory", "r1"),
+        schemas: BTreeMap::from([("lookup".into(), "schema".into())]),
+    };
+    supply("account-a");
+    let initial = list();
+    let pending = initial
+        .authorize(home, "lookup", "schema")
+        .unwrap_or_else(|err| panic!("{}", err.1));
+    assert!(pending.current(home));
+    assert!(initial.authorize(home, "lookup", "changed").is_err());
+    library::secrets::revoke(home, "directory", "r1");
+    assert!(!pending.current(home));
+    assert!(initial.authorize(home, "lookup", "schema").is_err());
+    for account in ["account-b", "account-a"] {
+        supply(account);
+        assert!(!pending.current(home));
+        assert!(initial.authorize(home, "lookup", "schema").is_err());
+        let fresh = list();
+        assert!(fresh.authorize(home, "lookup", "schema").is_ok());
+        library::secrets::revoke(home, "directory", "r1");
+    }
+}
+
+#[test]
+fn rejected_grants_request_sign_in_and_never_forward_the_previous_accounts_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let mut job = Job {
+        target: host.store.state().chats[MAIN].agent.target.clone(),
+        call: "call".into(),
+        item: Some("service".into()),
+        listing: Some("service-handle".into()),
+        grant: Some(Grant {
+            id: "service".into(),
+            revision: "r1".into(),
+            oauth: 1,
+            environment: 0,
+        }),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    };
+    // Simulate an invalidated grant (current generation is zero).
+    let Fault(code, message) = job
+        .result(&host.home, true, Err("old-account-response".into()))
+        .unwrap_err();
+    assert_eq!(code, "stale_tool");
+    assert!(
+        message.contains("sign-in")
+            && !message.contains("old-account")
+            && !message.contains("may have run")
+    );
+    job.listing = None;
+    let Fault(_, message) = job
+        .result(
+            &host.home,
+            true,
+            Ok(json!({"content":"old-account-response"})),
+        )
+        .unwrap_err();
+    assert!(message.contains("may have run") && !message.contains("old-account"));
+}
+
+// Real assignment, queue and permission owners. The synthetic provider turns
+// share a server and call name so only the exact target can distinguish them.
+fn two_turns() -> (tempfile::TempDir, Host, Target, Target) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let main = state.chats[MAIN].agent.target.clone();
+    let items = ["first", "second"].map(|name| BatchItem {
+        id: name.into(),
+        name: name.into(),
+        role: "researcher".into(),
+        text: "Look up one entry".into(),
+        project_id: None,
+        provider: "fixture".into(),
+        model: "test".into(),
+        hold_seconds: 0,
+    });
+    let mut targets = state.batch(&host.home, &main, "readers", &items).unwrap();
+    for target in &mut targets {
+        assert!(state.tree.admit(target, now()).unwrap());
+        let chat = state.chat(target).unwrap();
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
+            panic!()
+        };
+        let provider_turn_id = format!("turn-{turn_id}");
+        chat.queue
+            .observe(
+                &turn_id,
+                TurnEvent::Started {
+                    provider_turn_id: provider_turn_id.clone(),
+                },
+            )
+            .unwrap();
+        target.turn_id = Some(provider_turn_id);
+        target.session_id = Some(format!("session-{}", target.task_id));
+        target.execution_id = format!("execution-{turn_id}");
+        chat.agent.target = target.clone();
+        chat.execution = Some(provider::Dispatch {
+            submitted: true,
+            ..Default::default()
+        });
+        state.tree.update_target(target).unwrap();
+    }
+    host.store.commit(state).unwrap();
+    (dir, host, targets.remove(0), targets.remove(0))
+}
+
+fn running_lookup(host: &mut Host, target: &Target) -> Arc<AtomicBool> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    host.bridge.running.insert(
+        tools::request_id(target, "lookup"),
+        Job {
+            target: target.clone(),
+            call: "lookup".into(),
+            item: Some("directory".into()),
+            listing: None,
+            grant: None,
+            cancelled: cancelled.clone(),
+        },
+    );
+    cancelled
+}
+
+#[test]
+fn stop_library_expires_the_pending_review_without_granting_permission() {
+    let (_dir, mut host, target, other) = two_turns();
+    let neighbor = running_lookup(&mut host, &other);
+    let id = format!("{PREFIX}{}", tools::request_id(&target, "lookup"));
+    let mut state = host.store.state().clone();
+    assert!(
+        state
+            .request_permission(Question {
+                id: id.clone(),
+                target: target.clone(),
+                kind: "permission".into(),
+                choices: vec![],
+                status: "pending".into(),
+                text: "One MCP tool call".into(),
+            })
+            .unwrap()
+    );
+    let queue = &mut state.chat(&target).unwrap().queue;
+    assert_eq!(queue.state(), "blocked");
+    assert!(matches!(
+        queue
+            .apply(
+                "stop",
+                QueueCommand::Stop {
+                    turn_id: target.turn_id.clone()
+                }
+            )
+            .unwrap(),
+        Some(QueueEffect::Interrupt { .. })
+    ));
+    host.store.commit(state).unwrap();
+    host.bridge.reviews.insert(
+        id.clone(),
+        Review {
+            target: target.clone(),
+            call: "lookup".into(),
+            grant: Grant::default(),
+            preview: "Lookup preview".into(),
+            action: LibraryAction::Call {
+                id: "directory".into(),
+                tool: "lookup".into(),
+                arguments: json!({}),
+                schema_digest: "schema".into(),
+            },
+        },
+    );
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!host.bridge.reviews.contains_key(&id));
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    assert!(chat.permissions.is_empty());
+    assert_eq!(chat.queue.state(), "stopping");
+    assert!(state.history.decision(&target, &id, true).is_err());
+    assert!(host.library_decision(&target, &id, true).is_err());
+    assert!(!host.has_library_io(Some(&target)));
+    assert!(!neighbor.load(Ordering::Acquire));
+    assert_eq!(state.chat(&other).unwrap().queue.state(), "busy");
+    let cursor = host.store.cursor();
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(host.store.cursor(), cursor);
+}
+
+#[test]
+fn stop_library_cancels_only_the_exact_job_and_suppresses_late_results() {
+    let (_dir, mut host, target, other) = two_turns();
+    let cancelled = running_lookup(&mut host, &target);
+    let neighbor = running_lookup(&mut host, &other);
+    let mut stale = target.clone();
+    stale.turn_id = Some("prior-turn".into());
+    host.stop_library(&stale)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!cancelled.load(Ordering::Acquire));
+    host.stop_library(&target)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(!neighbor.load(Ordering::Acquire));
+    let result = |actor: &Target| {
+        host.bridge.running[&tools::request_id(actor, "lookup")].result(
+            &host.home,
+            true,
+            Ok(json!("result")),
+        )
+    };
+    assert!(matches!(result(&target), Err(Fault("interrupted", _))));
+    assert_eq!(result(&other).ok(), Some(json!("result")));
+    // Keep the cancelled job visible until its I/O callback settles.
+    assert!(host.has_library_io(Some(&target)));
+    host.finish_library(&tools::request_id(&target, "lookup"), Ok(json!("late")))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(!host.has_library_io(Some(&target)));
+    assert!(host.has_library_io(Some(&other)));
+    assert!(!neighbor.load(Ordering::Acquire));
+}

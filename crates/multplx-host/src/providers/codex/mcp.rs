@@ -1,4 +1,4 @@
-//! Only reviewed app-owned entries reach this private app-server process.
+//! Only reviewed app-owned entries may be active in this app-server process.
 //! Effective config is additive in both supported releases. A CLI override
 //! alone does not exclude user, plugin or workspace registrations.
 use super::*;
@@ -42,6 +42,12 @@ fn valid(server: &ApprovedServer) -> bool {
 }
 
 pub(super) fn validate(c: &Config) -> Result<()> {
+    if !c.codex_inactive_servers.is_empty() {
+        if c.existing_codex.is_none() {
+            return Err(Error::InvalidConfig);
+        }
+        validate_inactive(&c.codex_inactive_servers)?;
+    }
     if c.mcp_servers.is_empty() {
         return Ok(());
     }
@@ -81,8 +87,33 @@ fn override_arg(c: &Config) -> String {
     format!("mcp_servers={{{values}}}")
 }
 
+// A single inline table overrides each server by its literal name, including
+// names containing dots. Do not serialize any command, URL, header or secret.
+pub(crate) fn validate_inactive(names: &BTreeSet<String>) -> Result<()> {
+    if names.len() > 256
+        || names.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 128
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+    {
+        return Err(Error::CodexMcpIsolation);
+    }
+    Ok(())
+}
+
 pub(super) fn args(c: &Config, args: &mut Vec<String>) {
-    if !c.mcp_servers.is_empty() {
+    if !c.codex_inactive_servers.is_empty() {
+        let entries = c
+            .codex_inactive_servers
+            .iter()
+            .map(|name| format!(r#""{name}"={{enabled=false}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.extend(["-c".into(), format!("mcp_servers={{{entries}}}")]);
+    } else if !c.mcp_servers.is_empty() {
         for value in [
             "features.mcp_connection_sharing=false".into(),
             "features.mcp_lazy_stdio_startup=false".into(),
@@ -98,6 +129,14 @@ pub(super) fn effective(c: &Config, v: &Value) -> bool {
     let Some(entries) = v["mcp_servers"].as_object() else {
         return false;
     };
+    if c.existing_codex.is_some() {
+        return entries.len() == c.codex_inactive_servers.len()
+            && c.codex_inactive_servers.iter().all(|name| {
+                entries
+                    .get(name)
+                    .is_some_and(|entry| entry["enabled"] == false)
+            });
+    }
     entries.len() == c.mcp_servers.len()
         && (entries.is_empty()
             || (v["features"]["mcp_connection_sharing"] == false
@@ -183,6 +222,9 @@ fn inspect(s: &ApprovedServer, v: &Value) -> McpStatus {
 
 impl Adapter {
     pub(super) fn mcp_changed(&mut self) -> Outputs {
+        if self.config.existing_codex.is_some() {
+            return Err(Error::CodexMcpIsolation);
+        }
         if self.config.mcp_servers.is_empty() {
             return Err(Error::Policy);
         }

@@ -300,3 +300,41 @@ extension ExtensionSettingsTests {
         try await reopened.stopForQuit(target: restored.target, cursor: reviewedAfterRestart.cursor)
     }
 }
+
+extension ExtensionSettingsTests {
+    @Test func reviewedSkillsUseTheSelectedConversationWithoutChangingAccess() async throws {
+        let id = String(repeating: "a", count: 64), revision = String(repeating: "b", count: 64)
+        let invocation = "skill_\(id)_\(revision)_release"
+        let peer = ExtensionSettingsPeer([.catalog("""
+        {"skills":[{"id":"\(id)","name":"release","description":"Release notes",
+        "source":"library","enabled":true,"available":true,"explicitOnly":true,
+        "path":"","aliases":[],"providers":["codex"],"nativeProviders":[],
+        "reason":"","invocation":"\(invocation)"}],"warnings":[],"notice":""}
+        """)])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let model = SkillsSettingsModel()
+        await model.refresh(host: host)
+        let skill = try #require(model.visible.first)
+        #expect(skill.usableInvocation == invocation)
+        #expect(ManagedSkill(skill) == nil)
+        #expect(skill.sourceLabel == "Library")
+        await model.update(.setSkill(id, false), host: host, expected: model.target)
+        let main = try #require(host.snapshot?.main)
+        let worker = try #require(host.snapshot?.agents.first { $0.id == "child" })
+        let primaryDraft = controller.drafts.drafts(for: main.target).current
+        let workerDraft = controller.drafts.drafts(for: worker.target).current
+        try controller.prepareSkill(name: skill.name, invocation: invocation, expected: worker.target)
+        #expect(workerDraft.attachments.map(\.reference) == [invocation])
+        #expect(primaryDraft.attachments.isEmpty)
+        await peer.advance()
+        await host.refresh()
+        #expect(throws: ChatFailure.self) {
+            try controller.prepareSkill(name: skill.name, invocation: invocation, expected: worker.target)
+        }
+        #expect(await peer.kinds == ["skills"])
+    }
+}

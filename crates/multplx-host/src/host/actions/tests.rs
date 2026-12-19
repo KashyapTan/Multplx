@@ -108,6 +108,7 @@ fn settle_with_outcome(host: &mut Host, actor: &Target, outcome: Outcome) -> Tar
 fn call(host: &mut Host, actor: &Target, id: &str, tool: &str, args: Value) -> Value {
     host.call(actor, id, tool, args)
         .unwrap_or_else(|e| panic!("{tool}: {}", e.1))
+        .expect("synchronous action")
 }
 
 fn replay(host: &mut Host, actor: &Target, id: &str, tool: &str, args: Value) -> Value {
@@ -767,4 +768,31 @@ fn empty_queues_keep_question_recipient_identity_across_same_label_account_chang
             );
         }
     }
+}
+
+#[test]
+fn library_receipts_never_replay_a_result_or_repeat_an_uncertain_effect() {
+    let (_tmp, mut host, actor) = fixture();
+    let args = json!({"id":"a".repeat(64),"tool":"lookup","arguments":"{\"query\":\"private-query\"}","schema_digest":"b".repeat(64)});
+    let id = format!("tool:{}", tools::request_id(&actor, "call"));
+    let name = "mx_call_mcp";
+    let state = host.store.state().clone();
+    host.store
+        .accept(&id, &(name, &args), state, "library", "")
+        .unwrap();
+    let cursor = host.store.cursor();
+    assert!(matches!(
+        host.call(&actor, "call", name, args),
+        Err(Fault("duplicate", _))
+    ));
+    assert!(matches!(
+        host.call(&actor, "call", "mx_list_capabilities", json!({})),
+        Err(Fault("conflict", _))
+    ));
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(
+        !serde_json::to_string(host.store.state())
+            .unwrap()
+            .contains("private-query")
+    );
 }

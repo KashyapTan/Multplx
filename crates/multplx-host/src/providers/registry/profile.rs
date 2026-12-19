@@ -58,13 +58,13 @@ pub(crate) fn standard_home() -> Result<PathBuf, Error> {
     Err(Error::Unsupported)
 }
 
-fn binding(config: &Config, profile: &Path) -> Result<(String, String), Error> {
+fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Preferences), Error> {
     for path in [&config.cwd, &config.home, &config.executable] {
         if path.starts_with(profile) || profile.starts_with(path) {
             return Err(Error::Policy);
         }
     }
-    let (meta, store) = admissible::profile(
+    let (meta, prefs) = admissible::profile(
         profile,
         &config.cwd,
         &config.home,
@@ -74,8 +74,9 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, String), Error> {
     digest.update(profile.as_os_str().as_encoded_bytes());
     digest.update(meta.dev().to_le_bytes());
     digest.update(meta.ino().to_le_bytes());
-    digest.update(store.as_bytes());
-    Ok((format!("{:x}", digest.finalize()), store))
+    // Tool changes require a fresh launch check, not a new account.
+    digest.update(prefs.store.as_bytes());
+    Ok((format!("{:x}", digest.finalize()), prefs))
 }
 
 impl Registry {
@@ -148,11 +149,12 @@ impl Registry {
             config.existing_native = Some(pin);
             return Ok(());
         }
-        let (pin, store) = binding(config, &profile)?;
+        let (pin, prefs) = binding(config, &profile)?;
         if expected.is_some_and(|old| old != pin) {
             return Err(Error::Auth);
         }
-        config.codex_store = Some(store);
+        config.codex_store = Some(prefs.store);
+        config.codex_inactive_servers = prefs.inactive_servers;
         config.codex_home = Some(profile);
         config.existing_codex = Some(pin);
         Ok(())
@@ -203,11 +205,14 @@ impl Registry {
         if standard() && profile != standard_home()?.join(".codex") {
             return Err(Error::Policy);
         }
-        let (pin, store) = binding(config, profile)?;
+        let (pin, prefs) = binding(config, profile)?;
         if config.existing_codex.as_ref() != Some(&pin)
-            || config.codex_store.as_ref() != Some(&store)
+            || config.codex_store.as_ref() != Some(&prefs.store)
         {
             return Err(Error::Auth);
+        }
+        if config.codex_inactive_servers != prefs.inactive_servers {
+            return Err(Error::CodexMcpIsolation);
         }
         Ok(())
     }

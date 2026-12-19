@@ -3,6 +3,8 @@
 use super::*;
 use std::{collections::BTreeSet, path::Path};
 
+mod ambient;
+
 // This release checks for LOGIN during ACP startup. A previously saved API
 // key can cause the CLI to clear authentication, even before initialize.
 // Neither status nor about identifies that condition. Never run either
@@ -52,39 +54,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
     {
         return Err(Error::InvalidConfig);
     }
-    // ACP can start user/project plugins and MCP servers independently of
-    // mcpServers. Project trust cannot be inferred from the assignment.
-    let mut paths = vec![config.home.clone(), config.home.join(".cursor")];
-    if !config.probe {
-        if config.cwd.starts_with(&config.home) || config.home.starts_with(&config.cwd) {
-            return Err(Error::Policy);
-        }
-        paths.push(config.cwd.join(".cursor"));
-        for name in [".mcp.json", ".envrc"] {
-            absent(&config.cwd.join(name))?;
-        }
-    }
-    for dir in paths {
-        if dir.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-            return Err(Error::Policy);
-        }
-        for name in [
-            "mcp.json",
-            "hooks.json",
-            "plugins",
-            "cli.json",
-            "worktrees.json",
-        ] {
-            absent(&dir.join(name))?;
-        }
-    }
-    Ok(())
-}
-fn absent(path: &Path) -> Result<(), Error> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(Error::Policy),
-    }
+    ambient::check(config)
 }
 
 #[derive(Default)]

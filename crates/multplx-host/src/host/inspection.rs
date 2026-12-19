@@ -2,21 +2,17 @@
 //! dispatch, never a writer lease or the provider execution capability.
 use super::*;
 
+#[cfg(test)]
+mod library_tests;
+
 pub(super) struct Settings {
     home: PathBuf,
-    projects: Vec<PathBuf>,
+    projects: Vec<multplx_domain::project_registry::ProjectBinding>,
 }
 
 impl Settings {
     pub(super) fn capture(host: &Host) -> Self {
-        let projects = host
-            .store
-            .state()
-            .projects
-            .list()
-            .into_iter()
-            .map(|p| PathBuf::from(p.path))
-            .collect();
+        let projects = host.store.state().projects.bindings();
         Self {
             home: host.home.clone(),
             projects,
@@ -37,10 +33,39 @@ impl Settings {
             | LegacyStatus { .. }
             | ImportLegacy { .. }
             | RollbackLegacy { .. } => crate::migration::control(&self.home, action, id),
+            LibraryAuth { id, revision, step } => {
+                if !matches!(
+                    step,
+                    ServiceSignIn::Disconnect | ServiceSignIn::Cancel { .. }
+                ) {
+                    crate::library::auth_scope(&self.home, id, &self.projects)?;
+                }
+                crate::library::auth::request(&self.home, id, revision, step)
+            }
+            LibraryList { project_id }
+            | LibraryScan { project_id }
+            | LibraryApply { project_id, .. }
+            | LibraryRemove { project_id, .. } => {
+                let project = project_id
+                    .as_ref()
+                    .map(|id| {
+                        self.projects
+                            .iter()
+                            .find(|p| p.checkout_id == *id)
+                            .map(crate::library::Scope::registered)
+                            .ok_or("Select a registered project.")
+                    })
+                    .transpose()?;
+                crate::library::execute(&self.home, project, action)
+            }
             _ => settings::execute(
                 &self.home,
                 &self.home.join("artifacts/providers"),
-                &self.projects,
+                &self
+                    .projects
+                    .iter()
+                    .map(|p| p.canonical_path.clone())
+                    .collect::<Vec<_>>(),
                 action,
             ),
         }
@@ -49,6 +74,35 @@ impl Settings {
 
 impl Host {
     pub(super) fn inspect(&mut self, req: &Request, target: &Target) -> Result<Reply, Fault> {
+        // Session credentials are never staged, journaled, or replayed.
+        // Forget immediately, including while all background readers are busy.
+        if let Command::Settings { action, .. } = &req.command
+            && target.conversation_id == MAIN
+            && let SettingsAction::LibraryForgetEnvironment { id, revision } = action
+        {
+            crate::library::secrets::revoke(&self.home, id, revision);
+            self.interrupt_library_io(action);
+            return Ok(Reply::Settings {
+                id: req.id.clone(),
+                value: serde_json::json!({"supplied":false}),
+            });
+        }
+        if let Command::Settings {
+            action:
+                SettingsAction::LibraryAuth {
+                    id,
+                    revision,
+                    step: ServiceSignIn::Cancel { attempt },
+                },
+            ..
+        } = &req.command
+            && target.conversation_id == MAIN
+        {
+            return Ok(Reply::Settings {
+                id: req.id.clone(),
+                value: crate::library::auth::cancel(&self.home, id, revision, attempt)?,
+            });
+        }
         let changes = matches!(req.command, Command::ReadChanges { .. });
         // A cold Models & accounts sheet asks about all three providers.
         // Keep Git changes capped at two and retain the four-reader total.
@@ -71,6 +125,31 @@ impl Host {
             ));
         }
         let read: Box<dyn FnOnce() -> Result<Reply, String> + Send> = match req.command.clone() {
+            Command::Settings {
+                action:
+                    SettingsAction::LibraryEnvironment {
+                        id,
+                        revision,
+                        values,
+                    },
+                ..
+            } if target.conversation_id == MAIN => {
+                let check = crate::library::secrets::prepare(
+                    &self.home,
+                    id,
+                    revision,
+                    values,
+                    self.store.state().projects.bindings(),
+                )?;
+                let id = req.id.clone();
+                Box::new(move || {
+                    check()?;
+                    Ok(Reply::Settings {
+                        id,
+                        value: serde_json::json!({"supplied":true}),
+                    })
+                })
+            }
             Command::Settings { action, .. }
                 if target.conversation_id == MAIN && action.is_read() =>
             {
@@ -303,4 +382,77 @@ fn cold_start_and_refresh_accept_all_three_detections_before_any_reply() {
         assert!(host.readers.is_empty() && host.change_deadlines.is_empty());
     }
     assert_eq!(host.results.len(), 6);
+}
+
+#[test]
+fn credential_requests_avoid_journal() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    crate::store::private_directory(&home.join("artifacts")).unwrap();
+    let user = home.join("artifacts/test-user/.codex");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(
+        user.join("config.toml"),
+        "[mcp_servers.docs]\nurl='https://example.org/mcp'\nbearer_token_env_var='SERVICE_TOKEN'\n",
+    )
+    .unwrap();
+    let run =
+        |v| crate::library::execute(&home, None, &serde_json::from_value(v).unwrap()).unwrap();
+    let scan = || run(json!({"kind":"library_scan"}))["items"][0].clone();
+    let row = scan();
+    run(
+        json!({"kind":"library_apply","choices":[{"id":row["id"],"revision":row["revision"],
+        "providers":["codex"],"roles":["researcher"],"enabled":true,"approve_environment":true}]}),
+    );
+    let item = scan();
+    let cursor = host.store.cursor();
+    let secret = "synthetic-credential-only";
+    let request = |id: &str, action| {
+        Request::decode(
+            &serde_json::to_vec(&json!({
+                "v":VERSION,"op":"settings","target":target,"id":id,"action":action
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let submit = request(
+        "entry",
+        json!({"kind":"library_environment","id":item["id"],
+        "revision":item["revision"],"values":{"SERVICE_TOKEN":secret}}),
+    );
+    assert!(!format!("{submit:?}").contains(secret));
+    assert!(serde_json::to_vec(&submit).is_err());
+    assert!(matches!(
+        host.handle(&submit),
+        Err(Fault("hello_required", _))
+    ));
+    host.connected = true;
+    assert!(matches!(host.handle(&submit), Ok(Reply::Receipt {status,..}) if status=="pending"));
+    let Update::Inspection(id, mcp, reply) =
+        host.inbox.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!()
+    };
+    assert!(matches!(&reply, Ok(Reply::Settings {value,..}) if value == &json!({"supplied":true})));
+    assert!(host.finish_inspection(id, mcp, reply).is_ok());
+    assert!(scan()["authentication"].is_null());
+    // An already supplied session cannot be silently replaced or replayed.
+    assert!(host.handle(&submit).is_err());
+    assert!(host.readers.is_empty());
+    let forget = request(
+        "forget",
+        json!({"kind":"library_forget_environment","id":item["id"],
+        "revision":item["revision"]}),
+    );
+    assert!(
+        matches!(host.handle(&forget), Ok(Reply::Settings {value,..}) if value == json!({"supplied":false}))
+    );
+    assert!(scan()["authentication"].is_string());
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(host.store.lookup("app:entry", &submit).unwrap().is_none());
+    assert!(host.store.lookup("app:forget", &forget).unwrap().is_none());
 }

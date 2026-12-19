@@ -78,7 +78,7 @@ class FixturesTests(unittest.TestCase):
     @contextmanager
     def isolated(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
+            base = Path(tmp).resolve()
             peer = base / "codex"
             peer.write_bytes(b"inert")
             lab = fixtures.Fixture(base, peer)
@@ -147,6 +147,10 @@ class FixturesTests(unittest.TestCase):
 
     def test_borrowed_repositories_and_settings_files_are_immutable(self):
         for profile, mutated in (("projects", "Local Checkouts/store-api/added"),
+                                 ("library", "user/.codex/sessions/Invoice.jsonl"),
+                                 ("library", "user/.claude/settings.json"),
+                                 ("library", "commands/executed"),
+                                 ("library", "user/.cursor/mcp.json"),
                                  ("settings", "imports/Original/notes.txt")):
             with self.isolated() as (lab, root, url):
                 lab.request(url + profile)
@@ -154,6 +158,30 @@ class FixturesTests(unittest.TestCase):
                 (root / mutated).write_text("unexpected")
                 with self.assertRaises(RuntimeError):
                     lab.verify()
+
+    def test_only_the_library_fixture_can_change_reviewed_input_once(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "settings")
+            with self.assertRaises(ValueError):
+                lab.request(url + "revise-skill")
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "library")
+            self.assertEqual((root / "user").stat().st_mode & 0o777, 0o700)
+            folder = root / "user/.codex/skills/annual-report/references"
+            original = folder.with_name("original")
+            folder.rename(original)
+            folder.symlink_to(original)
+            with self.assertRaises(ValueError):
+                lab.request(url + "revise-skill")
+            folder.unlink()
+            original.rename(folder)
+            lab.request(url + "revise-skill")
+            with self.assertRaises(FileExistsError):
+                lab.request(url + "revise-skill")
+            lab.verify()
+            (folder / "revision.md").write_text("external change")
+            with self.assertRaisesRegex(RuntimeError, "Modified input"):
+                lab.verify()
 
     def test_peer_lease_fails_closed_without_signalling_a_pid(self):
         with self.isolated() as (lab, root, url):

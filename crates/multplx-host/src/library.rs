@@ -1,0 +1,210 @@
+//! Reviewed copies of explicitly selected tools in the private workspace.
+use crate::protocol::{LibraryChoice, LibraryItem, LibraryView, SettingsAction};
+use crate::settings;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+mod catalog;
+mod disk;
+mod review;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(crate) use catalog::approved;
+pub(crate) use catalog::{
+    approved_in_checkout, auth_scope, auth_target, conflicts_bridge_codex, skill_rows,
+};
+pub(crate) use review::{execute, validate_choices};
+
+pub(crate) mod auth;
+pub(crate) mod discovery;
+pub(crate) mod mcp;
+pub(crate) mod secrets;
+pub(crate) mod skills;
+
+/// Source is codex/claude/cursor/shared, origin a stable opaque locator (never
+/// a file's contents), project refers only to the supplied project root.
+/// Summary, detail and warnings are safe display text. blocked gives a reason
+/// to keep this entry off for all destinations. No raw secrets in any field.
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub(crate) struct Candidate {
+    pub source: String,
+    pub origin: String,
+    pub project: bool,
+    pub name: String,
+    pub kind: String, // skill or mcp
+    pub summary: String,
+    pub detail: String,
+    pub warnings: Vec<String>,
+    pub blocked: Option<String>,
+    pub disabled: bool,
+    pub manual: bool,
+    pub fingerprint: String, // digest to detect edits incl. omitted material
+    pub payload: Option<Payload>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum Payload {
+    Skill(Skill),
+    Mcp(Server),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Skill {
+    pub instructions: String,
+    pub references: BTreeMap<String, String>, // relative path to safe text
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum Server {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        sha256: String,
+        env: BTreeMap<String, String>,
+        allow: Option<Vec<String>>,
+        deny: Vec<String>,
+    },
+    Http {
+        url: String,
+        bearer_env: Option<String>,
+        allow: Option<Vec<String>>,
+        deny: Vec<String>,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub items: Vec<Candidate>,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) struct Approved {
+    pub id: String,
+    pub revision: String,
+    pub name: String,
+    pub summary: String,
+    pub manual: bool,
+    pub payload: Payload,
+}
+
+pub(crate) struct SkillRow {
+    pub id: String,
+    pub revision: String,
+    pub name: String,
+    pub summary: String,
+    pub enabled: bool,
+    pub manual: bool,
+    pub providers: Vec<String>,
+    pub project: Option<PathBuf>,
+    pub roles: Vec<String>,
+}
+
+const LIMIT: usize = 128;
+const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
+const ROLES: [&str; 6] = [
+    "orchestrator",
+    "coordinator",
+    "sub-orchestrator",
+    "researcher",
+    "implementer",
+    "reviewer",
+];
+const STALE: &str = "The selection changed. Find tools again and review your choices.";
+const INVALID: &str = "This selection is unavailable. Review the source and destinations.";
+const UNSAFE: &str = "The private tool library is unavailable or has changed unexpectedly.";
+
+type LibraryResult<T> = std::result::Result<T, String>;
+
+fn digest(data: &impl Serialize) -> LibraryResult<String> {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, data).map_err(|_| UNSAFE)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn user_home(root: &Path) -> LibraryResult<PathBuf> {
+    if cfg!(test) {
+        // A live host fences unknown siblings of host.state. Use the
+        // designated artifacts directory for synthetic host sessions.
+        let fixture = root.join("artifacts/test-user");
+        return Ok(if fixture.exists() {
+            fixture
+        } else {
+            root.join("test-user")
+        });
+    }
+    if cfg!(all(feature = "host-fixtures", debug_assertions)) {
+        return std::env::var_os("MULTPLX_LIBRARY_FIXTURE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.parent().is_some())
+            .ok_or_else(|| INVALID.into());
+    }
+    crate::providers::registry::standard_home()
+        .map_err(|_| "Your home folder is unavailable.".into())
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Scope {
+    id: String,
+    path: PathBuf,
+    identity: Option<(u64, u64)>,
+}
+
+impl Scope {
+    pub(crate) fn registered(binding: &multplx_domain::project_registry::ProjectBinding) -> Self {
+        Self::new(
+            &binding.checkout_id,
+            &binding.canonical_path,
+            binding.at_registered_location(),
+        )
+    }
+
+    fn new(id: &str, path: &Path, registered: bool) -> Self {
+        let identity = registered
+            .then(|| path.symlink_metadata().ok())
+            .flatten()
+            .filter(|m| m.is_dir())
+            .map(|m| (m.dev(), m.ino()));
+        Self {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            identity,
+        }
+    }
+
+    fn same_registration(&self, other: Option<&Scope>) -> bool {
+        other.is_some_and(|scope| self.id == scope.id)
+    }
+
+    fn matches(&self, path: Option<&Path>) -> bool {
+        path == Some(self.path.as_path())
+            && self
+                .path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && Some((m.dev(), m.ino())) == self.identity)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    project: Option<Scope>,
+    copy: Candidate,
+    providers: Vec<String>,
+    roles: Vec<String>,
+    enabled: bool,
+    nonce: String,
+    revision: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    workspace: String,
+    saved: BTreeMap<String, Record>,
+}

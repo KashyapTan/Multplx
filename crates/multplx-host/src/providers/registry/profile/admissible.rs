@@ -6,6 +6,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 use std::{
+    collections::BTreeSet,
     fs::{File, Metadata},
     io::Read,
     os::unix::fs::MetadataExt,
@@ -18,6 +19,12 @@ const FLAGS: OFlags = OFlags::NOFOLLOW
     .union(OFlags::NONBLOCK)
     .union(OFlags::RDONLY);
 const MAX: u64 = 256 * 1024;
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Preferences {
+    pub store: String,
+    pub inactive_servers: BTreeSet<String>,
+}
 
 fn owned(meta: &Metadata) -> bool {
     meta.uid() == geteuid().as_raw() && meta.mode() & 0o022 == 0
@@ -35,7 +42,7 @@ pub(super) fn profile(
     cwd: &Path,
     home: &Path,
     approved: bool,
-) -> Result<(Metadata, String), Error> {
+) -> Result<(Metadata, Preferences), Error> {
     if !path.is_absolute() || path.canonicalize().as_deref().ok() != Some(path) {
         return Err(Error::Auth);
     }
@@ -51,7 +58,9 @@ pub(super) fn profile(
             .and_then(|p| p.metadata().ok())
             .is_none_or(|m| !owned(&m))
     {
-        return Err(Error::Policy);
+        return Err(Error::CodexPreference(
+            "ownership and write permissions on the CLI directory and its parent",
+        ));
     }
     crate::providers::personal::check(&dir, approved)?;
     for name in ["managed_config.toml", "requirements.toml"] {
@@ -80,13 +89,19 @@ pub(super) fn profile(
         }
     }
     let file = match openat(&dir, "config.toml", FLAGS, Mode::empty()) {
-        Err(Errno::NOENT) => return Ok((meta, "file".into())),
-        Err(_) => return Err(Error::Policy),
+        Err(Errno::NOENT) => return Ok((meta, allowed("", cwd, home)?)),
+        Err(_) => {
+            return Err(Error::CodexPreference(
+                "the CLI config.toml file and its permissions",
+            ));
+        }
         Ok(file) => File::from(file),
     };
     let info = file.metadata().map_err(|_| Error::Policy)?;
     if !info.is_file() || !owned(&info) || info.nlink() != 1 || info.len() > MAX {
-        return Err(Error::Policy);
+        return Err(Error::CodexPreference(
+            "the ownership, permissions, links and size of CLI config.toml",
+        ));
     }
     let mut text = String::new();
     file.take(MAX + 1)
@@ -152,8 +167,10 @@ fn marketplace(value: &Item) -> bool {
         })
 }
 
-fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<String, Error> {
-    let config = text.parse::<DocumentMut>().map_err(|_| Error::Policy)?;
+fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
+    let config = text
+        .parse::<DocumentMut>()
+        .map_err(|_| Error::CodexPreference("the syntax of CLI config.toml"))?;
     if config.contains_key("forced_login_method")
         || config.contains_key("forced_chatgpt_workspace_id")
     {
@@ -166,18 +183,51 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<String, Error> {
     {
         return Err(Error::CodexNotify);
     }
-    if config.contains_key("apps") {
-        let parsed = toml_edit::de::from_document::<serde_json::Value>(config.clone())
-            .map_err(|_| Error::CodexApps)?;
-        if !crate::providers::codex::app_preferences(&parsed["apps"]) {
-            return Err(Error::CodexApps);
+    for (key, error, accept) in [
+        (
+            "apps",
+            Error::CodexApps,
+            crate::providers::codex::app_preferences as fn(&serde_json::Value) -> bool,
+        ),
+        (
+            "skills",
+            Error::CodexSkillIsolation,
+            crate::providers::codex::skill_preferences,
+        ),
+    ] {
+        if let Some(item) = config.get(key) {
+            let mut prefs = DocumentMut::new();
+            prefs[key] = item.clone();
+            let parsed =
+                toml_edit::de::from_document::<serde_json::Value>(prefs).map_err(|_| error)?;
+            if !accept(&parsed[key]) {
+                return Err(error);
+            }
         }
     }
-    config
-        .iter()
-        .all(|(key, value)| match key {
+    // This is a suppression list, never an import. Only retain the names.
+    // Codex validates and reads its own transports, arguments and secrets.
+    let mut inactive_servers = BTreeSet::new();
+    if let Some(mcp) = config.get("mcp_servers") {
+        for (name, server) in mcp.as_table_like().ok_or(Error::CodexMcpIsolation)?.iter() {
+            let row = server.as_table_like().ok_or(Error::CodexMcpIsolation)?;
+            let transport = match (row.get("command"), row.get("url")) {
+                (Some(item), None) | (None, Some(item)) => item.as_str(),
+                _ => None,
+            };
+            if row.get("enabled").is_some_and(|v| !v.is_bool())
+                || transport.is_none_or(str::is_empty)
+            {
+                return Err(Error::CodexMcpIsolation);
+            }
+            inactive_servers.insert(name.to_owned());
+        }
+        crate::providers::codex::validate_inactive(&inactive_servers)?;
+    }
+    for (key, value) in config.iter() {
+        let accepted = match key {
             // Disabled for this process and verified on effective config readback.
-            "apps" | "notify" => true,
+            "apps" | "notify" | "skills" | "mcp_servers" => true,
             "model"
             | "review_model"
             | "model_reasoning_effort"
@@ -245,8 +295,23 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<String, Error> {
             }),
             "features" => value.as_table_like().is_some_and(|t| {
                 t.iter().all(|(name, v)| {
+                    // These extensions are disabled on argv and must also
+                    // be inactive in config/read. Hooks use vendor trust.
                     v.as_bool() == Some(false)
-                        || (v.is_bool() && matches!(name, "hooks" | "plugins" | "apps"))
+                        || (v.is_bool()
+                            && matches!(
+                                name,
+                                "hooks"
+                                    | "plugins"
+                                    | "apps"
+                                    | "skill_mcp_dependency_install"
+                                    | "mcp_connection_sharing"
+                                    | "auth_elicitation"
+                                    | "remote_plugin"
+                                    | "multi_agent"
+                                    | "multi_agent_v2"
+                                    | "goals"
+                            ))
                 })
             }),
             "plugins" => records(value, |key, item| match key {
@@ -268,15 +333,39 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<String, Error> {
                 .as_table_like()
                 .is_some_and(|t| t.iter().all(|(_, row)| marketplace(row))),
             _ => false,
-        })
-        .then(|| {
-            config
-                .get("cli_auth_credentials_store")
-                .and_then(Item::as_str)
-                .unwrap_or("file")
-                .to_owned()
-        })
-        .ok_or(Error::Policy)
+        };
+        if !accepted {
+            // Never echo arbitrary keys, paths, values or parser diagnostics.
+            return Err(Error::CodexPreference(match key {
+                "service_tier" => {
+                    "service_tier in config.toml (shared sign-in requires the default tier)"
+                }
+                "cli_auth_credentials_store" => "cli_auth_credentials_store in config.toml",
+                "model_provider" | "model_providers" | "openai_base_url" | "chatgpt_base_url" => {
+                    "the model provider and endpoints in config.toml"
+                }
+                "profile" | "profiles" => "named profiles in config.toml",
+                "features" => "enabled features in config.toml",
+                "projects" => "project trust and overrides in config.toml",
+                "hooks" => "hook settings in config.toml",
+                "marketplaces" | "plugins" => "plugin and marketplace settings in config.toml",
+                "sandbox_mode"
+                | "approval_policy"
+                | "approvals_reviewer"
+                | "permissions"
+                | "default_permissions" => "permission and approval settings in config.toml",
+                _ => "unsupported settings in CLI config.toml",
+            }));
+        }
+    }
+    Ok(Preferences {
+        store: config
+            .get("cli_auth_credentials_store")
+            .and_then(Item::as_str)
+            .unwrap_or("file")
+            .to_owned(),
+        inactive_servers,
+    })
 }
 
 #[cfg(test)]
@@ -339,6 +428,7 @@ hide_full_access_warning=true
                     Path::new("/sandbox/work"),
                     Path::new("/workspace/cli-process")
                 )
+                .map(|prefs| prefs.store)
                 .as_deref(),
                 Ok(mode)
             );
@@ -357,7 +447,7 @@ hide_full_access_warning=true
             "hooks.command='other'",
             "plugins.test.command='other'",
             "marketplaces.test={source_type='git',source='https://user@github.com/owner/repo'}",
-            "mcp_servers.docs.command='other'",
+            "mcp_servers.docs.enabled='false'",
             "notify='other'",
             "developer_instructions='other'",
             "projects.'/sandbox'.trust_level='trusted'",
@@ -365,6 +455,77 @@ hide_full_access_warning=true
             "projects.'/elsewhere'.model_provider='other'",
         ] {
             assert!(!accepts(blocked));
+        }
+    }
+
+    #[test]
+    fn tools_are_admitted_for_suppression_without_importing_transport_settings() {
+        let parse = |text| allowed(text, Path::new("/work"), Path::new("/private"));
+        for text in [
+            "[mcp_servers]",
+            "features.mcp_connection_sharing=true\nfeatures.skill_mcp_dependency_install=true",
+            "[skills]",
+            "[skills.bundled]\nenabled=false",
+            "skills.config=[{path='/fixture/SKILL.md',enabled=false}]",
+            "skills.config=[{name='fixture',enabled=false}]",
+            "skills.config=[{name='fixture',path='/fixture/SKILL.md',enabled=true}]",
+        ] {
+            assert!(parse(text).unwrap().inactive_servers.is_empty());
+        }
+        let prefs = parse(
+            r#"
+            mcp_servers.inline={url="https://example.invalid",enabled=false}
+            mcp_servers."a.b".command="private"
+            [mcp_servers.docs]
+            command="private"
+            args=["private"]
+            [mcp_servers.docs.env]
+            AUTH="private"
+            [skills]
+            include_instructions=true
+            [[skills.config]]
+            path="/fixture/SKILL.md"
+            enabled=true
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            prefs.inactive_servers,
+            ["a.b", "docs", "inline"].map(String::from).into()
+        );
+        assert!(!format!("{prefs:?}").contains("private"));
+        for text in [
+            "mcp_servers=[]",
+            "mcp_servers.bad={enabled=true}",
+            r#"mcp_servers."bad\nname".command='private'"#,
+            "mcp_servers.bad={url='private',command='private'}",
+            "mcp_servers.bad={url='private',enabled='yes'}",
+        ] {
+            assert_eq!(parse(text), Err(Error::CodexMcpIsolation));
+        }
+        for text in [
+            "skills.config=[{path='/fixture',enabled=true,command='private'}]",
+            "skills.bundled.command='private'",
+            "skills.include_instructions='true'",
+        ] {
+            assert_eq!(parse(text), Err(Error::CodexSkillIsolation));
+        }
+    }
+
+    #[test]
+    fn unsupported_settings_are_diagnosed_without_disclosing_profile_values() {
+        for (setting, label) in [
+            ("service_tier='fast'", "service_tier"),
+            ("[projects.'/private']\ncommand='private'", "project trust"),
+            ("features.private=true", "enabled features"),
+            ("profile='private'", "named profiles"),
+            ("[private]", "unsupported settings"),
+            ("model=['private'", "syntax"),
+        ] {
+            let error = allowed(setting, Path::new("/work"), Path::new("/home"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(label) && !error.contains("private"));
         }
     }
 
@@ -377,10 +538,10 @@ hide_full_access_warning=true
         fs::write(dir.join("AGENTS.md"), "Prefer short answers.").unwrap();
         let check = |approved| profile(&dir, &root.join("work"), &root.join("home"), approved);
         assert!(check(false).is_err());
-        assert_eq!(check(true).unwrap().1, "file");
+        assert_eq!(check(true).unwrap().1.store, "file");
         let config = dir.join("config.toml");
         fs::write(&config,"cli_auth_credentials_store='keyring'\n[history]\npersistence='save-all'\n[projects.'/elsewhere']\ntrust_level='trusted'").unwrap();
-        assert_eq!(check(true).unwrap().1, "keyring");
+        assert_eq!(check(true).unwrap().1.store, "keyring");
         for unsafe_config in [
             "hooks.command='other'".to_owned(),
             "developer_instructions='other'".to_owned(),
@@ -443,7 +604,8 @@ hide_full_access_warning=true
         let root = temp.path().canonicalize().unwrap();
         let dir = root.join(".codex");
         fs::create_dir(&dir).unwrap();
-        let check = || profile(&dir, &root.join("work"), &root.join("home"), false).map(|(_, s)| s);
+        let check =
+            || profile(&dir, &root.join("work"), &root.join("home"), false).map(|(_, s)| s.store);
         let scripts = dir.join("hooks");
         let config = dir.join("config.toml");
         for prefs in [

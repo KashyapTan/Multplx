@@ -23,6 +23,7 @@ use std::{
 
 mod accounts;
 mod actions;
+mod bridge;
 mod events;
 mod inspection;
 mod lifecycle;
@@ -390,6 +391,7 @@ struct Host {
     registry: Arc<Registry>,
     runtime: crate::upgrade::Runtime,
     runs: BTreeMap<String, Run>,
+    bridge: bridge::Pending,
     inbox: mpsc::Receiver<Update>,
     updates: mpsc::SyncSender<Update>,
     last_tick: Instant,
@@ -459,6 +461,7 @@ impl Host {
             updates,
             inbox,
             runs: BTreeMap::new(),
+            bridge: bridge::Pending::default(),
             last_tick: Instant::now(),
             schedule: false,
             diagnostics: BTreeMap::new(),
@@ -489,6 +492,7 @@ impl Host {
         for chat in state.chats.values() {
             questions.extend(chat.permissions.iter().cloned());
         }
+        self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
             model_requests: state.model_requests(),
             inbox_counts: Some(state.counts(None, &questions)),
@@ -709,7 +713,17 @@ impl Host {
             }
             Command::SelectProject { project_id, .. } if main => {
                 next.projects.select(project_id)?;
-                next.chat(target)?.agent.project_id = Some(project_id.clone());
+                let chat = next.chat(target)?;
+                // Changing back cannot reinstate a previous turn's approvals,
+                // including those still being prepared in the background.
+                if chat.agent.project_id.as_ref() != Some(project_id)
+                    && let Some(execution) = &mut chat.execution
+                {
+                    execution.library_revoked = true;
+                    execution.library = None;
+                    execution.listed.clear();
+                }
+                chat.agent.project_id = Some(project_id.clone());
             }
             Command::CreateGroup { .. }
             | Command::RenameGroup { .. }
@@ -971,6 +985,7 @@ impl Host {
             let _ = self.store.state().attachments.collect(&self.home);
         }
         self.quitting = quit;
+        self.cancel_bridges();
         self.schedule = !quit;
         if let Some(control) = control {
             self.submit(target, control)?;

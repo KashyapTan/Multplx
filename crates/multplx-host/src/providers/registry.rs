@@ -9,6 +9,7 @@
 mod package;
 mod profile;
 pub(crate) use package::discovery::detect;
+pub(crate) use profile::standard_home;
 #[cfg(test)]
 mod tests;
 

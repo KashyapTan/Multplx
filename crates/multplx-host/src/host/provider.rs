@@ -14,6 +14,13 @@ use std::{collections::BTreeSet, thread};
 pub(super) struct Dispatch {
     #[serde(default)]
     pub(super) servers: servers::Servers,
+    // Only a freshly prepared execution can use this launch inventory.
+    #[serde(skip)]
+    pub(super) library: Option<Arc<bridge::Access>>,
+    #[serde(skip)]
+    pub(super) library_revoked: bool,
+    #[serde(skip)]
+    pub(super) listed: BTreeMap<String, bridge::Listed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) actual_model: Option<String>,
     #[serde(default)]
@@ -46,9 +53,16 @@ pub(super) struct Run {
     pub cursor_profile: Option<crate::upgrade::CursorProfile>,
 }
 
+pub(super) struct Preparation {
+    target: Target,
+    projects: Result<Projects, String>,
+    library: Option<bridge::Access>,
+}
+
 pub(super) enum Update {
     Observed(String, Observation),
-    Prepared(Box<(Target, Result<Projects, String>)>),
+    Prepared(Box<Preparation>),
+    Library(String, Result<serde_json::Value, String>),
     Setup(setup::Finished),
     Inspection(String, bool, Result<Reply, String>),
 }
@@ -480,6 +494,14 @@ impl Host {
     pub(super) fn submit(&mut self, target: &Target, control: Control) -> Result<(), Fault> {
         self.store.verify()?;
         self.store.state().check(target)?;
+        if let Control::Decide { id, allow } = &control
+            && bridge::reserved(id)
+        {
+            return self.library_decision(target, id, *allow);
+        }
+        if matches!(control, Control::Interrupt | Control::Shutdown) {
+            self.stop_library(target)?;
+        }
         let sent = self
             .runs
             .get(&target.execution_id)
@@ -551,19 +573,35 @@ impl Host {
             .review_pin(&next.tree, &target)
             .and_then(|pin| next.projects.pin_review(&target, pin));
         let mut projects = next.projects.clone();
+        let scope = bridge::Scope::new(&next.chats[&target.conversation_id]);
+        let home = self.home.clone();
         self.store.commit(next)?;
         let updates = self.updates.clone();
         thread::spawn(move || {
             let result = review
                 .and_then(|()| projects.prepare(&target))
                 .map(|_| projects);
-            let _ = updates.send(Update::Prepared(Box::new((target, result))));
+            // Catalog failure must never prevent an ordinary conversation.
+            let access = result
+                .as_ref()
+                .ok()
+                .and_then(|projects| scope.capture(&home, projects, &target).ok());
+            let _ = updates.send(Update::Prepared(Box::new(Preparation {
+                target,
+                projects: result,
+                library: access,
+            })));
         });
         self.schedule = true;
         Ok(())
     }
 
-    fn prepared(&mut self, target: &Target, result: Result<Projects, String>) -> Result<(), Fault> {
+    fn prepared(
+        &mut self,
+        target: &Target,
+        result: Result<Projects, String>,
+        access: Option<bridge::Access>,
+    ) -> Result<(), Fault> {
         self.store.state().check(target)?;
         let mut next = self.store.state().clone();
         let prepared = result?;
@@ -572,7 +610,12 @@ impl Host {
         }
         let checkout = next.projects.checkout(target)?;
         next.chat(target)?.check_project(checkout.as_ref())?;
-        next.chat(target)?.record()?.prelaunch = false;
+        let dispatch = next.chat(target)?.record()?;
+        dispatch.prelaunch = false;
+        let access = access.filter(|_| !dispatch.library_revoked);
+        let library_mcp = access.as_ref().is_some_and(bridge::Access::has_mcp);
+        let registered = access.as_ref().and_then(|a| a.registered.clone());
+        dispatch.library = access.map(Arc::new);
         self.store.commit(next)?;
         let state = self.store.state();
         let chat = &state.chats[&target.conversation_id];
@@ -604,7 +647,12 @@ impl Host {
         instructions.push_str(&dependencies);
         state.append_routed_guidance(chat, &mut instructions);
         let project = checkout.as_ref().map(|c| c.path.as_path());
-        instructions.push_str(&settings::skill_guidance(&self.home, role, project)?);
+        instructions.push_str(&settings::checkout_guidance(
+            &self.home,
+            role,
+            project,
+            registered.as_deref(),
+        )?);
         let choices = settings::defaults(&self.home)?;
         let defaults = settings::selected(&choices, role, &agent.provider);
         let (model, effort) =
@@ -650,6 +698,7 @@ impl Host {
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
         config.tools = tools::schemas(role);
+        config.library_mcp = library_mcp;
         config.effort = effort;
         // Cursor may inherit a selector changed by a different session.
         // Reapply this assignment's verified choices on intentional turns
@@ -685,7 +734,8 @@ impl Host {
         }) = observation
         {
             let (result, error) = match self.call(&target, &call, &name, args) {
-                Ok(value) => (value, false),
+                Ok(Some(value)) => (value, false),
+                Ok(None) => return Ok(()),
                 Err(Fault(code, message)) => {
                     (serde_json::json!({"code":code,"message":message}), true)
                 }
@@ -904,6 +954,11 @@ impl Host {
                         output_tokens: output,
                     })
                 }
+                Event::Permission { ref id, .. } | Event::Resolved(ref id)
+                    if bridge::reserved(id) =>
+                {
+                    return Err("Reserved permission identity.".to_owned().into());
+                }
                 Event::Permission { id, summary } => {
                     let prompt = Question {
                         id,
@@ -1019,9 +1074,14 @@ impl Host {
                     self.store.commit(state)?;
                 }
             }
+            Update::Library(id, result) => self.finish_library(&id, result)?,
             Update::Prepared(pair) => {
-                let (target, result) = *pair;
-                if let Err(error) = self.prepared(&target, result) {
+                let Preparation {
+                    target,
+                    projects: result,
+                    library: access,
+                } = *pair;
+                if let Err(error) = self.prepared(&target, result, access) {
                     let mut state = self.store.state().clone();
                     state.chat(&target)?.record()?.failure = Some(error.1);
                     state.finish(&target, None)?;
@@ -1032,6 +1092,7 @@ impl Host {
             Update::Setup(done) => self.setup_done(done)?,
             Update::Inspection(id, mcp, result) => self.finish_inspection(id, mcp, result)?,
         }
+        self.cancel_bridges();
         Ok(())
     }
 
@@ -1080,7 +1141,8 @@ impl Host {
     }
 
     fn effects_in_flight(&self) -> bool {
-        !self.runs.is_empty()
+        self.has_library_io(None)
+            || !self.runs.is_empty()
             || self
                 .store
                 .state()
@@ -1105,6 +1167,7 @@ impl Host {
 
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
+        self.drain_library()?;
         let mut next = self.store.state().clone();
         next.fence()?;
         self.store.commit(next)?;

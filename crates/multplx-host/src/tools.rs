@@ -39,12 +39,33 @@ pub struct Schedule {
     pub(crate) forward_routes: Vec<String>,
 }
 
+/// A library handle is valid only for its reviewed item and active turn.
+/// The agent cannot supply executable paths, URLs or approval decisions.
+#[derive(Debug, PartialEq)]
+pub enum LibraryAction {
+    Inventory,
+    Read {
+        id: String,
+        reference: Option<String>,
+    },
+    List {
+        id: String,
+    },
+    Call {
+        id: String,
+        tool: String,
+        arguments: Value,
+        schema_digest: String,
+    },
+}
+
 /// Host-local intents only. Do not implement Deserialize on this type.
 /// Human answers, approvals, merge, steering and credential management
 /// intentionally have no corresponding operation here.
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Inspect(Value),
+    Library(LibraryAction),
     Batch(Vec<BatchItem>),
     ScheduleBatch {
         items: Vec<BatchItem>,
@@ -310,6 +331,27 @@ pub(crate) fn dispatch_with_repair(
     let required = |key: &str| string(key).ok_or("missing required tool field");
     let action = match name {
         "mx_inspect" => Action::Inspect(scope.inspect()?),
+        "mx_list_capabilities" => Action::Library(LibraryAction::Inventory),
+        "mx_read_skill" => Action::Library(LibraryAction::Read {
+            id: required("id")?,
+            reference: string("reference"),
+        }),
+        "mx_list_mcp_tools" => Action::Library(LibraryAction::List {
+            id: required("id")?,
+        }),
+        "mx_call_mcp" => {
+            let arguments: Value = serde_json::from_str(&required("arguments")?)
+                .map_err(|_| "Expected one JSON object in arguments.")?;
+            if !arguments.is_object() || arguments.to_string().len() > 4096 {
+                return Err("Use a JSON object up to 4096 bytes.".into());
+            }
+            Action::Library(LibraryAction::Call {
+                id: required("id")?,
+                tool: required("tool")?,
+                arguments,
+                schema_digest: required("schema_digest")?,
+            })
+        }
         "mx_delegate" => batch(&scope, &args)?,
         "mx_revise" if required("binding")?.starts_with(REPAIR_PREFIX) => {
             repair(&required("binding")?, &required("text")?)?

@@ -1,0 +1,459 @@
+//! A provider turn can only lose access. New grants, edited copies, changes
+//! of project or privilege and replacement executions require a new launch.
+use super::*;
+use crate::library::{self, Approved, Payload, Server};
+
+#[derive(Clone, PartialEq)]
+pub(in crate::host) struct Scope {
+    execution: String,
+    project: Option<String>,
+    provider: String,
+    role: String,
+    permission: FileAccess,
+}
+
+#[derive(Clone)]
+pub(in crate::host) struct Access {
+    pub(in crate::host) registered: Option<PathBuf>,
+    scope: Scope,
+    // Keep display information for the human decision only. Never retain
+    // the payload or substitute the launch copy for current approval.
+    entries: BTreeMap<String, Entry>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    revision: String,
+    id: String,
+    name: String,
+    endpoint: Option<String>,
+}
+
+fn root(projects: &Projects, id: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let Some(id) = id else { return Ok(None) };
+    projects.select(id)?;
+    let project = projects
+        .list()
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or(CHANGED)?;
+    Ok(Some(PathBuf::from(project.path)))
+}
+
+impl State {
+    pub(in crate::host) fn library_project(
+        &self,
+        target: &Target,
+    ) -> Result<Option<PathBuf>, String> {
+        let agent = &self.chats[&target.conversation_id].agent;
+        root(&self.projects, agent.project_id.as_deref())
+    }
+}
+
+impl Scope {
+    pub(in crate::host) fn new(chat: &Chat) -> Self {
+        let a = &chat.agent;
+        Self {
+            execution: a.target.execution_id.clone(),
+            project: a.project_id.clone(),
+            provider: a.provider.clone(),
+            role: a.role.clone(),
+            permission: chat.permission(),
+        }
+    }
+
+    fn handle(&self, item: &Approved) -> String {
+        tools::digest(&(
+            "library/v1",
+            &self.execution,
+            &self.provider,
+            &self.role,
+            &self.project,
+            self.permission,
+            &item.id,
+            &item.revision,
+        ))
+    }
+
+    fn eligible(&self, item: &Approved) -> bool {
+        !item.manual
+            && match &item.payload {
+                Payload::Skill(_) => true,
+                Payload::Mcp(Server::Stdio { .. }) => self.permission == FileAccess::FullAccess,
+                Payload::Mcp(Server::Http { .. }) => self.permission != FileAccess::ReadOnly,
+            }
+    }
+
+    fn checkout(&self, projects: &Projects, target: &Target) -> Result<Option<PathBuf>, String> {
+        if target.conversation_id == MAIN {
+            return Ok(None);
+        }
+        let checkout = projects.checkout(target)?;
+        if checkout.as_ref().map(|c| &c.project_id) != self.project.as_ref() {
+            return Err(CHANGED.into());
+        }
+        Ok(checkout.map(|c| c.path))
+    }
+
+    pub(in crate::host) fn capture(
+        self,
+        home: &Path,
+        projects: &Projects,
+        target: &Target,
+    ) -> Result<Access, String> {
+        let mut entries = BTreeMap::new();
+        let registered = root(projects, self.project.as_deref())?;
+        let checkout = self.checkout(projects, target)?;
+        for item in library::approved_in_checkout(
+            home,
+            registered.as_deref(),
+            checkout.as_deref(),
+            &self.provider,
+            &self.role,
+            None,
+        )? {
+            if !self.eligible(&item) {
+                continue;
+            }
+            let id = self.handle(&item);
+            let endpoint = match &item.payload {
+                Payload::Mcp(Server::Stdio { command, args, .. }) => Some(format!(
+                    "Run {} with arguments {}",
+                    json!(command),
+                    json!(args)
+                )),
+                Payload::Mcp(Server::Http { url, .. }) => {
+                    Some(format!("Connect to {}", json!(url)))
+                }
+                Payload::Skill(_) => None,
+            };
+            if entries
+                .insert(
+                    id,
+                    Entry {
+                        revision: item.revision,
+                        id: item.id,
+                        name: item.name,
+                        endpoint,
+                    },
+                )
+                .is_some()
+            {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(Access {
+            registered,
+            scope: self,
+            entries,
+        })
+    }
+}
+
+fn sensitive_arguments(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+            matches!(
+                key.as_str(),
+                "apikey"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "authorization"
+                    | "token"
+                    | "accesstoken"
+                    | "refreshtoken"
+                    | "cookie"
+                    | "privatekey"
+            ) || sensitive_arguments(value)
+        }),
+        Value::Array(items) => items.iter().any(sensitive_arguments),
+        Value::String(text) => settings::sensitive(text) || text.contains("PRIVATE KEY-----"),
+        _ => false,
+    }
+}
+
+impl Access {
+    pub(in crate::host) fn has_mcp(&self) -> bool {
+        self.entries.values().any(|e| e.endpoint.is_some())
+    }
+
+    pub(super) fn matches(&self, chat: &Chat) -> bool {
+        self.scope == Scope::new(chat)
+    }
+
+    pub(super) fn grant(&self, home: &Path, handle: &str) -> Result<Grant, String> {
+        let entry = self.entries.get(handle).ok_or(CHANGED)?;
+        Ok(Grant::capture(home, &entry.id, &entry.revision))
+    }
+
+    pub(super) fn original(&self, action: &LibraryAction) -> Result<Option<&str>, String> {
+        let id = match action {
+            LibraryAction::Inventory => return Ok(None),
+            LibraryAction::Read { id, .. }
+            | LibraryAction::List { id }
+            | LibraryAction::Call { id, .. } => id,
+        };
+        let entry = self.entries.get(id).ok_or(CHANGED)?;
+        Ok(Some(&entry.id))
+    }
+
+    pub(super) fn review(
+        &self,
+        agent: &str,
+        id: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<String, String> {
+        let entry = self.entries.get(id).ok_or(CHANGED)?;
+        let endpoint = entry.endpoint.as_deref().ok_or(CHANGED)?;
+        if sensitive_arguments(args) {
+            return Err(
+                "Keep credentials out of MCP arguments. Use the service sign-in in Settings."
+                    .into(),
+            );
+        }
+        let prompt = format!(
+            "{} ({} via {}) requested a tool call.\n{endpoint}\nCall {} on {} once with these arguments?\n{args}",
+            json!(agent),
+            self.scope.role,
+            self.scope.provider,
+            json!(tool),
+            json!(entry.name)
+        );
+        let misleading = |c| matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
+        if prompt.len() > 8192 || prompt.chars().any(misleading) {
+            return Err("Cannot display this MCP request safely.".into());
+        }
+        Ok(prompt)
+    }
+
+    fn inventory(&self, items: &BTreeMap<String, Approved>) -> Value {
+        let mut skills = vec![];
+        let mut servers = vec![];
+        for (id, item) in items {
+            match &item.payload {
+                Payload::Skill(_) => {
+                    let mut summary = item.summary.clone();
+                    if summary.len() > 320 {
+                        summary.truncate(summary.floor_char_boundary(317));
+                        summary.push('…');
+                    }
+                    skills.push(json!({"id":id,"name":item.name,"summary":summary}))
+                }
+                Payload::Mcp(_) => servers.push(json!({"id":id,"name":item.name})),
+            }
+        }
+        let mut inventory = json!({"skills":skills,"servers":servers});
+        match self.scope.permission {
+            FileAccess::ReadOnly => {
+                inventory["restriction"] =
+                    json!("MCP is unavailable in Read Only. Only the user can change permissions.")
+            }
+            FileAccess::WorkspaceEdit => {
+                inventory["restriction"] = json!(
+                    "Local MCP programs need Full Access. Only the user can change permissions."
+                )
+            }
+            FileAccess::FullAccess => {}
+        }
+        inventory
+    }
+
+    pub(in crate::host) fn verify_project(
+        &self,
+        projects: &Projects,
+        target: &Target,
+    ) -> Result<Option<PathBuf>, String> {
+        if root(projects, self.scope.project.as_deref())? != self.registered {
+            return Err(CHANGED.into());
+        }
+        self.scope.checkout(projects, target)
+    }
+
+    pub(super) fn execute(
+        &self,
+        home: &Path,
+        projects: &Projects,
+        target: &Target,
+        action: LibraryAction,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, String> {
+        let resolve = || -> Result<BTreeMap<String, Approved>, String> {
+            let mut items = BTreeMap::new();
+            if cancelled() {
+                return Err(CHANGED.into());
+            }
+            let checkout = self.verify_project(projects, target)?;
+            // A single read or call checks its specific entry only. The direct
+            // lookup still checks source, approval, provider, role and project.
+            let approved = library::approved_in_checkout(
+                home,
+                self.registered.as_deref(),
+                checkout.as_deref(),
+                &self.scope.provider,
+                &self.scope.role,
+                self.original(&action)?,
+            )?;
+            for item in approved {
+                let id = self.scope.handle(&item);
+                if self.entries.contains_key(&id) && self.scope.eligible(&item) {
+                    items.insert(id, item);
+                }
+            }
+            if cancelled() {
+                return Err(CHANGED.into());
+            }
+            Ok(items)
+        };
+        let items = resolve()?;
+        let (id, call) = match &action {
+            LibraryAction::Inventory => return Ok(self.inventory(&items)),
+            LibraryAction::Read { id, reference } => {
+                return library::skills::read(items.get(id).ok_or(CHANGED)?, reference.as_deref());
+            }
+            LibraryAction::List { id } => (id, None),
+            LibraryAction::Call {
+                id,
+                tool,
+                arguments,
+                schema_digest,
+            } => (id, Some((tool.as_str(), arguments, schema_digest.as_str()))),
+        };
+        let item = items.get(id).ok_or(CHANGED)?;
+        let Payload::Mcp(server) = &item.payload else {
+            return Err(CHANGED.into());
+        };
+        // A slow handshake may race a source opt-out or checkout policy
+        // change. The client calls this once immediately before tools/call.
+        let revalidate = || {
+            if resolve()?.contains_key(id) {
+                Ok(())
+            } else {
+                Err(CHANGED.into())
+            }
+        };
+        library::mcp::invoke(
+            home,
+            &item.id,
+            &item.revision,
+            server,
+            call,
+            cancelled,
+            &revalidate,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn access() -> Access {
+        Access {
+            scope: Scope {
+                execution: "run".into(),
+                project: None,
+                provider: "claude".into(),
+                role: "researcher".into(),
+                permission: FileAccess::FullAccess,
+            },
+            registered: None,
+            entries: BTreeMap::from([(
+                "handle".into(),
+                Entry {
+                    revision: "fixture".into(),
+                    id: "server-id".into(),
+                    name: "directory".into(),
+                    endpoint: Some("Connect to https://example.invalid/mcp".into()),
+                },
+            )]),
+        }
+    }
+    #[test]
+    fn exact_review_blocks_secret_and_misleading_arguments() {
+        let access = access();
+        let review = |args: &Value| access.review("Reader", "handle", "lookup", args);
+        let arguments = json!({"employee":"Pat","active":true});
+        let text = review(&arguments).unwrap();
+        for expected in [
+            "Reader",
+            "researcher",
+            "claude",
+            "lookup",
+            "directory",
+            "https://example.invalid/mcp",
+            &arguments.to_string(),
+        ] {
+            assert!(text.contains(expected));
+        }
+        assert!(review(&json!({"credentials":[{"accessToken":"not-for-logs"}]})).is_err());
+        assert!(review(&json!({"query":"Bearer sample"})).is_err());
+        assert!(review(&json!({"query":"misleading\u{202e}text"})).is_err());
+        assert!(
+            access
+                .review("Reader", "other", "lookup", &arguments)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn long_descriptions_cannot_displace_other_capabilities() {
+        let items = (0..128)
+            .map(|i| {
+                (
+                    format!("{i:064x}"),
+                    Approved {
+                        id: i.to_string(),
+                        name: "n".repeat(128),
+                        revision: "r".into(),
+                        summary: "é\"".repeat(1365),
+                        manual: false,
+                        payload: Payload::Skill(library::Skill {
+                            instructions: "Body".into(),
+                            references: BTreeMap::new(),
+                        }),
+                    },
+                )
+            })
+            .collect();
+        let listing = access().inventory(&items);
+        assert_eq!(listing["skills"].as_array().unwrap().len(), 128);
+        assert!(listing.to_string().len() <= tools::MAX_INSPECT_BYTES);
+    }
+
+    #[test]
+    fn mcp_transport_permission_limits_apply_before_any_connection() {
+        let mut item = Approved {
+            id: "id".into(),
+            name: "svc".into(),
+            revision: "r".into(),
+            summary: "".into(),
+            manual: false,
+            payload: Payload::Mcp(Server::Http {
+                url: "https://example.invalid/mcp".into(),
+                bearer_env: None,
+                allow: None,
+                deny: vec![],
+            }),
+        };
+        let mut scope = access().scope;
+        scope.permission = FileAccess::ReadOnly;
+        assert!(!scope.eligible(&item));
+        scope.permission = FileAccess::WorkspaceEdit;
+        assert!(scope.eligible(&item));
+        item.payload = Payload::Mcp(Server::Stdio {
+            command: "/example".into(),
+            args: vec![],
+            sha256: "pin".into(),
+            env: BTreeMap::new(),
+            allow: None,
+            deny: vec![],
+        });
+        assert!(!scope.eligible(&item));
+        scope.permission = FileAccess::FullAccess;
+        assert!(scope.eligible(&item));
+        item.manual = true;
+        assert!(!scope.eligible(&item));
+    }
+}

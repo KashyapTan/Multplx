@@ -9,7 +9,7 @@ Treat the following as evidence for specific boundaries.
 
 | Check | What it establishes | What remains outside its scope |
 | --- | --- | --- |
-| `cargo test --locked -p multplx-host --test native_guidance` | Role inventory, first-turn context, stale revision and read-only refusal, private catalog and workflow parsing | Provider instruction delivery and automatic workflow execution |
+| `cargo test --locked -p multplx-host --test native_guidance` | Role inventory, library argument names and types, first-turn context, stale revision and read-only refusal, private catalog and workflow parsing | Provider instruction delivery and automatic workflow execution |
 | `cargo test --locked -p multplx-host --test host_shutdown` | Old clients, replaced generations and newly arrived work prevent a stale shutdown | Signed updates and system service registration |
 | `cargo test --locked -p multplx-host --lib host::lifecycle::` | Session identity, selected-chat pause, parent transfer, lease recovery and refusal of unresolved work | Live provider continuation |
 | `bash crates/multplx-host/tests/host_e2e.sh` | Controlled provider exchanges over private pipes | Live accounts, billing and production provider permissions |
@@ -31,6 +31,63 @@ Account verification requires the selected provider build, current account and n
 The production registry gates Claude and Cursor separately from controlled test adapters.
 No protocol fixture verifies a real subscription, cost, permission to redistribute, sustained capacity or work continuing across Quit.
 An ad hoc signature cannot establish the protected distribution or authenticated background-service path.
+
+### Controlled library checks
+
+Run `bash crates/multplx-host/tests/host_e2e.sh` to include the [library cases](../../crates/multplx-host/tests/host_e2e/controlled/library.rs).
+The providers are scripted peers.
+The [local MCP server](../../crates/multplx-host/tests/fixtures/library_server.py) is a separate process.
+Each origin supplies a skill, a supporting reference and a lookup server.
+The [peer](../../crates/multplx-host/examples/host_e2e/library.rs) must read the reference and use its value in an approved lookup to produce the expected answer.
+
+On macOS the suite pairs each of the three origins with private Codex, Claude Code and Cursor Agent destinations and shared Codex and Claude Code profiles.
+The main chat and a delegated researcher each run before and after host restart.
+The server log distinguishes a start or list from a tool call.
+Separate cases check denial, changed and disabled sources, removal, role and project boundaries and read-only access.
+On December 19, 2026 all eight focused `controlled::library::` cases passed on macOS.
+The five provider and profile combinations produced 60 approved lookups across the three origins and four turns.
+These fixtures cannot establish real account access, browser authorization or model selection of an appropriate tool.
+
+### Library checks with signed-out providers
+
+The December 19, 2026 probes used stock Apple silicon CLIs in isolated temporary homes with synthetic skills, hooks and local server commands.
+The sandbox denied network access.
+These checks exercised the CLI protocols directly.
+They did not send model prompts or prove authenticated tool calls, account policy or resume.
+
+- Codex 0.179.0 left server markers untouched during initialization, account, skill, hook and configuration reads.
+  `mcpServerStatus/list` started enabled servers even with `toolsAndAuthOnly`.
+  A process override disabling one server kept that server idle while another enabled server started.
+- Claude Code 2.1.352 in safe mode reported the four library tool names through a synthetic Multplx SDK server in both private and shared profile layouts.
+  The personal and project hook and server fixtures remained idle.
+  An initial empty SDK inventory can precede discovery.
+- [Cursor Agent](cursor-agent-acp.md) ran a personal command during `mcp list`.
+  The signed-out ACP checks reached initialization only.
+
+These observations distinguish [local library discovery](../mac-app.md#skills-and-mcp) from querying a running provider or server for its tools.
+
+### Library calls with local model responses
+
+Separate December 19 tests ran signed Apple silicon CLIs against scripted inference responses over loopback.
+A test dispatcher exposed the four library tools and handled approvals independently of the Multplx host.
+A new process resumed each session.
+Codex 0.179.0 passed with direct function calls and code mode.
+Claude Code 2.1.352 passed with its SDK MCP server under `--bare --safe-mode`.
+Each path read a bundled reference and returned a result from a local stdio server on both turns.
+Declined requests produced no matching server call.
+These tests used no live account, paid inference, app UI or production approval path.
+
+Both [opt-in Claude adapter tests](../../crates/multplx-host/tests/claude.rs) passed separately on 2.1.352.
+The loopback test supplied the account, usage report and model responses.
+It verified the reviewer inventory and returned `mx_list_capabilities` results on the first turn and after interruption and resume.
+The signed-out probe rejected a stale account and observed a change to the disposable profile even without a prompt.
+
+On Codex 0.174.0, 0.177.4 and 0.179.0, disabling instruction inclusion alone did not prevent explicit skill mentions from expanding.
+With per-path skill exclusions, fresh and resumed requests retained the literal fixture mentions without the associated personal or project instructions.
+The [opt-in Codex adapter tests](../../crates/multplx-host/tests/codex_local.rs) passed on all three versions with disposable shared and private profiles.
+Shared CLI servers stayed idle.
+The separately approved native server in the private profile listed tools once per turn.
+See the [Codex session adapter](../../crates/multplx-host/src/providers/codex/session.rs) for the inventory and refusal checks.
 
 ## CLI and historical results
 
