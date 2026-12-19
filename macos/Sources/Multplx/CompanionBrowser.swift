@@ -26,7 +26,7 @@ struct CompanionBrowserView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.black.opacity(0.4))
-            footer(page).padding(.horizontal, 16).padding(.vertical, 10)
+            footer(page).padding(.horizontal, 16).padding(.vertical, 6)
         }
         .frame(minWidth: 320, minHeight: 240)
         .onChange(of: enabled) { _, active in
@@ -59,12 +59,13 @@ struct CompanionBrowserView: View {
                                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
                                     .accessibilityAddTraits(position == tabs.index ? .isSelected : [])
                                     .accessibilityIdentifier("companion.browser.tab.\(position)")
-                                Button("Close tab", systemImage: "xmark") { tabs.close(page) }
-                                    .labelStyle(.iconOnly).font(.caption)
+                                    .help(page.selected?.origin ?? "New tab")
+                                AstraIconButton("Close tab", icon: "x", size: 12) { tabs.close(page) }
+                                    .accessibilityValue(page.selected?.origin ?? "New tab")
                                     .accessibilityIdentifier("companion.browser.close.\(position)")
                             }
                             .buttonStyle(.plain)
-                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 2)
                             .background(.primary.opacity(position == tabs.index ? 0.07 : 0),
                                         in: RoundedRectangle(cornerRadius: 7))
                             .id(page.id)
@@ -74,30 +75,26 @@ struct CompanionBrowserView: View {
                 .scrollIndicators(.hidden)
                 .onChange(of: tabs.current.id, initial: true) { _, id in proxy.scrollTo(id) }
             }
-            Button("New tab", systemImage: "plus") { tabs.add() }
-                .help("New private tab")
+            AstraIconButton("New private tab", icon: "plus") { tabs.add() }
                 .accessibilityIdentifier("companion.browser.new")
-            Button("Clear browsing data", systemImage: "trash") { confirmClear = true }
-                .help("Close every browser tab and clear browsing data")
+            AstraIconButton("Close all tabs and clear browsing data", icon: "trash") { confirmClear = true }
                 .accessibilityIdentifier("companion.browser.clear")
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
     }
 
     private func controls(_ page: CompanionBrowserPage) -> some View {
         @Bindable var page = page
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Button("Back", systemImage: "chevron.left") { page.view?.goBack() }
+            HStack(spacing: 6) {
+                AstraIconButton("Back", icon: "chevron-left") { page.view?.goBack() }
                     .disabled(!page.back).accessibilityIdentifier("companion.browser.back")
-                Button("Forward", systemImage: "chevron.right") { page.view?.goForward() }
+                AstraIconButton("Forward", icon: "chevron-right") { page.view?.goForward() }
                     .disabled(!page.forward).accessibilityIdentifier("companion.browser.forward")
                 if page.loading {
-                    Button("Stop", systemImage: "xmark") { page.stop() }
+                    AstraIconButton("Stop", icon: "stop") { page.stop() }
                         .accessibilityIdentifier("companion.browser.stop")
                 } else {
-                    Button("Reload", systemImage: "arrow.clockwise") { page.view?.reload() }
+                    AstraIconButton("Reload", icon: "refresh") { page.view?.reload() }
                         .disabled(page.view == nil).accessibilityIdentifier("companion.browser.reload")
                 }
                 TextField("HTTPS or localhost URL", text: $page.input)
@@ -107,21 +104,17 @@ struct CompanionBrowserView: View {
                     .focused($editing)
                     .onSubmit { editing = false; page.visit() }
                     .accessibilityIdentifier("companion.browser.address")
-                Button("Go") { editing = false; page.visit() }
-                    .buttonStyle(.bordered)
+                AstraIconButton("Go", icon: "arrow-right") { editing = false; page.visit() }
                     .disabled(page.input.isEmpty)
                     .accessibilityIdentifier("companion.browser.go")
-                Button("Open externally", systemImage: "safari") {
+                AstraIconButton("Open the current page in your default browser", icon: "open-external") {
                     if let url = page.externalURL { NSWorkspace.shared.open(url) }
                 }
-                .help("Open the current page in your default browser")
                 .disabled(page.externalURL == nil || page.loading)
                 .accessibilityIdentifier("companion.browser.external")
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
             if let error = page.error {
-                Text(error).foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(error).foregroundStyle(.orange).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("companion.browser.error")
             }
         }
@@ -135,9 +128,9 @@ struct CompanionBrowserView: View {
             ProgressView()
         } else {
             VStack(spacing: 8) {
-                Image(systemName: "globe").font(.title)
-                Text("Private tab").font(.headline)
-                Text("Enter an HTTPS address or a running preview such as http://localhost:3000. Each site has temporary data. Use your default browser for sign-in.")
+                AstraIcon("browser", size: 30).foregroundStyle(.secondary)
+                Text("Open a site or local preview").font(.headline)
+                Text("Use HTTPS or a local address like http://localhost:3000.")
                     .foregroundStyle(.secondary).font(.callout).multilineTextAlignment(.center)
                     .frame(maxWidth: 340)
             }
@@ -148,17 +141,23 @@ struct CompanionBrowserView: View {
     private func footer(_ page: CompanionBrowserPage) -> some View {
         HStack(spacing: 10) {
             if let address = page.selected {
-                Label(address.origin, systemImage: address.isLocal ? "desktopcomputer" : "globe")
-                    .font(.caption.monospaced()).textSelection(.enabled)
+                AstraIcon(address.isLocal ? "monitor" : "browser", size: 14)
+                Text(address.origin).font(.caption.monospaced()).textSelection(.enabled)
+                    .help(address.origin)
                     .accessibilityIdentifier("companion.browser.origin")
             } else {
-                Text("HTTPS and local previews").font(.caption)
+                Text("Use your default browser for sign-in.").font(.caption)
             }
-            Spacer()
+            AstraInfoButton("Private tabs") {
+                Text("Each tab keeps temporary site data. Hiding the browser keeps tabs open. Close a tab to clear its data.")
+                Text("Use your default browser for sign-in. Only links without a query or fragment can go into a draft.")
+            }
+            .accessibilityIdentifier("companion.browser.privacy")
+            Spacer(minLength: 0)
             if sharingError { Text("The draft is unavailable. Reopen the conversation.").font(.caption) }
             if let workspace, workspace.host.isReady, let target = workspace.host.snapshot?.main?.target,
                let url = page.shareableURL {
-                Button("Add link to Orchestrator chat") {
+                Button {
                     guard tabs.current === page, page.shareableURL == url,
                           workspace.host.isReady, workspace.host.snapshot?.main?.target == target else {
                         sharingError = true
@@ -168,7 +167,13 @@ struct CompanionBrowserView: View {
                         try workspace.chat.appendLink(url, to: target)
                         workspace.showPrimaryChat()
                     } catch { sharingError = true }
+                } label: {
+                    HStack(spacing: 6) {
+                        AstraIcon("row-link", size: 14)
+                        Text("Add to Orchestrator draft")
+                    }
                 }
+                .accessibilityLabel("Add link to Orchestrator chat")
                 .help("Add only this address to the draft. Review it before sending.")
                 .accessibilityIdentifier("companion.browser.draft")
             }
