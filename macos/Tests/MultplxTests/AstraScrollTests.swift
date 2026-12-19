@@ -117,14 +117,15 @@ import Testing
         #expect(editor.frame.width <= scroll.contentView.frame.width)
     }
 
-    @Test func horizontalTableHasRoomForItsLastRowInTheTranscript() async throws {
+    @Test(arguments: [CGFloat(16), 22])
+    func horizontalTableHasRoomForItsLastRowInTheTranscript(size: CGFloat) async throws {
         let message = """
         | Entirely visible column | Final table column |
         |---|---|
         | Final visible row | Right edge of the table |
         """
         let view = HostedView(AstraScrollView {
-            ChatMarkdown(source: message, size: 16)
+            ChatMarkdown(source: message, size: size)
         }, width: 168, height: 240)
         defer { view.close() }
         let outer = try #require(view.views(NSScrollView.self).first)
