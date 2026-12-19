@@ -275,18 +275,26 @@ private final class DisclosureTestWindow: NSWindow {
 private struct KeyboardDisclosure: View {
     @FocusState private var focused: Bool
     @State private var expanded = false
+    let sharedControl: Bool
     let changed: (Bool) -> Void
 
     var body: some View {
-        ExtensionDisclosure(name: "audit-release", status: nil, attention: false, expanded: expanded) {
-            expanded.toggle()
-            changed(expanded)
+        Group {
+            if sharedControl {
+                AstraDisclosure("Details", isExpanded: $expanded) { Text("Source") }
+                    .onChange(of: expanded) { _, value in changed(value) }
+            } else {
+                ExtensionDisclosure(name: "audit-release", status: nil, attention: false, expanded: expanded) {
+                    expanded.toggle()
+                    changed(expanded)
+                }
+            }
         }.focused($focused).onAppear { focused = true }
     }
 }
 
 extension ExtensionSettingsTests {
-    @Test func disclosureKeyboardNavigation() async throws {
+    @Test(arguments: [false, true]) func disclosureKeyboardNavigation(sharedControl: Bool) async throws {
         _ = NSApplication.shared
         var transitions = [Bool]()
         let window = DisclosureTestWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
@@ -294,7 +302,7 @@ extension ExtensionSettingsTests {
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: KeyboardDisclosure { transitions.append($0) })
+        let host = NSHostingView(rootView: KeyboardDisclosure(sharedControl: sharedControl) { transitions.append($0) })
         window.contentView = host
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
