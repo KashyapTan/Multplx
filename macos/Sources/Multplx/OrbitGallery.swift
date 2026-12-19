@@ -121,6 +121,8 @@ struct OrbitGallery: View {
                 return .handled
             }
             .accessibilityElement(children: .ignore)
+            .help("Drag or use arrow keys to turn. Home faces front.")
+            .accessibilityHint("Use arrow keys to turn. Home faces front.")
             .accessibilityLabel("Rotate \(OrbitCatalog.name(index: pose.index))")
             .accessibilityValue("\(pose.angle * 12) degrees")
             .accessibilityAdjustableAction { direction in
@@ -128,22 +130,21 @@ struct OrbitGallery: View {
             }
 
         HStack(spacing: 16) {
-            Button("Turn left", systemImage: "chevron.left") { pose.turn(to: pose.angle - 1) }
-                .labelStyle(.iconOnly).disabled(pose.angle == OrbitCatalog.angles.lowerBound)
-            Button("Front") { pose.turn(to: 0) }
-            Button("Turn right", systemImage: "chevron.right") { pose.turn(to: pose.angle + 1) }
-                .labelStyle(.iconOnly).disabled(pose.angle == OrbitCatalog.angles.upperBound)
+            AstraIconButton("Turn left", icon: "chevron-left") { pose.turn(to: pose.angle - 1) }
+                .disabled(pose.angle == OrbitCatalog.angles.lowerBound)
+            Button("Front") { pose.turn(to: 0) }.buttonStyle(AstraButtonStyle())
+            AstraIconButton("Turn right", icon: "chevron-right") { pose.turn(to: pose.angle + 1) }
+                .disabled(pose.angle == OrbitCatalog.angles.upperBound)
         }
-        Text("Drag to turn or use the arrow keys.")
-            .foregroundStyle(.secondary).font(.caption)
     }
 
     private var controls: some View {
         HStack {
-            Button("Gallery", systemImage: "square.grid.3x3") { pose.showsGrid = true }
+            AstraIconButton("Gallery", icon: "layout-grid") { pose.showsGrid = true }
             Spacer()
             Button("Previous") { pose.show(pose.index - 1) }
             Button("Next") { pose.show(pose.index + 1) }
         }
+        .buttonStyle(AstraButtonStyle())
     }
 }

@@ -10,8 +10,7 @@ struct TaskSearchField: View {
             AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
             TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityIdentifier(id)
             if !text.isEmpty {
-                Button { text = "" } label: { AstraIcon("x", size: 14) }
-                    .buttonStyle(.plain).accessibilityLabel("Clear search").help("Clear search")
+                AstraIconButton("Clear search", icon: "x", size: 12) { text = "" }
             }
         }
         .font(.system(size: 13))
@@ -94,7 +93,7 @@ struct ProjectChooser: View {
             .astraSelection(selection == id)
             .accessibilityAddTraits(selection == id ? .isSelected : [])
             .accessibilityIdentifier("task-project-\(id ?? "all")")
-            .help(name)
+            .help(aliases.isEmpty ? name : name + "\n" + aliases)
             if let path { WorkspacePathButton(path: path, actionLabel: "Copy \(name) path", pasteboard: pasteboard) }
         }
     }

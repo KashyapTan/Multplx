@@ -51,7 +51,7 @@ struct AgentWorkspace<Details: View>: View {
                     notice("The assignment or owner changed. Reopen this agent to see its current conversation.")
                 }
             } else if !writable {
-                notice("This conversation is read-only. Review the current assignment and workspace connection before making changes.")
+                notice("Read only. Check the assignment and workspace connection to make changes.")
             }
             if !inspecting && tab == .transcript {
                 transcript
@@ -100,6 +100,7 @@ struct AgentWorkspace<Details: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Inspect \(OrbitCatalog.name(index: index))")
+            .help("Inspect \(OrbitCatalog.name(index: index))")
             .popover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
@@ -115,7 +116,8 @@ struct AgentWorkspace<Details: View>: View {
             HStack(spacing: 0) {
                 WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") { focus(); dismiss() }
                     .disabled(scope.changed)
-                WorkspaceToolbarButton(symbol: "circle-info", label: "Agent details") { inspecting.toggle() }
+                WorkspaceToolbarButton(symbol: "details", label: "Agent details",
+                                       help: inspecting ? "Return to \(tab.rawValue)" : "Inspect the agent and manage its session") { inspecting.toggle() }
                     .accessibilityIdentifier("agent-tab-details")
                     .accessibilityAddTraits(inspecting ? .isSelected : [])
                     .astraSelection(inspecting)
@@ -204,12 +206,15 @@ struct AgentWorkspace<Details: View>: View {
             AgentWorkspaceEvents(scope: scope, feed: feed, tab: tab, rows: rows, task: task,
                                  writable: writable, open: { artifact = $0 }, showDecision: { tab = .task })
         case .browser:
-            Text("Links from this assignment").font(.title3.weight(.semibold))
+            Text("Assignment links").font(.title3.weight(.semibold))
             ForEach(links) { link in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(link.source).font(.headline)
-                    Text(verbatim: link.url.absoluteString).textSelection(.enabled)
-                    Button("Open in Browser") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(link.source).font(.headline)
+                        Text(verbatim: link.url.absoluteString).textSelection(.enabled)
+                    }
+                    Spacer()
+                    AstraIconButton("Open in Browser", icon: "browser") {
                         guard current, feed.isCurrent, CompanionBrowserLink.allows(link.url),
                               AgentWebResource.links(in: scope, task: feed.task, rows: feed.rows).contains(link) else { return }
                         workspace.openBrowserLink(link.url)

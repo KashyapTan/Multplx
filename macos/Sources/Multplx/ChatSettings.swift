@@ -8,8 +8,24 @@ struct FollowUpSetting: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            controls
+            if mode == "steer" {
+                Text("Steer stops this chat’s current turn before sending.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14).padding(.bottom, 12)
+                    .accessibilityIdentifier("settings-busy-interruption")
+            }
+        }
+    }
+
+    private var controls: some View {
         HStack {
+            AstraIcon("clock-3").foregroundStyle(AstraStyle.muted)
             Text("When busy").fontWeight(.medium)
+            AstraInfoButton("About Queue and Steer",
+                            detail: "Queue waits for this turn to finish. Steer stops it before sending. Other agents keep running.")
+                .accessibilityIdentifier("settings-busy-info")
             Spacer()
             HStack(spacing: 1) {
                 ForEach(["queue", "steer"], id: \.self) { value in
@@ -52,16 +68,16 @@ struct ChatSettings: View {
                     Text(host.problem?.message ?? "Read-only · last known state").textSelection(.enabled)
                 }
                 VStack(spacing: 0) {
-                    setting("Model", value: review.choice?.model ?? "Choose model", id: "model", review: review)
+                    setting("Model", icon: "coding-agent", value: review.choice?.model ?? "Choose model", id: "model", review: review)
                     Divider().padding(.leading, 14)
                     let effort = review.choice?.effort ?? "default"
                     let levels = review.provider.flatMap { review.choice?.efforts(in: $0) } ?? []
                     let supported = !levels.isEmpty && review.preferences != nil
-                    setting("Reasoning effort",
+                    setting("Reasoning effort", icon: "sliders-horizontal",
                             value: supported || effort != "default" ? ModelChoice.effortName(effort) : "Unavailable",
                             id: "effort", review: review, available: supported)
                     Divider().padding(.leading, 14)
-                    setting("Permissions", value: review.permission?.title ?? "Unavailable",
+                    setting("Permissions", icon: "shield-check", value: review.permission?.title ?? "Unavailable",
                             id: "permissions", review: review,
                             available: review.availablePermissions.count > 1 || access.canLimitWorkers)
                     if let summary = access.workerSummary {
@@ -82,12 +98,10 @@ struct ChatSettings: View {
                 if account.status != .connected && host.hasLiveSnapshot {
                     Button("Connect a provider…") { navigate(.models) }.buttonStyle(AstraButtonStyle(primary: true))
                 }
-                Text("Queue waits for the next turn. Steer stops this chat’s current turn before sending. Other agents keep running.")
-                    .font(.callout).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(target == nil ? host.problem?.message ?? "Workspace offline" : NativeHostError.stale.message)
                     .textSelection(.enabled)
-                if target == nil { Button("Check again") { Task { await host.refresh() } } }
+                if target == nil { AstraIconButton("Check again", icon: "refresh") { Task { await host.refresh() } } }
             }
             Text("Workspace").font(.headline).padding(.top, 10)
             if target == nil, let main = host.snapshot?.main, main.preferences != nil {
@@ -105,7 +119,8 @@ struct ChatSettings: View {
                                 Text(verbatim: detail).font(.callout).foregroundStyle(AstraStyle.muted)
                                     .multilineTextAlignment(.trailing).lineLimit(2)
                             }
-                            Image(systemName: section.isLink ? "arrow.up.right" : "chevron.right").foregroundStyle(AstraStyle.muted)
+                            AstraIcon(section.isLink ? "open-external" : "chevron-right", size: 14)
+                                .foregroundStyle(AstraStyle.muted)
                         }
                         .padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
                     }.buttonStyle(.plain).astraSelection(false)
@@ -126,23 +141,21 @@ struct ChatSettings: View {
                   let provider = snapshot.providers.first(where: { $0.id == agent.provider }),
                   let harness = ChatHarness(rawValue: provider.id) else { return nil }
             return harness.displayName + " · " + ProviderAccount(provider).status.label
-        case .usage: return "Limits and activity"
-        case .library: return "Bring my tools"
-        case .skills: return "Installed skills"
-        case .mcp: return "Server access"
+        case .library: return "Import tools"
         default: return nil
         }
     }
 
-    @ViewBuilder private func setting(_ title: String, value: String, id: String, review: AgentSettings,
+    @ViewBuilder private func setting(_ title: String, icon: String, value: String, id: String, review: AgentSettings,
                          available: Bool = true) -> some View {
         let permitted = review.restriction == nil || (id == "permissions" && review.reductionOnly)
         let enabled = available && permitted && host.hasLiveSnapshot
         let row = HStack(spacing: 10) {
+            AstraIcon(icon).foregroundStyle(AstraStyle.muted)
             Text(title).fontWeight(.medium)
             Spacer(minLength: 0)
             Text(verbatim: value).foregroundStyle(AstraStyle.muted).lineLimit(2).multilineTextAlignment(.trailing)
-            if enabled { Image(systemName: "chevron.right").foregroundStyle(AstraStyle.muted) }
+            if enabled { AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted) }
         }
         .padding(.horizontal, 14).frame(minHeight: 50).contentShape(Rectangle())
         if enabled {

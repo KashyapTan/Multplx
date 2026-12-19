@@ -78,9 +78,8 @@ struct CopyTrayPreview: View {
                         Button("Remove", role: .destructive) { tray.confirmRemoval(item) }
                         Button("Cancel", role: .cancel) {}
                     }
-                Button("Done") { tray.preview = nil }.keyboardShortcut(.cancelAction)
-                    .help("Close the preview")
-                    .accessibilityLabel("Close Copy Tray preview")
+                AstraIconButton("Close Copy Tray preview", icon: "x") { tray.preview = nil }
+                    .keyboardShortcut(.cancelAction)
             }
             CopyTrayMedia(store: tray.store, item: item, preview: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -133,7 +132,7 @@ private struct CopyTrayMedia: View {
                 }
             case nil:
                 if failed {
-                    Label("Unavailable", systemImage: "exclamationmark.triangle").font(.caption)
+                    AstraLabel("Unavailable", icon: "triangle-alert").font(.caption)
                 } else {
                     ProgressView().controlSize(.small)
                 }

@@ -23,10 +23,14 @@ struct AgentInspection: View {
             value("Provider", GraphModel.display(agent.provider))
             if agent.historyTruncated { value("History", "Only recent messages are available") }
             if agent.messages.isEmpty { value("Transcript", "No public messages reported") }
-            value("Requested model", agent.requestedModel ?? "No request recorded")
-            value("Actual model", agent.actualModel ?? "Unverified · Provider did not report a model")
-            if let actual = agent.actualModel, let requested = agent.requestedModel, actual != requested {
-                Label("Reported model differs from the request", systemImage: "exclamationmark.triangle")
+            if let actual = agent.actualModel, agent.requestedModel == actual {
+                value("Requested and actual model", actual)
+            } else {
+                value("Requested model", agent.requestedModel ?? "No request recorded")
+                value("Actual model", agent.actualModel ?? "Unverified · Provider did not report a model")
+                if agent.actualModel != nil && agent.requestedModel != nil {
+                    AstraLabel("Reported model differs from the request", icon: "triangle-alert")
+                }
             }
             if !agent.queue.isEmpty || agent.paused {
                 value("Queue", "\(agent.queue.count) saved · \(agent.queue.filter(\.held).count) held")
@@ -77,7 +81,7 @@ struct AgentInspection: View {
         let current = items.filter { !$0.isSettled && (showsTaskContext || !$0.isOpen) }
         ForEach(current) { decision($0) }
         if !history.isEmpty {
-            DisclosureGroup("Decision history (\(history.count))") {
+            AstraDisclosure("Decision history (\(history.count))") {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(history) { decision($0) }
                 }.padding(.top, 10)
@@ -123,7 +127,7 @@ private struct AgentLifecycle: View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
             if agent.state == "uncertain" {
-                Text("The last operation is unconfirmed. Checking delivery only refreshes the record. Saved work stays paused until the host can verify the result.")
+                Text("Delivery unconfirmed. Saved work stays paused until the host verifies the result.")
             } else if agent.state == "cancelled" && !agent.queue.isEmpty {
                 Text("This assignment is cancelled. You can copy unsent text or discard an individual draft. Routed messages are protected.")
                 ForEach(agent.queue) { item in
@@ -136,7 +140,7 @@ private struct AgentLifecycle: View {
             } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
                 Text("Unsent drafts block cancellation. Send or delete your drafts in Chat first.")
             } else if actions.isEmpty && !agent.allowsConversation {
-                Text("This entry is read-only. The current record does not allow changes.")
+                Text("Read-only entry.")
             }
             if let result { Text(verbatim: result).textSelection(.enabled) }
             if let issue = host.problem { AgentDisclosure(text: issue.message, subject: "error") }
@@ -204,6 +208,7 @@ private struct AgentLifecycle: View {
                 } else { result = "Delivery remains unverified." }
             }
         }
+        .help("Refresh the delivery record without resending anything")
         .accessibilityIdentifier("agent-check-delivery")
         ForEach(actions) { action in
             let resume = action == .resume ? AgentResume(agent.target, in: host.snapshot) : nil
@@ -211,6 +216,7 @@ private struct AgentLifecycle: View {
                 confirmation = Intent(action: action, target: agent.target, label: agent.name, resume: resume)
             }
             .disabled(readOnly || !host.isReady || (action == .resume && resume == nil))
+            .help(action.detail)
             .accessibilityIdentifier("agent-action-" + action.rawValue)
         }
     }

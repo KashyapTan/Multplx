@@ -32,10 +32,10 @@ struct ConversationHistory: View {
             }
             HSplitView {
                 VStack {
-                    TextField("Search conversations", text: $search)
+                    TaskSearchField(prompt: "Search conversations", text: $search, id: "Search conversations")
                     List(agents, selection: $selection) { agent in
                         VStack(alignment: .leading) {
-                            Text(verbatim: agent.name).lineLimit(1)
+                            Text(verbatim: agent.name).lineLimit(1).help(agent.name)
                             Text(verbatim: "\(agent.provider.capitalized) · \(agent.state.capitalized)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -50,7 +50,8 @@ struct ConversationHistory: View {
                             VStack(alignment: .leading, spacing: 18) {
                                 if current.historyTruncated { EarlierMessagesNotice() }
                                 if let reason = current.reason {
-                                    Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
+                                    AgentDisclosure(text: reason, subject: "details")
+                                        .font(.callout).foregroundStyle(.secondary)
                                 }
                                 ChatMessageRows(messages: controller.transcript(for: current), assistant: current.name)
                                 ForEach(controller.questions(for: current).filter { $0.status == "uncertain" },
@@ -75,7 +76,10 @@ struct ConversationHistory: View {
                     }
                     .padding(.leading, 12)
                 } else {
-                    ContentUnavailableView("No conversations found", systemImage: "bubble.left")
+                    ContentUnavailableView {
+                        AstraIcon("messages-square", size: 34)
+                        Text("No conversations found")
+                    }
                 }
             }
         }
@@ -106,8 +110,10 @@ struct ConversationHistory: View {
 
 struct EarlierMessagesNotice: View {
     var body: some View {
-        Text("This view shows recent messages. Earlier messages are retained in the workspace.")
-            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            .accessibilityIdentifier("chat-history-truncated")
+        HStack(spacing: 4) {
+            Text("Recent messages only").font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat-history-truncated")
+            AstraInfoButton("Earlier messages", detail: "The workspace retains earlier messages.")
+        }
     }
 }

@@ -6,8 +6,13 @@ import Testing
 private actor ReviewPeer: NativeHostTransport {
     let workspace = SettingsPeer("connected")
     private(set) var operations: [String] = []
+    private var offline = false
+
+    func disconnect() { offline = true }
+    func reconnect() { offline = false }
 
     func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        if offline { throw NativeHostError.disconnected }
         let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         guard request["op"] as? String == "settings", let action = request["action"] as? [String: Any],
               let kind = action["kind"] as? String else {
@@ -46,10 +51,55 @@ private actor ReviewPeer: NativeHostTransport {
 @MainActor
 @Suite(.serialized)
 struct SettingsSurfaceTests {
+    @Test func compactSettingsHaveDistinctArtworkAndStableNavigation() throws {
+        let sections = SetupSection.navigation
+        #expect(Set(sections.map(\.icon)).count == sections.count)
+        #expect(Set(sections.map(\.identifier)).count == sections.count)
+        #expect(SetupSection.workspace.identifier == "settings-panels-top-left")
+        #expect(SetupSection.appearance.identifier == "settings-messages-square")
+        #expect(SetupSection.projects.identifier == "settings-folders")
+        #expect(SetupSection.library.identifier == "settings-library")
+        #expect(SetupSection.library.label == "Tool library")
+        let roles = ModelRole.allCases.map(\.settingsIcon)
+        #expect(Set(roles).count == roles.count)
+        for name in roles + sections.map(\.icon) {
+            _ = try #require(AstraResources.image("Icons/\(name).svg"))
+        }
+    }
+
     private func models(_ host: NativeHostStore, connections: ProviderConnections) -> HostedView<some View> {
         connections.bind(host: host)
         return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle()),
                           width: 1080, height: 760)
+    }
+
+    @Test(arguments: [false, true])
+    func modelsShareWorkspaceFailuresAcrossProviderRows(previouslyConnected: Bool) async throws {
+        let peer = ReviewPeer()
+        if !previouslyConnected { await peer.disconnect() }
+        let host = await peer.connectedHost()
+        await peer.disconnect()
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let view = HostedView(ModelsPane(host: host, connections: connections)
+            .environment(\.accessibilityEnabled, true), width: 620, height: 720)
+        defer { view.close() }
+        try await view.wait(for: "workspace warning and available refresh") {
+            view.displayedText(NativeHostError.disconnected.message) != nil &&
+                view.widgetElements().contains { $0.id == "models-refresh" && $0.isEnabled }
+        }
+        let elements = view.widgetElements()
+        let recovery = elements.filter { $0.id == "provider-check-again" }
+        try #require(recovery.count == 1)
+        let check = try #require(recovery.first)
+        #expect(check.role == .button && check.label == "Check again" && check.isEnabled)
+        #expect(elements.allSatisfy { $0.id != "provider-open-login" && $0.id != "provider-choose-existing" })
+        await peer.reconnect()
+        try check.press()
+        try await view.wait(for: "provider recovery") {
+            host.hasLiveSnapshot && host.problem == nil && view.displayedText(NativeHostError.disconnected.message) == nil
+        }
+        #expect(await peer.workspace.changes.isEmpty)
     }
 
     @Test func modelsRefreshReplacesTheFriendlyFailureWithoutLeakingDetails() async throws {
@@ -60,7 +110,7 @@ struct SettingsSurfaceTests {
         let failure = "Couldn’t load model defaults. Check again to retry."
         try await view.wait(for: "model read failure") { view.displayedText(failure) != nil }
         #expect(view.displayedText { $0.contains("private-account") } == nil)
-        try view.click(CGPoint(x: view.host.bounds.maxX - 55, y: 16))
+        try view.click(CGPoint(x: view.host.bounds.maxX - 14, y: 14))
         try await view.wait(for: "refreshed model list") { view.displayedText(failure) == nil }
         #expect(await peer.operations == ["models", "models"])
         #expect(await peer.workspace.changes.isEmpty)
@@ -147,7 +197,7 @@ struct SettingsSurfaceTests {
         defer { view.close() }
         view.window.displayIfNeeded()
         await Task.yield()
-        try view.click(CGPoint(x: 6, y: view.host.bounds.maxY - 9))
+        try view.click(CGPoint(x: 12, y: view.host.bounds.maxY - 13))
         try await view.wait(for: "archive ID field") { view.views(NSTextField.self).contains { $0.isEditable } }
         let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
         try #require(view.window.makeFirstResponder(field))

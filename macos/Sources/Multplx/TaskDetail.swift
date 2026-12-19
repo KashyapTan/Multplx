@@ -129,7 +129,7 @@ struct TaskDetail: View {
                     }
                     .disabled(readOnly || !task.canMessage)
                     .accessibilityIdentifier("task-message-agent")
-                    WorkspaceToolbarButton(symbol: "workflow", label: "View agent") { showAgent(task.id) }
+                    WorkspaceToolbarButton(symbol: "agent", label: "View agent") { showAgent(task.id) }
                         .accessibilityIdentifier("task-view-agent")
                 }.foregroundStyle(AstraStyle.muted)
             }.font(.system(size: 13, weight: .medium))
@@ -160,7 +160,7 @@ struct TaskDetail: View {
             AgentDisclosure(text: item.text, subject: item.kind == .question ? "question" : "details")
             if item.kind == .question {
                 Button { reply(item) } label: {
-                    HStack { AstraIcon("reply"); Text("Answer in conversation") }
+                    AstraLabel("Answer in conversation", icon: "reply")
                 }
                 .buttonStyle(AstraButtonStyle(primary: true)).disabled(readOnly)
             } else if let url = item.url { reviewLink(url) }
@@ -172,7 +172,7 @@ struct TaskDetail: View {
 
     private func reviewLink(_ url: URL) -> some View {
         Link(destination: url) {
-            HStack { AstraIcon("arrow-up-right"); Text("Review pull request") }
+            AstraLabel("Review pull request", icon: "open-external")
         }.buttonStyle(AstraButtonStyle(primary: true)).help(url.absoluteString)
     }
 
@@ -190,7 +190,7 @@ struct TaskDetail: View {
             }
             Divider()
             if !task.unavailableEvidence.isEmpty {
-                DisclosureGroup("Evidence without a preview") {
+                AstraDisclosure("Evidence without a preview (\(task.unavailableEvidence.count))") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(task.unavailableEvidence) { file in
                             HStack {
@@ -227,7 +227,7 @@ struct TaskDetail: View {
                     fact("Workflow", workflow)
                     if let number = task.briefRevision { fact("Brief", "Revision \(number)") }
                     if !task.sessions.isEmpty {
-                        DisclosureGroup("Sessions") {
+                        AstraDisclosure("Sessions (\(task.sessions.count))") {
                             ForEach(task.sessions.indices, id: \.self) { index in
                                 let session = task.sessions[index]
                                 fact(session.current ? "Current session" : "Past session",

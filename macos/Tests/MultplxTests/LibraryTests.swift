@@ -173,6 +173,60 @@ extension ExtensionSettingsTests {
 }
 
 extension ExtensionSettingsTests {
+    @Test func librarySelectionDisclosesIndividualAccessWithoutChangingIt() async throws {
+        let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("team-docs", kind: "mcp")])])
+        let host = await peer.connect()
+        let domain = "LibraryAccess." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let item = try #require(model.visible.first)
+        model.select(item, true)
+        let view = HostedView(LibraryRow(workspace: workspace, model: model, item: item, scope: "Workspace", rescan: {})
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(), width: 320, height: 300)
+        defer { view.close() }
+        // AppKit exposes the popup cells as named AXMenuButtons without the
+        // SwiftUI identifier. Exercise the same enabled targets VoiceOver sees.
+        func visibleControls() -> [String] {
+            view.widgetElements().filter { $0.role == .menuButton && $0.isEnabled }.map(\.label).sorted()
+        }
+        let menus = ["Destinations", "Roles"]
+        let summary = "All 3 providers · All roles"
+        try await view.wait(for: "access summary") { view.widgetElements().contains { $0.label == summary } }
+        #expect(visibleControls().isEmpty)
+        try await view.pressWidget(summary)
+        try await view.wait(for: "expanded access summary") {
+            view.widgetElements().contains { $0.label == summary && $0.value == "Expanded" }
+        }
+        try await captureLayout(view.host, name: "library-access-320")
+        try await view.wait(for: "individual access controls") { visibleControls() == menus }
+        let popups = view.views(NSPopUpButton.self)
+        #expect(popups.count == menus.count)
+        for popup in popups {
+            let frame = popup.convert(popup.bounds, to: view.host)
+            #expect(!frame.isEmpty && view.host.bounds.contains(frame))
+            let point = view.host.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+            let hit = view.host.accessibilityHitTest(view.window.convertPoint(toScreen: point)) as AnyObject
+            #expect(hit.accessibilityRole?() == .menuButton)
+            #expect(hit.isAccessibilityEnabled?() == true)
+            #expect(hit.accessibilityLabel?() == popup.accessibilityLabel())
+        }
+        let access = LibraryAudience(destinations: ["codex"], recipients: ["reviewer"])
+        model.customize(access, item: item)
+        try await view.pressWidget("Codex · Reviewer")
+        try await view.wait(for: "collapsed access controls") {
+            view.widgetElements().contains { $0.label == "Codex · Reviewer" && $0.value == "Collapsed" }
+                && visibleControls().isEmpty
+        }
+        #expect(model.selected[item.id] == access)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
     @Test func libraryLayout() async throws {
         var service = libraryRow("team-docs", source: "claude", kind: "mcp")
         service["summary"] = "HTTPS server"

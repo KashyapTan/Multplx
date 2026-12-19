@@ -11,13 +11,15 @@ struct UserPreferencesSettings: View {
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
 
                 VStack(alignment: .leading, spacing: 14) {
-                    Label("Personal instructions", systemImage: "doc.text")
-                        .font(.headline).accessibilityAddTraits(.isHeader)
-                    Text("Your preferences guide the Codex orchestrator and workers across projects. Multplx still controls roles, permissions and approvals.")
-                        .foregroundStyle(AstraStyle.muted)
+                    HStack {
+                        AstraLabel("Personal instructions", icon: "file-text")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                        AstraInfoButton("About personal instructions", detail: "Multplx still controls roles, permissions and approvals.")
+                    }
+                    Text("Applies to the Codex orchestrator and workers across projects.").foregroundStyle(AstraStyle.muted)
                     Divider()
                     if model.profileChanged {
-                        Text("The Codex profile changed or disconnected. Your draft is hidden. Restore the original connection or cancel to discard the draft.")
+                        Text("Codex profile changed or disconnected. Reconnect the original profile to see your draft, or cancel to discard it.")
                             .accessibilityIdentifier("instructions-profile-changed")
                         cancel
                     } else if let message = model.unavailableReason {
@@ -27,7 +29,7 @@ struct UserPreferencesSettings: View {
                     } else if let profile = model.profile {
                         scope(profile.source)
                         if let issue = model.issue {
-                            Label(issue, systemImage: "exclamationmark.triangle")
+                            AstraLabel(issue, icon: "triangle-alert")
                                 .accessibilityIdentifier("instructions-error")
                         }
                         if model.editing {
@@ -41,7 +43,7 @@ struct UserPreferencesSettings: View {
                                 .disabled(!model.canOpen)
                                 .accessibilityIdentifier("instructions-open")
                                 if model.saved {
-                                    Label("Saved", systemImage: "checkmark").foregroundStyle(AstraStyle.muted)
+                                    AstraLabel("Saved", icon: "check").foregroundStyle(AstraStyle.muted)
                                         .accessibilityIdentifier("instructions-saved")
                                 }
                             }
@@ -53,7 +55,7 @@ struct UserPreferencesSettings: View {
                 .padding(18).astraCard()
 
                 if model.profile != nil && !model.profileChanged {
-                    Label("Codex can include this text in model requests. Keep passwords and other secrets out.", systemImage: "lock")
+                    AstraLabel("Codex may send these instructions to the model. Leave out passwords and other secrets.", icon: "credentials")
                         .font(.callout).foregroundStyle(AstraStyle.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -74,8 +76,8 @@ struct UserPreferencesSettings: View {
                     .accessibilityIdentifier("instructions-scope")
             }
             Text(source == .cli
-                 ? "Saving also changes the instructions Codex uses outside Multplx. Existing conversations may keep earlier instructions."
-                 : "Saving updates only the private Codex profile in Multplx. Existing conversations may keep earlier instructions.")
+                 ? "Saving also changes Codex instructions outside Multplx. Existing chats may keep earlier instructions."
+                 : "Existing chats may keep earlier instructions.")
                 .font(.callout).foregroundStyle(AstraStyle.muted)
         }
     }

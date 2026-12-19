@@ -67,7 +67,7 @@ struct CalendarWidgetDay: View {
                             rows(remaining, now: now, today: today)
                             if !past.isEmpty {
                                 if today {
-                                    DisclosureGroup("Earlier") { rows(past, now: now, today: false) }
+                                    AstraDisclosure("Earlier") { rows(past, now: now, today: false) }
                                 } else {
                                     rows(past, now: now, today: false)
                                 }
@@ -80,12 +80,10 @@ struct CalendarWidgetDay: View {
     }
 
     private func moveDay(_ offset: Int) -> some View {
-        Button { move(offset) } label: {
-            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
-                .frame(width: 22, height: 22).contentShape(Rectangle())
+        AstraIconButton(offset < 0 ? "Previous day" : "Next day",
+                        icon: offset < 0 ? "chevron-left" : "chevron-right", size: 13) {
+            move(offset)
         }
-        .help(offset < 0 ? "Show the previous day" : "Show the next day")
-        .accessibilityLabel(offset < 0 ? "Previous day" : "Next day")
     }
 
     private var todayButton: some View {
@@ -95,16 +93,8 @@ struct CalendarWidgetDay: View {
     private var actions: some View {
         HStack(spacing: 4) {
             let label = showingTitles ? "Hide event titles" : "Show event titles"
-            Button(action: toggleTitles) {
-                Image(systemName: showingTitles ? "eye.slash" : "eye")
-                    .frame(width: 22, height: 22).contentShape(Rectangle())
-            }
-            .help(label).accessibilityLabel(label)
-            Button(action: choose) {
-                WidgetSymbol(.calendar, label: "Choose calendars")
-                    .frame(width: 22, height: 22).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Choose calendars").help("Choose calendars")
+            AstraIconButton(label, icon: showingTitles ? "eye-off" : "eye", size: 14, action: toggleTitles)
+            AstraIconButton("Choose calendars", icon: "widget-calendar", size: 14, action: choose)
         }
     }
 

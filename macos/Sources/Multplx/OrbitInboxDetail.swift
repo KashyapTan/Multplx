@@ -26,23 +26,21 @@ struct OrbitInboxDetail: View {
                     if let date = event.inboxDate {
                         Text(date, format: .dateTime.month().day().hour().minute()).foregroundStyle(.secondary)
                     }
-                    Button {
+                    AstraIconButton(copied ? "Copied" : "Copy message", icon: copied ? "check" : "copy") {
                         NSPasteboard.general.clearContents()
                         copied = NSPasteboard.general.setString(event.text, forType: .string)
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    }.buttonStyle(.plain).accessibilityLabel(copied ? "Copied" : "Copy message")
+                    }
                 }
                 Text(verbatim: "\(event.origin.taskID) · Brief \(event.origin.revision) · \(event.author(in: workspace.host.snapshot))")
                     .foregroundStyle(.secondary).textSelection(.enabled)
                 if displayed == nil && feed.hasPage {
-                    Text("Showing a saved copy. Return to Inbox to check the latest activity.")
+                    Text("Saved copy. Check Inbox for updates.")
                         .foregroundStyle(.secondary)
                 }
                 if event.category == "result" {
                     OrbitInboxResult(event: event, snapshot: workspace.host.snapshot)
                     if let file = event.artifact(in: workspace.store.snapshot) {
-                        Button("Open evidence") {
+                        Button {
                             guard selection.current(in: feed) == event, !workspace.store.isStale,
                                   event.artifact(in: workspace.store.snapshot) == file else {
                                 navigationError = true
@@ -50,6 +48,8 @@ struct OrbitInboxDetail: View {
                             }
                             navigationError = false
                             artifact = file
+                        } label: {
+                            AstraLabel("Open evidence", icon: "file-text")
                         }
                         .buttonStyle(AstraButtonStyle())
                         .disabled(!available || workspace.store.isStale)
@@ -65,16 +65,20 @@ struct OrbitInboxDetail: View {
                 } else if event.category == "result" || event.category == "update" {
                     receipt(event, available: available)
                 }
-                DisclosureGroup("Event details") {
-                    InboxEventMetadata(event: event).padding(.vertical, 10)
-                }
                 Divider()
-                if let target = event.target, target == selection.event.target, target == source?.target {
-                    Button("Open conversation") {
-                        navigationError = selection.current(in: feed) != event || !workspace.showAgent(target)
+                HStack(alignment: .top) {
+                    AstraDisclosure("Event details") {
+                        InboxEventMetadata(event: event).padding(.vertical, 6)
                     }
-                    .buttonStyle(AstraButtonStyle()).disabled(!available)
-                    .accessibilityIdentifier("orbit-inbox-open-agent")
+                    .accessibilityIdentifier("orbit-inbox-event-details")
+                    Spacer(minLength: 8)
+                    if let target = event.target, target == selection.event.target, target == source?.target {
+                        AstraIconButton("Open conversation", icon: "message-square") {
+                            navigationError = selection.current(in: feed) != event || !workspace.showAgent(target)
+                        }
+                        .disabled(!available)
+                        .accessibilityIdentifier("orbit-inbox-open-agent")
+                    }
                 }
                 if navigationError { Text("Activity has changed. Check this item and try again.").foregroundStyle(.secondary) }
             }
@@ -118,7 +122,7 @@ struct OrbitInboxDetail: View {
     @ViewBuilder private func receipt(_ event: NativeEvent, available: Bool) -> some View {
         HStack(spacing: 12) {
             if event.acknowledged {
-                Label("Acknowledged by you", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                AstraLabel("Acknowledged by you", icon: "circle-check").foregroundStyle(.secondary)
             } else {
                 if event.category == "result" && !event.read {
                     Button("Mark read") { mark(event, false) }
@@ -144,15 +148,19 @@ struct OrbitInboxResult: View {
             Text(verbatim: event.text).font(.system(size: 16))
                 .fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
-                InboxFact("Result", event.inboxStatus)
                 InboxFact("Evidence", event.verified ? "Verified" : "Unverified")
                 InboxFact("Parent review", event.delivered ? "Accepted by parent" : "No acceptance recorded")
-                if let id = event.evidenceID {
-                    InboxFact("Evidence ID", id)
-                    if let evidence = event.evidence(in: snapshot) {
-                        InboxFact("Summary", evidence.summary)
-                        if let path = evidence.path { InboxFact("File", path) }
+                if let evidence = event.evidence(in: snapshot) {
+                    InboxFact("Summary", evidence.summary)
+                }
+            }
+            if let id = event.evidenceID {
+                AstraDisclosure("Evidence details") {
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
+                        InboxFact("Evidence ID", id)
+                        if let path = event.evidence(in: snapshot)?.path { InboxFact("File", path) }
                     }
+                    .font(.callout)
                 }
             }
         }

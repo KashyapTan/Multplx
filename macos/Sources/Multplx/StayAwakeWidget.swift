@@ -103,7 +103,7 @@ import SwiftUI
             if running {
                 Button { session.stop() } label: {
                     HStack(spacing: 6) {
-                        if context.size.width >= 105 { Image(systemName: "stop.fill").font(.caption) }
+                        if context.size.width >= 105 { AstraIcon("stop", size: 14) }
                         Text("Stop")
                     }.frame(maxWidth: .infinity)
                 }
@@ -141,7 +141,7 @@ import SwiftUI
     private var startButton: some View {
         Button { pending = proposal(closed: false) } label: {
             HStack(spacing: 6) {
-                if context.size.width >= 105 { Image(systemName: "play.fill").font(.caption) }
+                if context.size.width >= 105 { AstraIcon("play", size: 14) }
                 Text("Start")
             }.frame(maxWidth: .infinity)
         }
@@ -221,7 +221,7 @@ import SwiftUI
 
     private var stopIcon: some View {
         Button { session.stop() } label: {
-            Image(systemName: "stop.circle.fill").frame(width: 20, height: 22).contentShape(Rectangle())
+            AstraIcon("stop", size: 16).frame(width: 22, height: 24).contentShape(Rectangle())
         }
         .accessibilityLabel("Stop Stay Awake").help("Stop Stay Awake").accessibilityIdentifier("awake.stop")
     }

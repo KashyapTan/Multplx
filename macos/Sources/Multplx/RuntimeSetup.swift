@@ -12,7 +12,7 @@ enum SetupSection: String, CaseIterable, Identifiable {
     case projects = "Projects"
     case models = "Models"
     case usage = "Usage"
-    case library = "Skills and MCP"
+    case library = "Tool library"
     case mcp = "MCP"
     case skills = "Skills"
     case tools = "Updates & recovery"
@@ -24,30 +24,6 @@ enum SetupSection: String, CaseIterable, Identifiable {
     var id: Self { self }
     var label: String { self == .models ? "Models & accounts" : rawValue }
     var isLink: Bool { [.tasks, .github, .browser, .terminal].contains(self) }
-
-    var symbol: String {
-        switch self {
-        case .chat: "bubble.left"
-        case .workspace: "rectangle.3.group"
-        case .graph: "atom"
-        case .widgets: "square.grid.2x2"
-        case .tasks: "checklist"
-        case .github: "arrow.triangle.branch"
-        case .browser: "globe"
-        case .terminal: "terminal"
-        case .projects: "folder"
-        case .models: "cpu"
-        case .usage: "chart.bar"
-        case .library: "square.stack.3d.up"
-        case .mcp: "powerplug"
-        case .skills: "shippingbox"
-        case .tools: "arrow.triangle.2.circlepath"
-        case .preferences: "person.crop.circle"
-        case .appearance: "textformat"
-        case .notifications: "bell"
-        case .menuBar: "menubar.rectangle"
-        }
-    }
 
     static var navigation: [Self] {
         [.chat, .workspace, .graph, .widgets, .tasks, .projects, .github, .browser, .terminal,
@@ -62,14 +38,8 @@ enum SetupSection: String, CaseIterable, Identifiable {
         default: "settings-" + icon
         }
     }
-    /// The bundled SVG is a fallback on systems missing a particular SF Symbol.
-    @MainActor @ViewBuilder var artwork: some View {
-        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            Image(nsImage: image)
-        } else {
-            AstraIcon(icon)
-        }
-    }
+
+    @MainActor var artwork: some View { AstraIcon(icon, size: 17) }
 
     var icon: String {
         switch self {
@@ -78,15 +48,15 @@ enum SetupSection: String, CaseIterable, Identifiable {
         case .widgets: "layout-grid"
         case .tasks: "list-checks"
         case .github: "git-branch"
-        case .browser: "monitor"
+        case .browser: "browser"
         case .terminal: "square-terminal"
         case .workspace: "panels-top-left"
         case .projects: "folders"
         case .models: "coding-agent"
         case .usage: "chart-pie"
-        case .library: "layout-grid"
-        case .mcp: "network"
-        case .skills: "file-code"
+        case .library: "library"
+        case .mcp: "server"
+        case .skills: "skill"
         case .tools: "rotate-cw"
         case .preferences: "user"
         case .appearance: "messages-square"
@@ -141,7 +111,7 @@ struct RuntimeSetup: View {
                     .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                    AstraIcon("x", size: 15)
                         .frame(width: 32, height: 32).background(AstraStyle.hover, in: Circle())
                         .contentShape(Circle())
                 }
@@ -194,7 +164,7 @@ struct RuntimeSetup: View {
             VStack(alignment: .leading, spacing: 12) {
                 if !workspace.demo {
                     Button { select(.library) } label: {
-                        Label("Bring my tools", systemImage: "square.stack.3d.up")
+                        AstraLabel("Open Tool library", icon: "library")
                     }.accessibilityIdentifier("library-open")
                 }
                 if section == .mcp { MCPSettings(workspace: workspace).id(workspace.home) }
@@ -219,12 +189,15 @@ struct RuntimeSetup: View {
             }
         case .menuBar:
             options {
-                AstraSettingRow(title: "Workspace activity", detail: "See updates from the menu bar.") {
+                AstraSettingRow(title: "Workspace activity", icon: "panel-top") {
                     Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
                 }
                 if let statusItemResult { Text(statusItemResult).textSelection(.enabled) }
-                Text("Open activity with ⇧⌘M.").foregroundStyle(AstraStyle.muted)
-                activityButton("Workspace activity", icon: "activity")
+                HStack {
+                    activityButton("Workspace activity", icon: "activity")
+                    Text("⇧⌘M").foregroundStyle(AstraStyle.muted)
+                        .accessibilityLabel("Shift Command M")
+                }
             }
         }
     }
@@ -267,7 +240,7 @@ struct RuntimeSetup: View {
                 }
                 .padding(compact ? 6 : 12)
             }
-            .frame(width: compact ? 52 : 224)
+            .frame(width: compact ? 52 : 232)
             .background(AstraStyle.rail)
             .accessibilityLabel("Settings sections")
             .onChange(of: section, initial: true) { _, item in proxy.scrollTo(item) }
@@ -280,17 +253,17 @@ struct RuntimeSetup: View {
         let key = String((ordinal + 1) % 10)
         let hasShortcut = item != .widgets && ordinal < 10 && !item.isLink
         return Button { select(item) } label: {
-            HStack(spacing: 12) {
-                item.artwork.font(.system(size: 15)).frame(width: 19).accessibilityHidden(true)
+            HStack(spacing: 8) {
+                item.artwork.frame(width: 19)
                 if !compact {
                     Text(item.label).fontWeight(section == item ? .semibold : .regular)
                     if item.isLink {
                         Spacer(minLength: 0)
-                        Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(AstraStyle.muted)
+                        AstraIcon("arrow-up-right", size: 13).foregroundStyle(AstraStyle.muted)
                     }
                 }
             }
-            .padding(.horizontal, compact ? 8 : 12)
+            .padding(.horizontal, compact ? 8 : 9)
             .frame(maxWidth: .infinity, minHeight: compact ? 33 : 36, alignment: compact ? .center : .leading)
             .contentShape(Rectangle())
         }
@@ -306,8 +279,8 @@ struct RuntimeSetup: View {
             if !destination.isLink { select(destination) }
             focusedSection = destination
         }
-        .help(hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
-        .accessibilityLabel(item.rawValue)
+        .help(item == .library ? "Import skills and MCP servers" : hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
+        .accessibilityLabel(item == .library ? "Tool library, import skills and MCP servers" : item.rawValue)
         .accessibilityIdentifier(item.identifier)
         .accessibilityAddTraits(section == item ? .isSelected : [])
     }
@@ -329,7 +302,8 @@ struct RuntimeSetup: View {
                     .fontWeight(.medium)
                 Spacer()
                 if !workspace.demo {
-                    Button("Check again") { Task { await host.refresh() } }
+                    AstraIconButton("Check again", icon: "refresh") { Task { await host.refresh() } }
+                        .help("Refresh workspace status")
                 }
             }.padding(.bottom, 12)
             if let problem = host.problem {
@@ -337,27 +311,25 @@ struct RuntimeSetup: View {
                     .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
             }
             if ready && !connected {
-                AstraSettingRow(title: "Connect an account", detail: "Choose a provider to start chatting.") {
+                AstraSettingRow(title: "Connect an account to start chatting", icon: "user") {
                     Button("Open Models") { select(.models) }.buttonStyle(AstraButtonStyle(primary: true))
                 }
             }
             if !workspace.demo {
                 BackgroundSettings(host: host)
                 Divider()
-                DisclosureGroup(isExpanded: $advanced) {
+                AstraDisclosure("Advanced", isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 0) {
-                        if advanced { ConcurrencySettings(host: host) }
-                        AstraSettingRow(title: "Workspace folder", detail: host.home.path) {
+                        ConcurrencySettings(host: host)
+                        AstraSettingRow(title: "Workspace folder", detail: host.home.path, icon: "folder") {
                             WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
                         }
                         AstraSettingRow(title: "Multplx " + Self.version,
-                                        detail: "Diagnostics exclude accounts, paths and messages.") {
-                            Button("Export diagnostics…") { exportDiagnostics() }
+                                        detail: "Diagnostics exclude accounts, paths and messages.", icon: "inspect") {
+                            Button { exportDiagnostics() } label: { AstraLabel("Export diagnostics…", icon: "export") }
                         }
                         if let exportResult { Text(exportResult).textSelection(.enabled) }
                     }.padding(.top, 10)
-                } label: {
-                    Text("Advanced").fontWeight(.medium)
                 }.padding(.vertical, 14)
                 .accessibilityIdentifier("settings-advanced")
             }

@@ -143,14 +143,21 @@ struct OrbitSettingsTests {
         defaults.set("steer", forKey: "busyFollowUp")
         #expect(BusyFollowUp.mode(for: main, defaults: defaults) == "steer")
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "queue")
-        let view = HostedView(FollowUpSetting(target: worker.id).defaultAppStorage(defaults))
+        let view = HostedView(FollowUpSetting(target: worker.id)
+            .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true))
+        func showsInterruption() -> Bool {
+            view.widgetElements().contains { $0.id == "settings-busy-interruption" }
+        }
         defer { view.close() }
         view.window.displayIfNeeded()
         await Task.yield()
+        #expect(!showsInterruption())
         try view.click(CGPoint(x: view.host.bounds.maxX - 43, y: view.host.bounds.midY))
-        try await view.wait(for: "scoped Steer") { defaults.string(forKey: key) == "steer" }
+        try await view.wait(for: "scoped Steer") { defaults.string(forKey: key) == "steer" && showsInterruption() }
         defaults.set("queue", forKey: "busyFollowUp")
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "steer")
+        try await view.pressWidget("Queue")
+        try await view.wait(for: "scoped Queue") { defaults.string(forKey: key) == "queue" && !showsInterruption() }
         defaults.set("unknown", forKey: key)
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "queue")
     }
@@ -374,7 +381,7 @@ struct OrbitSettingsTests {
         let graph = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .graph,
                                  displayLimit: CGSize(width: 1174, height: 827))
             .defaultAppStorage(defaults)
-        let view = HostedView(graph)
+        let view = HostedView(graph.environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "pause switch") { view.views(NSSwitch.self).count == 1 }
         let toggle = try #require(view.views(NSSwitch.self).first)
@@ -387,7 +394,7 @@ struct OrbitSettingsTests {
             try await view.wait(for: "saved graph pause") { defaults.bool(forKey: "orbitReduceMotion") }
         }
         let start = workspace.resetSequence
-        try view.click(CGPoint(x: bounds.midX - 30, y: bounds.midY + 70))
+        try await view.clickButton("Reset camera")
         try await view.wait(for: "reset graph camera") { workspace.resetSequence == start + 1 }
         #expect(await peer.writes == 0)
     }

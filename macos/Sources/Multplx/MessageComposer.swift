@@ -211,17 +211,10 @@ struct MessageComposer: View {
     }
 
     private var attachButton: some View {
-        Button(action: pickFiles) {
-            AstraIcon("plus", size: 16)
-                .foregroundStyle(AstraStyle.muted)
-                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(busy || content.unconfirmed)
-        .help("Attach files")
-        .accessibilityLabel("Attach files")
-        .accessibilityIdentifier(editorID + "-attach")
+        AstraIconButton("Attach files", icon: "paperclip", action: pickFiles)
+            .foregroundStyle(AstraStyle.muted)
+            .disabled(busy || content.unconfirmed)
+            .accessibilityIdentifier(editorID + "-attach")
     }
 
     @ViewBuilder private var sendButton: some View {
@@ -387,20 +380,15 @@ struct AttachmentRow: View {
 
     private func skillChip(_ attachment: ChatAttachment) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: "book.closed").accessibilityHidden(true)
+            AstraIcon("skill", size: 15)
             Text(verbatim: attachment.name)
                 .lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: 155, alignment: .leading)
                 .accessibilityLabel("Skill \(attachment.name)")
                 .accessibilityIdentifier("chat-skill")
             if let onRemove {
-                Button { onRemove(attachment) } label: {
-                    AstraIcon("x", size: 13).frame(width: 22, height: 24).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Remove skill \(attachment.name)")
-                .accessibilityLabel("Remove skill \(attachment.name)")
-                .accessibilityIdentifier("chat-skill-remove")
+                AstraIconButton("Remove skill \(attachment.name)", icon: "x", size: 12) { onRemove(attachment) }
+                    .accessibilityIdentifier("chat-skill-remove")
             }
         }
         .font(.system(size: 13, weight: .medium))
@@ -450,14 +438,8 @@ private struct AttachmentChip: View {
             .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             if let onRemove {
-                Button { onRemove(attachment) } label: {
-                    AstraIcon("x", size: 14)
-                        .frame(width: 24, height: 26).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).astraSelection(false)
-                .foregroundStyle(AstraStyle.muted)
-                .help("Remove \(attachment.name)")
-                .accessibilityLabel("Remove \(attachment.name)")
+                AstraIconButton("Remove \(attachment.name)", icon: "x", size: 14) { onRemove(attachment) }
+                    .foregroundStyle(AstraStyle.muted)
             }
         }
         .task(id: attachment.id) {

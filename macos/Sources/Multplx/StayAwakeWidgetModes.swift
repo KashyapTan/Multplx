@@ -161,8 +161,8 @@ struct StayAwakeTimerBar: View {
                 .font(.caption.monospacedDigit().weight(.medium))
                 .accessibilityLabel("Idle timer, \(time) remaining")
                 Button { session.stop() } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                    AstraIcon("stop", size: 16)
+                        .frame(width: 22, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop the idle timer")

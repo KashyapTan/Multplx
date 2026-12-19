@@ -36,12 +36,9 @@ struct AgentWorkspaceEvents: View {
         }
         ForEach(dates) { row in
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(AstraStyle.muted).padding(.top, 5)
+                Circle().fill(AstraStyle.muted).frame(width: 7, height: 7).padding(.top, 5).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    header(row)
-                    if let elapsed = AgentEventTime.elapsed(row, since: task) {
-                        Text("\(elapsed) after assignment").font(.caption).foregroundStyle(AstraStyle.muted)
-                    }
+                    header(row, elapsed: AgentEventTime.elapsed(row, since: task))
                     if !row.text.isEmpty { AgentDisclosure(text: row.text, subject: "event") }
                 }
             }
@@ -99,14 +96,15 @@ struct AgentWorkspaceEvents: View {
         }
     }
 
-    private func header(_ row: NativeEvent) -> some View {
+    private func header(_ row: NativeEvent, elapsed: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             let historical = !row.origin.belongsToAssignment(scope.target)
             let actor = row.author(in: scope.changed ? nil : host.snapshot)
             Text(verbatim: [row.agentLabel, historical ? "Earlier assignment" : nil, actor]
                 .compactMap { $0 }.joined(separator: " · ")).font(.headline)
             let status = row.category == "update" && !row.acknowledged ? GraphModel.display(row.status) : row.inboxStatus
-            Text(verbatim: [status, row.agentDate?.formatted(date: .abbreviated, time: .standard)]
+            Text(verbatim: [status, row.agentDate?.formatted(date: .abbreviated, time: .standard),
+                            elapsed.map { "\($0) after assignment" }]
                 .compactMap { $0 }.joined(separator: " · ")).font(.callout).foregroundStyle(AstraStyle.muted)
         }
     }

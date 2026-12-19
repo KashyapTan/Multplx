@@ -45,7 +45,7 @@ struct ConcurrencySettings: View {
     @State private var issue: String?
 
     var body: some View {
-        AstraSettingRow(title: "Simultaneous turns", detail: detail) {
+        AstraSettingRow(title: "Simultaneous turns", detail: detail, icon: "workflow") {
             if busy {
                 ProgressView().controlSize(.small)
             } else if let reviewed, issue == nil {
@@ -62,7 +62,7 @@ struct ConcurrencySettings: View {
                     }
                 }.disabled(!host.isReady)
             } else {
-                Button("Check again") { Task { await check() } }.disabled(!host.isReady)
+                AstraIconButton("Check again", icon: "retry") { Task { await check() } }.disabled(!host.isReady)
             }
         }
         .task { await check() }
@@ -71,10 +71,10 @@ struct ConcurrencySettings: View {
     private var detail: String {
         if let issue { return issue }
         guard let reviewed else { return "Checking the workspace limit…" }
-        let allocation = proposed == 1 ? "Chat and agents take turns." : "One slot is reserved for Chat."
+        let allocation = proposed == 1 ? "Chat and agents take turns." : "One slot stays open for Chat."
         if proposed < reviewed.limit { return "Running turns continue. \(allocation)" }
         if proposed > reviewed.limit { return "More turns may increase usage. Provider limits still apply." }
-        return "\(reviewed.active) active at last check. \(allocation)"
+        return "\(reviewed.active) active at last check · \(allocation)"
     }
 
     private func check(save: Bool = false) async {

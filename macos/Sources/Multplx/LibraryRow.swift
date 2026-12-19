@@ -51,50 +51,32 @@ struct LibraryRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Toggle(item.name, isOn: selected).toggleStyle(.checkbox).labelsHidden()
-                    .disabled(item.compatible.isEmpty).accessibilityIdentifier("library-select-" + item.name)
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: item.kind == "mcp" ? "powerplug" : "shippingbox")
-                            .frame(width: 18).foregroundStyle(AstraStyle.muted)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: item.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                            Text("\(item.kind == "mcp" ? "MCP" : "Skill") · \(LibraryAudience.label(item.source)) · \(scope)")
-                                .font(.callout).foregroundStyle(AstraStyle.muted)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).help(item.name).accessibilityIdentifier("library-details-" + item.name)
-                Text(item.status).font(.callout.weight(.medium)).fixedSize()
-                    .foregroundStyle(item.active ? AstraStyle.text : AstraStyle.muted)
-                    .accessibilityIdentifier("library-status-" + item.name)
-            }
-            if item.active {
-                Text("For \(LibraryAudience.names(item.providers))").font(.callout)
-            } else if let problem = item.blocked ?? item.authentication {
-                Text(verbatim: problem).font(.callout).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 7) {
+            header
+            if let problem = item.blocked ?? item.authentication {
+                Text(verbatim: problem).font(.callout).textSelection(.enabled).padding(.leading, 24)
             } else if item.changed {
-                Text("The source changed. Review the new copy before using it.").font(.callout)
+                Text("Review the updated source before use.").font(.callout).padding(.leading, 24)
             }
             if let selection {
                 let choice = selection.choice(for: item)
-                VStack(alignment: .leading, spacing: 6) {
-                    LibraryMenus(audience: selection, item: item) { model.customize($0, item: item) }
-                    if !choice.roles.isEmpty && !choice.providers.isEmpty {
-                        Text(choice.accessSummary).foregroundStyle(AstraStyle.muted)
+                let menus = LibraryMenus(audience: selection, item: item) { model.customize($0, item: item) }
+                if choice.roles.isEmpty || choice.providers.isEmpty {
+                    menus
+                } else {
+                    AstraDisclosure(choice.accessSummary) {
+                        menus
                     }
-                }.font(.callout).padding(.leading, 24)
+                    .font(.callout)
+                }
             }
             if expanded {
                 Divider()
                 if !item.compatible.isEmpty {
                     Text("Compatible with \(LibraryAudience.names(item.compatible))")
                 }
-                if item.imported {
-                    Text("Roles · \(LibraryAudience.names(item.roles))").foregroundStyle(AstraStyle.muted)
+                if item.imported && !item.active {
+                    grantedAccess
                 }
                 LibraryDetails(item: item)
             }
@@ -109,7 +91,50 @@ struct LibraryRow: View {
             }
         }
         .font(.system(size: 13))
-        .padding(13).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading).astraCard()
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Toggle(item.name, isOn: selected).toggleStyle(.checkbox).labelsHidden()
+                    .disabled(item.compatible.isEmpty).accessibilityIdentifier("library-select-" + item.name)
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 6) {
+                        AstraIcon(item.kind == "mcp" ? "server" : "skill").foregroundStyle(AstraStyle.muted)
+                        Text(verbatim: item.name).fontWeight(.medium)
+                            .lineLimit(expanded ? nil : 1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
+                            .flipsForRightToLeftLayoutDirection(true)
+                    }.frame(minHeight: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("\(expanded ? "Hide" : "Show") details for \(item.name)")
+                .accessibilityIdentifier("library-details-" + item.name)
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityHint(expanded ? "Hide details" : "Show details")
+                Text(item.status).font(.callout.weight(.medium)).fixedSize()
+                    .foregroundStyle(item.active ? AstraStyle.text : AstraStyle.muted)
+                    .accessibilityIdentifier("library-status-" + item.name)
+            }
+            Text("\(item.kind == "mcp" ? "MCP" : "Skill") · \(LibraryAudience.label(item.source)) · \(scope)")
+                .font(.callout).foregroundStyle(AstraStyle.muted).padding(.leading, 24)
+            if item.active { grantedAccess.padding(.leading, 24) }
+        }
+    }
+
+    private var grantedAccess: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { accessLabels }.fixedSize()
+            VStack(alignment: .leading, spacing: 3) { accessLabels }
+        }.font(.callout)
+    }
+
+    @ViewBuilder private var accessLabels: some View {
+        Text("For \(LibraryAudience.names(item.providers))")
+        AstraLabel(item.roles == LibraryAudience.roles ? "All roles" : LibraryAudience.names(item.roles), icon: "agent")
+            .foregroundStyle(AstraStyle.muted)
     }
 
     private var management: some View {
@@ -144,7 +169,7 @@ struct LibraryRow: View {
                     model.beginReview()
                 }.accessibilityIdentifier((item.changed ? "library-review-changes-" : "library-toggle-") + item.name)
             }
-            Button("Remove…") { model.removing = item }
+            AstraIconButton("Remove \(item.name) from Multplx", icon: "trash") { model.removing = item }
                 .accessibilityIdentifier("library-remove-" + item.name)
         }
     }
@@ -160,8 +185,8 @@ struct LibraryDetails: View {
                 Text(verbatim: item.detail).font(.system(size: 12, design: .monospaced))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if item.manual { Text("Use this skill manually from a chat draft.") }
-            if item.disabled { Text("Disabled at the source. Enable it there and rescan.") }
+            if item.manual { Text("Add manually to a chat draft.") }
+            if item.disabled && item.blocked == nil { Text("Enable at the source and rescan.") }
             ForEach(item.warnings.indices, id: \.self) { index in
                 AstraLabel(item.warnings[index], icon: "circle-alert")
             }

@@ -90,12 +90,12 @@ struct PermissionSettings: View {
     }
 
     private var title: some View {
-        Text("Permissions for new sessions").fontWeight(.medium)
+        AstraLabel("Permissions for new sessions", icon: "shield-check").fontWeight(.medium)
     }
 
     @ViewBuilder private var choices: some View {
         if issue != nil {
-            Button("Check again") { Task { await check() } }
+            AstraIconButton("Check again", icon: "retry") { Task { await check() } }
         } else if let proposed {
             HStack(spacing: 1) {
                 ForEach(AgentPermission.allCases) { value in

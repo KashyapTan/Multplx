@@ -147,7 +147,7 @@ import SwiftUI
             HStack {
                 Text("Decision History").font(.headline)
                 Spacer()
-                Button("Close", action: close).accessibilityLabel("Close decision history")
+                AstraIconButton("Close decision history", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -160,8 +160,12 @@ import SwiftUI
                     Text(verbatim: "Brief \(row.question.origin.revision) · \(row.question.questionID ?? "")")
                         .font(.caption).foregroundStyle(.secondary)
                     event("Original question", row.question)
-                    ForEach(row.choices.indices, id: \.self) { index in
-                        Text(verbatim: "• " + row.choices[index]).foregroundStyle(.secondary)
+                    if !row.choices.isEmpty {
+                        AstraDisclosure("Original choices (\(row.choices.count))") {
+                            ForEach(row.choices.indices, id: \.self) { index in
+                                Text(verbatim: "• " + row.choices[index]).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     event("Saved answer", row.decision)
                     if row.submitted {

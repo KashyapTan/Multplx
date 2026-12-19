@@ -123,11 +123,9 @@ struct ChatView: View {
                 .help("Requested model · \(agent.requestedModel ?? "Account default")\nEffective model · \(agent.actualModel ?? "Awaiting provider confirmation")")
             }
             Spacer(minLength: 0)
-            // Match the toolbar's contiguous icon columns while keeping
-            // space between the worker's text actions.
-            HStack(spacing: worker == nil ? 0 : 12) {
+            HStack(spacing: worker == nil ? 0 : 6) {
                 if let worker {
-                    Button("Open task details") { onWorker(worker.id) }.buttonStyle(AstraButtonStyle())
+                    AstraIconButton("Open task details", icon: "details") { onWorker(worker.id) }
                     Button("Done") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
                 } else if let openModelSettings {
                     WorkspaceToolbarButton(symbol: "settings", label: "Models and accounts", action: openModelSettings)
@@ -207,7 +205,7 @@ struct NativeChatConversation: View {
                 Spacer()
                 if let problem = controller.problem {
                     Text(problem).foregroundStyle(.orange).textSelection(.enabled).chatConversationColumn()
-                    Button("Check again") { Task { await controller.refresh() } }.buttonStyle(AstraButtonStyle())
+                    AstraIconButton("Check again", icon: "refresh") { Task { await controller.refresh() } }
                 } else {
                     WorkspaceLoading("Opening workspace")
                 }
@@ -280,6 +278,11 @@ struct NativeChatConversation: View {
                         ChatPromptView(question: question, agent: agent, controller: controller)
                             .disabled((!writable || !controller.isReady) && question.status != "uncertain")
                     }
+                }
+                // Measure actual content before the viewport adds blank space.
+                // Pending questions and cards also need to stay clear of the tray.
+                .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bottom) { item, bottom in
+                    if item?.id == messages.last?.id { item?.transcriptEnd = bottom }
                 }
                 .chatConversationColumn()
                 .padding(.vertical, 30)

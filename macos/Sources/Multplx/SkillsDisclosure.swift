@@ -13,16 +13,15 @@ struct ExtensionDisclosure: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 9) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
-                    .font(.caption.weight(.semibold)).frame(width: 14).foregroundStyle(AstraStyle.muted)
-                    .accessibilityHidden(true)
+                AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 14)
+                    .flipsForRightToLeftLayoutDirection(true).foregroundStyle(AstraStyle.muted)
                 Text(verbatim: name).fontWeight(.medium)
                     .lineLimit(expanded ? nil : 1).truncationMode(.middle)
                     .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 if let status {
                     HStack(spacing: 5) {
                         if attention {
-                            Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                            AstraIcon("circle-alert", size: 14)
                         }
                         Text(verbatim: status)
                     }
@@ -34,6 +33,7 @@ struct ExtensionDisclosure: View {
             .frame(minHeight: 32).padding(.horizontal, 6).contentShape(Rectangle())
         }
         .buttonStyle(.plain).astraSelection(false).focusable()
+        .help(expanded ? "Hide details for \(name)" : "Show details for \(name)")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint(expanded ? "Hide details" : "Show details")
         .onKeyPress(keys: [.leftArrow, .rightArrow, .space, .return], phases: .down) { press in

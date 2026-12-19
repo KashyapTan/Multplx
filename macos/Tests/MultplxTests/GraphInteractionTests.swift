@@ -45,7 +45,7 @@ extension NativeSessionTests {
                 answers.append(text)
                 if answers.count == 1 { throw WorkspaceFailure("Fixture unavailable") }
             }.padding(18)
-        }, width: 308, height: 600)
+        }.environment(\.accessibilityEnabled, true), width: 308, height: 600)
         defer { view.close() }
         func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
         try await view.wait(for: "inline editor") { editor() != nil }
@@ -53,16 +53,11 @@ extension NativeSessionTests {
         let draft = "   Use the smaller change.   "
         field.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
         let pane = try #require(field.enclosingScrollView?.superview?.enclosingScrollView?.documentView)
-        func send(shift: CGFloat) throws {
-            let area = field.convert(field.bounds, to: view.host)
-            let edge = pane.convert(pane.bounds, to: view.host).maxX
-            try view.click(CGPoint(x: edge - 78, y: area.maxY + 27 + shift))
-        }
         try await Task.sleep(for: .milliseconds(60))
         view.host.layoutSubtreeIfNeeded()
         let initialHeight = pane.frame.height
         let initialPosition = field.convert(field.bounds, to: pane).minY
-        try send(shift: 0)
+        try await view.clickButton("Send answer")
         // Scrollbars can also reflow the question above the editor. Only the
         // extra height below the draft belongs to the provider rejection.
         func errorHeight() -> CGFloat {
@@ -73,7 +68,7 @@ extension NativeSessionTests {
         }
         #expect(field.string == draft)
         #expect(state.answers[key] == draft)
-        try send(shift: errorHeight())
+        try await view.clickButton("Send answer")
         try await view.wait(for: "submitted question") {
             answers.count == 2 && !view.views(NSTextView.self).contains { $0 === field }
         }

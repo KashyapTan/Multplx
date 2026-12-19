@@ -13,11 +13,14 @@ struct ProviderSetupView: View {
         let preferred = connections.active ?? selection ?? connections.currentProvider
         let provider = choices.contains(preferred) ? preferred : (choices.first ?? preferred)
         let setup = connections.setup(for: provider)
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Connect " + (provider == .cursor ? provider.packageName : provider.displayName))
-                .font(.system(size: 23, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("provider-setup")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                AstraIcon("credentials", size: 22)
+                Text("Connect " + (provider == .cursor ? provider.packageName : provider.displayName))
+                    .font(.system(size: 23, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("provider-setup")
+            }
             if choices.count > 1 {
                 Picker("Provider", selection: Binding(get: { provider }, set: { selection = $0 })) {
                     ForEach(choices, id: \.self) { Text($0 == .cursor ? $0.packageName : $0.displayName).tag($0) }
@@ -27,10 +30,11 @@ struct ProviderSetupView: View {
             }
             ProviderSetupControls(connections: connections, context: .welcome, provider: provider)
             if setup.phase == .ready && provider != connections.currentProvider {
-                Button("Choose a model for this chat") {
+                Button("Choose model") {
                     onReady()
                     openModelSettings?()
                 }.buttonStyle(AstraButtonStyle(primary: true))
+                    .accessibilityLabel("Choose a model for this chat")
                     .accessibilityIdentifier("provider-choose-model")
             }
             if setup.cancel == nil && setup.phase != .ready && !connections.changingPlan {
@@ -57,22 +61,29 @@ struct ProviderSetupControls: View {
 
     var body: some View {
         let setup = connections.setup(for: provider)
-        VStack(alignment: .leading, spacing: context == .welcome ? 14 : 7) {
+        VStack(alignment: .leading, spacing: context == .welcome ? 12 : 7) {
             // The Settings row already identifies the signed-in account.
             if context != .settings || !setup.offers(.approvePlan) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     if setup.working { ProgressView().controlSize(.small) }
+                    else if setup.phase == .unavailable { AstraIcon("circle-alert") }
+                    else if setup.phase == .ready { AstraIcon("circle-check") }
                     Text(verbatim: setup.title).fontWeight(.medium)
                         .accessibilityIdentifier("provider-setup-status")
                 }
             }
-            if !setup.diagnostics.isEmpty {
-                Text(verbatim: setup.diagnostics.joined(separator: "\n"))
-                    .font(.callout).textSelection(.enabled)
+            if let issue = setup.diagnostics.first {
+                Text(verbatim: issue).font(.callout).textSelection(.enabled)
                     .accessibilityIdentifier("provider-setup-diagnostics")
+                if setup.diagnostics.count > 1 {
+                    AstraDisclosure("More diagnostics (\(setup.diagnostics.count - 1))") {
+                        Text(verbatim: setup.diagnostics.dropFirst().joined(separator: "\n"))
+                            .font(.callout).textSelection(.enabled)
+                    }.id(provider)
+                }
             }
             if !setup.skippedPackages.isEmpty {
-                DisclosureGroup("Skipped installations (\(setup.skippedPackages.count))") {
+                AstraDisclosure("Skipped installations (\(setup.skippedPackages.count))") {
                     Text(verbatim: setup.skippedPackages.joined(separator: "\n"))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -142,10 +153,23 @@ struct ProviderSetupPrimary: View {
 
     var body: some View {
         if let primary = setup.primary {
-            Button(primary.title) { connections.select(primary.action, from: setup) }
-                .buttonStyle(AstraButtonStyle(primary: true))
-                .accessibilityIdentifier(identifier(primary.action))
-                .disabled(connections.changingPlan || connections.signingOut || connections.pendingSignOut != nil || connections.refreshingUsage != nil)
+            Button { connections.select(primary.action, from: setup) } label: {
+                AstraLabel(primary.title, icon: icon(primary.action))
+            }
+            .buttonStyle(AstraButtonStyle(primary: true))
+            .accessibilityLabel(Text(verbatim: primary.title))
+            .accessibilityIdentifier(identifier(primary.action))
+            .disabled(connections.changingPlan || connections.signingOut || connections.pendingSignOut != nil || connections.refreshingUsage != nil)
+        }
+    }
+
+    private func icon(_ action: ProviderSetup.Action) -> String {
+        switch action {
+        case .check: "refresh"
+        case .open: "open-external"
+        case .verifyAccount, .approvePlan: "shield-check"
+        case .use(.download), .useCLI(.download): "download"
+        default: "credentials"
         }
     }
 

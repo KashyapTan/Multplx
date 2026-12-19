@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Foundation supplies block boundaries and inline styles. SwiftUI Text only
@@ -108,6 +109,15 @@ struct ChatMarkdown: View, Equatable {
             ViewThatFits(in: .horizontal) {
                 table(block)
                 AstraScrollView(.horizontal) { table(block) }
+                    // SwiftUI reserves no space in overlay mode, but Astra's
+                    // scrollbar always sits outside the document viewport.
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if NSScroller.preferredScrollerStyle == .overlay {
+                            Color.clear
+                                .frame(height: AstraScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
             .padding(.vertical, 5)
         case .prose:

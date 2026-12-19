@@ -70,11 +70,11 @@ struct ProviderSetup: Equatable {
     static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md for the orchestrator and workers across projects. " + hookNotice
     private static let terms = "Plan limits and charges apply. " + privateGuidance
     private static let cliTerms = """
-    Codex checks your CLI profile for a ChatGPT login and uses its active workspace. Organization policies, plan limits and charges apply. Codex may refresh your login and save chats in Codex history. Multplx shows only its own chats.
+    Codex uses your CLI profile’s ChatGPT login and active workspace. Organization policies, plan limits and charges apply. Codex may refresh your login and save chats in Codex history. Multplx shows only its own chats.
 
     The orchestrator and workers across projects share your current and future personal AGENTS.md. A separate account uses an app-only file in User Preferences.
 
-    Managed Codex hooks and, with a CLI profile, trusted personal command hooks can run local commands for all agents, see prompts and tool activity, and change or block actions.
+    Managed Codex hooks and trusted personal command hooks from the CLI profile can run local commands for all agents, see prompts and tool activity, and change or block actions.
     """
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
@@ -190,7 +190,7 @@ struct ProviderSetup: Equatable {
             title = notice ?? "Checking " + name + "…"
             if !cancelling { cancel = Option("Stop setup", .cancel) }
             if attemptedSource == .workspace, request != nil {
-                detail = "Complete sign-in in your browser if prompted. Stopping here won’t close the browser."
+                detail = "Follow any browser prompts. Stopping setup leaves the browser open."
             }
             return
         }
@@ -322,7 +322,7 @@ struct ProviderSetup: Equatable {
             detail = ProviderAccount.claudeTerms + "\n\n" + (offersCLI ? Self.claudeProfile :
                 "Claude checks this workspace’s private sign-in and may open your browser.")
         case .cursor:
-            detail = "Cursor Agent checks this workspace’s private sign-in. If it’s missing or expires, Cursor opens your browser. You’ll choose whether to allow plan charges after sign-in."
+            detail = "Cursor Agent opens your browser if this workspace’s private sign-in is missing or expires. After sign-in, choose whether to allow plan charges."
         }
         // A manual file selection is available only from More options,
         // even if this architecture cannot download a provider.

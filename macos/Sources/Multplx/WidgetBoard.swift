@@ -90,9 +90,9 @@ struct OrbitTaskTile: View {
             page = (plan.page + 1) % plan.pageCount
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "square.stack")
+                AstraIcon("layout-grid", size: 14)
                 Text("\(plan.page + 1) / \(plan.pageCount)").monospacedDigit()
-                Image(systemName: "chevron.right")
+                AstraIcon("chevron-right", size: 12)
             }
             .font(.caption.weight(.medium))
             .padding(.horizontal, 8).frame(height: 24)

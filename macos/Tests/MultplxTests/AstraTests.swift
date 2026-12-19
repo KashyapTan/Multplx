@@ -74,7 +74,8 @@ import Testing
                    "scan", "shield-check", "square-terminal", "triangle-alert", "x"]
     for name in Set(SetupSection.allCases.map(\.icon) + actions) {
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
-        #expect(image.size == NSSize(width: 24, height: 24))
+        let side: CGFloat = ["library", "browser", "skill", "server"].contains(name) ? 96 : 24
+        #expect(image.size == NSSize(width: side, height: side))
     }
 }
 

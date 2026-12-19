@@ -81,11 +81,32 @@ public struct PersonalShellView: View {
     private let directory: URL
     @State private var tabs: PersonalShellTabs
     private let onLastClose: () -> Void
+    private var iconProvider: (@MainActor (String, CGFloat) -> NSImage?)?
+    @State private var showingShortcuts = false
 
     public init(directory: URL, tabs: PersonalShellTabs? = nil, onLastClose: @escaping () -> Void = {}) {
         self.directory = directory
         self.onLastClose = onLastClose
         _tabs = State(initialValue: tabs ?? PersonalShellTabs())
+    }
+
+    /// The hosting app supplies its own template artwork without a resource dependency here.
+    public func shellIcons(_ provider: @escaping @MainActor (String, CGFloat) -> NSImage?) -> Self {
+        var view = self
+        view.iconProvider = provider
+        return view
+    }
+
+    private func icon(_ name: String, fallback: String, size: CGFloat = 16) -> some View {
+        Group {
+            if let image = iconProvider?(name, size) {
+                Image(nsImage: image).renderingMode(.template)
+            } else {
+                Image(systemName: fallback).font(.system(size: size))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 
     public var body: some View {
@@ -97,28 +118,33 @@ public struct PersonalShellView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, 22).padding(.vertical, 18)
                     .background(Color(white: 0.045))
-                HStack(spacing: 16) {
+                HStack(spacing: 10) {
                     if let message = current.exitMessage {
                         Text(message)
                         Spacer()
                         Button("New Terminal") { tabs.open(in: directory) }
                     } else {
-                        Label("zsh", systemImage: "terminal")
+                        icon("terminal", fallback: "terminal", size: 14)
+                        Text("zsh").monospaced()
                         Text("Started in \(current.directory.path)")
                             .truncationMode(.middle).lineLimit(1)
+                            .textSelection(.enabled)
                             .help(current.directory.path)
                         Spacer()
-                        Text("⌃Z  Suspend").help("Suspend the foreground job. Type jobs to list jobs or fg to resume.")
-                        Text("⌃C  Interrupt").help("Interrupt the foreground job.")
+                        shortcuts
                     }
                 }
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20).frame(minHeight: 42)
             } else {
                 ContentUnavailableView {
-                    Label("Personal terminal", systemImage: "terminal")
+                    Label {
+                        Text("Personal terminal")
+                    } icon: {
+                        icon("terminal", fallback: "terminal", size: 32)
+                    }
                 } description: {
-                    Text("Choose a folder or start in your home folder. Commands run with your Mac account’s file access.")
+                    Text("Start at home or choose a folder. Commands use your Mac account’s file access.")
                 }
             }
         }
@@ -129,8 +155,52 @@ public struct PersonalShellView: View {
         }
     }
 
+    private func toolButton(_ title: String, icon name: String, fallback: String, help: String? = nil,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            icon(name, fallback: fallback)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(title)
+        .help(help ?? title)
+    }
+
+    private var shortcuts: some View {
+        toolButton("Terminal shortcuts", icon: "keyboard", fallback: "keyboard") {
+            showingShortcuts.toggle()
+        }
+        .accessibilityIdentifier("terminal-shortcuts")
+        .popover(isPresented: $showingShortcuts) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Terminal shortcuts").font(.headline)
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    GridRow {
+                        Text("⌃C").accessibilityLabel("Control C")
+                        Text("Interrupt the foreground job")
+                    }
+                    GridRow {
+                        Text("⌃Z").accessibilityLabel("Control Z")
+                        Text("Suspend the foreground job")
+                    }
+                    GridRow {
+                        Text("jobs").monospaced()
+                        Text("List jobs")
+                    }
+                    GridRow {
+                        Text("fg").monospaced()
+                        Text("Resume in the foreground")
+                    }
+                }
+            }
+            .foregroundStyle(.primary)
+            .padding(16)
+        }
+    }
+
     private var tabStrip: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 6) {
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -154,25 +224,23 @@ public struct PersonalShellView: View {
                     if let id { scroll.scrollTo(id) }
                 }
             }
-            Button("New Terminal", systemImage: "plus") { tabs.open(in: directory) }
-                .help("New personal shell in your home folder")
-                .accessibilityIdentifier("terminal-new")
-            Button("Open in Folder…", systemImage: "folder.badge.plus", action: chooseFolder)
-                .help("New terminal in a folder…")
+            toolButton("New Terminal", icon: "plus", fallback: "plus", help: "New personal shell in your home folder") {
+                tabs.open(in: directory)
+            }
+            .accessibilityIdentifier("terminal-new")
+            toolButton("Open in Folder…", icon: "folder-plus", fallback: "folder.badge.plus",
+                       help: "New terminal in a folder…", action: chooseFolder)
                 .accessibilityIdentifier("terminal-folder")
             if let current = tabs.current {
-                Button("Close \(current.title)", systemImage: "xmark") {
+                toolButton("Close \(current.title)", icon: "x", fallback: "xmark") {
                     tabs.close(current, confirm: PersonalShellTabs.confirmClose)
                     if tabs.sessions.isEmpty { onLastClose() }
                 }
-                .help("Close this terminal tab")
                 .accessibilityIdentifier("terminal-close")
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 5)
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
     }
 
     private func chooseFolder() {

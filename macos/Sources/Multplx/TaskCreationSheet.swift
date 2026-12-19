@@ -6,7 +6,8 @@ struct TaskCreationButton: View {
     @State private var presenting = false
 
     var body: some View {
-        Button("New Task", systemImage: "plus") { presenting = true }
+        Button { presenting = true } label: { AstraLabel("New Task", icon: "plus") }
+            .help("Create a task in the main chat")
             .disabled(disabled || !host.isReady)
             .accessibilityIdentifier("taskCreation.open")
             .sheet(isPresented: $presenting) { TaskCreationSheet().environment(host) }
@@ -28,7 +29,13 @@ struct TaskCreationSheet: View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.selectedRequest == nil ? "New Task" : "Task delivery").font(.title2.bold())
+                    HStack(spacing: 5) {
+                        Text(model.selectedRequest == nil ? "New Task" : "Task delivery").font(.title2.bold())
+                        if model.selectedRequest == nil {
+                            AstraInfoButton("About task briefs", detail: "Describe the work for each agent. To include attachments, use Chat.")
+                                .accessibilityIdentifier("taskCreation.help")
+                        }
+                    }
                     Text("Main chat · \(host.snapshot?.main?.name ?? "Orchestrator")")
                         .foregroundStyle(AstraStyle.muted).lineLimit(1)
                 }
@@ -49,8 +56,12 @@ struct TaskCreationSheet: View {
                     editor(batch, item, snapshot)
                 }
             } else {
-                ContentUnavailableView("New Task unavailable", systemImage: "exclamationmark.triangle",
-                    description: Text(host.problem?.message ?? "Waiting for the workspace."))
+                ContentUnavailableView {
+                    AstraIcon("triangle-alert", size: 34)
+                    Text("New Task unavailable")
+                } description: {
+                    Text(host.problem?.message ?? "Waiting for the workspace.")
+                }
             }
             if let message = model.storageProblem ?? model.problem {
                 Text(message).foregroundStyle(.red).lineLimit(3).help(message).textSelection(.enabled)
@@ -92,14 +103,19 @@ struct TaskCreationSheet: View {
                     Text("Assignment").font(.headline)
                 }
                 Spacer()
-                Button("Duplicate", systemImage: "plus.square.on.square") {
+                Button {
                     var copy = item
                     copy.id = UUID().uuidString
                     copy.name = "\(item.title) \(batch.items.count + 1)"
                     append(copy)
-                }
-                Button("Add Task", systemImage: "plus") { append(TaskCreationItem(projectID: item.projectID, provider: item.provider, model: item.model)) }
-                    .accessibilityIdentifier("taskCreation.add")
+                } label: { AstraLabel("Duplicate", icon: "duplicate") }
+                .help("Add a copy of this task and its brief")
+                .accessibilityIdentifier("taskCreation.duplicate")
+                Button {
+                    append(TaskCreationItem(projectID: item.projectID, provider: item.provider, model: item.model))
+                } label: { AstraLabel("Add Task", icon: "plus") }
+                .help("Start a blank task with this project, provider and model")
+                .accessibilityIdentifier("taskCreation.add")
             }
             AstraScrollView {
                 TaskCreationEditor(item: Binding(get: {
@@ -146,7 +162,7 @@ struct TaskCreationSheet: View {
                     .font(.headline).accessibilityIdentifier("taskCreation.receipt")
             }
             Text(model.receipt == nil ? "Your original request is saved locally." :
-                 "Open Tasks to follow each assignment. Saved confirms intake only.")
+                 "Saved confirms intake only. Track progress in Tasks.")
                 .foregroundStyle(AstraStyle.muted)
             AstraScrollView {
                 VStack(spacing: 9) {
@@ -158,11 +174,19 @@ struct TaskCreationSheet: View {
                                 Spacer()
                                 Text(agent?.state.capitalized ?? (model.receipt == nil ? "Unconfirmed" : "Saved"))
                             }
-                            Text("\(item.role.rawValue.capitalized) · \(agent?.provider ?? (item.provider.isEmpty ? "Role default" : item.provider)) · Requested \(agent?.requestedModel ?? (item.model.isEmpty ? "default" : item.model)) · Actual \(agent?.actualModel ?? "unverified")")
+                            let provider = agent?.provider ?? (item.provider.isEmpty ? "Role default" : item.provider)
+                            let requested = agent?.requestedModel ?? (item.model.isEmpty ? nil : item.model)
+                            let actual = agent?.actualModel
+                            let models = if let actual, actual == requested {
+                                "Requested and actual \(actual)"
+                            } else {
+                                "Requested \(requested ?? "default") · Actual \(actual ?? "unverified")"
+                            }
+                            Text("\(item.role.rawValue.capitalized) · \(provider) · \(models)")
                                 .font(.callout).foregroundStyle(AstraStyle.muted)
-                            DisclosureGroup("Brief and task ID") {
-                                Text(item.text).textSelection(.enabled)
-                                Text(item.id).font(.caption.monospaced()).textSelection(.enabled)
+                            AstraDisclosure("Brief and task ID") {
+                                Text(verbatim: item.text).textSelection(.enabled)
+                                Text(verbatim: item.id).font(.caption.monospaced()).textSelection(.enabled)
                             }
                         }.padding(12).astraCard()
                     }
@@ -290,11 +314,11 @@ private struct TaskCreationEditor: View {
                     TextField("Seconds", value: $item.holdSeconds, format: .number.grouping(.never))
                         .frame(width: 76).accessibilityIdentifier("taskCreation.wait")
                     Stepper("Adjust by 30 seconds", value: $item.holdSeconds, in: 0...86_400, step: 30).labelsHidden()
+                        .help("Adjust by 30 seconds, up to 24 hours")
                     Text(item.holdSeconds == 0 ? "seconds · Off" : "seconds after acknowledgement")
                         .foregroundStyle(AstraStyle.muted)
                 }
             }
-            Text("Use Chat to include attachments.").font(.callout).foregroundStyle(AstraStyle.muted)
         }.pickerStyle(.menu).padding(2).onAppear { writing = true }
     }
 }

@@ -47,12 +47,9 @@ struct ChatSidebar: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("chat-agents-heading")
                 Spacer()
-                Button { showAgents(nil) } label: {
-                    AstraIcon("network", size: 15).frame(width: 24, height: 24).contentShape(Rectangle())
-                }
-                .accessibilityLabel("See hierarchy").help("See hierarchy")
-                .accessibilityIdentifier("chat-hierarchy")
-                .disabled(snapshot == nil)
+                AstraIconButton("See hierarchy", icon: "network", size: 14) { showAgents(nil) }
+                    .accessibilityIdentifier("chat-hierarchy")
+                    .disabled(snapshot == nil)
             }
             .foregroundStyle(AstraStyle.muted)
             .padding(.horizontal, 12)
@@ -146,20 +143,17 @@ struct ChatSidebar: View {
             .accessibilityAddTraits(selection == node.id ? .isSelected : [])
             .help("\(node.title) · \(node.statusLabel)")
             if hasQuestion {
-                Button { showTask(node.id) } label: {
-                    AstraIcon("circle-question-mark", size: 15).frame(width: 24, height: 30).contentShape(Rectangle())
+                AstraIconButton("Review question for \(node.title)", icon: "circle-question-mark") {
+                    showTask(node.id)
                 }
-                .accessibilityLabel("Review question for \(node.title)")
             }
             if row.expandable {
                 let closed = collapsed.contains(node.id)
-                Button {
+                AstraIconButton(closed ? "Expand \(node.title)" : "Collapse \(node.title)",
+                                icon: closed ? "chevron-right" : "chevron-down", size: 14) {
                     _ = GraphLayout.setCollapsed(!closed, branch: node.id, in: &collapsed)
-                } label: {
-                    AstraIcon(closed ? "chevron-right" : "chevron-down", size: 14)
-                        .frame(width: 24, height: 30).contentShape(Rectangle())
                 }
-                .accessibilityLabel(closed ? "Expand \(node.title)" : "Collapse \(node.title)")
+                .accessibilityValue(closed ? "Collapsed" : "Expanded")
                 .accessibilityIdentifier("chat-branch-" + node.id)
             }
         }

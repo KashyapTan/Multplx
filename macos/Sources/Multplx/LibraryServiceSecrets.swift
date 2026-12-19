@@ -67,7 +67,7 @@ private struct ServiceEntry: View {
         VStack(alignment: .leading, spacing: 8) {
             if editing {
                 Text(verbatim: item.detail).textSelection(.enabled)
-                Text("Only enter credentials you trust this server to receive when listing or using its tools.")
+                Text("This server receives your credentials when listing or using tools. Only continue if you trust it.")
                 ForEach(item.environment, id: \.self) { key in
                     LabeledContent {
                         SecureField(key, text: Binding(
@@ -88,7 +88,7 @@ private struct ServiceEntry: View {
                 Button("Enter credentials…") { editing = true }
             }
             if editing || item.authentication == nil {
-                Text("Held in memory until you forget them or the workspace host stops. The host can keep running in the background.")
+                Text("Credentials stay in memory until you forget them or the host stops. The host can run in the background.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if failed { Text("Change unconfirmed. Rescan before trying again.").foregroundStyle(.orange) }

@@ -56,8 +56,8 @@ struct TasksWidget: View {
             context.workspace.showTask(task.key)
         } label: {
             HStack(spacing: context.size.width < 106 ? 3 : 6) {
-                Image(systemName: task.decisions.contains(where: \.isOpen) ? "questionmark.circle" :
-                      task.state == "completed" ? "checkmark.circle" : "circle")
+                AstraIcon(task.decisions.contains(where: \.isOpen) ? "circle-question-mark" :
+                          task.state == "completed" ? "circle-check" : "circle", size: 14)
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: task.title).lineLimit(context.size.width < 106 ? 3 : 1)

@@ -20,6 +20,13 @@ struct GitWidgetDetailTests {
             .environment(\.openURL, OpenURLAction { _ in .discarded }),
             width: context.size.width, height: context.size.height)
         defer { widget.close() }
+        func exposesCommit() -> Bool { widget.widgetElements().contains { $0.label == "Copy full HEAD commit ID" } }
+        try await widget.wait(for: "Commit details") { widget.widgetElements().contains { $0.label == "Commit IDs" } }
+        #expect(!exposesCommit())
+        try await widget.pressWidget("Commit IDs")
+        try await widget.wait(for: "Copy commit ID") { exposesCommit() }
+        try await widget.pressWidget("Commit IDs")
+        try await widget.wait(for: "Collapse commit IDs") { !exposesCommit() }
         try await widget.pressWidget("Open Changes")
         try await widget.wait(for: "Changes inspector") { presented != nil }
         let inspector = try #require(presented)

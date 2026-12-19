@@ -14,7 +14,7 @@ struct ModelRequestButton: View {
             review = current
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "square.stack.3d.up").accessibilityHidden(true)
+                AstraIcon("coding-agent")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(request.title).font(.system(size: 13, weight: .semibold))
                     if !compact {
@@ -24,7 +24,7 @@ struct ModelRequestButton: View {
                     }
                 }
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
             }
             .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 12)
             .contentShape(Rectangle()).astraCard()
@@ -62,8 +62,12 @@ struct ModelRequestPicker: View {
             }
             tasks
             if request.options.isEmpty {
-                ContentUnavailableView("No verified models", systemImage: "person.crop.circle.badge.questionmark",
-                    description: Text("Check your accounts in Settings, then return to Inbox."))
+                ContentUnavailableView {
+                    AstraIcon("credentials", size: 32)
+                    Text("No verified models")
+                } description: {
+                    Text("Check your accounts in Settings, then return to Inbox.")
+                }
             } else {
                 results
             }
@@ -134,7 +138,7 @@ struct ModelRequestPicker: View {
         return HStack(spacing: 6) {
             Button { activate(item) } label: {
                 HStack {
-                    Image(systemName: option == nil ? "circle" : "checkmark.circle.fill")
+                    AstraIcon(option == nil ? "circle" : "circle-check")
                         .foregroundStyle(current ? AstraStyle.text : AstraStyle.muted)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: title).fontWeight(.medium).truncationMode(.middle)
@@ -170,7 +174,7 @@ struct ModelRequestPicker: View {
         let matches = review.matches(for: active, search: query)
         return VStack(spacing: 6) {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                AstraIcon("search").foregroundStyle(AstraStyle.muted)
                 TextField("Search models or providers", text: $query)
                     .textFieldStyle(.plain).focused($searching)
                     .accessibilityIdentifier("model-search")
@@ -180,8 +184,7 @@ struct ModelRequestPicker: View {
                     .onKeyPress(.upArrow) { cursor = max(0, cursor - 1); return .handled }
                     .onSubmit { if matches.indices.contains(cursor) { pick(matches[cursor]) } }
                 if !query.isEmpty {
-                    Button { query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("Clear search")
+                    AstraIconButton("Clear search", icon: "circle-x", size: 12) { query = ""; searching = true }
                 }
             }
             .padding(9).astraCard(radius: 9)
@@ -211,7 +214,7 @@ struct ModelRequestPicker: View {
                     Text(verbatim: review.detail(option)).font(.caption).foregroundStyle(.secondary)
                 }.fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                if selected { Image(systemName: "checkmark") }
+                if selected { AstraIcon("check") }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(highlighted ? AstraStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 8))

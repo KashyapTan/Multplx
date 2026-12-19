@@ -153,7 +153,7 @@ struct AgentGraphView: View {
         default: "\(active) active agents"
         }
         if questions == 0 { return agents }
-        let waiting = questions == 1 ? "1 question awaiting you" : "\(questions) questions awaiting you"
+        let waiting = questions == 1 ? "1 open question" : "\(questions) open questions"
         return "\(agents) · \(waiting)"
     }
 
@@ -343,8 +343,7 @@ private struct GraphDisclosureButton: NSViewRepresentable {
 
     func updateNSView(_ button: NSButton, context: Context) {
         button.isEnabled = isEnabled
-        button.image = NSImage(systemSymbolName: isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold))
+        button.image = AstraResources.icon(isCollapsed ? "chevron-right" : "chevron-down", size: 12)
         button.contentTintColor = NSColor(tint)
         button.toolTip = label
         button.setAccessibilityIdentifier(identifier)

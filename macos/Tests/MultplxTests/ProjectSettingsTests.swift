@@ -114,7 +114,7 @@ import Testing
         let model = ProjectSettingsModel()
         let page = ProjectSettings(model: model, home: home).environment(host).buttonStyle(AstraButtonStyle())
             .padding(12).astraPanel()
-        let view = HostedView(page, width: 880, height: 640)
+        let view = HostedView(page.environment(\.accessibilityEnabled, true), width: 880, height: 640)
         defer { view.close() }
         try await view.wait(for: "project list") { model.catalog != nil && !model.busy }
         #expect(model.connectionIssue == nil)
@@ -139,6 +139,8 @@ import Testing
         model.search = "CHECKOUT"
         #expect(model.visibleProjects.count == 3)
         let member = try #require(model.visibleProjects.first)
+        let manage = "Manage " + model.checkoutName(member)
+        try await view.wait(for: manage) { view.widgetElements().contains { $0.menuName == manage } }
         await model.use(member, target: target)
         #expect(model.catalog?.main?.projectID == member.id)
         await model.use(member, target: target, review: true)

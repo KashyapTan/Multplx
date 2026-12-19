@@ -111,7 +111,7 @@ struct UsageQuotaCard: View {
                 if let failure {
                     Text(verbatim: failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
                 } else if quota.observedAt == nil && !checking {
-                    Text("Refresh usage to check the connected Codex account.").foregroundStyle(AstraStyle.muted)
+                    Text("Refresh to check this account.").foregroundStyle(AstraStyle.muted)
                 }
                 if !quota.windows.isEmpty {
                     DisclosureGroup(isExpanded: $expanded) {
@@ -194,12 +194,12 @@ struct UsageDenialNotice: View {
 
     var body: some View {
         HStack {
-            Text(Self.message).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+            AstraLabel(Self.message, icon: "triangle-alert").font(.callout).textSelection(.enabled)
             Spacer(minLength: 0)
             if let connections {
                 UsageRecheck(connections: connections)
             } else {
-                Button("Check again") { Task { await refresh() } }
+                AstraIconButton("Check again", icon: "retry") { Task { await refresh() } }
             }
         }
         .task(id: expiry) {

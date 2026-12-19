@@ -110,7 +110,7 @@ struct WidgetFrame<Content: View>: View {
     }
 
     private var gripHelp: String {
-        var lines = [kind.title]
+        var lines = [kind.title, kind.detail]
         if let count { lines.append(count.description) }
         if !expanded { lines.append("Drag to move or drag a corner to resize.") }
         return lines.joined(separator: "\n")
@@ -146,14 +146,15 @@ struct WidgetFrame<Content: View>: View {
             if collapsed { Spacer(minLength: 0) }
             if !collapsed && kind == .tasks && size.width >= 130 {
                 Button(action: workspace.showTasks) {
-                    Image(systemName: "arrow.up.right").frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
+                    AstraIcon("arrow-up-right", size: 14)
+                        .frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Open all tasks").help("Open all tasks")
             }
             if let toggleExpansion, !collapsed, !warning || size.width >= 124 {
                 Button(action: toggleExpansion) {
-                    Image(systemName: expanded ? "xmark" : "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.medium)).frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
+                    AstraIcon(expanded ? "x" : "maximize", size: 14)
+                        .frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
                 }
                 .keyboardShortcut(expanded ? .cancelAction : nil)
                 .accessibilityIdentifier("widget-enlarge-" + kind.rawValue)
@@ -163,8 +164,8 @@ struct WidgetFrame<Content: View>: View {
             if warning { StayAwakeBadge(session: workspace.widgets.awake) }
             if !expanded {
                 Button(action: fold) {
-                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                        .font(.caption.weight(.medium)).frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
+                    AstraIcon(collapsed ? "chevron-down" : "chevron-up", size: 14)
+                        .frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
                 }
                 .accessibilityLabel((collapsed ? "Expand " : "Collapse ") + kind.title)
                 .help((collapsed ? "Expand " : "Collapse ") + kind.title)

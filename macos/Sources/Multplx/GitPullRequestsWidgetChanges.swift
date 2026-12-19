@@ -29,19 +29,13 @@ import SwiftUI
                 Text("Changes").font(.title3.weight(.semibold))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Button { file = nil; reload = UUID() } label: {
-                    WidgetSymbol(.retry, label: "Reload the changed files")
-                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                AstraIconButton("Refresh changed files", icon: "refresh") {
+                    file = nil
+                    reload = UUID()
                 }
-                    .buttonStyle(.plain).disabled(busy || !scope.current(host))
-                    .help("Reload the changed files")
-                    .accessibilityLabel("Refresh changed files")
-                    .accessibilityValue(mode.title)
-                Button(action: onClose) {
-                    WidgetSymbol(.close, label: "Close Changes")
-                        .frame(width: 24, height: 24).contentShape(Rectangle())
-                }
-                    .buttonStyle(.plain).help("Close Changes").accessibilityLabel("Close Changes")
+                .disabled(busy || !scope.current(host))
+                .accessibilityValue(mode.title)
+                AstraIconButton("Close Changes", icon: "x", action: onClose)
             }
             if !scope.current(host) {
                 Text("This assignment or project changed, or the workspace is unavailable. Reopen Changes to continue.")
@@ -60,7 +54,7 @@ import SwiftUI
                     Text(project.name).font(.headline)
                 }
                 if scope.managed {
-                    DisclosureGroup(scope.target.taskID) {
+                    AstraDisclosure(scope.target.taskID) {
                         LabeledContent("Revision", value: String(scope.target.revision))
                         LabeledContent("Attempt", value: scope.target.attemptID)
                         LabeledContent("Generation", value: String(scope.target.generation))
@@ -133,7 +127,7 @@ import SwiftUI
                     Button { file = row.id } label: {
                         HStack {
                             fileLabel(row)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            AstraIcon("chevron-right", size: 12).foregroundStyle(.secondary)
                         }
                         .padding(8).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain).disabled(busy || issue != nil)

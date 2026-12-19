@@ -17,14 +17,16 @@ struct CompanionGitHubView: View {
     var body: some View {
         AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Label("GitHub", systemImage: "arrow.triangle.pull").font(.headline)
                 account
                 if let issue = reader.issue {
                     Text(issue.localizedDescription).foregroundStyle(.orange).accessibilityIdentifier("github-issue")
                 }
                 Divider()
-                TextField("PR URL or owner/repo#123", text: $reference)
-                    .accessibilityIdentifier("github-pull-reference")
+                HStack(spacing: 8) {
+                    AstraIcon("git-pull-request").foregroundStyle(.secondary)
+                    TextField("PR URL or owner/repo#123", text: $reference)
+                        .accessibilityIdentifier("github-pull-reference")
+                }
                 if !reference.isEmpty {
                     if let pull = GitHubPull(reference, site: reader.connection?.account.registration.site ?? site) {
                         Button("Show \(pull.label)") { reader.selected = pull; reference = "" }
@@ -34,7 +36,10 @@ struct CompanionGitHubView: View {
                 }
                 if let pull = reader.selected {
                     if let head = reader.notified, head.pull == pull {
-                        Text("Notification for \(head.sha)").font(.caption.monospaced()).textSelection(.enabled)
+                        HStack(spacing: 6) {
+                            AstraIcon("bell-dot", size: 14)
+                            Text("Notification for \(head.sha)").font(.caption.monospaced()).textSelection(.enabled)
+                        }
                     }
                     GitHubCard(workspace: workspace, pull: pull, target: nil)
                 }
@@ -48,9 +53,11 @@ struct CompanionGitHubView: View {
     @ViewBuilder private var account: some View {
         if let connected = reader.connection {
             identity(connected)
-            Button("Disconnect", role: .destructive) { reader.disconnect() }
-            Link("Review or revoke on GitHub", destination: connected.account.registration.site.origin
-                .appending(path: "settings/apps/authorizations"))
+            HStack(spacing: 14) {
+                Button("Disconnect", role: .destructive) { reader.disconnect() }
+                Link("Review or revoke on GitHub", destination: connected.account.registration.site.origin
+                    .appending(path: "settings/apps/authorizations"))
+            }
         } else if reader.removal != nil {
             Text("Local credentials still need removal.")
             Button("Retry Keychain removal") { reader.disconnect() }.disabled(reader.busy)
@@ -76,9 +83,17 @@ struct CompanionGitHubView: View {
             if kind != .cloud {
                 TextField(kind == .regional ? "tenant.ghe.com" : "Server 3.23 HTTPS host", text: $address)
             }
-            Text("Ask your administrator for a GitHub App client ID with device flow enabled and read access to selected repositories, PRs, checks, statuses and metadata.")
+            HStack(spacing: 6) {
+                TextField("Read-only app client ID", text: $client)
+                    .accessibilityIdentifier("github-client-id")
+                AstraInfoButton("GitHub App requirements") {
+                    Text("Ask your administrator for the client ID of a read-only GitHub App with device authorization enabled.")
+                    Text("Install it on selected repositories only.")
+                }
+                .accessibilityIdentifier("github-client-help")
+            }
+            Text("Read-only access to PRs, checks, commit statuses and metadata in selected repositories.")
                 .foregroundStyle(.secondary)
-            TextField("Read-only app client ID", text: $client).accessibilityIdentifier("github-client-id")
             if let site {
                 Text("Sign in at \(site.origin.absoluteString)\nRead from \(site.api.absoluteString)")
                     .font(.caption).textSelection(.enabled)
@@ -137,15 +152,35 @@ struct CompanionGitHubCards: View {
     var body: some View {
         let items = links.filter { !summary || $0.id != workspace.github.selected }
         if !items.isEmpty {
-            DisclosureGroup("Pull requests (\(items.count))") {
+            DisclosureGroup {
                 ForEach(items) { item in
                     GitHubCard(workspace: workspace, pull: item.id, target: item.target)
                 }
-            }.accessibilityIdentifier("github-pull-requests")
+            } label: {
+                HStack(spacing: 6) {
+                    AstraIcon("git-pull-request", size: 14)
+                    Text("Pull requests (\(items.count))")
+                }
+            }
+            .help("Show or hide pull requests from this conversation")
+            .accessibilityIdentifier("github-pull-requests")
         } else if !summary, let message = agent?.messages.last, GitHubPull.ambiguous(in: message.text) {
-            Button("Which repository? Enter owner/repo#number in GitHub…") {
+            Button("Choose a repository in GitHub…") {
                 workspace.showGitHubPanel()
-            }.buttonStyle(.link)
+            }
+            .buttonStyle(.link)
+            .help("Enter owner/repo#number to identify this pull request")
+        }
+    }
+}
+
+private struct GitHubAlertNotice: View {
+    @ObservedObject var notices: Notices
+
+    var body: some View {
+        if !notices.enabled {
+            Text("Also enables workspace alerts for questions and pull requests. Alerts include task titles.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -159,14 +194,13 @@ private struct GitHubCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(pull.label).font(.callout.weight(.semibold)).textSelection(.enabled)
-            Link("Open on GitHub", destination: pull.url).accessibilityIdentifier("github-open-pr")
+            header
             if let connection = reader.connection, connection.account.registration.site == pull.site {
                 Text("Reading as @\(connection.identity.user.login)").font(.caption).foregroundStyle(.secondary)
                 if let result = reader.snapshot(pull) {
                     GitHubSnapshotDetails(reader: reader, pull: pull, result: result)
                     if let target {
-                        Button(reader.watching(pull) ? "Stop updates" : "Notify me of changes") {
+                        Button {
                             Task {
                                 if !workspace.notices.enabled && !reader.watching(pull) {
                                     await workspace.notices.setEnabled(true)
@@ -175,14 +209,20 @@ private struct GitHubCard: View {
                                     reader.watch(pull, target: target, notices: workspace.notices)
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 6) {
+                                AstraIcon(reader.watching(pull) ? "bell-off" : "bell", size: 14)
+                                Text(reader.watching(pull) ? "Stop updates" : "Notify me of changes")
+                            }
                         }
+                        .help("Check for changes while this pull request is visible")
                         if reader.watching(pull) {
                             Text("Checks for changes while visible.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            GitHubAlertNotice(notices: workspace.notices)
                         }
                     }
                 }
-                Button(reader.refreshing == pull ? "Refreshing…" : "Refresh") { reader.refresh(pull) }
-                    .disabled(reader.busy).accessibilityIdentifier("github-refresh")
                 if target != nil, let issue = reader.issue {
                     Text(issue.localizedDescription).foregroundStyle(.orange)
                 }
@@ -206,6 +246,35 @@ private struct GitHubCard: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(pull.label).font(.callout.weight(.semibold)).textSelection(.enabled)
+            Spacer(minLength: 0)
+            Link(destination: pull.url) {
+                AstraIcon("open-external", size: 15)
+                    .frame(width: 26, height: 26).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Open \(pull.label) on GitHub")
+            .help("Open \(pull.label) on GitHub")
+            .accessibilityIdentifier("github-open-pr")
+            if reader.connection?.account.registration.site == pull.site {
+                Button { reader.refresh(pull) } label: {
+                    Group {
+                        if reader.refreshing == pull {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            AstraIcon("refresh", size: 15)
+                        }
+                    }
+                    .frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .accessibilityLabel(reader.refreshing == pull ? "Refreshing…" : "Refresh")
+                .accessibilityValue(pull.label)
+                .help("Refresh \(pull.label)")
+                .disabled(reader.busy).accessibilityIdentifier("github-refresh")
+            }
+        }
+    }
 }
 
 struct GitHubSnapshotDetails: View {
@@ -217,8 +286,14 @@ struct GitHubSnapshotDetails: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(result.title).font(.headline)
             Text("\(result.state) · \(result.source) → \(result.destination)")
-            Text("Observed head \(result.key.sha.prefix(10))").font(.caption.monospaced()).help(result.key.sha)
-            Text("Updated \(result.updated)").font(.caption)
+            HStack(spacing: 4) {
+                Text("Observed head \(result.key.sha.prefix(10))").font(.caption.monospaced()).help(result.key.sha)
+                AstraInfoButton("Pull request details") {
+                    Text(result.key.sha).font(.callout.monospaced())
+                    Text("Updated \(result.updated)")
+                }
+                .accessibilityIdentifier("github-head-details")
+            }
             TimelineView(.periodic(from: result.observed, by: 60)) { timeline in
                 let stale = reader.stale.contains(pull) || timeline.date.timeIntervalSince(result.observed) > 180
                 Text("\(stale ? "Stale · " : "")Checked \(result.observed.formatted())")
@@ -236,9 +311,16 @@ struct GitHubSnapshotDetails: View {
     }
 
     private func rows(_ label: String, _ values: [String]) -> some View {
-        DisclosureGroup("\(label) · \(values.isEmpty ? "None reported" : String(values.count))") {
-            ForEach(values.indices, id: \.self) { index in
-                Text(values[index]).frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if values.isEmpty {
+                Text("\(label) · None reported").foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup("\(label) · \(values.count)") {
+                    ForEach(values.indices, id: \.self) { index in
+                        Text(values[index]).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .help("Show or hide \(label.lowercased())")
             }
         }
     }

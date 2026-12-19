@@ -20,7 +20,6 @@ struct SkillsSettingsPane: View {
     var pasteboard: NSPasteboard = .general
     var chooseSkill: (@MainActor () -> URL?)?
     var useInChat: (@MainActor (String, String, NativeTarget) throws -> Void)?
-    @State private var showNotice = false
     @State private var panel: NSOpenPanel?
 
     private var editable: Bool {
@@ -37,7 +36,7 @@ struct SkillsSettingsPane: View {
         let panel = NSOpenPanel()
         panel.title = "Add skill"
         panel.prompt = "Add skill"
-        panel.message = "Choose a trusted SKILL.md to copy just the instructions, or its folder to include supporting files. The original stays in place."
+        panel.message = "Choose a trusted SKILL.md for instructions only or its folder for supporting files too. Originals stay in place."
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
@@ -80,7 +79,7 @@ struct SkillsSettingsPane: View {
                 if let catalog = model.catalog { filters(catalog, narrow: bounds.size.width < 460) }
                 if let message = model.error {
                     AstraLabel(message, icon: "circle-alert")
-                        .font(.system(size: 13)).lineLimit(3).textSelection(.enabled)
+                        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(message).accessibilityIdentifier("skills-error")
                         .help(message).padding(12).astraCard()
@@ -102,7 +101,8 @@ struct SkillsSettingsPane: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Skills").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text("Skills").font(.system(size: 22, weight: .semibold)).fixedSize()
+                .accessibilityAddTraits(.isHeader)
             if let catalog = model.catalog {
                 scope(catalog)
                 ViewThatFits(in: .horizontal) {
@@ -112,14 +112,14 @@ struct SkillsSettingsPane: View {
             }
             Spacer()
             if model.busy { ProgressView().controlSize(.small) }
-            Button {
+            AstraIconButton("Refresh skills", icon: "refresh") {
                 Task {
                     if !host.isReady { await host.refresh() }
                     await model.refresh(host: host)
                 }
-            } label: { AstraIcon("rotate-cw") }
+            }
                 .accessibilityIdentifier("skills-refresh")
-                .accessibilityLabel("Refresh skills").help("Refresh skills").disabled(panel != nil || model.busy)
+                .disabled(panel != nil || model.busy)
             Button(action: addSkill) { AstraLabel("Add skill", icon: "plus") }
             .buttonStyle(AstraButtonStyle(primary: true))
             .fixedSize().accessibilityIdentifier("skills-add")
@@ -129,21 +129,10 @@ struct SkillsSettingsPane: View {
     }
 
     private func scope(_ catalog: SkillCatalog) -> some View {
-        Button { showNotice.toggle() } label: {
-            AstraIcon("circle-info").frame(width: 24, height: 24).contentShape(Rectangle())
+        AstraInfoButton("How skills are discovered and shared") {
+            if !catalog.notice.isEmpty { Text(verbatim: catalog.notice) }
+            Text("Turning off a skill keeps its files. Providers can still discover it independently.")
         }
-        .buttonStyle(.plain).astraSelection(showNotice)
-        .help("How skills are discovered and shared").accessibilityLabel("How skills are discovered and shared")
-        .popover(isPresented: $showNotice) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("How skills work").fontWeight(.semibold)
-                Text("Multplx shows the skills discovered by this workspace.")
-                Text("Project skills apply only in their own checkout.")
-                Text(verbatim: catalog.notice)
-                Text("Turning a skill off here keeps its files intact. Providers can still find it independently.")
-            }.fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 340).astraPanel()
-        }
-        .foregroundStyle(AstraStyle.muted)
     }
 
     private func filters(_ catalog: SkillCatalog, narrow: Bool) -> some View {
@@ -154,8 +143,7 @@ struct SkillsSettingsPane: View {
                 TextField("Search skills", text: $model.search).textFieldStyle(.plain)
                     .accessibilityIdentifier("skills-search")
                 if !model.search.isEmpty {
-                    Button { model.search = "" } label: { AstraIcon("circle-x") }
-                        .buttonStyle(.plain).accessibilityLabel("Clear skill search").help("Clear search")
+                    AstraIconButton("Clear skill search", icon: "circle-x") { model.search = "" }
                 }
             }.padding(.horizontal, 10).frame(height: 36).astraCard(radius: 9)
             HStack(spacing: 8) {
@@ -176,7 +164,7 @@ struct SkillsSettingsPane: View {
 
     @ViewBuilder private func rows(_ catalog: SkillCatalog) -> some View {
         if !catalog.warnings.isEmpty {
-            DisclosureGroup(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
+            AstraDisclosure(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
                 ForEach(catalog.warnings.indices, id: \.self) { index in
                     let warning = catalog.warnings[index]
                     if let separator = warning.range(of: " /") {
@@ -196,7 +184,9 @@ struct SkillsSettingsPane: View {
         if skills.isEmpty {
             VStack(spacing: 12) {
                 if catalog.skills.isEmpty {
-                    Text("No skills found. Add a local SKILL.md file or a skill folder.")
+                    AstraIcon("skill", size: 26)
+                    Text("No skills found").fontWeight(.medium)
+                    Text("Add a SKILL.md file or skill folder.").font(.callout)
                 } else {
                     Text("No skills match these filters.")
                     Button("Clear filters") { model.resetFilters() }
@@ -284,7 +274,7 @@ struct SkillSettingsRow: View {
             } else {
                 useButton.disabled(busy)
                 if skill.source == "library" {
-                    Text("Manage access or choose a chat in Skills and MCP. Adding a copy to a draft includes its approved text references.")
+                    Text("Choose a chat or manage access in Tool library. Drafts include approved text references.")
                     if let project = skill.project { Text("Project · " + project) }
                 } else if skill.source == "custom" {
                     Text("Only verified imports can be edited or removed here.")
@@ -300,22 +290,21 @@ struct SkillSettingsRow: View {
                 }
             }
             if skill.available && !skill.providers.isEmpty {
-                AstraLabel("Supported providers · " + skill.providerNames, icon: "network")
+                AstraLabel("For " + skill.providerNames, icon: "network")
             }
             if !skill.nativeProviders.isEmpty {
-                Text("May also be discovered independently by \(skill.nativeProviderNames).")
+                Text("\(skill.nativeProviderNames) may also discover this skill independently.")
             }
             if skill.source == "project" {
-                Text("Edit this skill in its project.")
                 if let project = skill.project, let checkout {
                     HStack {
-                        Text("Only for assignments in the \(checkout) checkout")
+                        Text("Only agents in the \(checkout) checkout can use this skill. Edit it there.")
                         if project.hasPrefix("/") {
                             WorkspacePathButton(path: project, actionLabel: "Copy \(checkout) checkout path", pasteboard: pasteboard)
                         }
                     }
                 } else {
-                    Text("Only applies to agents working in this checkout.")
+                    Text("This skill applies only to this checkout. Edit it in the project.")
                 }
             }
             ForEach(skill.aliases.indices, id: \.self) { index in
@@ -339,12 +328,10 @@ struct SkillSettingsRow: View {
 
     private func management(_ copy: ManagedSkill) -> some View {
         HStack {
-            Button("Edit") { manage(.edit, copy) }
+            AstraIconButton("Edit \(title)", icon: "pencil") { manage(.edit, copy) }
                 .accessibilityIdentifier("skills-edit-" + skill.controlID)
-                .help("Edit the imported instructions")
-            Button("Remove…") { manage(.remove, copy) }
+            AstraIconButton("Remove imported copy of \(title)", icon: "trash") { manage(.remove, copy) }
                 .accessibilityIdentifier("skills-remove-" + skill.controlID)
-                .help("Remove the imported copy from Skills")
         }
     }
 }
@@ -378,7 +365,7 @@ private struct SkillReviewView: View {
             if editing {
                 Text(verbatim: review.skill.name).fontWeight(.semibold).lineLimit(2)
                     .truncationMode(.middle).help(review.skill.name)
-                Text("Edit the imported instructions. The original file stays unchanged.")
+                Text("Changes affect only the imported copy.")
                     .font(.callout).foregroundStyle(AstraStyle.muted)
                 TextEditor(text: $model.draft).astraScrollbars().autocorrectionDisabled()
                     .font(.system(size: 13, design: .monospaced))
@@ -388,7 +375,7 @@ private struct SkillReviewView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: review.skill.name).fontWeight(.semibold)
-                    Text("Multplx will archive its imported copy, including any supporting files. The original stays in place.")
+                    Text("Multplx archives the imported copy and supporting files. The original stays in place.")
                         .font(.callout).foregroundStyle(AstraStyle.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
             }

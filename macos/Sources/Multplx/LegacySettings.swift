@@ -109,21 +109,22 @@ struct LegacySettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
-            Text("Earlier workspaces").font(.headline)
-            Text("Inspect a folder without changing it. Archived history stays separate and no work resumes.")
-                .foregroundStyle(.secondary)
+            HStack {
+                AstraLabel("Earlier workspaces", icon: "archive").font(.headline).accessibilityAddTraits(.isHeader)
+                AstraInfoButton("About archived history", detail: "Inspection leaves the original folder unchanged. Archived history stays separate. No work resumes.")
+            }
             HStack {
                 Button(preview == nil ? "Inspect read-only…" : "Locate original…", action: choose)
-                if let preview { Button("Export report…") { export(preview) } }
+                if let preview { AstraIconButton("Export report…", icon: "export") { export(preview) } }
                 if busy { ProgressView().controlSize(.small) }
             }
             if let preview {
                 Text(preview.path).textSelection(.enabled)
                 Text("\(preview.homes) homes · \(preview.projects) projects · \(preview.tasks) tasks · \(preview.files) records")
                 ForEach(preview.blockers.prefix(6), id: \.self) { reason in
-                    Label(reason, systemImage: "exclamationmark.triangle")
+                    AstraLabel(reason, icon: "triangle-alert")
                 }
-                DisclosureGroup("Review recovery") {
+                AstraDisclosure("Review recovery") {
                     VStack(alignment: .leading) {
                         ForEach(Array(preview.records.prefix(20).enumerated()), id: \.offset) { _, record in
                             Text(verbatim: record).textSelection(.enabled)
@@ -142,7 +143,7 @@ struct LegacySettings: View {
                 }
             }
             if host.hasLiveSnapshot {
-                DisclosureGroup("Find an archive") {
+                AstraDisclosure("Find an archive") {
                     HStack {
                         TextField("Archive ID from report", text: $archiveID)
                             .onChange(of: archiveID) { _, id in if status?.digest != id { status = nil } }

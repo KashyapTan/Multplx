@@ -53,8 +53,8 @@ struct MacAppUpdateView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             AstraSettingRow(title: "Update Multplx",
-                detail: supported ? "Choose a downloaded Multplx app. Your workspace stays in place and the previous build is kept."
-                                  : UpdateIssue.unsupported.localizedDescription) {
+                detail: supported ? "Choose a downloaded app. Your workspace stays in place. Multplx keeps the previous build for recovery."
+                                  : UpdateIssue.unsupported.localizedDescription, icon: "download") {
                 Button("Choose Update…") { choose() }
                     .disabled(!supported || busy || workspace.widgets.quitting || !workspace.host.isReady)
             }

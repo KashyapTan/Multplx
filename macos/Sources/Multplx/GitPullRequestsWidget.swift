@@ -150,8 +150,10 @@ import SwiftUI
             Text("Refresh to load file totals.").foregroundStyle(.secondary)
         }
         if !context.compact {
-            GitRevisions(data: data)
             LabeledContent("Working tree", value: data.status).font(.callout)
+            AstraDisclosure("Commit IDs") {
+                GitRevisions(data: data)
+            }
         } else if data.untracked > 0 || data.conflicts > 0 {
             Text(data.conflicts > 0 ? "Resolve conflicts in the checkout." : "Also has untracked files.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -175,7 +177,7 @@ import SwiftUI
                 WidgetSymbol(.changes, label: "Open Changes")
                 Text(data.actionTitle).font(.callout.weight(.medium))
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption)
+                AstraIcon("chevron-right", size: 12)
             }
             .padding(6).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
         }

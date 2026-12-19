@@ -112,8 +112,8 @@ struct StayAwakeDial: View {
                     let current = max(0, min(limit, Int(value.wrappedValue) ?? 0))
                     value.wrappedValue = String(format: "%02d", (current + limit + 1 + delta) % (limit + 1))
                 } label: {
-                    Image(systemName: delta > 0 ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+                    AstraIcon(delta > 0 ? "chevron-up" : "chevron-down", size: 13)
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: max(20, font * 0.48)).contentShape(Rectangle())
                 }
                 .help((delta > 0 ? "Increase " : "Decrease ") + unit)

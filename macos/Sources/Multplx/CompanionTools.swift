@@ -10,6 +10,14 @@ final class CompanionToolsState {
         case terminal = "Terminal"
         case github = "GitHub"
 
+        var icon: String {
+            switch self {
+            case .browser: "browser"
+            case .terminal: "square-terminal"
+            case .github: "git-pull-request"
+            }
+        }
+
         var detail: String {
             switch self {
             case .browser: "Private tabs"
@@ -56,28 +64,25 @@ struct CompanionToolSheet: View {
         let tools = workspace.companionTools
         let tool = tools.selection
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(tool.rawValue).font(.headline)
-                Spacer()
+            HStack(spacing: 10) {
+                AstraIcon(tool.icon, size: 18)
+                Text(tool.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
                 Text(tool.detail).font(.callout).foregroundStyle(.secondary)
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
-                        .frame(width: 32, height: 32)
-                        .background(.primary.opacity(0.06), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("Hide \(tool.rawValue)")
-                .accessibilityIdentifier("companion.hide")
-                .help(tool == .terminal ? "Hide Terminal and keep sessions running" : "Hide \(tool.rawValue)")
+                Spacer()
+                AstraIconButton("Hide \(tool.rawValue)", icon: "x") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("companion.hide")
+                    .accessibilityHint(tool == .terminal ? "Keeps shell sessions running" : "")
+                    .help(tool == .terminal ? "Hide Terminal and keep sessions running" : "Hide \(tool.rawValue)")
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
             Divider()
             Group {
                 switch tool {
                 case .terminal:
                     PersonalShellView(directory: tools.shells.homeDirectory, tabs: tools.shells, onLastClose: { dismiss() })
+                        .shellIcons { AstraResources.icon($0, size: $1) }
                 case .browser:
                     CompanionBrowserView(tabs: tools.browser, workspace: workspace)
                 case .github:

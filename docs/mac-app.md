@@ -312,7 +312,7 @@ Review any individual tool requests in **Inbox → Approvals** and answer questi
 
 ## Skills and MCP
 
-Choose **Bring my tools** after connecting or open **Workspace settings → Skills and MCP** at any time.
+Choose **Browse** after connecting or open **Workspace settings → Tool library** at any time.
 A skill gives an agent instructions and supporting text.
 A Model Context Protocol (MCP) server lets it request tools from a local program or a service.
 You can use either with a private sign-in or a compatible shared profile.
@@ -441,7 +441,7 @@ Keep credentials out of chat, URLs and command arguments.
 
 ## Imported chats
 
-Open **Workspace settings → Skills and MCP → Imported chats…** to save read-only copies separately from [conversation history](#home-and-direct-conversations).
+Open **Workspace settings → Tool library → Imported chats…** to save read-only copies separately from [conversation history](#home-and-direct-conversations).
 If the button is hidden, finish or clear your tool selection first.
 Choose a provider, click **Choose files…**, select up to 16 local `.jsonl` transcripts and click **Review**.
 Check the source, project and visible messages, select the chats you want and choose **Import selected**.

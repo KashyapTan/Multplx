@@ -26,15 +26,12 @@ struct MCPSettingsPane: View {
                     title("MCP tools")
                     Spacer(minLength: 0)
                     if model.busy { ProgressView().controlSize(.small) }
-                    Button {
+                    AstraIconButton("Refresh servers and tools", icon: "refresh") {
                         Task {
                             if !host.isReady { await host.refresh() }
                             await model.refresh(host: host)
                         }
-                    } label: { AstraIcon("rotate-cw") }
-                        .help("Refresh servers and tools")
-                        .accessibilityLabel("Refresh servers and tools")
-                        .accessibilityIdentifier("mcp-refresh")
+                    }.accessibilityIdentifier("mcp-refresh")
                     Button { model.show(.add) } label: {
                         AstraLabel(model.draft.name.isEmpty ? "Add server" : "Resume draft", icon: "plus")
                     }
@@ -95,10 +92,9 @@ struct MCPSettingsPane: View {
                     TextField("Search servers or tools", text: $model.search)
                         .accessibilityIdentifier("mcp-search")
                     if !model.search.isEmpty {
-                        Button { model.search = "" } label: { AstraIcon("circle-x") }
-                            .buttonStyle(.plain).accessibilityLabel("Clear search")
+                        AstraIconButton("Clear search", icon: "circle-x") { model.search = "" }
                     }
-                }.astraField()
+                }.textFieldStyle(.plain).padding(.horizontal, 10).frame(height: 36).astraCard(radius: 9)
                 if visible.isEmpty { note("No matching servers or tools.") }
                 LazyVStack(spacing: 0) {
                     ForEach(visible, id: \.self) { index in
@@ -113,9 +109,9 @@ struct MCPSettingsPane: View {
                 }.astraCard()
             } else if model.inventory != nil {
                 VStack(spacing: 8) {
-                    AstraIcon("network", size: 28)
+                    AstraIcon("server", size: 28)
                     Text("No servers found").fontWeight(.semibold)
-                    note("Add a local command or a server URL for this workspace.")
+                    note("Add a local command or server URL.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
             }
         }
@@ -168,10 +164,11 @@ struct MCPSettingsPane: View {
                              : "The server will remain off in Codex.")
                             .fontWeight(.medium)
                     }
-                    Text("This applies only to this workspace. Claude and Cursor save the configuration only.")
-                    Text(draft.remote
-                         ? "Only add servers you trust. The server receives data your agents send when using its tools."
-                         : "Only add commands you trust. Providers can run this command with your account’s access.")
+                    MCPConfigurationNote(draft: draft)
+                    AstraLabel(draft.remote
+                               ? "Only add trusted servers. They receive data agents send when using tools."
+                               : "Only add trusted commands. They can run with your account’s access.",
+                               icon: "shield-check")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Add server", back: true)
@@ -182,7 +179,7 @@ struct MCPSettingsPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(verbatim: server.name).fontWeight(.semibold)
                     if disabling {
-                        Text("New Codex sessions in this workspace will no longer start this server. Existing sessions may keep using it.")
+                        Text("New Codex sessions in this workspace won’t start the server. Existing sessions may keep using it.")
                     } else {
                         Text(server.transport == "stdio"
                              ? "New Codex sessions can start this local program with your account’s access."
@@ -197,12 +194,12 @@ struct MCPSettingsPane: View {
                                 literal("Argument \(index + 1)", value)
                             }
                             if let digest = review.digest {
-                                DisclosureGroup("Executable SHA-256") {
+                                AstraDisclosure("Executable SHA-256") {
                                     Text(verbatim: digest).textSelection(.enabled).font(.system(.callout, design: .monospaced))
                                 }
                             }
                         }
-                        Text("Enable only servers you trust. This setting applies to this workspace.")
+                        Text("Enable only trusted servers. This applies to this workspace.")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -213,7 +210,7 @@ struct MCPSettingsPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remove \(server.name) from \(server.harnesses.map(\.name).formatted())?")
                         .fontWeight(.semibold)
-                    Text("This removes the saved server from this workspace’s private provider profiles.")
+                    Text("This deletes the saved settings from this workspace’s private provider profiles.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Remove server")
