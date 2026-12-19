@@ -188,7 +188,8 @@ extension NativeSessionTests {
         let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: {
             requests += 1
             return warning
-        }, section: .menuBar, displayLimit: display), width: size.width, height: size.height)
+        }, section: .menuBar, displayLimit: display)
+            .environment(\.accessibilityEnabled, true), width: size.width, height: size.height)
         defer { view.close() }
         // The navigation rail and the selected pane scroll independently.
         func content() -> NSScrollView? {
@@ -207,10 +208,7 @@ extension NativeSessionTests {
         try await view.wait(for: "item visibility diagnostic") { result() != nil }
         #expect(requests == 1)
         #expect(workspace.sheet == nil)
-        let field = try #require(result())
-        let line = field.convert(field.bounds, to: view.host)
-        // The keyboard shortcut hint sits between the result and the activity button.
-        try view.click(CGPoint(x: line.minX + 85, y: line.maxY + 56))
+        try await view.clickButton("Workspace activity")
         try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
         #expect(requests == 1)
     }

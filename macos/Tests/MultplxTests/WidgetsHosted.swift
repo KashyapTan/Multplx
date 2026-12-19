@@ -47,6 +47,18 @@ extension HostedView {
         return elements
     }
 
+    /// Exercise the pointer target even when an icon or a shorter title changes the row layout.
+    func clickButton(_ label: String) async throws {
+        func target() -> CGRect? {
+            widgetElements().first { $0.role == .button && $0.label == label && $0.isEnabled }?.frame
+        }
+        try await wait(for: "enabled button " + label) { target() != nil }
+        let frame = host.convert(window.convertFromScreen(try #require(target())), from: nil)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        try #require(!frame.isEmpty && host.bounds.contains(center), "Clipped button \(label)")
+        try click(center)
+    }
+
     func pressWidget(_ label: String) async throws {
         func button() -> HostedWidgetElement? {
             widgetElements().first { ($0.role == .button || $0.role == .link) && $0.label == label }

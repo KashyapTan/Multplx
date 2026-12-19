@@ -381,7 +381,7 @@ struct OrbitSettingsTests {
         let graph = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .graph,
                                  displayLimit: CGSize(width: 1174, height: 827))
             .defaultAppStorage(defaults)
-        let view = HostedView(graph)
+        let view = HostedView(graph.environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "pause switch") { view.views(NSSwitch.self).count == 1 }
         let toggle = try #require(view.views(NSSwitch.self).first)
@@ -394,7 +394,7 @@ struct OrbitSettingsTests {
             try await view.wait(for: "saved graph pause") { defaults.bool(forKey: "orbitReduceMotion") }
         }
         let start = workspace.resetSequence
-        try view.click(CGPoint(x: bounds.midX - 30, y: bounds.midY + 70))
+        try await view.clickButton("Reset camera")
         try await view.wait(for: "reset graph camera") { workspace.resetSequence == start + 1 }
         #expect(await peer.writes == 0)
     }

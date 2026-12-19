@@ -43,7 +43,7 @@ struct WorkspaceOptionsTests {
             await host.refresh()
             let content = RuntimeSetup(workspace: Workspace(host: host), restoreStatusItem: { "" },
                                        section: .graph, displayLimit: CGSize(width: 1174, height: 827))
-                .defaultAppStorage(defaults)
+                .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
                 .transaction { $0.animation = nil }
             let mounted = HostedView(AnyView(content), width: 1080, height: 760)
             view = mounted
@@ -135,7 +135,7 @@ struct WorkspaceOptionsTests {
         try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
         try await fixture.view.wait(for: "obsolete proposal removed") { fixture.stepper() == nil }
         #expect(await fixture.peer.actions == ["concurrency"])
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 50, y: control.midY))
+        try await fixture.view.clickButton("Check again")
         try await fixture.view.wait(for: "reloaded concurrency control") { fixture.stepper() != nil }
         #expect(await fixture.peer.actions == ["concurrency", "concurrency"])
     }
