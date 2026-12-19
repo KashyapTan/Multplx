@@ -39,6 +39,7 @@ struct AstraLabel: View {
 struct AstraSettingRow<Action: View>: View {
     let title: String
     var detail: String? = nil
+    var icon: String? = nil
     @ViewBuilder let action: () -> Action
 
     var body: some View {
@@ -59,11 +60,14 @@ struct AstraSettingRow<Action: View>: View {
     }
 
     private var description: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 13, weight: .medium))
-            if let detail {
-                Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 10) {
+            if let icon { AstraIcon(icon).foregroundStyle(AstraStyle.muted) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                if let detail {
+                    Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

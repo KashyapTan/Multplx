@@ -93,15 +93,19 @@ struct ModelEditor: View {
     var body: some View {
         let options = providerOptions
         VStack(alignment: .leading, spacing: 16) {
-            Text(review?.name ?? role.title).lineLimit(2).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Text(role.detail).foregroundStyle(AstraStyle.muted)
+            HStack {
+                AstraLabel(review?.name ?? role.title, icon: role.settingsIcon)
+                    .lineLimit(2).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Text(role.detail).font(.callout).foregroundStyle(AstraStyle.muted).multilineTextAlignment(.trailing)
+            }
             if scoped, let provider, ProviderAccount(provider).status == .connected {
                 Text(verbatim: ProviderAccount(provider).display)
                     .font(.callout).foregroundStyle(AstraStyle.muted)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
-                    Text("Provider")
+                    AstraLabel("Provider", icon: "user")
                     selector("Provider", value: choice?.harness.displayName ?? role.automatic) {
                         if role != .current {
                             Button(role.automatic) {
@@ -125,7 +129,7 @@ struct ModelEditor: View {
                 }
                 if let choice {
                     GridRow {
-                        Text("Model")
+                        AstraLabel("Model", icon: "coding-agent")
                         selector("Model", value: choice.model) {
                             ForEach(ProviderAccount(provider).models, id: \.self) { id in
                                 Button(id) { self.choice = ModelChoice(harness: choice.harness, model: id) }
@@ -134,7 +138,7 @@ struct ModelEditor: View {
                     }
                     if role != .current || scoped, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
                         GridRow {
-                            Text("Reasoning effort")
+                            AstraLabel("Reasoning effort", icon: "sliders-horizontal")
                             selector("Effort", value: ModelChoice.effortName(choice.effort)) {
                                 ForEach(["default"] + choice.efforts(in: provider), id: \.self) { value in
                                     Button(ModelChoice.effortName(value)) { self.choice?.effort = value }
@@ -145,7 +149,7 @@ struct ModelEditor: View {
                 }
                 if scoped, let review, let permission {
                     GridRow {
-                        Text("Permissions")
+                        AstraLabel("Permissions", icon: "shield-check")
                         if review.availablePermissions.count > 1 {
                             selector("Permissions", value: permission.title) {
                                 ForEach(review.availablePermissions) { value in
@@ -159,7 +163,7 @@ struct ModelEditor: View {
             }.disabled(saving)
             if scoped, let permission {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(permission == .readOnly ? "This chat can inspect files without editing them." : permission.detail)
+                    Text(permission == .readOnly ? "This chat can read files but can’t edit them." : permission.detail)
                     if let summary = access.workerSummary {
                         Text(verbatim: summary).accessibilityIdentifier("models-worker-access")
                     }
@@ -177,7 +181,7 @@ struct ModelEditor: View {
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if !validChoice && !(reductionOnly && permission == .fullAccess) {
-                Text("Select an available model from a connected account. If the conversation changed, reopen this editor.")
+                Text("Choose a model from a connected account. If the chat changed, reopen this editor.")
                     .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
             if let error {

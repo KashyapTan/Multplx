@@ -73,8 +73,8 @@ struct UpdateSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            AstraSettingRow(title: "Installed software", detail: summary) {
-                Button("Check again") { Task { await check(.init(kind: "recheck")) } }
+            AstraSettingRow(title: "Installed software", detail: summary, icon: "library") {
+                AstraIconButton("Check again", icon: "refresh") { Task { await check(.init(kind: "recheck")) } }
             }
             if busy { ProgressView().controlSize(.small) }
             if let message { Text(verbatim: message).textSelection(.enabled) }
@@ -83,7 +83,7 @@ struct UpdateSettings: View {
             }
             let other = components.filter { !$0.needsAttention }
             if !other.isEmpty {
-                DisclosureGroup("Versions and availability") {
+                AstraDisclosure("Versions and availability") {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(other) { item in
                             HStack {
@@ -110,7 +110,7 @@ struct UpdateSettings: View {
 
     private var summary: String {
         guard inspected == host.snapshot?.main?.target, !components.isEmpty else {
-            return busy ? "Checking versions…" : "Check again to review installed versions."
+            return busy ? "Checking versions…" : "Versions unavailable. Refresh to retry."
         }
         return components.contains(where: \.needsAttention)
             ? "Review changes before restoring access."

@@ -26,6 +26,17 @@ extension ProviderStatus {
     }
 }
 
+extension ModelRole {
+    var settingsIcon: String {
+        switch self {
+        case .current: "message-square"
+        case .primary: "coding-agent"
+        case .worker: "agent"
+        case .researcher: "search"
+        }
+    }
+}
+
 struct ModelsSettings: View {
     let workspace: Workspace
 
@@ -62,12 +73,11 @@ struct ModelsPane: View {
             HStack {
                 Text("Models").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { Task { await refresh(rescan: true) } } label: {
-                    AstraLabel(refreshing ? "Checking…" : "Check again", icon: "rotate-cw")
-                }
-                .disabled(refreshing)
-                .help("Check installed providers, connection status and saved models")
-                .accessibilityIdentifier("models-refresh")
+                if refreshing { ProgressView().controlSize(.small).accessibilityLabel("Checking providers") }
+                AstraIconButton("Check again", icon: "refresh") { Task { await refresh(rescan: true) } }
+                    .disabled(refreshing)
+                    .help("Check installed providers, connection status and saved models")
+                    .accessibilityIdentifier("models-refresh")
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -88,7 +98,10 @@ struct ModelsPane: View {
                         }
                         if let restriction = review.restriction ?? review.catalogWarning { Text(verbatim: restriction) }
                     } else if selected != nil { Text(NativeHostError.stale.message).textSelection(.enabled) }
-                    heading("Model defaults").padding(.top, 4)
+                    HStack {
+                        heading("Model defaults")
+                        AstraInfoButton("About model defaults", detail: "These defaults apply to new sessions. Existing chats keep their current model.")
+                    }.padding(.top, 4)
                     if let defaults {
                         VStack(spacing: 0) {
                             ForEach(ModelRole.allCases.filter { $0 != .current }) { role in
@@ -96,9 +109,6 @@ struct ModelsPane: View {
                                 roleButton(role, choice: defaults[role])
                             }
                         }.astraCard().disabled(!host.hasLiveSnapshot)
-                        Text("Applies to new sessions only.")
-                            .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let error {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
@@ -140,8 +150,7 @@ struct ModelsPane: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: role == .researcher ? "magnifyingglass" : role == .worker ? "person.2" : "bubble.left")
-                    .frame(width: 22).accessibilityHidden(true)
+                AstraIcon(role.settingsIcon).frame(width: 22)
                 Text(role.title).font(.system(size: 14, weight: .medium)).fixedSize()
                 Spacer(minLength: 0)
                 Text(verbatim: summary).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.trailing)
@@ -200,6 +209,7 @@ struct ModelsPane: View {
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help((details ? "Hide " : "Show ") + provider.displayName + " account details")
                 .accessibilityLabel(provider.displayName + " account details")
                 .accessibilityValue(spokenStatus)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")
@@ -257,7 +267,7 @@ struct ModelsPane: View {
                     }
                     if provider == .codex, ProviderDownload.canUpdate(account.version), [.installed, .signedOut, .connected].contains(status) {
                         if status == .connected && info?.accountSource == .cli {
-                            Text("You can update your own Codex CLI. Saved CLI chats prevent replacing Multplx’s private copy, even after disconnecting. If you have no saved CLI chats, disconnect before updating this copy.")
+                            Text("Update your own Codex CLI separately. To update the private copy, disconnect first. Saved CLI chats block replacement even after disconnecting.")
                         } else {
                             Button("Update Codex…") { connections.updateCodex() }
                                 .disabled(!canConnect)

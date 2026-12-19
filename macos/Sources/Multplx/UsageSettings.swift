@@ -24,7 +24,7 @@ struct UsageSettings: View {
                 Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 if home?.path == host.home.path {
                     AstraLabel(host.problem?.message ?? "Usage requires an active workspace connection.", icon: "network")
-                    Button("Refresh usage") { Task { await host.refresh() } }
+                    Button { Task { await host.refresh() } } label: { AstraLabel("Refresh usage", icon: "refresh") }
                 } else {
                     AstraLabel("Connect a workspace to view usage.", icon: "network")
                 }
@@ -66,7 +66,7 @@ private struct UsageHistory: View {
                     }
                     .labelsHidden().fixedSize().accessibilityIdentifier("usage-provider")
                 }
-                Button {
+                AstraIconButton("Refresh usage", icon: "refresh") {
                     cache.clear()
                     refreshID += 1
                     if includesCodex && verified && connections.canRefreshUsage(.codex) {
@@ -75,8 +75,7 @@ private struct UsageHistory: View {
                             await connections.refreshUsage(.codex)
                         }
                     }
-                } label: { AstraIcon("rotate-cw") }
-                .accessibilityLabel("Refresh usage")
+                }
                 .help(includesCodex && verified && connections.canRefreshUsage(.codex)
                     ? "Refresh local history and check limits for the connected Codex account" : "Refresh local history")
                 .disabled(refreshing || cursorCSV != nil || connections.refreshingUsage != nil)
@@ -97,7 +96,7 @@ private struct UsageHistory: View {
                             UsageQuotaCard(info: codex, checking: connections.refreshingUsage == .codex,
                                            failure: connections.usageMessage(.codex), expanded: $filters.quotaExpanded)
                         } else if refreshID > 0 && !refreshing && error == nil {
-                            AstraLabel("Live Codex limits unavailable. Only local records are shown.", icon: "circle-info")
+                            AstraLabel("Live Codex limits unavailable · Local history only", icon: "circle-info")
                                 .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
                         }
                     }
@@ -116,7 +115,7 @@ private struct UsageHistory: View {
                             }.padding(.top, 10)
                         } label: {
                             HStack {
-                                Text("Sources and recorded limits").fontWeight(.medium)
+                                AstraLabel("Sources and recorded limits", icon: "files").fontWeight(.medium)
                                 Spacer()
                                 Text("Updated \(report.generatedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .foregroundStyle(AstraStyle.muted)
@@ -290,14 +289,14 @@ private struct UsageHistory: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 if let dashboard = URL(string: "https://cursor.com/dashboard/usage") {
-                    Link(destination: dashboard) { AstraLabel("Cursor dashboard", icon: "arrow-up-right") }
+                    Link(destination: dashboard) { AstraLabel("Cursor dashboard", icon: "open-external") }
                 }
                 Spacer()
                 if cursorCSV != nil { ProgressView().controlSize(.small) }
                 if cache.imported != nil {
-                    Button("Clear import") { cache.clearImport(); importError = nil }
+                    AstraIconButton("Clear import", icon: "x") { cache.clearImport(); importError = nil }
                 }
-                Button("Import usage CSV…") {
+                Button {
                     let panel = NSOpenPanel()
                     panel.allowedContentTypes = [.commaSeparatedText]
                     panel.prompt = "Import"
@@ -306,6 +305,8 @@ private struct UsageHistory: View {
                         importError = nil
                         cursorCSV = panel.url
                     }
+                } label: {
+                    AstraLabel("Import usage CSV…", icon: "import")
                 }
                 .accessibilityIdentifier("usage-cursor-import")
             }

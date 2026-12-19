@@ -14,7 +14,7 @@ struct BackgroundSettings: View {
         let connected = status.allowsConnection && host.hasLiveSnapshot && host.snapshot?.service == "background"
         VStack(alignment: .leading, spacing: 0) {
             AstraSettingRow(title: "Keep active work running after Quit",
-                            detail: explanation(status, connected: connected)) {
+                            detail: explanation(status, connected: connected), icon: "power") {
                 ViewThatFits {
                     HStack { controls(status) }
                     VStack(alignment: .leading) { controls(status) }
@@ -32,9 +32,9 @@ struct BackgroundSettings: View {
     }
 
     private func explanation(_ status: BackgroundStatus, connected: Bool) -> String {
-        if connected { return "On · Multplx also runs in the background at login." }
-        if status.allowsConnection { return "Background work is allowed, but the connection is unverified." }
-        if status.canEnable { return "Off · Enabling this also allows background work at login." }
+        if connected { return "On · Multplx starts in the background at login." }
+        if status.allowsConnection { return "Background work allowed · Connection unverified" }
+        if status.canEnable { return "Off · Enabling also allows background work at login." }
         return status.message
     }
 
@@ -42,7 +42,9 @@ struct BackgroundSettings: View {
         if status.canEnable { Button("Enable") { change(.enable) } }
         if status.canRetryRegistration { Button("Retry Registration") { change(.retryRegistration) } }
         if status.requiresApproval {
-            Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+            Button { SMAppService.openSystemSettingsLoginItems() } label: {
+                AstraLabel("Open Login Items", icon: "open-external")
+            }
         }
         if status.canDisable { Button("Turn off") { change(.disable) } }
         if !host.hasLiveSnapshot && status.allowsConnection {

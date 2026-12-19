@@ -46,6 +46,21 @@ private actor ReviewPeer: NativeHostTransport {
 @MainActor
 @Suite(.serialized)
 struct SettingsSurfaceTests {
+    @Test func compactSettingsHaveDistinctArtworkAndStableNavigation() throws {
+        let sections = SetupSection.navigation
+        #expect(Set(sections.map(\.icon)).count == sections.count)
+        #expect(Set(sections.map(\.identifier)).count == sections.count)
+        #expect(SetupSection.workspace.identifier == "settings-panels-top-left")
+        #expect(SetupSection.appearance.identifier == "settings-messages-square")
+        #expect(SetupSection.projects.identifier == "settings-folders")
+        #expect(SetupSection.library.identifier == "settings-library")
+        let roles = ModelRole.allCases.map(\.settingsIcon)
+        #expect(Set(roles).count == roles.count)
+        for name in roles + sections.map(\.icon) {
+            _ = try #require(AstraResources.image("Icons/\(name).svg"))
+        }
+    }
+
     private func models(_ host: NativeHostStore, connections: ProviderConnections) -> HostedView<some View> {
         connections.bind(host: host)
         return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle()),
@@ -60,7 +75,7 @@ struct SettingsSurfaceTests {
         let failure = "Couldn’t load model defaults. Check again to retry."
         try await view.wait(for: "model read failure") { view.displayedText(failure) != nil }
         #expect(view.displayedText { $0.contains("private-account") } == nil)
-        try view.click(CGPoint(x: view.host.bounds.maxX - 55, y: 16))
+        try view.click(CGPoint(x: view.host.bounds.maxX - 14, y: 14))
         try await view.wait(for: "refreshed model list") { view.displayedText(failure) == nil }
         #expect(await peer.operations == ["models", "models"])
         #expect(await peer.workspace.changes.isEmpty)
@@ -147,7 +162,7 @@ struct SettingsSurfaceTests {
         defer { view.close() }
         view.window.displayIfNeeded()
         await Task.yield()
-        try view.click(CGPoint(x: 6, y: view.host.bounds.maxY - 9))
+        try view.click(CGPoint(x: 12, y: view.host.bounds.maxY - 13))
         try await view.wait(for: "archive ID field") { view.views(NSTextField.self).contains { $0.isEditable } }
         let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
         try #require(view.window.makeFirstResponder(field))

@@ -57,13 +57,14 @@ struct UsageChart: View {
                 Text(note).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            DisclosureGroup("Daily chart and breakdown", isExpanded: $expanded) {
+            AstraDisclosure("Daily breakdown", isExpanded: $expanded) {
                 VStack(spacing: 12) {
                     chart.frame(height: 176)
                     Divider()
                     dayDetails(series.points[index])
                 }.padding(.top, 10)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("usage-chart")
         }
         .padding(14).astraCard()
@@ -200,12 +201,8 @@ struct UsageChart: View {
     private func step(_ direction: Int) -> some View {
         let title = direction < 0 ? "Previous day" : "Next day"
         let target = index + direction
-        return Button { pinned = target } label: {
-            AstraIcon(direction < 0 ? "chevron-left" : "chevron-right", size: 14)
-                .frame(width: 26, height: 26).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).astraSelection(false)
-        .disabled(!series.points.indices.contains(target))
-        .accessibilityLabel(title).help(title)
+        return AstraIconButton(title, icon: direction < 0 ? "chevron-left" : "chevron-right", size: 14) {
+            pinned = target
+        }.disabled(!series.points.indices.contains(target))
     }
 }

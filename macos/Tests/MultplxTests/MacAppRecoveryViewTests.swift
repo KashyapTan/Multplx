@@ -124,7 +124,7 @@ struct MacAppRecoveryViewTests {
         let view = panel(host)
         defer { view.close() }
         try await view.wait(for: "version review") { view.displayedText(RecoveryPeer.reason) != nil }
-        try view.click(CGPoint(x: 1030, y: 31))
+        try view.click(CGPoint(x: view.host.bounds.maxX - 14, y: 31))
         try await view.wait(for: "recheck receipt") { view.displayedText("Recorded recheck for Codex.") != nil }
         #expect(await peer.actions == ["status", "recheck", "status"])
         #expect(host.snapshot?.main?.queue.first?.held == true)

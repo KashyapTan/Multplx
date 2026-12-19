@@ -23,8 +23,7 @@ struct ProjectSettings: View {
                 Text("Projects").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
-                Button { Task { await model.refresh() } } label: { AstraIcon("rotate-cw") }
-                    .accessibilityLabel("Refresh projects").help("Refresh projects")
+                AstraIconButton("Refresh projects", icon: "refresh") { Task { await model.refresh() } }
                 Button { model.begin(.register) } label: { AstraLabel("Add project", icon: "plus") }
                     .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.target == nil || model.edit != nil)
             }
@@ -68,8 +67,10 @@ struct ProjectSettings: View {
     }
 
     @ViewBuilder private func groupActions(_ group: NativeProjectGroup) -> some View {
-        Button("Rename") { model.begin(.rename(group)) }.disabled(model.target == nil)
-        Button("Delete") { model.begin(.delete(group)) }.disabled(model.target == nil)
+        AstraIconButton("Rename", icon: "rename") { model.begin(.rename(group)) }
+            .help("Rename \(group.name)").disabled(model.target == nil)
+        AstraIconButton("Delete", icon: "trash") { model.begin(.delete(group)) }
+            .help("Delete \(group.name)").disabled(model.target == nil)
     }
 
     private func groups(compact: Bool) -> some View {
@@ -87,12 +88,12 @@ struct ProjectSettings: View {
                 .accessibilityIdentifier("projects-groups")
                 .accessibilityValue(model.groupsExpanded ? "Expanded" : "Collapsed")
                 if model.groupsExpanded {
-                    Button("New group") { model.begin(.create) }.disabled(model.target == nil)
+                    AstraIconButton("New group", icon: "folder-plus") { model.begin(.create) }.disabled(model.target == nil)
                 }
             }
             if model.groupsExpanded {
                 if model.groups.isEmpty {
-                    Text("Group related repositories, such as an app and its deployment scripts.")
+                    Text("Create a group to organize related repositories.")
                         .foregroundStyle(AstraStyle.muted)
                 } else if compact {
                     HStack {
@@ -125,7 +126,7 @@ struct ProjectSettings: View {
         }.scrollBounceBehavior(.basedOnSize)
         if let group = model.selected {
             HStack {
-                Text("Manage membership in \(group.name)").lineLimit(2).help(group.name)
+                AstraLabel(group.name, icon: "folders").lineLimit(2).help(group.name)
                 Spacer()
                 groupActions(group)
             }
@@ -151,13 +152,14 @@ struct ProjectSettings: View {
             Spacer()
             if let group = model.selected {
                 if group.projectIDs.contains(project.id) {
-                    Button("Remove from group…") { model.begin(.remove(group, project)) }
-                        .disabled(target == nil).accessibilityLabel("Remove \(name) from \(group.name)")
+                    AstraIconButton("Remove \(name) from \(group.name)", icon: "minus") {
+                        model.begin(.remove(group, project))
+                    }.disabled(target == nil)
                 } else {
-                    Button("Add") {
+                    AstraIconButton("Add \(name) to \(group.name)", icon: "plus") {
                         if let target { Task { await model.membership(group, project, member: true, target: target) } }
                     }
-                    .disabled(target == nil).accessibilityLabel("Add \(name) to \(group.name)")
+                    .disabled(target == nil)
                 }
             } else if current {
                 AstraLabel("Selected", icon: "check").foregroundStyle(AstraStyle.muted)
@@ -177,9 +179,9 @@ struct ProjectSettings: View {
                     if let target { Task { await model.use(project, target: target, review: true) } }
                 }
                 Button("Locate moved folder…") { model.begin(.locate(project)) }
-            } label: { Image(systemName: "ellipsis.circle") }
+            } label: { AstraIcon("more").frame(width: 28, height: 28).contentShape(Rectangle()) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("Manage \(name)").disabled(target == nil)
+            .accessibilityLabel("Manage \(name)").help("Manage \(name)").disabled(target == nil)
         }.padding(.vertical, 14).padding(.trailing, 6)
     }
 
@@ -192,7 +194,7 @@ struct ProjectSettings: View {
                     TextField("Author name", text: $model.input).accessibilityIdentifier("projects-author-name").astraField()
                     TextField("Author email", text: $model.email).accessibilityIdentifier("projects-author-email").astraField()
                 }
-                Text("Applies to future implementation tasks only. Git settings stay unchanged.")
+                Text("Only future implementation tasks use this author. Git settings stay unchanged.")
                     .foregroundStyle(AstraStyle.muted)
             case .clearAuthor(let project):
                 Text("Clear the commit author override for \(model.checkoutName(project))?")
@@ -202,7 +204,7 @@ struct ProjectSettings: View {
                 Text("The project stays registered. Files and tasks stay in place.").foregroundStyle(AstraStyle.muted)
             case .delete(let group):
                 Text("Delete the group “\(group.name)”?")
-                Text("Only the group and its memberships will be deleted. Projects, files and tasks stay in place.")
+                Text("This deletes the group and its memberships. Projects, files and tasks stay in place.")
                     .foregroundStyle(AstraStyle.muted)
             default:
                 if case .locate(let project) = edit {
@@ -225,7 +227,7 @@ struct ProjectSettings: View {
                     }
                 }
                 if edit == .register {
-                    Text("Choose a local Git repository with a commit. Registration leaves files unchanged and grants no provider access.")
+                    Text("Choose a local Git repository with a commit. Files and provider access stay unchanged.")
                         .foregroundStyle(AstraStyle.muted)
                 }
             }
