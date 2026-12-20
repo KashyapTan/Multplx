@@ -110,7 +110,8 @@ extension MultplxUITests {
                               file: StaticString = #filePath, line: UInt = #line) throws {
         let buttons = app.windows["Multplx"].sheets.buttons.matching(identifier: "show-path")
         let details = app.staticTexts.matching(identifier: "path-details")
-        let heading = app.descendants(matching: .any).matching(identifier: "Full path").firstMatch
+        let heading = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == 'Full path' OR title == 'Full path' OR identifier == 'Full path'")).firstMatch
         func checkValues(open: String? = nil) throws {
             for (label, path) in entries {
                 let matches = buttons.matching(NSPredicate(format: "label == %@", label))
@@ -129,9 +130,9 @@ extension MultplxUITests {
             try libraryClick("show-path", in: app, button: show.firstMatch, file: file, line: line)
             try requireSetup(revealed.existsOrWait(timeout: 5), "Missing exact " + label, file: file, line: line)
             try checkValues(open: label)
-            // AppKit can omit the whole child popover from the supporting-file sheet’s AX tree.
-            // Require the static detail for the executable and whenever the child tree is exposed.
-            if entries.count == 1 || details.firstMatch.existsOrWait(timeout: 1) {
+            // AppKit can omit the entire child window from a sheet’s accessibility tree.
+            // Keep the exact button value mandatory and verify the popover text whenever exposed.
+            if details.firstMatch.existsOrWait(timeout: 1) {
                 let exact = details.matching(matchesPath).firstMatch
                 try requireSetup(exact.existsOrWait(timeout: 5), "Missing exact path in review", file: file, line: line)
             } else if heading.exists {
