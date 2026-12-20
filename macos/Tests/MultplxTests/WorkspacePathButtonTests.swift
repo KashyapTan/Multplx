@@ -82,3 +82,60 @@ extension NativeSessionTests {
         #expect(board.changeCount == count)
     }
 }
+
+// Drive the real detail lifecycle offscreen, without presenting a panel over the user's apps.
+private struct HostedPathReview: View {
+    let button: WorkspacePathButton
+    let showing: Bool
+    @State private var presented: String?
+
+    var body: some View {
+        VStack {
+            button.inspectionButton(presented: presented)
+            if showing { button.inspectionDetails($presented) }
+        }
+        .environment(\.accessibilityEnabled, true)
+    }
+}
+
+extension NativeSessionTests {
+    @Test @MainActor func workspacePathInspectionAnnouncesOnlyTheRenderedFile() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let count = board.changeCount
+        let path = "references/Cafe\u{301} #1.sql"
+        let first = WorkspacePathButton(path: path, actionLabel: "Copy supporting file 1 path",
+                                        pasteboard: board, showsReviewButton: true)
+        let second = WorkspacePathButton(path: "scripts/run.sh", actionLabel: "Copy supporting file 2 path",
+                                         pasteboard: board, showsReviewButton: true)
+        func review(_ visible: Int?) -> some View {
+            HStack {
+                HostedPathReview(button: first, showing: visible == 1)
+                HostedPathReview(button: second, showing: visible == 2)
+            }
+        }
+        let view = HostedView(review(nil), width: 720, height: 400)
+        defer { view.close() }
+        func matches(_ active: Int?) -> Bool {
+            let nodes = view.widgetElements()
+            for index in 1...2 {
+                let label = "Show supporting file \(index) path"
+                let buttons = nodes.filter { $0.id == "show-path" && $0.label == label && $0.role == .button }
+                let expected = active == index ? (index == 1 ? path : second.path) : ""
+                guard buttons.count == 1, buttons[0].value.utf8.elementsEqual(expected.utf8) else { return false }
+            }
+            let details = nodes.filter { $0.role == .staticText }
+            guard let active else { return details.isEmpty }
+            let expected = active == 1 ? path : second.path
+            return details.contains { $0.value.utf8.elementsEqual(expected.utf8) || $0.label.utf8.elementsEqual(expected.utf8) }
+        }
+        try await view.wait(for: "both paths hidden") { matches(nil) }
+        for index in 1...2 {
+            view.host.rootView = review(index)
+            try await view.wait(for: "only the displayed file announced") { matches(index) }
+            view.host.rootView = review(nil)
+            try await view.wait(for: "both announcements cleared") { matches(nil) }
+        }
+        #expect(board.changeCount == count)
+    }
+}

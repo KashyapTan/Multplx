@@ -106,17 +106,46 @@ extension MultplxUITests {
 
     // Check the exact review targets without writing to the system clipboard.
     @MainActor
-    private func inspectPath(_ path: String, at index: Int = 0, in app: XCUIApplication,
-                             file: StaticString = #filePath, line: UInt = #line) throws {
-        let show = app.descendants(matching: .any).matching(identifier: "show-path").element(boundBy: index)
-        let exact = app.staticTexts.matching(identifier: "path-details")
-            .matching(NSPredicate(format: "value == %@ OR label == %@", path, path)).firstMatch
-        XCTAssertFalse(exact.exists, file: file, line: line)
-        try libraryClick("show-path", in: app, button: show, file: file, line: line)
-        try requireSetup(exact.existsOrWait(timeout: 5), "Missing exact path in review", file: file, line: line)
-        try requireSetup(ownsForeground(app), "Lost foreground during review", file: file, line: line)
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        try requireSetup(exact.waitForNonExistence(timeout: 5), "Path remained open", file: file, line: line)
+    private func inspectPaths(_ entries: [(label: String, path: String)], in app: XCUIApplication,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let buttons = app.windows["Multplx"].sheets.buttons.matching(identifier: "show-path")
+        let details = app.staticTexts.matching(identifier: "path-details")
+        let heading = app.descendants(matching: .any).matching(identifier: "Full path").firstMatch
+        func checkValues(open: String? = nil) throws {
+            for (label, path) in entries {
+                let matches = buttons.matching(NSPredicate(format: "label == %@", label))
+                try requireSetup(matches.count == 1, "Expected one " + label, file: file, line: line)
+                XCTAssertEqual(matches.firstMatch.value as? String ?? "", open == label ? path : "",
+                               label, file: file, line: line)
+            }
+        }
+        for (label, path) in entries {
+            try checkValues()
+            let matchesPath = NSPredicate(format: "value == %@ OR label == %@", path, path)
+            let text = app.staticTexts.matching(matchesPath).firstMatch
+            XCTAssertFalse(details.firstMatch.exists || text.exists || heading.exists, file: file, line: line)
+            let show = buttons.matching(NSPredicate(format: "label == %@", label))
+            let revealed = show.matching(NSPredicate(format: "value == %@", path)).firstMatch
+            try libraryClick("show-path", in: app, button: show.firstMatch, file: file, line: line)
+            try requireSetup(revealed.existsOrWait(timeout: 5), "Missing exact " + label, file: file, line: line)
+            try checkValues(open: label)
+            // AppKit can omit the whole child popover from the supporting-file sheet’s AX tree.
+            // Require the static detail for the executable and whenever the child tree is exposed.
+            if entries.count == 1 || details.firstMatch.existsOrWait(timeout: 1) {
+                let exact = details.matching(matchesPath).firstMatch
+                try requireSetup(exact.existsOrWait(timeout: 5), "Missing exact path in review", file: file, line: line)
+            } else if heading.exists {
+                // Native selectable text sometimes omits the SwiftUI identifier.
+                try requireSetup(text.existsOrWait(timeout: 5), "Missing path under Full path", file: file, line: line)
+            }
+            try requireSetup(ownsForeground(app), "Lost foreground during review", file: file, line: line)
+            captureReview("Opened path details — " + label, in: app)
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            try requireSetup(revealed.waitForNonExistence(timeout: 5), "Path still announced", file: file, line: line)
+            try requireSetup(details.firstMatch.waitForNonExistence(timeout: 5), "Path remained open", file: file, line: line)
+            XCTAssertFalse(text.exists || heading.exists, file: file, line: line)
+            try checkValues()
+        }
     }
 
     @MainActor
@@ -229,8 +258,8 @@ extension MultplxUITests {
         try requirePathControl("Copy supporting file 1 path", in: sheet)
         try requirePathControl("Copy supporting file 2 path", in: sheet)
         assertDetailsHidden(["scripts/run.sh", "references/select.sql", ".codex/skills/"], in: sheet)
-        try inspectPath("references/select.sql", at: 0, in: app)
-        try inspectPath("scripts/run.sh", at: 1, in: app)
+        try inspectPaths([("Show supporting file 1 path", "references/select.sql"),
+                          ("Show supporting file 2 path", "scripts/run.sh")], in: app)
         try libraryClick("library-apply", in: app)
         try libraryStatus("monthly-sales", "Enabled", in: app)
 
@@ -434,7 +463,7 @@ extension MultplxUITests {
         assertDetailsHidden(["/commands/", "[]"], in: sheet)
         captureReview("Cursor server with selected destinations and roles", in: app)
 
-        try inspectPath(try settingsRoot() + "/commands/inert-server", in: app)
+        try inspectPaths([("Show executable path", try settingsRoot() + "/commands/inert-server")], in: app)
         try libraryClick("library-apply", in: app)
         try libraryStatus("archive", "Enabled", in: app)
         try libraryClick("library-toggle-archive", in: app)

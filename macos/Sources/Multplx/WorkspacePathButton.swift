@@ -11,15 +11,25 @@ struct WorkspacePathButton: View {
     @State private var hovered = false
     @State private var reviewing = false
     @State private var feedback: Feedback?
+    @State private var presentedPath: String?
 
     private struct Feedback: Equatable {
         let id = UUID()
         let success: Bool
     }
 
+    private var copyLabel: String {
+        actionLabel.contains("/") ? "Copy path" : actionLabel
+    }
+
+    private var inspectionLabel: String {
+        guard copyLabel.hasPrefix("Copy ") else { return "Show path" }
+        return "Show " + copyLabel.dropFirst("Copy ".count)
+    }
+
     private var label: String {
         if let feedback { return feedback.success ? "Path copied" : "Couldn’t copy path" }
-        return actionLabel.contains("/") ? "Copy path" : actionLabel
+        return copyLabel
     }
 
     private var icon: String {
@@ -33,7 +43,8 @@ struct WorkspacePathButton: View {
                 .foregroundStyle(feedback == nil ? AstraStyle.muted : AstraStyle.text)
                 .accessibilityIdentifier("copy-path")
                 .accessibilityHint("Press Down Arrow to inspect the path")
-                .accessibilityAction(named: "Show path") { reviewing = true }
+                .accessibilityAction(named: Text(verbatim: inspectionLabel)) { reviewing = true }
+                .accessibilityValue(Text(verbatim: showsReviewButton || !reviewing ? "" : visiblePath(presentedPath)))
                 .onHover { hovered = $0 }
                 .onKeyPress(.downArrow, phases: .down) { press in
                     guard enabled, !path.isEmpty,
@@ -44,9 +55,7 @@ struct WorkspacePathButton: View {
                 }
                 .contextMenu { Button("Show path") { reviewing = true } }
             if showsReviewButton {
-                AstraIconButton("Show path", icon: "eye", size: 14, selected: reviewing) { reviewing = true }
-                    .foregroundStyle(reviewing ? AstraStyle.text : AstraStyle.muted)
-                    .accessibilityIdentifier("show-path")
+                inspectionButton(presented: reviewing ? presentedPath : nil)
             }
         }
         .fixedSize()
@@ -58,11 +67,12 @@ struct WorkspacePathButton: View {
             }
         }
         .popover(isPresented: $reviewing) {
-            details.onExitCommand { reviewing = false }
+            inspectionDetails($presentedPath).onExitCommand { reviewing = false }
         }
         .onChange(of: Data(path.utf8)) { _, _ in
             feedback = nil
             reviewing = false
+            presentedPath = nil
         }
         .task(id: feedback) {
             guard feedback != nil else { return }
@@ -73,6 +83,27 @@ struct WorkspacePathButton: View {
 
     func help(hovered: Bool) -> String {
         hovered && !path.isEmpty && feedback == nil ? label + "\n" + path : label
+    }
+
+    // AppKit can omit the entire popover from a sheet’s accessibility tree.
+    // Mirror only the rendered value and never carry it into a recycled row.
+    private func visiblePath(_ presented: String?) -> String {
+        guard let presented, presented.utf8.elementsEqual(path.utf8) else { return "" }
+        return presented
+    }
+
+    func inspectionButton(presented: String?) -> some View {
+        let value = visiblePath(presented)
+        return AstraIconButton(inspectionLabel, icon: "eye", size: 14, selected: !value.isEmpty) { reviewing = true }
+            .foregroundStyle(value.isEmpty ? AstraStyle.muted : AstraStyle.text)
+            .accessibilityIdentifier("show-path")
+            .accessibilityValue(Text(verbatim: value))
+    }
+
+    func inspectionDetails(_ presented: Binding<String?>) -> some View {
+        details
+            .onAppear { presented.wrappedValue = path }
+            .onDisappear { presented.wrappedValue = nil }
     }
 
     var details: some View {
