@@ -33,7 +33,10 @@ fn catalog(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Catalog, St
 }
 
 fn display(value: &str) -> bool {
-    !value.contains(['/', '\\']) && !value.chars().any(char::is_control) && !sensitive(value)
+    !value.contains(['/', '\\'])
+        && !value.chars().any(char::is_control)
+        && !sensitive(value)
+        && !library::skills::sensitive(value)
 }
 
 pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Value, String> {
@@ -76,7 +79,7 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
     if !catalog.warnings.is_empty() {
         catalog.warnings = vec!["Some skills could not be read safely.".into()];
     }
-    catalog.notice = "Use in main chat adds instructions to a draft. Skills from the library also include their approved text references. Manage those copies in Skills and MCP.";
+    catalog.notice = "Use in main chat adds instructions to a draft. Bundled helpers use a temporary folder and the provider’s normal permissions. Manage those copies in Skills and MCP.";
     let mut result = serde_json::to_value(catalog).map_err(|_| ENCODE)?;
     let rows = match library::skill_rows(root, projects) {
         Ok(rows) => rows,
@@ -119,10 +122,28 @@ pub(super) fn import(root: &Path, home: &Path, path: &Path) -> Result<Value, Str
     {
         return Err("Select an external skill folder or SKILL.md.".into());
     }
-    skills::import_with(home, path, |tree, name| copies::prepare(home, tree, name))
-        .map_err(|_| {
-            "Choose an original skill with a unique, visible name, no links and a SKILL.md text file up to 64 KiB."
-        })?;
+    let mut diagnostic = None;
+    let result = skills::import_checked(
+        home,
+        path,
+        |name| {
+            if name.to_str().is_some_and(library::skills::private_file) {
+                return Err(library::skills::PRIVACY.into());
+            }
+            Ok(())
+        },
+        |tree, name| {
+            copies::prepare(home, tree, name).inspect_err(|e| diagnostic = Some(e.clone()))
+        },
+    );
+    if let Err(reason) = result {
+        if reason == library::skills::PRIVACY {
+            return Err(reason);
+        }
+        // Only host validation errors are safe to display. Filesystem errors
+        // in the shared importer can include private source paths.
+        return Err(diagnostic.unwrap_or_else(|| "Choose an original skill with a unique, visible name, no links and a SKILL.md text file up to 64 KiB.".into()));
+    }
     Ok(Value::Null)
 }
 
@@ -166,7 +187,13 @@ pub fn resolve_skills(
     project: Option<&Path>,
     refs: &[String],
 ) -> Result<(Vec<String>, Vec<Attachment>), String> {
-    resolve_in_checkout(root, project, project, refs)
+    resolve_in_checkout(
+        root,
+        project,
+        project,
+        refs,
+        library::skills::Delivery::Validate,
+    )
 }
 
 pub(crate) fn resolve_in_checkout(
@@ -174,6 +201,7 @@ pub(crate) fn resolve_in_checkout(
     project: Option<&Path>,
     registered: Option<&Path>,
     refs: &[String],
+    delivery: library::skills::Delivery<'_>,
 ) -> Result<(Vec<String>, Vec<Attachment>), String> {
     let (skills, files): (Vec<_>, Vec<_>) = refs
         .iter()
@@ -212,6 +240,14 @@ pub(crate) fn resolve_in_checkout(
         return Err(CHANGED.into());
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| CHANGED)?;
+    if row.source == "custom"
+        && row.revision.is_some()
+        && let Some(bundle) = copies::verified_bundle(&home, row)?
+    {
+        let attachment =
+            library::skills::attachment(delivery, &row.id, &row.name, &bundle).ok_or(CHANGED)?;
+        return Ok((files, vec![attachment]));
+    }
     let mut lines = text.lines();
     lines.next();
     lines.find(|line| line.trim_end() == "---").ok_or(CHANGED)?;
@@ -219,6 +255,9 @@ pub(crate) fn resolve_in_checkout(
         "
 ",
     );
+    if library::skills::sensitive(&body) {
+        return Err(library::skills::PRIVACY.into());
+    }
     let file=Attachment{
         name:format!("Selected skill {}.md",row.name),
         mime:"text/plain".into(),

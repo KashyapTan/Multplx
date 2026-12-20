@@ -5,6 +5,9 @@
 //! and deliver-leaf, then release finish-scope before finish-leaf. After the
 //! leaf-held record, settle-leaf lets the terminal event reach the host.
 
+#[path = "host_e2e/cli.rs"]
+mod cli;
+
 #[path = "host_e2e/library.rs"]
 mod library;
 
@@ -156,41 +159,7 @@ impl Peer {
                 response["config"]["skills"] = json!({"include_instructions":false});
                 response["config"]["features"]["skill_mcp_dependency_install"] = json!(false);
                 if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
-                    assert!(!env::args().any(|a| a.starts_with("forced_")
-                        || a.starts_with("cli_auth_credentials_store=")));
-                    if let Some(arg) = env::args().find(|a| a.starts_with("mcp_servers=")) {
-                        let rows = arg
-                            .strip_prefix("mcp_servers={")
-                            .unwrap()
-                            .strip_suffix('}')
-                            .unwrap();
-                        for row in rows.split(',') {
-                            let label = row.strip_suffix("={enabled=false}").unwrap();
-                            let name = serde_json::from_str::<String>(label).unwrap();
-                            response["config"]["mcp_servers"][&name] = json!({"enabled":false});
-                        }
-                        self.record("cli-servers-inactive", Value::Null);
-                    }
-                    let home = PathBuf::from(env::var("HOME").unwrap());
-                    assert!(home.ends_with("cli-process"));
-                    assert_eq!(env::current_dir().unwrap(), home);
-                    response["config"]["forced_login_method"] = Value::Null;
-                    for key in [
-                        "mcp_connection_sharing",
-                        "remote_plugin",
-                        "auth_elicitation",
-                        "api_key_model_discovery",
-                        "local_thread_store_compression",
-                        "background_paginated_rollout_migration",
-                    ] {
-                        response["config"]["features"][key] = json!(false);
-                    }
-                    if self.controls.join("reported-keyring").exists() {
-                        response["config"]["cli_auth_credentials_store"] = json!("keyring");
-                    }
-                    if self.controls.join("ambiguous-auth-store").exists() {
-                        response["config"]["cli_auth_credentials_store"] = json!("auto");
-                    }
+                    self.cli_config(&mut response["config"]);
                 } else if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
                     assert_eq!(
                         arg,

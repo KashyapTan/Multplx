@@ -27,7 +27,36 @@ fn conflicts(first: &Candidate, second: &Candidate) -> bool {
     }
     match (first.server(), second.server()) {
         (Some(a), Some(b)) => {
-            settings::same_server(&first.name, &a.entry(), &second.name, &b.entry())
+            // A single launcher may expose several distinct services. Keep
+            // normalized name collisions and equivalent launches exclusive.
+            settings::same_server_name(&first.name, &second.name)
+                || (settings::same_server(&first.name, &a.entry(), &second.name, &b.entry())
+                    && first.binding_digest == second.binding_digest
+                    && match (a, b) {
+                        (
+                            Server::Stdio { cwd, env, .. },
+                            Server::Stdio {
+                                cwd: dir,
+                                env: vars,
+                                ..
+                            },
+                        ) => cwd == dir && env == vars,
+                        (
+                            Server::Http {
+                                headers,
+                                query_digest,
+                                bearer_env,
+                                ..
+                            },
+                            Server::Http {
+                                headers: other,
+                                query_digest: options,
+                                bearer_env: token,
+                                ..
+                            },
+                        ) => headers == other && bearer_env == token && query_digest == options,
+                        _ => false,
+                    })
         }
         _ => first.name.eq_ignore_ascii_case(&second.name),
     }
@@ -73,6 +102,22 @@ impl<'a> Source<'a> {
         action: &SettingsAction,
     ) -> LibraryResult<(Vec<Self>, Vec<String>)> {
         use SettingsAction::*;
+        if let LibraryPreviewLocal { server } | LibraryAddLocal { server, .. } = action {
+            if scope.is_some() {
+                return Err(INVALID.into());
+            }
+            let candidate = local::candidate(server)?;
+            let id = catalog.id(&candidate, None)?;
+            if catalog.saved.contains_key(&id) {
+                return Err("This local server already exists. Manage it in the Tool Library or choose another name.".into());
+            }
+            let source = Self {
+                id,
+                candidate,
+                prior: None,
+            };
+            return Ok((vec![source], vec![]));
+        }
         let discover = matches!(action, LibraryScan { .. });
         let mut requested = BTreeSet::new();
         match action {
@@ -125,15 +170,27 @@ impl<'a> Source<'a> {
             if requested.is_empty() {
                 return Ok((vec![], vec![]));
             }
-            discovery::review(
-                &user_home(root)?,
-                project,
-                &|source, origin, kind, local| {
-                    catalog
-                        .origin(source, origin, kind, scope.filter(|_| local))
-                        .is_ok_and(|id| requested.contains(&id))
-                },
-            )
+            let workspace = requested
+                .iter()
+                .filter_map(|id| catalog.saved.get(*id))
+                .map(|r| &r.copy)
+                .filter(|item| item.source == local::SOURCE)
+                .collect::<Vec<_>>();
+            let mut scan = if workspace.len() == requested.len() {
+                Scan::default()
+            } else {
+                discovery::review(
+                    &user_home(root)?,
+                    project,
+                    &|source, origin, kind, local| {
+                        catalog
+                            .origin(source, origin, kind, scope.filter(|_| local))
+                            .is_ok_and(|id| requested.contains(&id))
+                    },
+                )
+            };
+            local::refresh(&workspace, &mut scan);
+            scan
         } else {
             catalog.refresh(root, project, &selected)?
         };
@@ -207,21 +264,34 @@ impl<'a> Source<'a> {
     ) -> LibraryResult<Choice> {
         let Self {
             id,
-            candidate,
+            mut candidate,
             prior,
         } = self;
+        let stale_file = prior.filter(|r| r.enabled).and_then(envfile::change);
         let changed = if let Some(r) = prior {
-            digest(&r.copy)? != digest(&candidate)?
+            candidate.retain_manual_bindings(&r.copy);
+            stale_file.is_some() || r.copy.approval_digest()? != candidate.approval_digest()?
         } else {
             false
         };
         let revision = match prior {
             Some(r) if !changed || candidate.blocked.is_some() => r.revision.clone(),
+            Some(r) if stale_file.is_some() => {
+                digest(&(&id, &candidate, &r.revision, &stale_file))?
+            }
             _ => digest(&(&id, &candidate, prior.map(|r| &r.revision)))?,
         };
         let enabled = !changed && prior.is_some_and(|r| r.enabled);
         let server = candidate.server().filter(|_| enabled && !mutation);
+        let autostart = enabled && prior.is_some_and(|r| r.autostart);
         let mut row = LibraryItem {
+            env_file: candidate.env_file.as_ref().map(|file| file.path.clone()),
+            env_file_external: candidate.env_file.as_ref().map(|file| file.external),
+            source_values: candidate.server().is_some_and(Server::automatic),
+            local_stdio: matches!(candidate.server(), Some(Server::Stdio { .. })),
+            autostart,
+            startup_status: (autostart && !mutation)
+                .then(|| mcp::startup_status(root, &id, &revision)),
             revision: revision.clone(),
             source: candidate.source.clone(),
             kind: candidate.kind.clone(),
@@ -236,7 +306,18 @@ impl<'a> Source<'a> {
             disabled: candidate.disabled,
             manual: candidate.manual,
             environment: candidate.environment(),
-            authentication: server.and_then(|s| mcp::auth_ready(root, &id, &revision, s).err()),
+            authentication: server.and_then(|s| {
+                // Session inputs were bound alongside the file's private values.
+                // Do not read those values back into an inventory operation.
+                if candidate.env_file.is_some()
+                    && (secrets::names(s).is_empty()
+                        || secrets::generation(root, &id, &revision) != 0)
+                {
+                    None
+                } else {
+                    mcp::auth_ready(root, &id, &revision, s).err()
+                }
+            }),
             service_auth: server.and_then(|s| auth::status(root, &id, &revision, s)),
             saved_enabled: prior.is_some_and(|r| r.enabled),
             imported: prior.is_some(),
@@ -247,6 +328,9 @@ impl<'a> Source<'a> {
             id,
         };
 
+        if stale_file.is_some() {
+            row.warnings.push(envfile::CHANGED.into());
+        }
         if scope.is_some_and(|s| s.identity.is_none()) {
             row.enabled = false;
             row.blocked
@@ -263,6 +347,8 @@ impl Candidate {
             self.disabled,
             self.manual,
             (self.kind == "skill").then_some((&self.name, &self.summary)),
+            &self.binding_digest,
+            &self.env_file,
             &self.payload,
         ))
     }
@@ -404,13 +490,15 @@ fn long_descriptions_and_reference_lists_preserve_every_revoke_control() {
             detail: "reference-name.md, ".repeat(500),
             payload: Some(Payload::Skill(Skill {
                 instructions: "Read".into(),
-                references: BTreeMap::new(),
+                ..Default::default()
             })),
             ..Default::default()
         };
         let record = Record {
             project: None,
+            autostart: false,
             copy: candidate.clone(),
+            env_file: None,
             enabled: true,
             providers: vec!["codex".into()],
             roles: vec!["reviewer".into()],

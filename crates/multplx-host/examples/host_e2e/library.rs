@@ -1,6 +1,6 @@
-//! Scripted decisions shared by the three synthetic providers. This module
-//! has no access to fixture files, the catalog or the external MCP process.
-//! All identifiers, reference paths and answers must arrive over the wire.
+//! Scripted decisions shared by the three synthetic providers. Identifiers,
+//! reference paths, staged helper locations and tool results arrive only over
+//! the wire. The peers have no need for the source profiles or the catalog.
 use serde_json::{Value, json};
 
 pub fn check_tools(tools: &Value) {
@@ -28,6 +28,33 @@ fn named<'a>(items: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|i| i["name"] == name)
         .unwrap_or_else(|| panic!("no {name} in {items}"))
+}
+
+// These cases select full access in the controlled lab. Run the fixture from
+// its delivered directory just as a provider could on an approved turn.
+fn helper(body: &Value, stage: &str, query: &str) -> String {
+    let dir = std::path::Path::new(body["skill_directory"].as_str().unwrap());
+    assert!(
+        dir.is_absolute()
+            && dir
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("mx-skill-")
+    );
+    assert_eq!(body["executables"], json!(["scripts/run.sh"]));
+    assert!(std::env::var_os("LAB_KEY").is_none());
+    let result = std::process::Command::new(dir.join("scripts/run.sh"))
+        .arg(stage)
+        .env_clear()
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "helper failed on {stage}");
+    let key = std::str::from_utf8(&result.stdout).unwrap().trim();
+    assert_eq!(query.trim(), format!("SELECT '{key}';"));
+    key.into()
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
@@ -65,21 +92,49 @@ pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Opt
     }
     let origins: &[&str] = if stage == "checkout" {
         &["claude"]
+    } else if stage == "recover" {
+        &["codex"]
     } else {
         &["codex", "claude", "cursor"]
     };
     for origin in origins {
         let skill = named(&view["skills"], &format!("guide-{origin}"));
         let body = call("mx_read_skill", json!({"id":skill["id"]}));
-        let path = body["references"][0].as_str().unwrap();
+        let bundled =
+            *origin == "codex" && matches!(stage, "start" | "delegated" | "resume" | "follow");
+        let path = if bundled {
+            let script = call(
+                "mx_read_skill",
+                json!({"id":skill["id"],"reference":"scripts/read.py"}),
+            );
+            assert!(script["text"].is_null());
+            assert_eq!(script["skill_directory"], body["skill_directory"]);
+            "references/sample.sql"
+        } else {
+            body["references"][0].as_str().unwrap()
+        };
+        assert!(
+            body["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == path)
+        );
         assert!(body["text"].as_str().unwrap().contains(path));
         let reference = call("mx_read_skill", json!({"id":skill["id"],"reference":path}));
-        let token = reference["text"].as_str().unwrap().trim();
+        let text = reference["text"].as_str().unwrap().trim();
+        let token = if bundled {
+            helper(&body, stage, text)
+        } else {
+            text.to_owned()
+        };
         if replay.is_some() {
             return Some(format!("{answer} {token}"));
         }
         let server = named(&view["servers"], &format!("lookup-{origin}"));
         let listing = call("mx_list_mcp_tools", json!({"id":server["id"]}));
+        // The matrix fixture also exposes "erase", excluded by the source.
+        assert_eq!(listing["tools"].as_array().unwrap().len(), 1);
         let tool = named(&listing["tools"], "lookup");
         let response = call(
             "mx_call_mcp",

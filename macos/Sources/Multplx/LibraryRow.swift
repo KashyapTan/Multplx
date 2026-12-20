@@ -53,11 +53,7 @@ struct LibraryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             header
-            if let problem = item.blocked ?? item.authentication {
-                Text(verbatim: problem).font(.callout).textSelection(.enabled).padding(.leading, 24)
-            } else if item.changed {
-                Text("Review the updated source before use.").font(.callout).padding(.leading, 24)
-            }
+            notices.font(.callout).padding(.leading, 24)
             if let selection {
                 let choice = selection.choice(for: item)
                 let menus = LibraryMenus(audience: selection, item: item) { model.customize($0, item: item) }
@@ -78,11 +74,11 @@ struct LibraryRow: View {
                 if item.imported && !item.active {
                     grantedAccess
                 }
-                LibraryDetails(item: item)
+                LibraryDetails(item: item, includeDestinations: !item.blockedDestinations)
             }
             if item.imported {
                 if item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
-                    LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan)
+                    LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model)
                 }
                 if item.serviceAuth != nil {
                     LibraryServiceAuthentication(workspace: workspace, item: item, model: model)
@@ -95,31 +91,65 @@ struct LibraryRow: View {
         .frame(maxWidth: .infinity, alignment: .leading).astraCard()
     }
 
+    @ViewBuilder private var notices: some View {
+        if let problem = item.blocked ?? item.authentication {
+            Text(verbatim: problem).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("library-problem-" + item.name)
+        } else if item.changed {
+            Text("Review the updated source before use.")
+        }
+        if item.blockedDestinations {
+            LibraryDestinationIssues(item: item)
+            if item.compatible.isEmpty {
+                Button("Rescan after changes", action: rescan)
+                    .help("Check the original files again")
+                    .accessibilityIdentifier("library-recheck-" + item.name)
+            } else {
+                Text("Choose another destination in Edit access.")
+            }
+        } else if item.enabled && item.allowsAutostart && item.autostart == true {
+            HStack {
+                Text(verbatim: "Start with Multplx" + (item.startupStatus.map { " · " + $0 } ?? ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("library-startup-" + item.name)
+                AstraIconButton("Refresh startup status for \(item.name)", icon: "refresh") { rescan() }
+                    .accessibilityIdentifier("library-refresh-startup-" + item.name)
+            }
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Toggle(item.name, isOn: selected).toggleStyle(.checkbox).labelsHidden()
                     .disabled(item.compatible.isEmpty).accessibilityIdentifier("library-select-" + item.name)
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 6) {
-                        AstraIcon(item.kind == "mcp" ? "server" : "skill").foregroundStyle(AstraStyle.muted)
-                        Text(verbatim: item.name).fontWeight(.medium)
-                            .lineLimit(expanded ? nil : 1).truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
-                            .flipsForRightToLeftLayoutDirection(true)
-                    }.frame(minHeight: 24).contentShape(Rectangle())
+                    .accessibilityLabel("Select \(item.name) from \(LibraryAudience.label(item.source))")
+                    .help("Select \(item.name) for review with other tools")
+                ExtensionDisclosure(name: item.name, status: nil, attention: false, expanded: expanded) {
+                    expanded.toggle()
                 }
-                .buttonStyle(.plain).help("\(expanded ? "Hide" : "Show") details for \(item.name)")
                 .accessibilityIdentifier("library-details-" + item.name)
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                .accessibilityHint(expanded ? "Hide details" : "Show details")
                 Text(item.status).font(.callout.weight(.medium)).fixedSize()
                     .foregroundStyle(item.active ? AstraStyle.text : AstraStyle.muted)
                     .accessibilityIdentifier("library-status-" + item.name)
             }
-            Text("\(item.kind == "mcp" ? "MCP" : "Skill") · \(LibraryAudience.label(item.source)) · \(scope)")
-                .font(.callout).foregroundStyle(AstraStyle.muted).padding(.leading, 24)
+            HStack {
+                let origin = "\(item.kind == "mcp" ? "MCP" : "Skill") · \(LibraryAudience.label(item.source))"
+                HStack(spacing: 8) {
+                    AstraIcon(item.kind == "mcp" ? "server" : "skill")
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(origin) · \(scope)").fixedSize()
+                        Text("\(origin)\n\(scope)").fixedSize(horizontal: false, vertical: true)
+                    }
+                }.font(.callout).foregroundStyle(AstraStyle.muted)
+                Spacer(minLength: 0)
+                if !item.imported && !item.compatible.isEmpty && model.selected.isEmpty {
+                    Button("Add…") { model.beginReview(of: item) }
+                        .fixedSize().help("Review \(item.name) and choose who can use it")
+                        .accessibilityLabel("Review and add \(item.name)")
+                        .accessibilityIdentifier("library-add-" + item.name)
+                }
+            }.padding(.leading, 24)
             if item.active { grantedAccess.padding(.leading, 24) }
         }
     }
@@ -145,8 +175,8 @@ struct LibraryRow: View {
     }
 
     @ViewBuilder private var use: some View {
-        if item.kind == "skill" && item.active {
-            LibrarySkillUse(workspace: workspace, item: item)
+        if item.active {
+            LibraryChatUse(workspace: workspace, item: item)
         }
     }
 
@@ -159,14 +189,19 @@ struct LibraryRow: View {
 
     @ViewBuilder private var actions: some View {
         Group {
+            if item.enabled && !item.disabled && !item.compatible.isEmpty {
+                Button("Edit access…") { model.beginReview(of: item) }
+                    .help("Change access\(item.allowsAutostart ? " and startup" : "") for \(item.name)")
+                    .accessibilityIdentifier("library-edit-" + item.name)
+            }
             if item.savedEnabled {
                 Button("Disable") { Task { await model.disable(item, host: workspace.host) } }
                     .accessibilityIdentifier("library-toggle-" + item.name)
+                    .help(item.environment.isEmpty ? "Turn off \(item.name)" : "Turn off \(item.name) and clear its saved credentials")
             }
             if !item.enabled && !item.disabled && !item.compatible.isEmpty {
                 Button(item.changed ? "Review changes" : "Enable…") {
-                    model.select(item, true)
-                    model.beginReview()
+                    model.beginReview(of: item)
                 }.accessibilityIdentifier((item.changed ? "library-review-changes-" : "library-toggle-") + item.name)
             }
             AstraIconButton("Remove \(item.name) from Multplx", icon: "trash") { model.removing = item }
@@ -177,6 +212,7 @@ struct LibraryRow: View {
 
 struct LibraryDetails: View {
     let item: LibraryItem
+    var includeDestinations = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -188,11 +224,21 @@ struct LibraryDetails: View {
             if item.manual { Text("Add manually to a chat draft.") }
             if item.disabled && item.blocked == nil { Text("Enable at the source and rescan.") }
             ForEach(item.warnings.indices, id: \.self) { index in
-                AstraLabel(item.warnings[index], icon: "circle-alert")
+                AstraLabel(item.warnings[index], icon: "circle-alert").fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(item.incompatible.keys.sorted(), id: \.self) { provider in
-                Text("\(LibraryAudience.label(provider)) · \(item.incompatible[provider] ?? "")")
-            }
+            if includeDestinations { LibraryDestinationIssues(item: item) }
         }.textSelection(.enabled).font(.callout)
+    }
+}
+
+private struct LibraryDestinationIssues: View {
+    let item: LibraryItem
+
+    var body: some View {
+        ForEach(item.incompatible.keys.sorted(), id: \.self) { provider in
+            Text("\(LibraryAudience.label(provider)) · \(item.incompatible[provider] ?? "")")
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("library-conflict-\(item.name)-\(provider)")
+        }
     }
 }

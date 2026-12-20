@@ -125,6 +125,11 @@ extension MultplxUITests {
         name.click()
         name.typeText("local-proof")
         sheet.buttons["Local command"].click()
+        let profiles = sheet.buttons["Private profiles"]
+        try requireSetup(profiles.existsOrWait(timeout: 5), "Missing private profile destination")
+        profiles.click()
+        try requireSetup(sheet.checkBoxes["mcp-autostart"].waitForNonExistence(timeout: 5),
+                         "Private profile writes must not opt into workspace startup")
         let command = sheet.textFields["mcp-command"]
         XCTAssertTrue(command.waitForExistence(timeout: 5))
         command.click()

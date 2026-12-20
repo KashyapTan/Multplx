@@ -96,6 +96,9 @@ fn interpreter_requires_the_selected_system_framework_and_a_scoped_checkout() {
     } else {
         assert!(path.is_none());
     }
+    cfg.codex_shell = Some(codex::ShellPolicy::read(&json!({"exclude":["PATH"]})).unwrap());
+    assert_eq!(shell_path(&cfg), None);
+    cfg.codex_shell = None;
     cfg.git_scope.as_mut().unwrap().python = Some("/tmp/other-runtime".into());
     assert_eq!(validate(&cfg), Err(Error::Policy));
     cfg.git_scope = None;

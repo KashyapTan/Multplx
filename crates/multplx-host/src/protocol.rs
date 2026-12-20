@@ -11,7 +11,7 @@ use std::path::Path;
 
 mod events;
 mod library;
-pub use library::{LibraryChoice, SessionCredentials};
+pub use library::{LibraryChoice, LocalServer, SessionCredentials};
 pub(crate) use library::{LibraryItem, LibraryView};
 mod model_routes;
 pub use events::*;
@@ -429,6 +429,13 @@ pub enum SettingsAction {
     LibraryScan {
         project_id: Option<String>,
     },
+    LibraryPreviewLocal {
+        server: Box<LocalServer>,
+    },
+    LibraryAddLocal {
+        server: Box<LocalServer>,
+        choice: LibraryChoice,
+    },
     LibraryApply {
         project_id: Option<String>,
         choices: Vec<LibraryChoice>,
@@ -547,6 +554,7 @@ impl SettingsAction {
                 | Self::LibraryAuth { .. }
                 | Self::LibraryList { .. }
                 | Self::LibraryScan { .. }
+                | Self::LibraryPreviewLocal { .. }
                 | Self::Skills
                 | Self::ReviewSkill { .. }
                 | Self::Mcp
@@ -1344,6 +1352,11 @@ impl Request {
                         }
                     }
                     SettingsAction::DetectProvider { provider } => identifier(provider)?,
+                    SettingsAction::LibraryAddLocal { choice, .. } => {
+                        crate::library::validate_choices(std::slice::from_ref(choice))?;
+                        archive_digest(&choice.id)?;
+                        archive_digest(&choice.revision)?;
+                    }
                     SettingsAction::LibraryList { project_id }
                     | SettingsAction::LibraryScan { project_id }
                     | SettingsAction::LibraryApply { project_id, .. }

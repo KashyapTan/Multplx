@@ -384,6 +384,8 @@ impl Chat {
 }
 
 struct Host {
+    // Drop owned MCP children before releasing the workspace writer lease.
+    local_servers: Option<crate::library::mcp::LocalServers>,
     store: Store<State>,
     connected: bool,
     quitting: bool,
@@ -455,6 +457,7 @@ impl Host {
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            local_servers: None,
             runtime: crate::upgrade::Runtime::current(),
             registry,
             home,
@@ -531,6 +534,9 @@ impl Host {
         self.store.verify()?;
         let id = req.id.clone();
         if matches!(req.command, Command::Hello) {
+            if !self.connected {
+                self.local_servers = crate::library::mcp::LocalServers::start(&self.home);
+            }
             self.connected = true;
         }
         if !self.connected {

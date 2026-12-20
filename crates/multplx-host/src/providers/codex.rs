@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 mod account;
 mod hooks;
 pub(crate) use mcp::validate_inactive;
-pub(crate) use setup::{app_preferences, skill_preferences};
+pub(crate) use setup::{app_preferences, skill_preferences, suppressed_feature};
 mod mcp;
 mod patch;
 mod requests;
 mod session;
+mod shell;
+pub use shell::ShellPolicy;
 mod setup;
 mod stream;
 

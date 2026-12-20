@@ -1201,6 +1201,43 @@ fn sign_in_requires_explicit_private_connect_and_post_login_confirmation() {
 }
 
 #[test]
+fn only_an_explicit_private_connect_can_renew_an_expired_claude_login() {
+    let c = Config {
+        private_login: true,
+        ..probe_config()
+    };
+    let mut expired = status(&c.home);
+    expired["loginExpiresAt"] = json!("2020-01-01T00:00:00Z");
+    let mut a = new(&c).unwrap();
+    a.status(0, expired.clone()).unwrap();
+    assert!(a.login_args().is_some());
+    assert_eq!(a.status(0, expired.clone()), Err(Error::Auth));
+    assert!(a.login_args().is_none());
+
+    let mut a = new(&c).unwrap();
+    a.status(0, expired.clone()).unwrap();
+    a.status(0, status(&c.home)).unwrap();
+    assert!(a.login_args().is_none());
+    a.handle(Input::Open).unwrap();
+    for (field, value) in [
+        ("storedClaudeAiLogin", json!(false)),
+        ("loginExpiresAt", json!("missing")),
+        ("subscriptionType", json!("team")),
+        ("apiKeySource", json!("env")),
+        ("orgId", Value::Null),
+    ] {
+        let mut invalid = expired.clone();
+        invalid[field] = value;
+        let mut a = new(&c).unwrap();
+        assert!(a.status(0, invalid).is_err());
+        assert!(a.login_args().is_none());
+    }
+    let mut verify = new(&probe_config()).unwrap();
+    assert_eq!(verify.status(0, expired), Err(Error::Auth));
+    assert!(verify.login_args().is_none());
+}
+
+#[test]
 fn reject_drift_expiry_external_billing_and_managed_accounts_before_launch() {
     let c = config();
     for (key, v, expected) in [

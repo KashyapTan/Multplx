@@ -14,6 +14,7 @@ pub(in crate::host) struct Scope {
 
 #[derive(Clone)]
 pub(in crate::host) struct Access {
+    pub(in crate::host) bundles: std::sync::Arc<library::skills::Bundles>,
     pub(in crate::host) registered: Option<PathBuf>,
     scope: Scope,
     // Keep display information for the human decision only. Never retain
@@ -117,11 +118,19 @@ impl Scope {
             }
             let id = self.handle(&item);
             let endpoint = match &item.payload {
-                Payload::Mcp(Server::Stdio { command, args, .. }) => Some(format!(
-                    "Run {} with arguments {}",
-                    json!(command),
-                    json!(args)
-                )),
+                Payload::Mcp(Server::Stdio {
+                    command, args, cwd, ..
+                }) => {
+                    let directory = cwd
+                        .as_ref()
+                        .map(|path| format!(" in {}", json!(path)))
+                        .unwrap_or_default();
+                    Some(format!(
+                        "Run {} with arguments {}{directory}",
+                        json!(command),
+                        json!(args)
+                    ))
+                }
                 Payload::Mcp(Server::Http { url, .. }) => {
                     Some(format!("Connect to {}", json!(url)))
                 }
@@ -143,6 +152,7 @@ impl Scope {
             }
         }
         Ok(Access {
+            bundles: Default::default(),
             registered,
             scope: self,
             entries,
@@ -311,7 +321,11 @@ impl Access {
         let (id, call) = match &action {
             LibraryAction::Inventory => return Ok(self.inventory(&items)),
             LibraryAction::Read { id, reference } => {
-                return library::skills::read(items.get(id).ok_or(CHANGED)?, reference.as_deref());
+                return library::skills::read(
+                    &self.bundles,
+                    items.get(id).ok_or(CHANGED)?,
+                    reference.as_deref(),
+                );
             }
             LibraryAction::List { id } => (id, None),
             LibraryAction::Call {
@@ -336,8 +350,11 @@ impl Access {
         };
         library::mcp::invoke(
             home,
-            &item.id,
-            &item.revision,
+            (
+                &item.id,
+                &item.revision,
+                item.autostart.then_some(id.as_str()),
+            ),
             server,
             call,
             cancelled,
@@ -351,6 +368,7 @@ mod tests {
     use super::*;
     fn access() -> Access {
         Access {
+            bundles: Default::default(),
             scope: Scope {
                 execution: "run".into(),
                 project: None,
@@ -404,6 +422,7 @@ mod tests {
                 (
                     format!("{i:064x}"),
                     Approved {
+                        autostart: false,
                         id: i.to_string(),
                         name: "n".repeat(128),
                         revision: "r".into(),
@@ -411,7 +430,7 @@ mod tests {
                         manual: false,
                         payload: Payload::Skill(library::Skill {
                             instructions: "Body".into(),
-                            references: BTreeMap::new(),
+                            ..Default::default()
                         }),
                     },
                 )
@@ -425,12 +444,19 @@ mod tests {
     #[test]
     fn mcp_transport_permission_limits_apply_before_any_connection() {
         let mut item = Approved {
+            autostart: false,
             id: "id".into(),
             name: "svc".into(),
             revision: "r".into(),
             summary: "".into(),
             manual: false,
             payload: Payload::Mcp(Server::Http {
+                query: None,
+                query_digest: None,
+                legacy_sse: false,
+                headers: Default::default(),
+                literals: Default::default(),
+                automatic: false,
                 url: "https://example.invalid/mcp".into(),
                 bearer_env: None,
                 allow: None,
@@ -443,6 +469,9 @@ mod tests {
         scope.permission = FileAccess::WorkspaceEdit;
         assert!(scope.eligible(&item));
         item.payload = Payload::Mcp(Server::Stdio {
+            cwd: None,
+            literals: Default::default(),
+            automatic: false,
             command: "/example".into(),
             args: vec![],
             sha256: "pin".into(),

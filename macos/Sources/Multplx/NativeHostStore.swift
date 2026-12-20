@@ -15,6 +15,7 @@ import HostBridge
     private var revalidating = false
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var bindingsOwner: String?
     @ObservationIgnored private var pendingConnection: ConnectionCheck?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
@@ -221,6 +222,10 @@ import HostBridge
         connected = true
         for observer in observers { observer(current) }
         if changed { signalEventFeeds() }
+        if let target = ExtensionSettings.current(self), target.ownerID != bindingsOwner {
+            bindingsOwner = target.ownerID
+            Task { await LibraryBindings.shared.restore(host: self, target: target) }
+        }
         if let cache { Task { await cache.save(current) } }
     }
 

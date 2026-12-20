@@ -83,6 +83,78 @@ fn cursor_private_login() {
     login("cursor");
 }
 
+// Only explicit Connect may start a login. If authentication lapses
+// again before dispatch, keep the input and require a human decision.
+fn expired_private(name: &str) {
+    let lab = Lab::new();
+    lab.mark("expired");
+    let mut host = adopt(&lab, name);
+    let ready = verified(&mut host, &lab, name);
+    let account = &provider(&ready, name)["account"];
+    host.accept(select(&ready, name));
+    assert!(lab.inputs().is_empty());
+    lab.mark("expired");
+    host.queue("hold until verified");
+    let held = host.until(|s| agent(s, "main")["paused"] == true);
+    assert_eq!(
+        agent(&held, "main")["queue"][0]["text"],
+        "hold until verified"
+    );
+    let info = provider(&held, name);
+    assert_eq!(info["account"], *account);
+    assert_eq!(info["state"], "verification_required");
+    if name == "cursor" {
+        assert_ne!(info["plan_approved"], true);
+    }
+    let verify = json!({"op":"verify_account","provider":name,"account":account,"target":main_target(&held)});
+    host.reject(verify.clone());
+    fs::remove_file(lab.controls.join("expired")).unwrap();
+    host.accept(verify);
+    let restored = host.read("snapshot");
+    let current = provider(&restored, name);
+    assert_eq!(current["state"], "connected");
+    assert_eq!(current["account"], *account);
+    assert_eq!(agent(&restored, "main")["paused"], true);
+    assert_eq!(
+        agent(&restored, "main")["queue"],
+        agent(&held, "main")["queue"]
+    );
+    if name == "cursor" {
+        assert_ne!(current["plan_approved"], true);
+        host.reject(batch_for(&restored, name, "unapproved"));
+        host.accept(consent(&restored, true));
+    }
+    host.quit();
+    lab.no_children();
+    let events = lab.events();
+    let sequence = events
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .filter(|event| matches!(*event, "status" | "login"))
+        .collect::<Vec<_>>();
+    assert!(
+        sequence.starts_with(&["status", "login", "status", "status"]),
+        "{sequence:?}"
+    );
+    assert_eq!(
+        sequence.iter().filter(|&&event| event == "login").count(),
+        1
+    );
+    assert!(lab.inputs().is_empty());
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn expired_private_claude() {
+    expired_private("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn expired_private_cursor() {
+    expired_private("cursor");
+}
+
 fn batch_for(s: &Value, name: &str, text: &str) -> Value {
     json!({"op":"batch","target":main_target(s),"items":[{
         "id":"child","name":"Child","role":"researcher","provider":name,
@@ -192,10 +264,26 @@ fn borrowed_profiles_never_fall_back_to_private_login() {
             for path in [&dir, &dir.join(".claude")] {
                 fs::DirBuilder::new().mode(0o700).create(path).unwrap();
             }
-            lab.mark("signed-out");
-            h.accept(request);
-            h.until(|s| provider(s, name)["state"] == "failed");
-            fs::remove_file(lab.controls.join("signed-out")).unwrap();
+            let policy = dir.join(".claude/remote-settings.json");
+            let settings =
+                r#"{"disableAllHooks":true,"spinnerTipsEnabled":true,"showTurnDuration":true}"#;
+            fs::write(&policy, settings).unwrap();
+            for flag in ["signed-out", "expired"] {
+                lab.mark(flag);
+                h.accept(request.clone());
+                let failed = h.until(|s| provider(s, name)["state"] == "failed");
+                let info = provider(&failed, name);
+                assert!(info["account"].is_null());
+                assert!(info["login_url"].is_null());
+                assert!(
+                    info["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("claude auth login"),
+                    "{info}"
+                );
+                fs::remove_file(lab.controls.join(flag)).unwrap();
+            }
             let s = connect(&mut h, &lab, name, "cli");
             let account = &provider(&s, name)["account"];
             assert!(account.as_str().unwrap().starts_with("cli:"));
@@ -206,14 +294,14 @@ fn borrowed_profiles_never_fall_back_to_private_login() {
                     .iter()
                     .filter(|e| e["event"] == "status" && e["data"]["borrowed"] == true)
                     .count(),
-                2
+                3
             );
             h.reject(
                 json!({"op":"sign_out","target":main_target(&s),"provider":name,"account":account}),
             );
             h.main(json!({"op":"disconnect","provider":name,"account":account}));
             assert_eq!(lab.events(), before);
-            assert!(dir.join(".claude").is_dir());
+            assert_eq!(fs::read_to_string(policy).unwrap(), settings);
         }
         h.quit();
         lab.no_children();

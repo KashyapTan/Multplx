@@ -61,19 +61,45 @@ extension ChatAttachment {
     }
 }
 
-/// Library access is granted by provider and role. The human chooses the
-/// exact conversation, including its attempt and turn. Never auto-send.
-struct LibrarySkillUse: View {
+extension LibraryItem {
+    /// This filters navigation only. The host rechecks grants and permissions
+    /// at dispatch, including the project checkout and current revision.
+    func canUse(in agent: NativeAgent) -> Bool {
+        guard active, compatible.contains(agent.provider), providers.contains(agent.provider),
+              roles.contains(agent.role), projectID == nil || projectID == agent.projectID else { return false }
+        if kind == "skill" { return true }
+        guard kind == "mcp", let permission = agent.preferences?.permission else { return false }
+        return permission == AgentPermission.fullAccess.rawValue
+            || (localStdio == false && permission == AgentPermission.workspaceEdit.rawValue)
+    }
+
+    func chatGuidance(_ agents: [NativeAgent]) -> String {
+        let scoped = agents.filter { projectID == nil || $0.projectID == projectID }
+        if projectID != nil && scoped.isEmpty { return "Start an agent in this project to use \(name)." }
+        let matching = scoped.filter { compatible.contains($0.provider) && providers.contains($0.provider) }
+        if matching.isEmpty { return "No open chats use these providers. Choose another destination in Edit access." }
+        if !matching.contains(where: { roles.contains($0.role) }) {
+            return "No matching chats have these roles. Check Roles in Edit access."
+        }
+        if kind == "mcp" && !matching.contains(where: { canUse(in: $0) }) {
+            let required = isLocal ? "Full access" : "Workspace edit or Full access"
+            return "This server needs \(required). Check Chat → Permissions for the agent."
+        }
+        return "No matching chat can accept a message. Check the agent’s status."
+    }
+}
+
+/// The human chooses the exact conversation, including its attempt and turn.
+/// Never auto-send a message or contact the server from Settings.
+struct LibraryChatUse: View {
     let workspace: Workspace
     let item: LibraryItem
     @State private var issue: String?
+    private var skill: Bool { item.kind == "skill" }
 
     private var recipients: [NativeAgent] {
-        guard item.kind == "skill", item.active else { return [] }
-        return (workspace.host.snapshot?.agents ?? []).filter { agent in
-            item.providers.contains(agent.provider) && item.roles.contains(agent.role)
-                && (item.projectID == nil || item.projectID == agent.projectID)
-                && workspace.chat.canManageQueue(agent.target)
+        (workspace.host.snapshot?.agents ?? []).filter { agent in
+            item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
         }
     }
 
@@ -81,29 +107,36 @@ struct LibrarySkillUse: View {
         let eligible = recipients
         VStack(alignment: .leading, spacing: 4) {
             if eligible.isEmpty {
-                Text("No eligible chats").font(.callout).foregroundStyle(AstraStyle.muted)
+                Text(verbatim: item.chatGuidance(workspace.host.snapshot?.agents ?? []))
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("library-chat-issue-" + item.name)
             } else {
-                Menu("Add to draft") {
-                    Text("Includes reviewed text files. Multplx checks project access on send.")
+                Menu(skill ? "Add to draft" : "Open chat") {
+                    Text(skill ? "Multplx checks skill access when you send." : "Ask the agent to use \(item.name). Approve calls in Inbox.")
                     Divider()
                     ForEach(eligible) { agent in
                         Button(agent.id == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
-                            attach(agent.target)
+                            use(agent.target)
                         }
                     }
                 }
                 .fixedSize()
-                .help("Add approved instructions and text references without sending")
-                .accessibilityHint("Adds approved text to one draft without sending it.")
-                .accessibilityIdentifier("library-skill-use-" + item.id)
+                .help(skill ? "Add this skill to a draft without sending" : "Open a chat and ask the agent to use \(item.name)")
+                .accessibilityHint(skill ? "Adds this skill without sending a message." : "Opens a chat without starting any tools.")
+                .accessibilityIdentifier("library-\(item.kind)-use-" + item.id)
             }
             if let issue { Text(verbatim: issue).font(.callout) }
         }
     }
 
-    private func attach(_ target: NativeTarget) {
+    private func use(_ target: NativeTarget) {
         do {
             guard recipients.contains(where: { $0.target == target }) else { throw NativeHostError.stale }
+            if !skill {
+                issue = workspace.showAgent(target) ? nil : "Couldn’t open this chat. Check its current status and try again."
+                return
+            }
             let invocation = "skill_\(item.id)_\(item.revision)_\(item.name)"
             try workspace.chat.prepareSkill(name: item.name, invocation: invocation, expected: target)
             issue = workspace.showAgent(target) ? nil : "Skill added. Open the selected chat to review its draft."

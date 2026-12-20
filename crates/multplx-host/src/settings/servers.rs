@@ -59,11 +59,15 @@ pub(crate) fn prepare_cursor_profile(root: &Path) -> Result<(), String> {
         .map_err(String::from)
 }
 
+pub(crate) fn same_server_name(first: &str, second: &str) -> bool {
+    let key = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    key(first) == key(second)
+}
+
 /// A native approval and a library destination must never expose the same
 /// server twice. Compare just the transport, ignoring UI and review metadata.
 pub(crate) fn same_server(name: &str, entry: &Value, other_name: &str, other: &Value) -> bool {
-    let key = |s: &str| s.to_ascii_lowercase().replace('-', "_");
-    if key(name) == key(other_name) {
+    if same_server_name(name, other_name) {
         return true;
     }
     let url = |v: &Value| v["url"].as_str().and_then(|url| url::Url::parse(url).ok());

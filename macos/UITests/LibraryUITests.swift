@@ -63,6 +63,183 @@ extension MultplxUITests {
         try requireSetup(app.textFields["library-search"].existsOrWait(timeout: 8), "Missing Library search")
     }
 
+    @MainActor
+    private func reopenLibrary(in app: XCUIApplication) throws {
+        closeSheet(app, "Done")
+        try requireSetup(ownsForeground(app), "Lost foreground before relaunch")
+        app.terminate()
+        app.launch()
+        try requireSetup(element("chat-composer", app).existsOrWait(timeout: 18), "Missing workspace after relaunch")
+        try openLibrary(in: app)
+    }
+
+    @MainActor
+    private func reviewShows(_ text: String, in app: XCUIApplication,
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let detail = app.windows["Multplx"].sheets.staticTexts.matching(
+            NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", text, text)).firstMatch
+        try requireSetup(detail.existsOrWait(timeout: 5), "Missing review detail " + text, file: file, line: line)
+    }
+
+    @MainActor
+    private func waitForLedger(_ state: String, handshakes: Int,
+                               file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        repeat {
+            let lease = try await ledger()
+            if lease.state == state && lease.handshakes == handshakes { return }
+            try await Task.sleep(for: .milliseconds(80))
+        } while ContinuousClock.now < deadline
+        try requireSetup(false, "Expected \(state) server after \(handshakes) handshakes", file: file, line: line)
+    }
+
+    private struct Ledger: Decodable {
+        let state: String
+        let handshakes: Int
+    }
+
+    private func ledger() async throws -> Ledger {
+        try JSONDecoder().decode(Ledger.self, from: await fixtureRequest("ledger"))
+    }
+
+    @MainActor @objc
+    func testLocalServerStartsOnlyAfterAddAndRestartsOnceUntilDisabled() async throws {
+        let app = try await launch(profile: "startup")
+        let directory = try settingsRoot() + "/commands"
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        try requireSetup(ownsForeground(app), "Lost foreground before opening Settings")
+        app.typeKey(",", modifierFlags: .command)
+        try libraryClick("settings-mcp", in: app)
+        try libraryClick("mcp-add", in: app)
+        try libraryClick("mcp-name", in: app)
+        sheet.textFields["mcp-name"].typeText("ledger")
+        let local = sheet.buttons["Local command"]
+        try requireSetup(local.isHittable && ownsForeground(app), "Missing command option")
+        local.click()
+        for (id, path) in [("mcp-command", directory + "/local-ledger"), ("mcp-cwd", directory)] {
+            try libraryClick(id, in: app)
+            let field = sheet.textFields[id]
+            try requireSetup(ownsForeground(app), "Lost foreground before entering fixture path")
+            field.typeText(path)
+            try requireSetup(field.value as? String == path, "Unexpected fixture path")
+        }
+        let start = sheet.checkBoxes["mcp-autostart"]
+        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
+        XCTAssertTrue((start.value as? NSNumber)?.boolValue == false || start.value as? String == "0")
+        try libraryClick("mcp-autostart", in: app)
+        try libraryClick("mcp-submit", in: app)
+        try reviewShows("Start now and when Multplx opens", in: app)
+        try reviewShows("local-ledger", in: app)
+        let pending = try await ledger()
+        XCTAssertEqual(pending.state, "new", "Review ran an unapproved command")
+        try libraryClick("mcp-submit", in: app)
+        try reviewShows("Added ledger to Tool library.", in: app)
+        try await waitForLedger("running", handshakes: 1)
+        try libraryClick("library-open", in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Enabled", in: app)
+        try reviewShows("Start with Multplx · Running", in: app)
+        closeSheet(app, "Done")
+        try requireSetup(ownsForeground(app), "Lost foreground before restarting local server")
+        app.terminate()
+        try await waitForLedger("stopped", handshakes: 1)
+        app.launch()
+        try requireSetup(element("chat-composer", app).existsOrWait(timeout: 18), "Missing workspace after relaunch")
+        // Confirm startup without visiting Settings or starting a provider turn.
+        try await waitForLedger("running", handshakes: 2)
+        try openLibrary(in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Enabled", in: app)
+        try reviewShows("Start with Multplx · Running", in: app)
+        try libraryClick("library-toggle-ledger", in: app)
+        try libraryStatus("ledger", "Off", in: app)
+        try await waitForLedger("stopped", handshakes: 2)
+        try reopenLibrary(in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Off", in: app)
+        try await waitForLedger("stopped", handshakes: 2)
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    @MainActor @objc
+    func testLibrarySelectsHelperBundleAndAddsNestedEndpointAcrossRelaunch() async throws {
+        let app = try await launch(profile: "compatibility")
+        try openLibrary(in: app)
+        try librarySearch("monthly-sales", in: app)
+        try libraryStatus("monthly-sales", "Available", in: app)
+        try libraryClick("library-select-monthly-sales", in: app)
+        try libraryClick("library-review", in: app)
+        try reviewShows("scripts/run.sh (executable)", in: app)
+        try reviewShows("references/select.sql", in: app)
+        try reviewShows("For Codex, Claude Code, Cursor Agent", in: app)
+        try libraryClick("library-apply", in: app)
+        try libraryStatus("monthly-sales", "Enabled", in: app)
+
+        try librarySearch("invoices", in: app)
+        try libraryStatus("invoices", "Available", in: app)
+        XCTAssertTrue(app.checkBoxes["library-select-invoices"].isEnabled)
+        try libraryClick("library-add-invoices", in: app)
+        try reviewShows("127.0.0.1:31419/v1/invoices/export", in: app)
+        XCTAssertFalse(app.checkBoxes["library-autostart-invoices"].exists)
+        try libraryClick("library-cancel", in: app)
+        try libraryStatus("invoices", "Available", in: app)
+        XCTAssertFalse(app.buttons["library-remove-invoices"].exists)
+        XCTAssertFalse(app.buttons["library-review"].isEnabled)
+        try libraryClick("library-add-invoices", in: app)
+        try libraryClick("library-apply", in: app)
+        try libraryStatus("invoices", "Enabled", in: app)
+
+        try reopenLibrary(in: app)
+        for name in ["monthly-sales", "invoices"] {
+            try librarySearch(name, in: app)
+            try libraryStatus(name, "Enabled", in: app)
+            XCTAssertEqual(app.buttons.matching(identifier: "library-remove-" + name).count, 1)
+            XCTAssertFalse(app.buttons["library-add-" + name].exists)
+        }
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    @MainActor @objc
+    func testLibraryWrappedServerRequiresFreshEnvironmentConsent() async throws {
+        let app = try await launch(profile: "compatibility")
+        try openLibrary(in: app)
+        try librarySearch("inventory", in: app)
+        try libraryStatus("inventory", "Available", in: app)
+        try libraryClick("library-select-inventory", in: app)
+        for review in 1...2 {
+            try libraryClick("library-review", in: app)
+            try reviewShows("inventory-wrapper", in: app)
+            try reviewShows("--offline", in: app)
+            let approval = app.checkBoxes["library-environment-inventory"]
+            try requireSetup(approval.existsOrWait(timeout: 5), "Missing environment approval")
+            XCTAssertTrue((approval.label + approval.title).contains("LIBRARY_FIXTURE_MISSING_KEY"))
+            XCTAssertFalse(app.buttons["library-apply"].isEnabled)
+            try libraryClick("library-environment-inventory", in: app)
+            XCTAssertTrue(app.buttons["library-apply"].isEnabled)
+            try libraryClick(review == 1 ? "library-cancel" : "library-apply", in: app)
+        }
+        try libraryStatus("inventory", "Needs sign-in", in: app)
+        try libraryClick("library-credentials-inventory", in: app)
+        let session = app.buttons["library-session-inventory"]
+        XCTAssertFalse(session.isEnabled)
+        let input = "library-credential-LIBRARY_FIXTURE_MISSING_KEY"
+        try libraryClick(input, in: app)
+        try requireSetup(ownsForeground(app), "Lost foreground before entering fixture value")
+        app.secureTextFields[input].typeText("fixture-only")
+        try libraryClick("library-session-inventory", in: app)
+        try libraryStatus("inventory", "Enabled", in: app)
+        XCTAssertTrue(app.buttons["library-forget-inventory"].isEnabled)
+        try reopenLibrary(in: app)
+        try librarySearch("inventory", in: app)
+        try libraryStatus("inventory", "Needs sign-in", in: app)
+        XCTAssertTrue(app.buttons["library-credentials-inventory"].isEnabled)
+        XCTAssertFalse(element("library-startup-inventory", app).exists)
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
+    }
+
     @MainActor @objc
     func testLibrarySkipKeepsPrivateChatAndReturningUserCanFindTools() async throws {
         let app = try await launchLibrary(reviewSetup: true)
@@ -138,14 +315,29 @@ extension MultplxUITests {
         let app = try await launchLibrary()
         try openLibrary(in: app)
         try libraryOption("Cursor Agent", from: "library-source", in: app)
-        for (name, status) in [("legacy", "Unsupported"), ("disabled", "Disabled at source")] {
+        for (name, status) in [("relocated", "Needs changes"), ("disabled", "Disabled at source")] {
             try librarySearch(name, in: app)
             try libraryStatus(name, status, in: app)
             let box = app.checkBoxes["library-select-" + name]
             XCTAssertTrue(box.exists)
             XCTAssertFalse(box.isEnabled)
             XCTAssertFalse(app.buttons["library-select-all"].isEnabled)
+            XCTAssertFalse(app.buttons["library-add-" + name].exists)
+            if name == "relocated" {
+                try reviewShows("Set cwd to an existing working directory", in: app)
+                try await peer("restore-directory")
+                try libraryClick("library-recheck-relocated", in: app)
+                try libraryStatus("relocated", "Available", in: app)
+                XCTAssertTrue(box.isEnabled)
+                XCTAssertTrue(app.buttons["library-add-relocated"].isEnabled)
+            }
         }
+        try librarySearch("legacy", in: app)
+        try libraryStatus("legacy", "Available", in: app)
+        XCTAssertTrue(app.checkBoxes["library-select-legacy"].isEnabled)
+        try libraryClick("library-add-legacy", in: app)
+        try reviewShows("example.invalid", in: app)
+        try libraryClick("library-cancel", in: app)
         try librarySearch("archive", in: app)
         try libraryStatus("archive", "Available", in: app)
         let details = app.buttons["library-details-archive"]

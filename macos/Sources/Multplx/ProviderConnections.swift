@@ -319,7 +319,9 @@ import Combine
         do {
             let receipt: NativeReceipt = try await host.request("verify_account",
                 Request(target: review.target, provider: provider.rawValue, account: review.account), id: review.id)
-            guard receipt.status == "saved", host.isReady, status(provider) == .connected,
+            // Cursor drops plan permission when the login becomes uncertain.
+            // Verifying the original identity never authorizes charges.
+            guard receipt.status == "saved", host.isReady, status(provider) == (provider == .cursor ? .planReview : .connected),
                   let current = info(provider), current.account == review.account, current.version == review.version,
                   current.accountSource == review.source, host.snapshot?.main?.target == review.target else {
                 throw NativeHostError.stale
@@ -390,7 +392,7 @@ import Combine
             let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private"
             messages[review.provider] = review.disconnect
                 ? "Disconnected from Multplx. Your \(identity) sign-in is unchanged."
-                : "Signed out. Choose Connect to sign in again. Existing chats still require their original account."
+                : "Signed out. Existing chats still require their original account and workspace."
         } catch {
             pendingSignOut = nil
             messages[review.provider] = review.disconnect

@@ -36,17 +36,14 @@ impl Identity {
         if v["configDirectory"].as_str() != Some(profile.to_str().ok_or(Error::InvalidConfig)?) {
             return Err(Error::Auth);
         }
-        if code == 1
-            && v["loggedIn"] == false
-            && v["authMethod"] == "none"
-            && c.private_login
+        let can_sign_in = c.private_login
             && !c.usage_only
             && !c.logout
             && c.probe
             && c.claude_home.is_none()
             && c.existing_native.is_none()
-            && c.account.is_none()
-        {
+            && c.account.is_none();
+        if can_sign_in && code == 1 && v["loggedIn"] == false && v["authMethod"] == "none" {
             return Ok(None);
         }
         if code != 0 || v["loggedIn"] != true {
@@ -56,12 +53,14 @@ impl Identity {
         if v["authMethod"] != "claude.ai" {
             return Err(Error::Billing);
         }
-        if v.get("storedClaudeAiLogin").is_some_and(|b| b != true)
-            || (!v["loginExpiresAt"].is_null()
-                && instant(&v["loginExpiresAt"]).is_none_or(|t| t <= OffsetDateTime::now_utc()))
-        {
+        if v.get("storedClaudeAiLogin").is_some_and(|b| b != true) {
             return Err(Error::Auth);
         }
+        // An expired stored login can be renewed by an explicit private
+        // Connect. Never use a malformed date or a borrowed profile to
+        // authorize a browser flow, or accept an expired identity.
+        let expired = !v["loginExpiresAt"].is_null()
+            && instant(&v["loginExpiresAt"]).ok_or(Error::Auth)? <= OffsetDateTime::now_utc();
         // Managed organizations can install server policy hooks before
         // initialize. Do not start a session under an unqualified plan.
         let plan = text(&v["subscriptionType"]).map_err(|_| Error::Billing)?;
@@ -102,6 +101,13 @@ impl Identity {
             .is_some_and(|expected| *expected != binding)
         {
             return Err(Error::Auth);
+        }
+        if expired {
+            return if can_sign_in && v["storedClaudeAiLogin"] == true {
+                Ok(None)
+            } else {
+                Err(Error::Auth)
+            };
         }
         Ok(Some(Self {
             binding,

@@ -360,3 +360,223 @@ fn assigned_checkout_can_only_narrow_a_reviewed_grant() {
     assert!(read().is_empty());
     assert_eq!(f.list()["items"][0]["enabled"], true);
 }
+
+#[test]
+fn on_demand_records_preserve_v1_bytes_and_never_inherit_startup() {
+    // v1 revisions cover the serialized payload and the exact tuple below.
+    // An extra null/default field would invalidate every pre-upgrade entry.
+    for original in [
+        r#"{"Skill":{"instructions":"guide","references":{"guide.md":"text"}}}"#,
+        r#"{"Mcp":{"Stdio":{"command":"/bin/tool","args":[],"sha256":"test","env":{"A":"B"},"allow":null,"deny":[]}}}"#,
+        r#"{"Mcp":{"Http":{"url":"https://example.org/mcp","bearer_env":"TOKEN","allow":null,"deny":[]}}}"#,
+    ] {
+        let payload: Payload = serde_json::from_str(original).unwrap();
+        assert_eq!(serde_json::to_string(&payload).unwrap(), original);
+        let copy = Candidate {
+            payload: Some(payload),
+            ..Default::default()
+        };
+        let mut record: Record = serde_json::from_value(json!({
+            "project": null, "copy": copy, "providers": ["codex"], "roles":["implementer"],
+            "enabled": true, "nonce":"old", "revision":""
+        }))
+        .unwrap();
+        assert!(!record.autostart);
+        let old = digest(&(
+            "id",
+            &record.project,
+            &record.copy,
+            &record.providers,
+            &record.roles,
+            true,
+            "old",
+        ))
+        .unwrap();
+        assert_eq!(record.digest("id").unwrap(), old);
+        record.autostart = true;
+        assert_ne!(record.digest("id").unwrap(), old);
+    }
+}
+
+#[test]
+fn runtime_values_require_consent_and_disappear_when_the_source_changes() {
+    let f = Fixture::new();
+    let dir = f.user.join(".codex");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("config.toml");
+    let secret = "synthetic-reviewed-value";
+    let source = format!("[mcp_servers.local]\ncommand='true'\nenv={{API_KEY='{secret}'}}\n");
+    fs::write(&config, &source).unwrap();
+    let row = f.scan()["items"][0].clone();
+    assert_eq!(row["source_values"], true);
+    assert_eq!(row["local_stdio"], true);
+    assert_eq!(row["autostart"], false);
+    assert!(!row.to_string().contains(secret));
+    assert!(f.save(&row, true).is_err());
+    let mut request = choice(&row, true);
+    request["approve_environment"] = true.into();
+    request["autostart"] = true.into();
+    f.run(json!({"kind":"library_apply","choices":[request]}))
+        .unwrap();
+    let current = f.list()["items"][0].clone();
+    assert_eq!(current["autostart"], true);
+    assert!(!current.to_string().contains(secret));
+    assert!(!fs::read_to_string(f.file()).unwrap().contains(secret));
+    let auth = || {
+        auth_target(
+            &f.root,
+            current["id"].as_str().unwrap(),
+            current["revision"].as_str().unwrap(),
+        )
+    };
+    let Server::Stdio { literals, .. } = auth().unwrap() else {
+        panic!()
+    };
+    assert!(literals.values().any(|v| v == secret));
+    let agents = || approved(&f.root, None, "claude", "researcher").unwrap();
+    let list = agents();
+    assert!(list[0].autostart);
+    let Payload::Mcp(Server::Stdio { literals, .. }) = &list[0].payload else {
+        panic!()
+    };
+    assert!(literals.values().any(|v| v == secret));
+    fs::write(config, source.replace(secret, "different")).unwrap();
+    assert!(auth().is_err());
+    assert!(agents().is_empty());
+    assert_eq!(f.list()["items"][0]["autostart"], false);
+    f.save(&current, false).unwrap();
+    assert!(
+        !disk::load(&f.root)
+            .unwrap()
+            .saved
+            .values()
+            .next()
+            .unwrap()
+            .autostart
+    );
+}
+
+#[test]
+fn remote_and_skill_imports_cannot_request_a_startup_process() {
+    let f = Fixture::new();
+    skill(&f.user, "codex", "guide", "Read guide.md");
+    fs::write(
+        f.user.join(".codex/config.toml"),
+        "[mcp_servers.remote]\nurl='https://example.org/mcp'",
+    )
+    .unwrap();
+    let scan = f.scan();
+    let rows = scan["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(row["blocked"].is_null());
+        assert_eq!(row["local_stdio"], false);
+        let mut request = choice(row, true);
+        request["autostart"] = true.into();
+        assert!(
+            f.run(json!({"kind":"library_apply","choices":[request]}))
+                .is_err()
+        );
+    }
+    assert!(!f.file().exists());
+}
+
+#[test]
+fn linked_skill_add_retargets_identical_bytes_and_revokes_after_removal() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let alias = f.user.join(".cursor/skills/guide");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    let shared = |name: &str| {
+        let path = f.user.join(name).join("guide");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("SKILL.md"),
+            "---\nname: guide\ndescription: Read this\n---\nUse this skill.",
+        )
+        .unwrap();
+        path
+    };
+    let first = shared("personal-library");
+    let second = shared("other-library");
+    symlink(&first, &alias).unwrap();
+    let row = f.scan()["items"][0].clone();
+    assert_eq!(row["source"], "cursor");
+    assert!(!row.to_string().contains("personal-library"));
+    fs::remove_file(&alias).unwrap();
+    symlink(&second, &alias).unwrap();
+    assert!(f.save(&row, true).is_err());
+    let fresh = f.scan()["items"][0].clone();
+    assert_eq!(row["id"], fresh["id"]);
+    assert_ne!(row["revision"], fresh["revision"]);
+    f.save(&fresh, true).unwrap();
+    let pinned = f.list()["items"][0].clone();
+    let usable = || {
+        approved(&f.root, None, "claude", "researcher")
+            .unwrap()
+            .len()
+    };
+    assert_eq!(usable(), 1);
+    fs::remove_file(&alias).unwrap();
+    symlink(&first, &alias).unwrap();
+    assert_eq!(usable(), 0);
+    assert_eq!(f.list()["items"][0]["changed"], true);
+    fs::remove_file(&alias).unwrap();
+    f.save(&pinned, false).unwrap();
+    assert_eq!(f.list()["items"][0]["saved_enabled"], false);
+    assert!(first.join("SKILL.md").exists() && second.join("SKILL.md").exists());
+}
+
+#[test]
+fn old_entries_keep_manual_bindings_until_explicit_reapproval() {
+    let f = Fixture::new();
+    let dir = f.user.join(".codex");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        "[mcp_servers.docs]\nurl='https://example.org/mcp'\nbearer_token_env_var='DOCS_TOKEN'\n",
+    )
+    .unwrap();
+    let apply = |row: &Value| {
+        let mut request = choice(row, true);
+        request["approve_environment"] = true.into();
+        f.run(json!({"kind":"library_apply","choices":[request]}))
+            .unwrap();
+    };
+    apply(&f.scan()["items"][0]);
+    let mut old = disk::load(&f.root).unwrap();
+    let (id, record) = old.saved.iter_mut().next().unwrap();
+    record.copy.set_automatic_bindings(false);
+    record.copy.detail = "example.org".into();
+    record.copy.warnings = vec!["Previous wording".into()];
+    record.revision = record.digest(id).unwrap();
+    let original = record.revision.clone();
+    disk::save(&f.root, &old).unwrap();
+
+    for view in [f.list(), f.scan()] {
+        let row = &view["items"][0];
+        assert_eq!(row["enabled"], true);
+        assert_eq!(row["changed"], false);
+        assert_eq!(row["source_values"], false);
+        assert_eq!(row["revision"], original);
+        assert!(row["authentication"].is_string());
+        assert!(f.save(row, true).is_err());
+        assert_eq!(
+            approved(&f.root, None, "cursor", "researcher")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    apply(&f.list()["items"][0]);
+    let updated = f.list();
+    assert_eq!(updated["items"][0]["source_values"], true);
+    assert_ne!(updated["items"][0]["revision"], original);
+    fs::write(
+        config,
+        "[mcp_servers.docs]\nurl='https://example.org/new'\nbearer_token_env_var='DOCS_TOKEN'\n",
+    )
+    .unwrap();
+    assert_eq!(f.list()["items"][0]["enabled"], false);
+}

@@ -6,7 +6,9 @@ mod servers;
 mod skills;
 use servers::inventory;
 pub use servers::{apply_mcp_status, codex_servers, prepare_codex_profile};
-pub(crate) use servers::{conflicts_native_codex, prepare_cursor_profile, same_server};
+pub(crate) use servers::{
+    conflicts_native_codex, prepare_cursor_profile, same_server, same_server_name,
+};
 pub(crate) use skills::{checkout_guidance, resolve_in_checkout};
 pub use skills::{file_refs, resolve_skills, skill_guidance};
 

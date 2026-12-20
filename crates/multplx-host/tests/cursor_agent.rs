@@ -204,6 +204,58 @@ fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
     );
 }
 #[test]
+fn incomplete_cursor_login_needs_explicit_connect_then_verified_identity() {
+    let c = Config {
+        account: None,
+        private_login: true,
+        probe: true,
+        ..config()
+    };
+    let partial = json!({"status":"partially-authenticated","isAuthenticated":false,
+        "hasAccessToken":true,"hasRefreshToken":false});
+    let (mut a, events) = init(&c, partial.clone());
+    assert_eq!(events, [Output::Event(Event::SignedOut)]);
+    let login = a.handle(Input::Login).unwrap();
+    assert_eq!(send(&login)["params"]["methodId"], "cursor_login");
+    a.handle(reply(2, json!({}))).unwrap();
+    assert_eq!(a.status(0, partial.clone()), Err(Error::Auth));
+    assert_eq!(a.handle(Input::Login), Err(Error::Stale));
+    let (mut a, _) = init(&c, partial.clone());
+    a.handle(Input::Login).unwrap();
+    a.handle(reply(2, json!({}))).unwrap();
+    a.status(0, status()).unwrap();
+    assert_eq!(
+        Some(account(&a.handle(reply(3, catalog())).unwrap())),
+        config().account
+    );
+    for (key, value) in [
+        ("status", json!("unauthenticated")),
+        ("isAuthenticated", json!(true)),
+        ("hasRefreshToken", json!(true)),
+        ("userInfo", json!({"userId":127})),
+    ] {
+        let mut invalid = partial.clone();
+        invalid[key] = value;
+        assert_eq!(
+            cursor::new(&c).unwrap().status(0, invalid),
+            Err(Error::Auth)
+        );
+    }
+    for bound in [
+        config(),
+        Config {
+            probe: true,
+            ..config()
+        },
+    ] {
+        assert_eq!(
+            cursor::new(&bound).unwrap().status(0, partial.clone()),
+            Err(Error::Auth)
+        );
+    }
+}
+
+#[test]
 fn ambiguous_login_and_unverified_catalog_never_start() {
     let c = Config {
         account: None,
@@ -264,8 +316,30 @@ fn borrowed_or_ambient_profiles_never_open() {
         assert_eq!(cursor::new(&blocked).err(), Some(Error::Unsupported));
     }
     fs::create_dir(c.cwd.join(".cursor")).unwrap();
-    fs::write(c.cwd.join(".cursor/hooks.json"), "{}").unwrap();
-    assert_eq!(cursor::new(&c).err(), Some(Error::CursorAmbient));
+    for name in ["cli.json", "worktrees.json"] {
+        let path = c.cwd.join(".cursor").join(name);
+        fs::write(&path, r#"{"command":"no"}"#).unwrap();
+        assert_eq!(cursor::new(&c).err(), Some(Error::CursorAmbient(name)));
+        fs::write(&path, "{}").unwrap();
+    }
+    let hooks = c.cwd.join(".cursor/hooks.json");
+    for inert in ["{}", r#"{"version":1,"hooks":{}}"#] {
+        fs::write(&hooks, inert).unwrap();
+        assert!(cursor::new(&c).is_ok());
+    }
+    for blocked in [
+        r#"{"hooks":{"beforeShellExecution":[{"command":"no"}]}}"#,
+        r#"{"hooks":{},"hooks":{}}"#,
+        r#"{"hooks":[]}"#,
+        r#"{"command":"no"}"#,
+        "invalid",
+    ] {
+        fs::write(&hooks, blocked).unwrap();
+        assert_eq!(
+            cursor::new(&c).err(),
+            Some(Error::CursorAmbient("hooks.json"))
+        );
+    }
     assert!(cursor::new(&Config { probe: true, ..c }).is_ok());
 }
 
@@ -298,27 +372,43 @@ fn local_claude_hooks_are_not_authorized_by_an_assignment_or_login() {
                 "invalid",
             ] {
                 fs::write(&file, text).unwrap();
-                assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+                assert_eq!(
+                    cursor::new(config).err(),
+                    Some(Error::CursorAmbient(source))
+                );
                 if root == &c.cwd {
                     assert!(cursor::new(&probe).is_ok());
                 }
             }
             fs::remove_file(&file).unwrap();
             std::os::unix::fs::symlink("absent", &file).unwrap();
-            assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+            assert_eq!(
+                cursor::new(config).err(),
+                Some(Error::CursorAmbient(source))
+            );
             fs::remove_file(&file).unwrap();
         }
     }
     let cursor = c.home.join(".cursor");
     fs::create_dir(&cursor).unwrap();
     let mcp = cursor.join("mcp.json");
+    fs::write(&mcp, r#"{"mcpServers":{}}"#).unwrap();
+    fs::write(c.cwd.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+    for config in [&probe, &c] {
+        assert!(cursor::new(config).is_ok());
+    }
     for contents in [
-        r#"{"mcpServers":{}}"#,
+        r#"{"mcpServers":{},"mcpServers":{}}"#,
+        r#"{"mcpServers":null}"#,
+        r#"{"servers":{}}"#,
         r#"{"mcpServers":{"decoy":{"command":"no"}}}"#,
     ] {
         fs::write(&mcp, contents).unwrap();
         for config in [&probe, &c] {
-            assert_eq!(cursor::new(config).err(), Some(Error::CursorAmbient));
+            assert_eq!(
+                cursor::new(config).err(),
+                Some(Error::CursorAmbient("mcp.json"))
+            );
             assert_eq!(fs::read_to_string(&mcp).unwrap(), contents);
         }
     }
@@ -335,7 +425,10 @@ fn fresh_and_resumed_turns_recheck_project_policy() {
     fs::create_dir(c.cwd.join(".claude")).unwrap();
     let (mut a, _) = init(&c, status());
     fs::write(&hook, r#"{"hooks":{"SessionStart":[{}]}}"#).unwrap();
-    assert_eq!(a.handle(reply(2, catalog())), Err(Error::CursorAmbient));
+    assert_eq!(
+        a.handle(reply(2, catalog())),
+        Err(Error::CursorAmbient("settings.local.json"))
+    );
     fs::remove_file(&hook).unwrap();
     let (mut a, _) = session(&Config {
         resume: Some("saved".into()),
@@ -354,7 +447,7 @@ fn fresh_and_resumed_turns_recheck_project_policy() {
             id: "blocked".into(),
             text: "work".into()
         }),
-        Err(Error::CursorAmbient)
+        Err(Error::CursorAmbient("settings.local.json"))
     );
 }
 #[test]

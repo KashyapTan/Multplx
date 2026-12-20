@@ -274,7 +274,7 @@ struct SkillSettingsRow: View {
             } else {
                 useButton.disabled(busy)
                 if skill.source == "library" {
-                    Text("Choose a chat or manage access in Tool library. Drafts include approved text references.")
+                    Text("Choose a chat or manage access to this skill and its supporting files in Tool library.")
                     if let project = skill.project { Text("Project · " + project) }
                 } else if skill.source == "custom" {
                     Text("Only verified imports can be edited or removed here.")

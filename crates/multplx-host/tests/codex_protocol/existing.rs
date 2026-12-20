@@ -18,6 +18,7 @@ fn session() -> Value {
 fn policy() -> Value {
     let mut v = defaults("config/read", false);
     v["config"]["forced_login_method"] = Value::Null;
+    v["config"]["allow_login_shell"] = json!(false);
     v["config"]["skills"] = json!({"include_instructions":false});
     for key in [
         "mcp_connection_sharing",

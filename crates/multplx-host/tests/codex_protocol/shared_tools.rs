@@ -254,3 +254,113 @@ fn cannot_override_managed_skills_or_proceed_with_unverified_inventory() {
         assert!(p.sent.iter().all(|v| v["method"] != "thread/resume"));
     }
 }
+
+#[test]
+fn native_agent_preferences_and_restrictive_shells_survive_only_in_their_own_scope() {
+    for source in [
+        json!({"inherit":"none","filters":{"*KEY*":"exclude","PATH":"include"}}),
+        json!({"inherit":"core","exclude":["SECRET_*"],"include_only":["PATH","LANG"]}),
+    ] {
+        let mut c = shared();
+        c.codex_shell = Some(codex::ShellPolicy::read(&source).unwrap());
+        let mut v = readback();
+        v["config"]["agents"] = json!({"enabled":false, "max_concurrent_threads_per_session":3,
+            "max_depth":2,"custom":{"config_file":"/private/role.toml"}});
+        v["config"]["shell_environment_policy"] = source;
+        let mut p = init(c.clone());
+        let args = p.adapter.args();
+        for arg in [
+            "agents.enabled=false",
+            "features.multi_agent=false",
+            "features.multi_agent_v2=false",
+        ] {
+            assert!(args.iter().any(|a| a == arg));
+        }
+        assert!(
+            !args
+                .iter()
+                .any(|s| s.contains("shell_environment_policy") || s.contains("private"))
+        );
+        p.result(v.clone()).unwrap();
+        p.result(json!({"requirements":null})).unwrap();
+        assert_eq!(p.method(), "account/read");
+
+        for key in [
+            "agents.enabled",
+            "features.multi_agent",
+            "features.multi_agent_v2",
+        ] {
+            let mut active = v.clone();
+            let (table, field) = key.split_once('.').unwrap();
+            active["config"][table][field] = json!(true);
+            assert_eq!(init(c.clone()).result(active), Err(Error::Policy));
+        }
+        let mut login_shell = v.clone();
+        login_shell["config"]["allow_login_shell"] = json!(true);
+        assert!(matches!(
+            init(c.clone()).result(login_shell),
+            Err(Error::CodexPreference(_))
+        ));
+        for drift in [
+            Value::Null,
+            json!({"inherit":"all"}),
+            json!({"set":{"BASH_ENV":"private"}}),
+        ] {
+            v["config"]["shell_environment_policy"] = drift;
+            assert!(matches!(
+                init(c.clone()).result(v.clone()),
+                Err(Error::CodexPreference(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn custom_shell_values_require_verified_suppression_before_login() {
+    let mut c = shared();
+    let mut policy = json!({"inherit":"core","exclude":["TOKEN"],"include_only":["PATH","LANG"],
+        "set":{"LANG":"private", "BASH_ENV":"private"}});
+    let expected = codex::ShellPolicy::read(&policy).unwrap();
+    assert!(!format!("{expected:?}").contains("private"));
+    c.codex_shell = Some(expected);
+    let mut p = init(c.clone());
+    let args = p.adapter.args();
+    assert!(
+        args.iter()
+            .any(|s| s == r#"shell_environment_policy.include_only=["PATH"]"#)
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|s| s.contains("private") || s.contains("BASH_ENV"))
+    );
+    let mut v = readback();
+    v["config"]["shell_environment_policy"] = policy.clone();
+    assert!(init(c.clone()).result(v.clone()).is_err());
+    policy["include_only"] = json!(["PATH"]);
+    v["config"]["shell_environment_policy"] = policy.clone();
+    p.result(v.clone()).unwrap();
+    assert_eq!(p.method(), "configRequirements/read");
+    assert!(init(shared()).result(v.clone()).is_err());
+    for key in ["Path", "HOME", "GIT_CONFIG_COUNT"] {
+        v["config"]["shell_environment_policy"]["set"][key] = json!("private");
+        assert!(init(c.clone()).result(v.clone()).is_err());
+    }
+}
+
+#[test]
+fn shared_mcp_names_are_quoted_even_with_namespaces_and_spaces() {
+    let mut c = shared();
+    c.codex_inactive_servers = [String::from("@fixture/docs (β)")].into();
+    let mut p = init(c);
+    assert!(
+        p.adapter
+            .args()
+            .iter()
+            .any(|s| s == r#"mcp_servers={"@fixture/docs (β)"={enabled=false}}"#)
+    );
+    let mut v = readback();
+    v["config"]["mcp_servers"] = json!({"@fixture/docs (β)":{"enabled":false}});
+    p.result(v).unwrap();
+    assert_eq!(p.method(), "configRequirements/read");
+}

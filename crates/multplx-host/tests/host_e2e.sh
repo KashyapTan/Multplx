@@ -75,8 +75,12 @@ else
       /^test controlled::accounts::recovery::(claude|cursor)_(crash_does_not_replay|changed_identity_cannot_receive_retained_work) .* ok$/ { recovery++ }
       /^test controlled::accounts::recovery::cursor_(replaced_profile|requires_current_consent).* ok$/ { consent++ }
       /^test controlled::accounts::borrowed_profiles_never_fall_back_to_private_login .* ok$/ { borrowed = 1 }
+      /^test controlled::accounts::expired_private_(claude|cursor) .* ok$/ { expired++ }
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
+      /^test controlled::cli::four_workers_share_cli_profile .* ok$/ { workers = 1 }
       /^test controlled::library::(codex|claude|cursor)_private .* ok$/ { matrix++ }
+      /^test controlled::library::startup::.* ok$/ { startup++ }
+      /^test controlled::library::compatibility::.* ok$/ { compatibility++ }
       /^test controlled::library::(codex|claude)_cli .* ok$/ { shared++ }
       /^test controlled::library::(skip_|denied_|project_|checkout_).* ok$/ { controls++ }
       /^test controlled::personal::.* ok$/ { personal++ }
@@ -87,6 +91,7 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
+        if (!(startup == 3 && compatibility == 2 && expired == 2 && workers)) exit 1
         if (!(matrix == 3 && shared == shared_providers && controls == 4)) exit 1
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1
         if (!(personal >= 4 && capacity && stale && nested && crash && update && continuity >= 4)) exit 1

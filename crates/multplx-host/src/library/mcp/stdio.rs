@@ -1,6 +1,10 @@
-//! One private child, pipes and working directory per operation.
+//! A private process group with bounded raw pipes. The lifecycle owner can
+//! hold the initialized session between operations for a single recipient.
+pub(super) mod lifecycle;
+
 use super::{Budget, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, pin, response};
 use crate::owner::pipe::{Lines, nonblocking};
+use crate::{library::Server, protocol::SessionCredentials};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -34,9 +38,46 @@ pub(super) struct Session {
     child: Owned,
     lines: Lines<ChildStdout>,
     _home: TempDir,
+    launch: pin::Launch,
+    next_id: u64,
+    initialized: bool,
 }
 
 impl Session {
+    pub(super) fn connect(
+        server: &Server,
+        values: &SessionCredentials,
+        budget: &Budget,
+    ) -> Result<Self, String> {
+        let Server::Stdio {
+            command,
+            args,
+            sha256,
+            cwd,
+            env,
+            ..
+        } = server
+        else {
+            return Err(INVALID.into());
+        };
+        let launch = pin::launch_at(command, args, cwd.as_deref())?;
+        if launch.digest != *sha256 {
+            return Err("The MCP program changed. Scan and review this server again.".into());
+        }
+        let vars = env
+            .iter()
+            .map(|(k, v)| Ok((k, values.get(v).ok_or(INVALID)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        budget.check()?;
+        Self::start(launch, &vars)
+    }
+
+    fn healthy(&self) -> bool {
+        let flags = WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT | WaitIdOptions::EXITED;
+        let pid = Pid::from_child(&self.child.0);
+        matches!(waitid(WaitId::Pid(pid), flags), Ok(None)) && self.launch.verify().is_ok()
+    }
+
     pub fn start(launch: pin::Launch, vars: &BTreeMap<&String, &String>) -> Result<Self, String> {
         let home = tempfile::tempdir().map_err(|_| UNAVAILABLE)?;
         launch.verify()?;
@@ -49,7 +90,13 @@ impl Session {
                 .env("TMPDIR", home.path())
                 .env("PYTHONDONTWRITEBYTECODE", "1")
                 .envs(vars)
-                .current_dir(home.path())
+                .current_dir(
+                    launch
+                        .cwd
+                        .as_deref()
+                        .map(std::path::Path::new)
+                        .unwrap_or(home.path()),
+                )
                 .process_group(0)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -65,6 +112,9 @@ impl Session {
             child,
             lines,
             _home: home,
+            launch,
+            next_id: 1,
+            initialized: false,
         })
     }
 
@@ -88,7 +138,20 @@ impl Session {
 }
 
 impl Transport for Session {
-    fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String> {
+    fn ready(&self) -> bool {
+        self.initialized
+    }
+
+    fn initialized(&mut self, _: &str) {
+        self.initialized = true;
+    }
+
+    fn exchange(&mut self, mut msg: Value, budget: &Budget) -> Result<Value, String> {
+        // Never reuse a JSON-RPC request ID on the same connection.
+        if msg.get("id").is_some() {
+            msg["id"] = self.next_id.into();
+            self.next_id = self.next_id.checked_add(1).ok_or(INVALID)?;
+        }
         self.write(&msg, budget)?;
         let Some(id) = msg["id"].as_u64() else {
             return Ok(Value::Null);

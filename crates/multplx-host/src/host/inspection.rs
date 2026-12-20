@@ -42,6 +42,9 @@ impl Settings {
                 }
                 crate::library::auth::request(&self.home, id, revision, step)
             }
+            LibraryPreviewLocal { .. } | LibraryAddLocal { .. } => {
+                crate::library::execute(&self.home, None, action)
+            }
             LibraryList { project_id }
             | LibraryScan { project_id }
             | LibraryApply { project_id, .. }

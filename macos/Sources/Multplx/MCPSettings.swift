@@ -81,7 +81,7 @@ struct MCPSettingsPane: View {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
             if model.inventory != nil {
-                note("Changes apply to new sessions.")
+                note("Private profiles · Changes apply to new sessions.")
             }
             ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
                 AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))
@@ -110,8 +110,8 @@ struct MCPSettingsPane: View {
             } else if model.inventory != nil {
                 VStack(spacing: 8) {
                     AstraIcon("server", size: 28)
-                    Text("No servers found").fontWeight(.semibold)
-                    note("Add a local command or server URL.")
+                    Text("No private servers found").fontWeight(.semibold)
+                    note("Open Tool library to manage local commands, credentials and startup.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
             }
         }
@@ -122,8 +122,12 @@ struct MCPSettingsPane: View {
         case .list: EmptyView()
         case .add:
             title("Add MCP server")
-            AstraScrollView { MCPServerForm(draft: $model.draft) }
+            AstraScrollView { MCPServerForm(draft: $model.draft).disabled(model.busy) }
             controls("Review", reviewing: true)
+        case .confirmLocal(let review):
+            title("Review server")
+            AstraScrollView { libraryReview(review) }
+            controls("Add server", back: true, disabled: review.item.requiresApproval && !model.approveEnvironment)
         case .confirmAdd(let draft):
             // SwiftUI may still render disclosure rows after the editable draft has been cleared.
             // Render and submit the same immutable snapshot, including repeated argument values.
@@ -229,7 +233,26 @@ struct MCPSettingsPane: View {
         }.font(.system(size: 13, design: .monospaced))
     }
 
-    private func controls(_ action: String, back: Bool = false, reviewing: Bool = false) -> some View {
+    private func libraryReview(_ review: MCPLocalReview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            AstraLabel(review.server.name, icon: "square-terminal").font(.headline)
+            Text("Tool library · This workspace only")
+            Text(LibraryAudience.names(review.choice.providers)).fontWeight(.medium)
+            Text(LibraryAudience.names(review.choice.roles)).foregroundStyle(AstraStyle.muted)
+            LibraryDetails(item: review.item)
+            Text(review.choice.autostart ? "Start now and when Multplx opens" : "Start on demand")
+                .fontWeight(.medium)
+            Text("This command runs with your Mac account’s access. Agents need Full Access and each tool call needs approval.")
+            if review.item.requiresApproval {
+                Toggle(review.item.approvalLabel, isOn: $model.approveEnvironment)
+                    .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("mcp-allow-environment")
+                note("Multplx uses the named variables from its environment when available. Open Tool library after saving to supply missing values for this server.")
+            }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).astraCard().disabled(model.busy)
+    }
+
+    private func controls(_ action: String, back: Bool = false, reviewing: Bool = false, disabled: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             error
             HStack {
@@ -238,10 +261,11 @@ struct MCPSettingsPane: View {
                 if model.busy { ProgressView().controlSize(.small) }
                 if back { Button("Edit") { model.show(.add) } }
                 Button(action) {
-                    if reviewing { model.review() }
+                    if reviewing && model.draft.usesLibrary { Task { await model.reviewLocal(host: host) } }
+                    else if reviewing { model.review() }
                     else { Task { await model.confirm(host: host) } }
                 }.buttonStyle(AstraButtonStyle(primary: true))
-                    .id(action)
+                    .id(action).disabled(disabled)
                     .accessibilityIdentifier("mcp-submit")
             }
         }.disabled(model.busy)

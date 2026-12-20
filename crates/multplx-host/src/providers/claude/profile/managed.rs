@@ -14,6 +14,8 @@ struct Managed {
     auto_memory_enabled: bool,
     #[serde(default = "disabled")]
     disable_claude_ai_connectors: bool,
+    #[serde(default = "disabled")]
+    disable_all_hooks: bool,
 }
 
 fn disabled() -> bool {
@@ -25,7 +27,8 @@ impl Managed {
         // Display options can take either boolean value. The other keys
         // may only agree with the host's restrictive launch settings.
         let _ = (self.spinner_tips_enabled, self.show_turn_duration);
-        if self.auto_memory_enabled || !self.disable_claude_ai_connectors {
+        if self.auto_memory_enabled || !self.disable_claude_ai_connectors || !self.disable_all_hooks
+        {
             return Err(Error::ClaudePolicy);
         }
         Ok(())
@@ -159,11 +162,13 @@ mod tests {
         for valid in [
             "{}",
             r#"{"spinnerTipsEnabled":true,"autoMemoryEnabled":false}"#,
+            r#"{"disableAllHooks":true,"disableClaudeAiConnectors":true}"#,
         ] {
             fs::write(&path, valid).unwrap();
             assert_eq!(check_cached(&profile), Ok(()));
         }
         for invalid in [
+            r#"{"disableAllHooks":false}"#,
             r#"{"settings":{}}"#,
             r#"{"hooks":{}}"#,
             r#"{"policyHelper":{}}"#,
@@ -180,7 +185,7 @@ mod tests {
     fn effective_policy_must_match_approved_inputs_and_host_flags() {
         let host = json!({"autoMemoryEnabled":false,"disableAllHooks":true});
         let mut reply = json!({"sources":[{"source":"flagSettings","settings":host},
-            {"source":"policySettings","settings":{"spinnerTipsEnabled":false}}],
+            {"source":"policySettings","settings":{"spinnerTipsEnabled":false,"disableAllHooks":true}}],
             "effective":{"autoMemoryEnabled":false,"disableAllHooks":true,"spinnerTipsEnabled":false}});
         assert_eq!(effective(&reply, host.clone()), Ok(()));
         reply["effective"]["disableAllHooks"] = json!(false);

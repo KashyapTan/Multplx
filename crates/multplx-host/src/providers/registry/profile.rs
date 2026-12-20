@@ -153,6 +153,7 @@ impl Registry {
         if expected.is_some_and(|old| old != pin) {
             return Err(Error::Auth);
         }
+        config.codex_shell = prefs.shell;
         config.codex_store = Some(prefs.store);
         config.codex_inactive_servers = prefs.inactive_servers;
         config.codex_home = Some(profile);
@@ -210,6 +211,11 @@ impl Registry {
             || config.codex_store.as_ref() != Some(&prefs.store)
         {
             return Err(Error::Auth);
+        }
+        if config.codex_shell != prefs.shell {
+            return Err(Error::CodexPreference(
+                "shell_environment_policy changed during launch",
+            ));
         }
         if config.codex_inactive_servers != prefs.inactive_servers {
             return Err(Error::CodexMcpIsolation);

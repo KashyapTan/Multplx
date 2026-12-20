@@ -12,6 +12,7 @@ fn resolve_draft(
     checkout: Option<&Path>,
     reference: &str,
     refs: &[String],
+    delivery: library::skills::Delivery<'_>,
 ) -> Result<(Vec<String>, Vec<Attachment>), String> {
     let id = reference
         .strip_prefix("skill_")
@@ -29,14 +30,14 @@ fn resolve_draft(
     if let Ok(items) = approved
         && let Some(skill) = items
             .iter()
-            .find_map(|item| library::skills::selected(item, reference))
+            .find_map(|item| library::skills::selected(delivery, item, reference))
     {
         let files = refs.iter().filter(|id| *id != reference).cloned().collect();
         return Ok((files, vec![skill]));
     }
     // Legacy imports and checkout-local selections have independent
     // path and content identities. Never resolve either kind by name.
-    settings::resolve_in_checkout(home, checkout.or(project), project, refs)
+    settings::resolve_in_checkout(home, checkout.or(project), project, refs, delivery)
 }
 
 impl State {
@@ -46,6 +47,7 @@ impl State {
         target: &Target,
         text: &str,
         refs: &[String],
+        delivery: library::skills::Delivery<'_>,
     ) -> Result<(Vec<String>, Vec<Attachment>), String> {
         let Some(reference) = refs.iter().find(|id| id.starts_with("skill_")) else {
             return Ok((refs.to_vec(), Vec::new()));
@@ -72,6 +74,7 @@ impl State {
             checkout.as_ref().map(|c| c.path.as_path()),
             reference,
             refs,
+            delivery,
         )
     }
 
@@ -85,7 +88,13 @@ impl State {
         if refs.is_empty() {
             return Ok(());
         }
-        let (files, _) = self.recipient_skills(home, target, text, refs)?;
+        let (files, _) = self.recipient_skills(
+            home,
+            target,
+            text,
+            refs,
+            library::skills::Delivery::Validate,
+        )?;
         self.attachments.pin(target, &files)?;
         self.attachments.resolve(home, target, &files)?;
         Ok(())
@@ -108,7 +117,18 @@ impl State {
         {
             return Err("Only a direct user message can select a skill.".into());
         }
-        let (files, selected) = self.recipient_skills(home, target, &message.text, refs)?;
+        let bundles = self.chats[&target.conversation_id]
+            .execution
+            .as_ref()
+            .and_then(|d| d.library.as_ref())
+            .map(|access| access.bundles.as_ref());
+        let (files, selected) = self.recipient_skills(
+            home,
+            target,
+            &message.text,
+            refs,
+            library::skills::Delivery::Submit(bundles),
+        )?;
         let mut parts = self.attachments.resolve(home, target, &files)?;
         parts.extend(selected);
         Ok(parts)
@@ -249,6 +269,8 @@ fn manual_library_copy_requires_current_approval_for_the_actual_recipient() {
             roles: vec!["orchestrator".into(), "implementer".into()],
             enabled,
             approve_environment: false,
+            approve_env_file: None,
+            autostart: false,
         }],
     };
     library::execute(&host.home, None, &choice(&scan["items"][0], true)).unwrap();
@@ -316,8 +338,16 @@ fn check_worker_draft_policy(home: &Path, worker: &Agent, refs: &[String]) {
         .unwrap();
     }
     let deliver = |path: &Path| {
-        resolve_draft(home, worker, Some(&project), Some(path), &refs[0], refs)
-            .map(|(_, attachments)| String::from_utf8(attachments[0].bytes.clone()).unwrap())
+        resolve_draft(
+            home,
+            worker,
+            Some(&project),
+            Some(path),
+            &refs[0],
+            refs,
+            library::skills::Delivery::Submit(None),
+        )
+        .map(|(_, attachments)| String::from_utf8(attachments[0].bytes.clone()).unwrap())
     };
     let approved = deliver(&first).unwrap();
     assert!(approved.contains("Reviewed text") && !approved.contains("Do not send"));
@@ -343,4 +373,88 @@ fn check_worker_draft_policy(home: &Path, worker: &Agent, refs: &[String]) {
     )
     .unwrap();
     assert!(deliver(&second).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn failed_removal_keeps_an_active_bundle_and_a_saved_removal_revokes_it() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let mut host = Host::open(&base.join("workspace")).unwrap();
+    let source = base.join("source");
+    fs::create_dir_all(source.join("scripts")).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: folder\ndescription: Example\n---\nUse scripts/start.py",
+    )
+    .unwrap();
+    fs::write(source.join("scripts/start.py"), "print(1)").unwrap();
+    let req = |id: &str, command| Request {
+        v: VERSION,
+        id: id.into(),
+        command,
+    };
+    assert!(host.handle(&req("open", Command::Hello)).is_ok());
+    let call = |action| {
+        settings::execute(
+            &host.home,
+            &host.home.join("artifacts/providers"),
+            &[],
+            &action,
+        )
+        .unwrap()
+    };
+    call(SettingsAction::ImportSkill {
+        path: source.to_str().unwrap().into(),
+    });
+    let row = &call(SettingsAction::Skills)["skills"][0];
+    let mut state = host.store.state().clone();
+    let target = state.chats[MAIN].agent.target.clone();
+    let scope = bridge::Scope::new(&state.chats[MAIN]);
+    let access = scope.capture(&host.home, &state.projects, &target).unwrap();
+    state.chat(&target).unwrap().execution = Some(provider::Dispatch {
+        library: Some(Arc::new(access)),
+        ..Default::default()
+    });
+    let message = queue::Message {
+        id: "draft".into(),
+        text: "Use this".into(),
+        attachments: vec![row["invocation"].as_str().unwrap().into()],
+    };
+    state
+        .pin_human(&host.home, &target, &message.text, &message.attachments)
+        .unwrap();
+    host.store.commit(state).unwrap();
+
+    let deliver = |host: &Host| {
+        host.store
+            .state()
+            .turn_attachments(&host.home, &target, &message)
+    };
+    let content = String::from_utf8(deliver(&host).unwrap().remove(0).bytes).unwrap();
+    let (_, tail) = content.split_once("Skill directory (JSON)\n").unwrap();
+    let staged: PathBuf = serde_json::from_str(tail.lines().next().unwrap()).unwrap();
+    assert!(staged.join("scripts/start.py").is_file());
+    let remove = |id: &str, revision: String| {
+        req(
+            id,
+            Command::Settings {
+                target: target.clone(),
+                action: SettingsAction::RemoveSkill {
+                    skill_id: row["id"].as_str().unwrap().into(),
+                    revision,
+                },
+            },
+        )
+    };
+    let _ = host.handle(&remove("stale", "0".repeat(64)));
+    assert!(host.store.state().operations["stale"].failed.is_some());
+    assert!(staged.exists());
+    assert!(deliver(&host).is_ok());
+    let saved = remove("valid", row["revision"].as_str().unwrap().into());
+    assert!(host.handle(&saved).is_ok());
+    assert!(!staged.exists());
+    assert!(deliver(&host).is_err());
+    assert!(source.join("scripts/start.py").is_file());
 }

@@ -47,6 +47,8 @@ fn launch_scope_is_a_ceiling_and_each_read_requires_a_current_copy() {
             roles: vec!["orchestrator".into()],
             enabled: true,
             approve_environment: false,
+            approve_env_file: None,
+            autostart: false,
         })
         .collect();
     library::execute(
@@ -179,6 +181,12 @@ fn replacing_or_forgetting_credentials_invalidates_listed_and_pending_calls() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let service = library::Server::Http {
+        query: None,
+        query_digest: None,
+        legacy_sse: false,
+        headers: Default::default(),
+        literals: Default::default(),
+        automatic: false,
         url: "https://example.invalid/mcp".into(),
         bearer_env: Some("DIRECTORY_TOKEN".into()),
         allow: None,

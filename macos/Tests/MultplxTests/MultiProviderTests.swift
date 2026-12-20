@@ -94,6 +94,13 @@ private actor MultiPeer: NativeHostTransport {
             case "verify_account":
                 #expect(previous.state == "verification_required")
                 #expect(fields["account"] as? String == previous.account)
+                if selected == "cursor" {
+                    installed[index] = NativeProviderInfo(id: selected, state: "connected", models: ["auto"],
+                                                          account: previous.account, version: previous.version,
+                                                          accountDisplay: previous.accountDisplay, authSource: previous.authSource,
+                                                          supportsPrivateLogin: true, requiresPlanConsent: true)
+                    break
+                }
                 reply["type"] = "error"
                 reply["code"] = "invalid_state"
                 reply["message"] = "The original account could not be verified."
@@ -262,6 +269,7 @@ struct MultiProviderTests {
         let recovery = connections.setup(for: .claude)
         #expect(recovery.title == refusal)
         #expect(recovery.primary?.action == .use(.connect))
+        #expect(recovery.alternateSignIn?.action == .useCLI(.connect))
         #expect(recovery.offers(.useCLI(.connect)))
         #expect(connections.models(.claude).isEmpty && connections.reviewSignOut(.claude) == nil)
         // A button from the old prompt must not authorize a different sign-in after failure.
@@ -338,7 +346,8 @@ struct MultiProviderTests {
     }
 
     @Test func multiProviderClaudeDriftDoesNotStartAnotherLoginAfterFailedVerification() async throws {
-        let held = NativeProviderInfo(id: "claude", state: "verification_required", account: claude.account,
+        let reason = "Verify the original account. If your CLI login expired, run claude auth login and verify again."
+        let held = NativeProviderInfo(id: "claude", state: "verification_required", reason: reason, account: claude.account,
                                       version: claude.version, accountDisplay: claude.accountDisplay, authSource: "cli",
                                       supportsCLILogin: true, supportsPrivateLogin: true)
         let peer = MultiPeer([held], main: "claude")
@@ -347,6 +356,7 @@ struct MultiProviderTests {
         connections.bind(host: host)
         let review = connections.setup(for: .claude)
         #expect(review.primary?.action == .verifyAccount)
+        #expect(review.detail == reason)
         connections.select(.verifyAccount, from: review)
         try await waitForSettings { connections.refreshingUsage == nil && connections.notice(.claude) != nil }
 
@@ -409,6 +419,8 @@ struct MultiProviderTests {
         let claude = connections.setup(for: .claude)
         #expect(cursor.primary?.action == .use(.connect))
         #expect(cursor.primary?.title == "Continue with Cursor")
+        #expect(cursor.detail.contains("reuses") && cursor.detail.contains("leaves your CLI login alone"))
+        #expect(cursor.alternateSignIn == nil)
         #expect(!cursor.offers(.useCLI(.connect)))
         #expect(cursor.detail.contains("private sign-in") && cursor.detail.contains("expires"))
         #expect(cursor.detail.contains("browser") && cursor.detail.contains("choose whether to allow plan charges"))
@@ -446,6 +458,36 @@ struct MultiProviderTests {
         #expect(await peer.changes == ["connect", "cancel_login", "connect", "approve_plan", "approve_plan", "disconnect"])
         #expect(await peer.selections.allSatisfy { $0 == "cursor" })
         #expect(await peer.sources == ["private", "private"])
+    }
+
+    @Test func multiProviderCursorVerificationKeepsModelsOffUntilFreshPlanConsent() async throws {
+        let reason = "Verify the original Cursor account and team."
+        var held = NativeProviderInfo(id: "cursor", state: "verification_required", reason: reason,
+                                      account: cursor.account, version: cursor.version, accountDisplay: cursor.accountDisplay,
+                                      authSource: "private", supportsPrivateLogin: true)
+        let peer = MultiPeer([held], main: "cursor")
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser"); return false })
+        connections.bind(host: host)
+        let verify = connections.setup(for: .cursor)
+        #expect(verify.primary?.action == .verifyAccount && verify.detail == reason)
+        #expect(!verify.offers(.approvePlan) && !verify.offers(.use(.connect)))
+        #expect(connections.reviewSignOut(.cursor)?.disconnect == true)
+        #expect(connections.models(.cursor).isEmpty)
+        connections.select(.verifyAccount, from: verify)
+        try await waitForSettings { connections.refreshingUsage == nil && connections.status(.cursor) == .planReview }
+        #expect(connections.notice(.cursor) == nil)
+        #expect(connections.models(.cursor).isEmpty)
+        #expect(connections.setup(for: .cursor).primary?.action == .approvePlan)
+        #expect(await peer.changes == ["verify_account"])
+        #expect(await peer.sources.isEmpty)
+        let disconnect = try #require(connections.reviewSignOut(.cursor))
+        await connections.signOut(disconnect)
+        #expect(connections.status(.cursor) == .installed)
+        #expect(await peer.changes == ["verify_account", "disconnect"])
+        held.authSource = "cli"
+        held.supportsCLILogin = true
+        #expect(ProviderAccount(held).status == .unknown)
     }
 
     @Test func multiProviderRevokingCursorPlanInvalidatesOpenModelEditors() async throws {

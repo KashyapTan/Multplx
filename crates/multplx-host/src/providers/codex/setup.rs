@@ -1,6 +1,16 @@
 //! No login side effects on Open. Codex owns credentials and OAuth callbacks.
 use super::*;
 
+// Only switches forced off at launch and verified on config/read are
+// eligible for reuse regardless of the profile's own feature selection.
+const DISABLED: &[&str] = &[
+    "multi_agent",
+    "multi_agent_v2",
+    "apps",
+    "plugins",
+    "skill_mcp_dependency_install",
+    "goals",
+];
 const SHARED_DISABLED: &[&str] = &[
     "mcp_connection_sharing",
     "remote_plugin",
@@ -9,6 +19,10 @@ const SHARED_DISABLED: &[&str] = &[
     "local_thread_store_compression",
     "background_paginated_rollout_migration",
 ];
+
+pub(crate) fn suppressed_feature(name: &str) -> bool {
+    DISABLED.contains(&name) || SHARED_DISABLED.contains(&name)
+}
 
 pub(super) fn profile_home(c: &Config) -> &std::path::Path {
     c.codex_home.as_deref().unwrap_or(&c.home)
@@ -72,7 +86,8 @@ pub(super) fn validate(c: &Config) -> Result<()> {
         {
             return Err(Error::InvalidConfig);
         }
-    } else if c.codex_home.is_some()
+    } else if c.codex_shell.is_some()
+        || c.codex_home.is_some()
         || c.codex_store.is_some()
         || c.account
             .as_deref()
@@ -111,16 +126,13 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         json!(c.cwd)
     );
     crate::providers::policy::args(c, &mut args);
+    for feature in DISABLED {
+        args.extend(["-c".into(), format!("features.{feature}=false")]);
+    }
     for flag in [
         &trust[..],
         "agents.enabled=false",
-        "features.multi_agent=false",
-        "features.multi_agent_v2=false",
-        "features.apps=false",
-        "features.plugins=false",
-        "features.skill_mcp_dependency_install=false",
         "skills.include_instructions=false",
-        "features.goals=false",
         "features.shell_snapshot=false",
         "features.in_app_browser=false",
         "features.in_app_local_automation=false",
@@ -145,6 +157,9 @@ pub(super) fn args(c: &Config) -> Vec<String> {
         args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
         args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
     } else {
+        if let Some(shell) = &c.codex_shell {
+            shell.args(&mut args);
+        }
         // A personal notifier is independent of Codex's trusted hook system.
         // Suppress it inside this process without changing the CLI profile.
         args.extend(["-c".into(), "notify=[]".into()]);
@@ -259,7 +274,6 @@ fn inactive_extensions(v: &Value) -> bool {
 }
 
 fn policy(c: &Config, v: &Value) -> Result<()> {
-    let blocked = ["apps", "plugins", "goals", "multi_agent", "multi_agent_v2"];
     if !skill_preferences(&v["skills"])
         || v["skills"]["include_instructions"] != false
         || v["features"]["skill_mcp_dependency_install"] != false
@@ -267,6 +281,10 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         return Err(Error::CodexSkillIsolation);
     }
     if c.existing_codex.is_some() {
+        if v["allow_login_shell"] != false {
+            return Err(Error::CodexPreference("allow_login_shell in config.toml"));
+        }
+        shell::verify(c, &v["shell_environment_policy"])?;
         let inherited = ["profiles", "model_providers"];
         if !v["forced_login_method"].is_null() || !v["forced_chatgpt_workspace_id"].is_null() {
             return Err(Error::CodexLoginPolicy);
@@ -301,7 +319,7 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
         return Err(Error::Policy);
     }
     if v["agents"]["enabled"] != false
-        || blocked.iter().any(|f| v["features"][f] != false)
+        || DISABLED.iter().any(|f| v["features"][f] != false)
         || v["model_provider"] != "openai"
         // Compare the configured storage policy. In Auto the provider owns
         // the secure-store choice and fallback. We never resolve it ourselves.

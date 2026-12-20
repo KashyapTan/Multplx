@@ -2,6 +2,7 @@
 //! before provider startup. Use a closed list of harmless settings. Never
 //! return parser diagnostics, read credentials or enumerate user history.
 use super::Error;
+use crate::providers::codex::ShellPolicy;
 use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
@@ -23,6 +24,7 @@ const MAX: u64 = 256 * 1024;
 #[derive(Debug, PartialEq)]
 pub(super) struct Preferences {
     pub store: String,
+    pub shell: Option<ShellPolicy>,
     pub inactive_servers: BTreeSet<String>,
 }
 
@@ -205,6 +207,16 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
             }
         }
     }
+    let shell = config
+        .get("shell_environment_policy")
+        .map(|item| {
+            let mut prefs = DocumentMut::new();
+            prefs["shell_environment_policy"] = item.clone();
+            let value = toml_edit::de::from_document::<serde_json::Value>(prefs)
+                .map_err(|_| Error::CodexPreference("shell_environment_policy in config.toml"))?;
+            ShellPolicy::read(&value["shell_environment_policy"])
+        })
+        .transpose()?;
     // This is a suppression list, never an import. Only retain the names.
     // Codex validates and reads its own transports, arguments and secrets.
     let mut inactive_servers = BTreeSet::new();
@@ -227,7 +239,10 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
     for (key, value) in config.iter() {
         let accepted = match key {
             // Disabled for this process and verified on effective config readback.
-            "apps" | "notify" | "skills" | "mcp_servers" => true,
+            "apps" | "notify" | "skills" | "mcp_servers" | "shell_environment_policy" => true,
+            // These settings only affect Codex-native agents. The adapter
+            // disables both generations and verifies that before login.
+            "agents" => value.is_table_like(),
             "model"
             | "review_model"
             | "model_reasoning_effort"
@@ -238,7 +253,8 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
             "cli_auth_credentials_store" => {
                 matches!(value.as_str(), Some("file" | "auto" | "keyring"))
             }
-            "check_for_update_on_startup"
+            "allow_login_shell"
+            | "check_for_update_on_startup"
             | "suppress_unstable_features_warning"
             | "hide_agent_reasoning" => value.is_bool(),
             "model_provider" => value.as_str() == Some("openai"),
@@ -299,19 +315,8 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
                     // be inactive in config/read. Hooks use vendor trust.
                     v.as_bool() == Some(false)
                         || (v.is_bool()
-                            && matches!(
-                                name,
-                                "hooks"
-                                    | "plugins"
-                                    | "apps"
-                                    | "skill_mcp_dependency_install"
-                                    | "mcp_connection_sharing"
-                                    | "auth_elicitation"
-                                    | "remote_plugin"
-                                    | "multi_agent"
-                                    | "multi_agent_v2"
-                                    | "goals"
-                            ))
+                            && (name == "hooks"
+                                || crate::providers::codex::suppressed_feature(name)))
                 })
             }),
             "plugins" => records(value, |key, item| match key {
@@ -345,6 +350,8 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
                     "the model provider and endpoints in config.toml"
                 }
                 "profile" | "profiles" => "named profiles in config.toml",
+                "agents" => "agents in config.toml",
+                "allow_login_shell" => "allow_login_shell in config.toml",
                 "features" => "enabled features in config.toml",
                 "projects" => "project trust and overrides in config.toml",
                 "hooks" => "hook settings in config.toml",
@@ -365,6 +372,7 @@ fn allowed(text: &str, cwd: &Path, home: &Path) -> Result<Preferences, Error> {
             .unwrap_or("file")
             .to_owned(),
         inactive_servers,
+        shell,
     })
 }
 
@@ -455,6 +463,67 @@ hide_full_access_warning=true
             "projects.'/elsewhere'.model_provider='other'",
         ] {
             assert!(!accepts(blocked));
+        }
+    }
+
+    #[test]
+    fn shared_login_preserves_native_agent_limits_and_shell_filters() {
+        let parse = |text| allowed(text, Path::new("/work"), Path::new("/private"));
+        let agents = "[agents]\nmax_threads=3\nmax_depth=2";
+        let shell = r#"[shell_environment_policy]
+            inherit="core"
+            exclude=["*_TOKEN", "SECRET_*"]
+            include_only=["PATH", "LANG"]
+            ignore_default_excludes=false"#;
+        let extensions = r#"
+            [plugins."fixture@local"]
+            enabled=true
+            [skills]
+            include_instructions=true
+            [[skills.config]]
+            path="/fixture/SKILL.md"
+            enabled=false
+            [mcp_servers."fixture.alpha"]
+            command="private"
+            env={TOKEN="private"}"#;
+        assert_eq!(parse(agents), parse(""));
+        let expected = parse(shell).unwrap().shell;
+        assert!(expected.is_some());
+        let combined = format!("{agents}\n{shell}\n{extensions}");
+        let prefs = parse(&combined).unwrap();
+        assert_eq!(prefs.shell, expected);
+        assert_eq!(prefs.store, parse(extensions).unwrap().store);
+        assert_eq!(prefs.inactive_servers, ["fixture.alpha".to_owned()].into());
+        assert!(!format!("{prefs:?}").contains("private"));
+    }
+
+    #[test]
+    fn shell_filters_and_suppression_never_disclose_profile_values() {
+        let parse = |text| allowed(text, Path::new("/work"), Path::new("/private"));
+        for settings in [
+            "allow_login_shell=false",
+            "features.api_key_model_discovery=true",
+            "agents={enabled=true,max_concurrent_threads_per_session=7}",
+            "agents.researcher={description='research',config_file='private'}",
+            "shell_environment_policy={inherit='none',filters={'TOKEN*'='exclude'}}",
+            "shell_environment_policy.set={BASH_ENV='private',CUSTOM_SECRET='private'}",
+        ] {
+            let prefs = parse(settings).unwrap();
+            assert!(!format!("{prefs:?}").contains("private"));
+        }
+        for settings in [
+            "agents='private'",
+            "shell_environment_policy='private'",
+            "shell_environment_policy.experimental_use_profile=true",
+            "shell_environment_policy.inherit='private'",
+            "shell_environment_policy.set={hOmE='private'}",
+            "shell_environment_policy.set={GIT_CONFIG_COUNT='private'}",
+            "shell_environment_policy={set={TOKEN='private'},filters={TOKEN='exclude'}}",
+            "shell_environment_policy={set={TOKEN='private'},include_only=['TOKEN']}",
+        ] {
+            let error = parse(settings).unwrap_err().to_string();
+            assert!(error.contains("agents") || error.contains("shell_environment_policy"));
+            assert!(!error.contains("private"));
         }
     }
 

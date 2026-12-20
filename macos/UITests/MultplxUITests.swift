@@ -714,6 +714,11 @@ class WorkspaceUITestCase: XCTestCase {
 
     @discardableResult
     func peer(_ command: String = "events") async throws -> [Event] {
+        let data = try await fixtureRequest(command)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]]).map(Event.init)
+    }
+
+    func fixtureRequest(_ command: String) async throws -> Data {
         var url = URLComponents()
         url.scheme = "http"
         url.host = "127.0.0.1"
@@ -724,7 +729,7 @@ class WorkspaceUITestCase: XCTestCase {
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try XCTUnwrap(response as? HTTPURLResponse)
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]]).map(Event.init)
+        return data
     }
 
     @discardableResult

@@ -211,15 +211,23 @@ import Testing
             let setup = ProviderSetup(target: target, provider: info, discovery: .checking, browser: nil,
                                       active: false, interrupted: false, cancelling: false, notice: nil,
                                       hostError: nil, attemptedSource: nil, harness: provider)
-            #expect(setup.primary?.title == (present ? "Continue with " : "Sign in to ") + provider.displayName)
-            #expect(setup.usesOptionsMenu == present)
+            #expect(setup.primary?.title == (present ? "Use \(provider.displayName) profile" : "Sign in to \(provider.displayName)"))
+            #expect(!setup.usesOptionsMenu)
             #expect(setup.offers(.useCLI(.connect)) == present)
             #expect(setup.offers(.use(.connect)))
             #expect(setup.detail.contains("CLI profile") == present)
             if present {
-                #expect(setup.alternatives.first?.title == "Use a separate account")
+                #expect(setup.alternateSignIn?.title == "Use a separate account")
+                #expect(setup.alternateSignIn?.action == .use(.connect))
             } else {
-                #expect(setup.alternatives.isEmpty)
+                #expect(setup.alternatives.isEmpty && setup.alternateSignIn == nil)
+            }
+            if present && provider == .codex {
+                let details = try #require(setup.profileDetails)
+                #expect(details.contains("shell environment filters") && details.contains("native subagents"))
+                #expect(details.contains("Tool library") && details.contains("optional CLI extensions"))
+            } else {
+                #expect(setup.profileDetails == nil)
             }
         }
     }
@@ -239,9 +247,38 @@ import Testing
             #expect(setup.primary?.action == .use(.connect))
             #expect(setup.detail.hasPrefix("Private sign-in") && setup.detail.contains("browser"))
             #expect(setup.offers(.useCLI(.connect)))
-            #expect(setup.detail.contains("If you choose “Check " + provider.displayName + " CLI profile”"))
+            #expect(setup.alternateSignIn?.title == "Check \(provider.displayName) CLI profile")
+            #expect(setup.alternateSignIn?.action == .useCLI(.connect))
+            #expect(setup.detail.contains("With your CLI profile"))
             #expect(setup.detail.contains("refresh") && setup.detail.contains("history"))
             #expect(setup.detail.contains(provider == .codex ? "Managed Codex hooks" : "extra usage off"))
         }
+    }
+}
+
+@Test func providerSetupProfileDiscoveryCannotReplaceSavedSignInOrSuppressApprovalWarnings() {
+    let target = NativeTarget(homeID: "root", ownerID: "owner", epoch: 1, conversationID: "main", taskID: "main",
+                              attemptID: "attempt", generation: 1, revision: 1, executionID: "exec", sessionID: nil, turnID: nil)
+    for harness in [ChatHarness.codex, .claude] {
+        var info = NativeProviderInfo(id: harness.rawValue, state: "connected", models: ["fixture"],
+                                      account: "private-binding", version: "1.2.3", authSource: "private",
+                                      supportsCLILogin: true, supportsPrivateLogin: true, cliProfile: true,
+                                      manualApprovalsUnavailable: harness == .codex)
+        let setup = ProviderSetup(target: target, provider: info, discovery: .checking, browser: nil,
+                                  active: false, interrupted: false, cancelling: false, notice: nil,
+                                  hostError: nil, attemptedSource: nil, harness: harness)
+        #expect(setup.phase == .ready && setup.primary == nil && setup.alternateSignIn == nil)
+        #expect(!setup.offers(.useCLI(.connect)))
+        #expect(ProviderAccount(info).models == ["fixture"])
+        #expect(!setup.detail.contains("private-binding"))
+        #expect(info.profileSwitchGuidance?.contains(harness == .codex ? "sign out" : "disconnect") == true)
+        if harness == .codex {
+            #expect(setup.title.contains("signed in") && setup.detail.contains("PermissionRequest"))
+        }
+        info.cliProfile = false
+        #expect(info.profileSwitchGuidance == nil)
+        info.cliProfile = true
+        info.authSource = "cli"
+        #expect(info.profileSwitchGuidance == nil)
     }
 }

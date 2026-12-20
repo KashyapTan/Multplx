@@ -1,5 +1,7 @@
 """Read-only stdio server for disposable private-host integration tests."""
+import fcntl
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +18,26 @@ def record(event):
 
 
 record("start")
+# Lifecycle tests observe process ownership without trusting PIDs. The OS
+# releases the shared lock on every exit path, including an abrupt crash.
+if script.with_suffix(".lock").exists():
+    live = script.with_suffix(".lock").open()
+    fcntl.flock(live, fcntl.LOCK_SH)
+    if script.with_suffix(".requires").exists():
+        assert os.environ["LAB_SERVICE_TOKEN"] == "fixture-" + value
+# Only the matrix wrappers supply these arguments. Reaching initialize
+# proves the approved launcher, argument order, bindings and cwd survived.
+if script.with_suffix(".matrix").exists():
+    source = script.stem.split("-")[1]
+    assert sys.argv[1:] == ["via-" + source, "--mode=readonly", "@maps/" + source]
+    assert os.environ["LAB_COLOR"] == {"codex": "teal", "claude": "bronze", "cursor": "ochre"}[source]
+    if source == "codex":
+        assert os.environ["LAB_KEY"] == "entry-" + value
+    else:
+        assert "LAB_KEY" not in os.environ
+    if source == "cursor":
+        assert Path.cwd() == script.parent / "working folder"
+
 ready = False
 for line in sys.stdin:
     request = json.loads(line)
@@ -43,10 +65,16 @@ for line in sys.stdin:
                 "additionalProperties": False,
             },
         }]}
+        if script.with_suffix(".matrix").exists():
+            result["tools"].append({**result["tools"][0], "name": "erase"})
     else:
         assert ready and method == "tools/call"
         assert request["params"]["name"] == "lookup"
         key = request["params"]["arguments"]["key"]
         record("call " + key)
+        crash = script.with_suffix(".crash")
+        if crash.exists():
+            crash.unlink()
+            os._exit(23)  # Call observed, reply lost. Never retry implicitly.
         result = {"content": [{"type": "text", "text": value + "/" + key}], "isError": False}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)

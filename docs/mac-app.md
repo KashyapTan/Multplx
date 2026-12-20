@@ -41,12 +41,12 @@ The [Homebrew installation guide](getting-started.md) covers the separate CLI di
 
 ## Packages and sign-in
 
-When Multplx finds a CLI profile, choose **Continue with Codex** or **Continue with Claude** to check and reuse its login.
+When Multplx finds a CLI profile, choose **Use Codex profile** or **Use Claude profile** to check and reuse its login.
 Finding a profile does not confirm that you’re signed in.
 **The provider can refresh your CLI login and write new chats to its history.**
 Signing in does not import existing chats.
 You can [import read-only copies](#imported-chats) separately.
-Choose **More options → Use a separate account** to keep the login and chat history separate.
+Choose **Use a separate account** to keep the login and chat history separate.
 Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
 For Codex, review how [hooks](#codex-hooks) and [personal instructions](#codex-personal-instructions) apply before connecting.
 
@@ -56,7 +56,8 @@ This connection requires the Cursor Agent CLI.
 Other tools that use the `agent` command cannot share their login with Cursor Agent.
 
 If Multplx can't find a compatible installation, review the offered download and its size.
-Choose **Download and Connect** for a private sign-in, or continue with your detected profile to download and verify a workspace copy.
+With a detected profile, choose **Download and use profile** or **Download and sign in privately**.
+Otherwise choose **Download and Connect**.
 Multplx verifies the package and keeps a private copy even when you share a CLI profile.
 
 | Provider | Minimum version | Download offered | Account requirements |
@@ -79,24 +80,40 @@ If a copy fails verification, check the reason and review another detected versi
 ### Sharing a CLI profile
 
 Use your standard `~/.codex` or `~/.claude` directory with compatible settings and permissions.
-Codex supports `file`, `auto` and `keyring` credential storage when verification succeeds.
-Multplx turns off supported CLI MCP entries for its shared Codex process and suppresses automatic CLI skill instructions.
-This leaves the original configuration in place.
-Use [Skills and MCP](#skills-and-mcp) to make selected items available through Multplx.
-If Multplx cannot verify the profile or keep its servers inactive, choose **More options → Use a separate account** for new work.
-A managed skill or an incomplete list of Codex skills can still block a turn.
-Keep managed settings in place and ask your administrator about compatibility.
-You can still review local skills and servers after a private sign-in.
-Before sharing your Codex profile, check the active ChatGPT workspace and review its policies and plan limits.
-If you switch workspaces in the CLI, return to the original one and verify it before continuing a saved conversation.
+Signing in leaves your configuration in place.
+If you already use a private account, [disconnect or sign out](#disconnect-or-sign-out) before selecting a shared profile for new work.
+Choose [skills and MCP servers](#skills-and-mcp) separately in **Tool library**.
+
+For Codex, expand **Which profile settings apply?** before connecting.
+Check your active ChatGPT workspace, policies and plan limits.
+
+- Codex supports `file`, `auto` and `keyring` credential storage when verification succeeds.
+- Multplx disables optional CLI extensions, configured CLI servers and native subagents for its Codex process and suppresses automatic CLI skill instructions.
+  Your `[agents]` settings stay in place for CLI use.
+  See [Simultaneous turns](#simultaneous-turns) to adjust how many Multplx agents can work at once.
+- Multplx preserves supported `shell_environment_policy` filters and skips custom `set` values in command environments.
+  Sharing is unavailable if `experimental_use_profile` loads shell startup files or if custom `set` values conflict with host settings or the `filters` map.
+  If the app cannot verify a profile or keep its servers inactive, choose a separate account for new work.
+- A managed skill or an incomplete list of Codex skills can still block a turn.
+  Keep managed settings in place and ask your administrator about compatibility.
+
 Claude must confirm your account and organization, and local policy must allow the connection.
 Claude Team and Enterprise plans remain unavailable because the host cannot confirm their included usage and required policy before launch.
 If a private Claude sign-in fails because of the plan and Multplx offers **Use a different Claude account**, choose it to sign in with an eligible account for this workspace.
 Your CLI profile stays separate.
-Stopping setup does not undo a sign-in completed in the browser.
+
 Custom profile paths, external Cursor logins, API-key setup and Pi are unavailable in this app.
 Multplx never switches profiles automatically.
-If you stop setup, close any remaining browser sign-in window separately.
+Stopping setup leaves any open sign-in window and completed browser sign-in in place.
+
+### If sign-in fails
+
+- For an expired shared login, run `codex login` or `claude auth login` in Terminal with your original CLI profile, account and workspace or organization.
+  Choose **Check Codex CLI profile** or **Check Claude CLI profile** in setup, or **Verify** for an existing connection when offered.
+  **Sign in privately** keeps new work separate.
+- For a private login, choose **Verify** when offered.
+  If you need a fresh login, [disconnect or sign out](#disconnect-or-sign-out) and reconnect with the same account to continue saved chats.
+  For Cursor, confirm the original team and review [plan charges](#costs-and-limits) before choosing **Use my Cursor plan** again.
 
 ### Codex hooks
 
@@ -212,6 +229,8 @@ A saved message can still be waiting for capacity, provider access or a decision
 
 ### Simultaneous turns
 
+Codex's `agents.max_threads` applies only to its native subagents.
+Multplx launches separate sessions for its workers and sets its own limit on concurrent turns.
 In **Workspace settings → Workspace → Advanced**, set **Simultaneous turns** from 1 to 20.
 The default is 8, with one slot reserved for the orchestrator and up to seven shared by workers and scoped coordinators.
 At any limit of 2 or more, one slot stays available for the orchestrator even when its queue is empty.
@@ -254,9 +273,10 @@ Inside a conversation, use **Agent settings** and confirm the name at the top.
 - **Workspace** shows connection state, background controls and advanced options.
 - **Projects** manages local checkouts.
   Changing the selected project leaves previous assignments bound to their original checkout.
-- [Skills and MCP](#skills-and-mcp) lets you share reviewed tools across providers.
-- In **Skills**, choose **Add skill** to copy a trusted `SKILL.md` file or its folder.
-  The file can be up to 64 KiB, including its header.
+- **Tool library** lets you share reviewed [skills and MCP servers](#skills-and-mcp) across providers.
+- In **Skills**, choose **Add skill** to import a trusted skill manually.
+  Select `SKILL.md` for instructions alone or its folder to include [scripts and supporting files](#using-a-skill).
+  For library skills, return to **Tool library** to edit access.
   Open the imported skill to **Edit** its instructions, then choose **Save**.
   **Use in main chat** attaches the current version to your draft without sending it.
   If you edit a skill already in your draft, remove the old attachment and choose the skill again.
@@ -265,12 +285,11 @@ Inside a conversation, use **Agent settings** and confirm the name at the top.
   **Remove** archives the imported copy and leaves the original in place.
   Multplx keeps previous versions and removed copies in the private workspace outside the active catalog.
   Only imports that Multplx can verify support editing and removal.
-- **MCP** manages manually configured workspace servers.
-  This separate setup can start approved servers in private Codex sessions.
-  Refresh during a turn to see the available tools.
+- **MCP** lets you [add a local server](#adding-a-local-server) to **Tool library** or manage separate private profile settings.
+  **Enable in new Codex sessions** lets private Codex sessions start an approved server.
+  Refresh during a turn to see available private tools.
   The list clears on refresh after the turn ends.
-  Entries saved here for Claude or Cursor remain inactive.
-  Use [Skills and MCP](#skills-and-mcp) to share reviewed entries across providers.
+  Private entries for Claude or Cursor remain inactive.
 - **Usage** shows available observations.
   Confirm billing with the provider.
 - **Updates & recovery** shows component status and any available recovery actions.
@@ -313,31 +332,30 @@ Review any individual tool requests in **Inbox → Approvals** and answer questi
 ## Skills and MCP
 
 Choose **Browse** after connecting or open **Workspace settings → Tool library** at any time.
-A skill gives an agent instructions and supporting text.
+A skill gives an agent instructions and supporting files.
 A Model Context Protocol (MCP) server lets it request tools from a local program or a service.
 You can use either with a private sign-in or a compatible shared profile.
 
-1. Check the source of each item.
-   Multplx scans standard Codex, Claude Code, Cursor Agent and shared skill locations locally.
-   Select a registered project to include its files.
-   Scanning starts no provider or server and makes no network requests.
-2. Choose items and check **Destinations** and **Roles**.
+1. Check the source and select a registered project to include its files.
+   Scanning starts no provider, script or server and makes no network requests.
+   You can also [add a local server](#adding-a-local-server) without a CLI configuration.
+2. Choose **Add…** beside one item.
+   For a batch, check several items and choose **Review**.
    **Select all compatible** selects matching new items and leaves disabled items off.
-   All compatible destinations and roles are selected by default.
-   Adjust the menus beside a selected item to narrow its audience.
-   For example, select **Codex** and **Cursor Agent** with **Researcher** to share a Claude Code skill with researchers using either provider.
+3. Check **Destinations** and **Roles** under each item, expanding **Change access** for a batch.
+   New items default to all compatible providers and roles.
    Personal items can apply across the workspace.
    Project items stay with that project's assignments.
-3. Choose **Review**.
-   Check the source files, each server's program or address and any requested environment variables.
-   Enabling a server lets eligible agents start it or connect to it to list tools.
-   Approve only servers you trust to receive those values.
-   Leave unsupported items out and resolve conflicts before continuing.
-4. Choose **Apply** to save the reviewed copies in Multplx.
-   This leaves the CLI files unchanged.
-   Eligible agents can request new items through Multplx on their next turn.
-   Native slash commands, plugins, hooks and permission grants do not transfer.
-   Cursor Agent can still load project skills and organization policies, including team hooks, independently.
+4. Review skill files and executable helpers, server commands or addresses and tool restrictions.
+   For each server requesting [settings or credentials](#signing-in-to-a-service), check **Allow** only if you trust it to receive those inputs.
+   Leave **Start now and when Multplx opens** off to start a local program on demand.
+5. Choose **Add** for new items or **Apply** if your selection includes changes.
+   **Cancel** or **Back** leaves saved settings unchanged.
+   Original CLI files stay in place.
+
+Eligible agents can request new items on their next turn.
+Native slash commands, plugins, hooks and permission grants do not transfer.
+Cursor Agent can still load project skills and organization policies, including team hooks, independently.
 
 ### Where Multplx looks
 
@@ -352,24 +370,68 @@ Multplx checks these standard locations and the corresponding skill folders at t
 If the app or background service receives `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `CURSOR_CONFIG_DIR` at launch, it can also scan those directories under your home folder.
 Custom scan locations do not change the [profiles available for sign-in](#sharing-a-cli-profile).
 Use private directories outside the selected project for personal items.
-Linked files, plugin caches and account services are outside this scan.
+Plugin caches and account services are outside this scan.
 A scan stops at 256 items or 16 MiB of content and skips configuration files larger than 2 MiB.
+The saved library holds up to 128 entries and 16 MiB across all projects in the workspace.
+
+A provider's `skills` folder or a skill folder directly inside it can link to your own skill directory within the same home or selected project.
+Keep targets outside private settings and other checkouts.
+Keep the profile root, `SKILL.md` and files inside the skill free of links.
+For a broken or circular link, point it directly at a readable folder you own, then rescan.
+Changing the link target requires a new review.
 
 ### Using a skill
 
-The library accepts plain `SKILL.md` instructions and supporting text up to 64 KiB total.
-Bundles with scripts, executable files or tool grants need separate review and stay out of the library.
-Ask an eligible agent to use an available skill by name.
+Ask an eligible agent to use a skill by name.
 For a manual skill, select **Add to draft**, choose an eligible conversation and review the message before sending it.
-If no chat qualifies, check the selected provider, role and project.
-The attachment includes the instructions and supporting text for one message.
-Your provider can retain this text in the conversation.
-If you change the copy, remove an older attachment and add it again.
+A selection applies to one message and your provider can retain the text.
+If you change the copy, remove the older attachment and add it again.
+
+Small text-only skills can include supporting text directly in the message.
+For a skill with scripts or assets, Multplx prepares a temporary copy when the agent uses it.
+Relative paths and executable permissions for the owner are preserved.
+The agent can read references such as SQL files or run shell and Python helpers under the conversation's [permissions](#session-permissions) and provider approval rules.
+Keep required programs installed on the Mac.
+
+If a script already reads a credential file by path, leave that file outside the bundle.
+The script still needs permission to read it when it runs.
+Keep secrets out of instructions, examples, assets and command output.
+Use placeholders in files such as `.env.example`.
+
+- Use a UTF-8 `SKILL.md` up to 64 KiB with a YAML header containing `name` and `description`, followed by instructions.
+  Extra descriptive fields can travel with the skill without changing its behavior.
+- Each skill can contain up to 2 MiB of text, 16 MiB total, 512 entries and 16 folder levels.
+  Supported non-executable assets include common images, fonts, PDFs and Office documents.
+- Keep native binaries, automatic hooks and files writable by other users outside the bundle.
+  Use the original provider for skills that forbid user invocation or require specific tool rules, execution contexts or dependencies in `agents/openai.yaml`.
+
+### Adding a local server
+
+1. Open **Workspace settings → MCP → Add server**.
+   Name the server and choose **Local command → Tool library**.
+2. Enter the executable name or choose its absolute path.
+   Use **Add argument** once per argument.
+   Enter literal values without shell quoting.
+   For relative script paths, choose an existing working directory.
+   Enter any environment variable names separated by commas.
+3. Choose **Destinations** and **Roles**.
+   Select **Start now and when Multplx opens** if you want the app to start this program automatically.
+4. Choose **Review**, confirm the program, arguments, folder and requested variables, then choose **Add server**.
+
+Open **Tool library** to check startup status and [supply missing credentials](#named-variables).
+Choose **Edit access…** to change who can use the server and when it starts.
+Automatic startup is off by default for new and previously imported servers.
+When you turn it on, the Multplx host starts the program now and on the first app connection after each host restart.
+The host waits for required credentials, can reuse a running program and stops it on shutdown.
+You do not need to install a separate service.
+Closing the window can leave the host running.
+Project servers start on demand.
+For a loopback URL, start the service separately because an address alone supplies no launch command.
 
 ### Approving server access
 
-Viewing the library leaves servers idle.
-Once you enable a server, an agent can run its program or contact the service to list tools without asking again.
+Once you enable a server, an eligible agent can start its program or contact its service to list tools without asking again.
+Use **Open chat** to choose an eligible conversation without sending a request.
 Each tool call requires a separate decision in **Inbox → Approvals**, even under **Full access**.
 Check the program or address, tool name and arguments before you choose **Allow**.
 Choose **Decline** if you don't recognize the destination or the requested action.
@@ -380,17 +442,24 @@ Choose **Decline** if you don't recognize the destination or the requested actio
 | **Workspace edit** | Web services only |
 | **Full access** | Web services and local programs |
 
-Multplx starts a fresh program or connection for each listing and call.
-
-- Local programs run with your Mac account's permissions, outside the agent's sandbox.
-  Use an installed executable or a Python or Node program with an absolute script path.
-  Multplx checks the executable and entry script for changes, but dependencies can change independently.
-  Package launchers such as `npx` and `uvx`, inline commands and custom working directories are unsupported.
-- A web service can change remote data even when local edits are limited.
-  Use public HTTPS or loopback HTTP with the path `/`, `/mcp`, `/v1/mcp` or `/api/mcp`.
-  Multplx supports Streamable HTTP without redirects.
-- The library supports tools with compatible inputs and text or structured JSON results.
-  A server can work even if some of its tools are unavailable.
+- Local programs communicate over standard input and output (stdio).
+  They run as your Mac account outside the agent's sandbox, with a private home directory and a controlled search path.
+  Use an installed executable, a script or a package launcher.
+  Multplx runs the configured command, including any wrapper, and leaves extra metadata in the source profile.
+  Multplx checks the executable, direct entry script and selected working directory for changes.
+  Choose files and folders owned by you or the system without shared write access.
+  Wrappers and package launchers can download or run other code that changes independently.
+  Inline shell commands and overrides of `PATH` or `HOME` are unsupported.
+- Web services can change remote data even when local edits are limited.
+  Use public HTTPS or loopback HTTP, including nested paths.
+  Imported URLs can include up to 32 static query options such as `read_only=true`.
+  Review these options in the source profile and omit credentials, repeated names, encoded values, templates and fragments.
+  Browser sign-in is unavailable for URLs with query options.
+  Multplx uses Streamable HTTP unless a Claude or Cursor server explicitly selects `"type": "sse"` for legacy HTTP with server-sent events.
+  Redirects are unsupported and legacy servers must accept requests at the same origin.
+- The library respects `enabled_tools` and `disabled_tools` in Codex and `enabledTools` and `disabledTools` in Claude and Cursor.
+  A server can work even if some tools have incompatible inputs or results.
+  Supported results include text and structured JSON.
 
 ### Signing in to a service
 
@@ -398,13 +467,58 @@ A service login is separate from your provider login.
 You can skip one service and continue using the others.
 Keep credentials out of chat, URLs and command arguments.
 
-- If a server requests an environment variable, check the name and destination before approving access.
-  Multplx imports the name only.
-  Choose **Enter credentials…**, fill in the matching secure field and click **Use for this session**.
-  The server receives the value when it runs.
-  The host keeps it in memory until you choose **Forget credentials**, save the definition again, disable or remove the server, or quit the host.
-  Closing the window can leave the host running.
-  Revoke the token at its service to withdraw access.
+Approve only the inputs you want the server to receive when it starts or connects.
+
+- **Profile settings** stay in the source configuration.
+  Multplx reads approved values by reference.
+  A Codex server can combine literal `env` entries with local names in `env_vars`.
+  If a name repeats, its explicit `env` value takes precedence over `env_vars`, even when the value is empty.
+  Use a complete variable reference such as `${NAME}` or `${env:NAME}` without nested substitutions or fallback expressions.
+  Custom headers and bearer tokens require HTTPS.
+  Use one authorization method per server.
+- **Cursor environment files** require separate approval for local programs.
+  A relative `envFile` starts in your home folder for personal entries or the project root for project entries.
+  Review every variable in the file and approve the displayed path.
+  For an external file, use **Choose file to allow access…** to select the exact file.
+  Each launch shares the file's values with that server, with explicit `env` settings taking precedence.
+  Use a regular file you own, up to 128 KiB, with plain `KEY=value` entries and no shell expansion.
+  Avoid links, shared write access and more than 64 variables across the file and server settings.
+  Rescan and review after each change.
+
+#### Named variables
+
+Multplx checks the app's environment for approved variable names when you save the server.
+An app opened in Finder can have different variables from Terminal.
+If any are missing, choose **Enter credentials…** in **Tool library**.
+Choose **Enter manually** to override an available app variable.
+
+- **Use for this session** keeps typed values in memory until you forget them or the host stops.
+  Enter one nonempty line per value, up to 8,192 bytes.
+  Use ASCII for HTTP headers and keep spaces out of bearer tokens.
+- To reuse a file, select **Choose file…** beside the variable, then **Link and use**.
+  The server receives the file's contents.
+  Use a private file you own with no links, aliases or access for other users.
+  It must contain just the value on one UTF-8 line, up to 8,192 bytes plus an optional final newline.
+  Multplx remembers the path and file identity on this Mac.
+  Any other values typed for **Link and use** last for this session.
+- **Save in Keychain** also remembers typed values on this Mac in distribution builds with Keychain access.
+  Development and Homebrew builds support file links, app variables and session entry.
+
+Saved inputs apply only to the approved server version in its workspace and project scope.
+When the app reconnects, it checks saved files and Keychain entries and uses the app environment for remaining names.
+Reenter any missing session values.
+Automatic startup waits for all required values.
+Unlock your Mac and choose **Retry saved inputs** if needed.
+To replace credentials already in use, choose **Forget credentials** first.
+If a changed file prevents reconnection, use **Enter credentials… → Choose again…** and confirm with **Link and use**.
+
+Forgetting credentials, saving access changes, disabling or removing the server clears saved file links and Keychain entries.
+Your original files stay in place.
+Disable the server to stop sharing profile settings and Cursor environment files.
+Revoke a token at its service to withdraw access there.
+
+#### Browser sign-in
+
 - For a supported HTTPS service, choose **Sign in** or **Reconnect** after enabling it.
   Check the issuer and requested access before choosing **Continue in browser**.
   Multplx supports public OAuth clients with a local callback and requires the authorization service to share the server's origin.
@@ -427,14 +541,19 @@ Keep credentials out of chat, URLs and command arguments.
 - Cursor Agent can refuse a project with its own server, plugin or hook configuration.
   Multplx also checks older Cursor server definitions in its private profile and moves verified app entries out of the launch profile.
   If it reports an unexpected file, preserve it for review before reconnecting.
-- A missing, disabled or changed source makes its saved copy unavailable.
-  Restoring the exact source can restore access during the same session.
-  Choose **Disable** to keep a copy you can review later with **Enable…**.
-  **Remove…** takes it out of the library and leaves the source intact.
-  Disabling, removing or approving the copy again clears local service access.
+- For **Needs changes**, expand the item and check each destination's explanation.
+  Correct the original file, restore any missing working directory or enable the item at its source, then choose **Rescan after changes**.
+  A missing, disabled or changed source makes the saved copy unavailable.
+  After a source change, use the refresh button to **Rescan local tools** and choose **Review changes**.
+  If the app cannot confirm a save, rescan before repeating it.
+- If a local server stops or fails to start, check the executable, working directory and credentials.
+  The next approved request can restart it.
+  To try startup again now, choose **Disable** and then **Enable…**, review access and select automatic startup again.
+- **Disable** keeps the library entry and stops any managed program.
+  Use the trash button and **Remove** to delete the Multplx entry.
+  Original CLI files stay in place.
+  Disabling, removing or approving the definition again clears previous credential access.
   These actions cannot erase content already sent or reverse a completed call.
-- Choose **Rescan** after changing the original, then review the changes before applying them.
-  If the app cannot confirm a save, rescan to see what changed before repeating it.
 - If a program, service or tool changed, review the new details before approving another request.
   If a call was interrupted, check the program or service for the result before trying again.
   Repeating a call can duplicate an action.

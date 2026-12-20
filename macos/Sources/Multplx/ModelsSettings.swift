@@ -12,7 +12,7 @@ extension ProviderStatus {
         case .verificationRequired: "Verification required"
         case .planReview: "Signed in"
         case .unavailable: "Unavailable"
-        case .unknown: "Unverified"
+        case .unknown: "Check connection"
         }
     }
 
@@ -128,8 +128,8 @@ struct ModelsPane: View {
             let disconnect = review.disconnect
             let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private profile"
             let impact = disconnect
-                ? "Your \(identity) stays signed in. Saved chats still require the same profile, account and workspace."
-                : "Only Multplx signs out. Saved chats still require this account and workspace. Choose Connect to sign in again."
+                ? "Your \(identity) login stays unchanged. Saved chats still require the same profile, account and workspace."
+                : "Only Multplx signs out. Saved chats still require this account and workspace."
             return Alert(title: Text(disconnect ? "Disconnect \(review.provider.displayName) from Multplx?" : "Sign out of Codex?"),
                          message: Text(verbatim: review.display + "\n\n" + impact),
                          primaryButton: .destructive(Text(disconnect ? "Disconnect" : "Sign Out")) {
@@ -182,15 +182,16 @@ struct ModelsPane: View {
             method == .cli ? provider.displayName + " CLI profile" : method.label
         } else { nil }
         let setup = connections.setup(for: provider)
-        let summary = info?.approvalWarning != nil ? "Signed in · Limited" : setup.detectedVersion.map { "Detected " + $0 } ?? status.label
+        let summary = info?.approvalWarning != nil ? "Signed in · Approval limits" : setup.detectedVersion.map { "Detected " + $0 } ?? status.label
         let statusParts: [String?] = [summary, source, identified ? account.display : nil,
                                       details ? "Expanded" : "Collapsed"]
         let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
         let pending = connections.active == provider || connections.pendingSignOut?.provider == provider
-        let showSetup = provider == .codex || (info?.supportsSetup == true && (details || pending || connections.notice(provider) != nil))
+        let showSetup = provider == .codex || (info?.supportsSetup == true &&
+            (details || pending || connections.notice(provider) != nil || setup.phase == .account || setup.alternateSignIn != nil))
         let guided = !connections.signingOut && connections.pendingSignOut == nil &&
             ((!identified && showSetup) || status == .planReview)
-        let reason = connections.message(provider) ?? account.detail
+        let reason = setup.offers(.verifyAccount) ? setup.detail : connections.message(provider) ?? account.detail
         let sharedError = setup.phase == .unavailable && setup.detail == host.problem?.message
         let important = pending || connections.notice(provider) != nil || status == .unknown || status == .verificationRequired || info?.state == "changed"
         return VStack(alignment: .leading, spacing: 6) {
@@ -267,6 +268,10 @@ struct ModelsPane: View {
                         Text("This build can’t verify this provider.")
                     }
                     if let review = connections.displayedAccount(provider) {
+                        if let guidance = info?.profileSwitchGuidance {
+                            Text(verbatim: guidance).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("models-profile-switch-" + provider.rawValue)
+                        }
                         Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
                             .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
                             .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")
