@@ -159,7 +159,7 @@ extension ExtensionSettingsTests {
     }
 
     @Test func libraryEnvironmentFileRequiresSeparateExactReviewEvenWithOtherConsent() async throws {
-        let path = "/fixture/secret-inputs.env"
+        let path = "/private/var/fixture/secret-inputs.env"
         var command = libraryRow("run", kind: "mcp", environment: ["OTHER_NAME"])
         command["env_file"] = path
         command["env_file_external"] = true
@@ -173,6 +173,9 @@ extension ExtensionSettingsTests {
         #expect(item.envFileExternal == true && item.envFile == path)
         model.beginReview(of: item)
         model.approvals.insert(item.id)
+        #expect(model.approveFile(for: item, path: "/var/fixture/secret-inputs.env"))
+        #expect(!model.approveFile(for: item, path: "/tmp/fixture/secret-inputs.env"))
+        #expect(!model.approveFile(for: item, path: "/var/fixture/other.env"))
         #expect(!model.approveFile(for: item, path: "/fixture/other.env"))
         #expect(!model.canApply && model.pendingApproval?.id == item.id)
         #expect(model.approveFile(for: item, path: path))

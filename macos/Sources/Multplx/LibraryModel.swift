@@ -277,7 +277,8 @@ private struct LibraryRequest: Encodable, Sendable {
         else { return false }
         fileApprovals.remove(item.id)
         guard let path else { return true }
-        guard path.utf8.elementsEqual(expected.utf8) else { return false }
+        guard path.utf8.elementsEqual(expected.utf8)
+            || LibraryValueFile.systemPath(path).utf8.elementsEqual(expected.utf8) else { return false }
         fileApprovals.insert(item.id)
         return true
     }

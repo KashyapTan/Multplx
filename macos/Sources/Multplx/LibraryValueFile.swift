@@ -33,13 +33,20 @@ struct LibraryValueFile: Codable, Equatable, Sendable {
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
+    // Foundation can shorten the system's /private/var and /private/tmp
+    // prefixes. Restore only these spellings before rejecting every link.
+    static func systemPath(_ path: String) -> String {
+        path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
+    }
+
     init(selected url: URL) throws {
         guard url.isFileURL, try url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile != true else {
             throw Issue.unavailable
         }
-        let input = try Self.openFile(url.path)
+        let path = Self.systemPath(url.path)
+        let input = try Self.openFile(path)
         defer { try? input.close() }
-        try self.init(path: url.path, descriptor: input.fileDescriptor)
+        try self.init(path: path, descriptor: input.fileDescriptor)
     }
 
     func value() throws -> String {
