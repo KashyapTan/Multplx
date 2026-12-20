@@ -63,6 +63,12 @@ fn malformed_and_expensive_schemas_cannot_authorize_a_call() {
 #[test]
 fn transport_policy_rejects_bad_references_and_tool_filters_before_contact() {
     let mut service = Server::Http {
+        query: None,
+        query_digest: None,
+        legacy_sse: false,
+        headers: Default::default(),
+        literals: Default::default(),
+        automatic: false,
         url: "http://127.0.0.1/mcp".into(),
         bearer_env: Some("SERVICE_TOKEN".into()),
         allow: None,
@@ -109,9 +115,9 @@ fn interpreter_and_argument_policy_prevents_unreviewed_file_loading() {
         "",
         "../config",
         "@other",
-        "--config=/etc/file",
+        "--config=../file",
         "$HOME",
-        "a b",
+        "a ; b",
     ] {
         assert!(stdio_digest(&command, &[arg.into()]).is_err());
     }
@@ -190,7 +196,7 @@ fn stdio_handshake_inventory_and_optional_features_fail_independently() {
 
 // A regression that skips a POST or DELETE must fail instead of hanging
 // the suite on a listener waiting for an expected request.
-fn next_request(listener: &TcpListener) -> TcpStream {
+pub(super) fn next_request(listener: &TcpListener) -> TcpStream {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut fds = [PollFd::new(listener, PollFlags::IN)];
     let timeout = Timespec::try_from(Duration::from_secs(5)).unwrap();
@@ -300,4 +306,25 @@ fn http_rejects_a_session_change_and_closes_only_the_original() {
     let tmp = tempfile::tempdir().unwrap();
     assert_eq!(run_test(&tmp, &endpoint(&url), None).unwrap_err(), INVALID);
     peer.join().unwrap();
+}
+
+#[test]
+fn virtual_environment_keeps_its_interpreter_alias_and_pins_the_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let venv = tmp.path().canonicalize().unwrap();
+    fs::create_dir(venv.join("bin")).unwrap();
+    let interpreter = venv.join("bin/python");
+    let config = venv.join("pyvenv.cfg");
+    fs::write(&config, "home = /usr/bin\n").unwrap();
+    std::os::unix::fs::symlink(resolve("python3").unwrap(), &interpreter).unwrap();
+    let reviewed = resolve(interpreter.to_str().unwrap()).unwrap();
+    let args = ["-m".into(), "example_package".into()];
+    let launch = pin::launch(&reviewed, &args).unwrap();
+    assert_eq!(Path::new(&launch.program), interpreter);
+    launch.verify().unwrap();
+    fs::write(&config, "home = /another/interpreter\n").unwrap();
+    assert!(launch.verify().is_err());
+    assert_ne!(launch.digest, stdio_digest(&reviewed, &args).unwrap());
+    fs::remove_file(interpreter).unwrap();
+    assert!(pin::launch(&reviewed, &args).is_err());
 }

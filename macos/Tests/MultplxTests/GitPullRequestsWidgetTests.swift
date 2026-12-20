@@ -33,7 +33,8 @@ actor ChangesPeer: NativeHostTransport {
                 "project_id": "shop", "head": String(repeating: "a", count: 40), "branch": "feature-branch",
                 "comparison": comparison, "staged": 0, "unstaged": 0, "conflicts": 0, "untracked": 0,
                 "names": [], "tracked": 2, "binary": 1, "additions": 9911, "deletions": 4,
-                "files": [["id":"row", "path":"test", "additions":9911, "deletions":4], ["id":"image","path":"icon"]],
+                "files": [["id":"row", "path":"src/test", "previous":"lib/old", "additions":9911, "deletions":4],
+                          ["id":"image","path":"assets/icon"]],
                 "truncated": frame["file"] != nil
             ]
             if target.taskID != "main" { changes["base"] = String(repeating: "b", count: 40) }

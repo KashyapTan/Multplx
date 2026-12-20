@@ -26,57 +26,80 @@ struct MCPServerForm: View {
                 Text("Settings are saved on disk. Never enter secrets here.")
                     .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Providers · This workspace only").fontWeight(.medium)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)], spacing: 10) {
-                    ForEach(ChatHarness.allCases) { provider in
-                        Toggle(provider.displayName, isOn: Binding(get: {
-                            draft.targets.contains(provider)
-                        }, set: { include in
-                            if include { draft.targets.insert(provider) }
-                            else {
-                                draft.targets.remove(provider)
-                                if provider == .codex { draft.enableCodex = false }
-                            }
-                        })).toggleStyle(.checkbox)
-                    }
-                }
-                if draft.targets.contains(.codex) {
-                    Divider()
-                    Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
-                        .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
-                    Text(draft.remote
-                         ? "If enabled, Codex can contact the server and send it data when using tools."
-                         : "If enabled, Codex can run this program with your account’s access.")
-                        .font(.callout).foregroundStyle(AstraStyle.muted)
-                }
-                MCPConfigurationNote(draft: draft)
-            }.padding(16).astraCard()
+            if draft.usesLibrary { library } else { profiles }
         }.autocorrectionDisabled()
+        .onDisappear {
+            let previous = panel
+            panel = nil
+            previous?.cancel(nil)
+        }
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tool library · This workspace only").fontWeight(.medium)
+            LibraryMenus(audience: draft.audience) { draft.audience = $0 }
+            Toggle("Start now and when Multplx opens", isOn: $draft.autostart)
+                .toggleStyle(.checkbox).accessibilityIdentifier("mcp-autostart")
+            Text("Leave off to start on demand. Agents need Full Access and each tool call needs approval.")
+                .font(.callout).foregroundStyle(AstraStyle.muted)
+        }.padding(16).astraCard()
+    }
+
+    private var profiles: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Providers · This workspace only").fontWeight(.medium)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)], spacing: 10) {
+                ForEach(ChatHarness.allCases) { provider in
+                    Toggle(provider.displayName, isOn: Binding(get: {
+                        draft.targets.contains(provider)
+                    }, set: { include in
+                        if include { draft.targets.insert(provider) }
+                        else {
+                            draft.targets.remove(provider)
+                            if provider == .codex { draft.enableCodex = false }
+                        }
+                    })).toggleStyle(.checkbox)
+                }
+            }
+            if draft.targets.contains(.codex) {
+                Divider()
+                Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
+                    .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
+                Text(draft.remote
+                     ? "If enabled, Codex can contact the server and send it data when using tools."
+                     : "If enabled, Codex can run this program with your account’s access.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
+            }
+            MCPConfigurationNote(draft: draft)
+        }.padding(16).astraCard()
+    }
+
+    private func choose(directory: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = directory
+        panel.canChooseFiles = !directory
+        panel.allowsMultipleSelection = false
+        self.panel = panel
+        panel.begin { response in
+            guard self.panel === panel else { return }
+            self.panel = nil
+            guard response == .OK, let url = panel.url else { return }
+            if directory { draft.cwd = url.path } else { draft.command = url.path }
+        }
     }
 
     @ViewBuilder private var command: some View {
+        HStack(spacing: 2) {
+            AstraSegment(title: "Tool library", selected: !draft.privateProfiles) { draft.privateProfiles = false }
+            AstraSegment(title: "Private profiles", selected: draft.privateProfiles) { draft.privateProfiles = true }
+        }.padding(3).astraCard()
         Text("Executable").fontWeight(.medium)
         HStack {
-            MCPLiteralInput(title: "Executable", prompt: "Absolute executable path", value: $draft.command)
+            let prompt = draft.usesLibrary ? "Program name or path" : "Absolute executable path"
+            MCPLiteralInput(title: "Executable", prompt: prompt, value: $draft.command)
                 .accessibilityIdentifier("mcp-command")
-            Button("Choose…") {
-                let panel = NSOpenPanel()
-                panel.canChooseDirectories = false
-                panel.allowsMultipleSelection = false
-                self.panel = panel
-                panel.begin { response in
-                    guard self.panel === panel else { return }
-                    self.panel = nil
-                    if response == .OK, let url = panel.url { draft.command = url.path }
-                }
-            }
-            .disabled(panel != nil)
-            .onDisappear {
-                let previous = panel
-                panel = nil
-                previous?.cancel(nil)
-            }
+            Button("Choose…") { choose(directory: false) }.disabled(panel != nil)
         }
         ForEach(Array(draft.arguments.enumerated()), id: \.element.id) { index, argument in
             HStack {
@@ -88,7 +111,8 @@ struct MCPServerForm: View {
                             draft.arguments[current].value = value
                         }
                     }
-                )).accessibilityIdentifier("mcp-argument-\(index + 1)")
+                ), previous: index > 0 && index <= draft.arguments.count ? draft.arguments[index - 1].value : nil)
+                .accessibilityIdentifier("mcp-argument-\(index + 1)")
                 AstraIconButton("Remove argument \(index + 1)", icon: "minus") {
                     draft.arguments.removeAll { $0.id == argument.id }
                 }
@@ -96,6 +120,17 @@ struct MCPServerForm: View {
         }
         Button { draft.arguments.append(.init()) } label: { AstraLabel("Add argument", icon: "plus") }
             .disabled(draft.arguments.count >= 64)
+        if draft.usesLibrary {
+            Text("Working directory · Optional").fontWeight(.medium)
+            HStack {
+                MCPLiteralInput(title: "Working directory", prompt: "Absolute folder path", value: $draft.cwd)
+                    .accessibilityIdentifier("mcp-cwd")
+                Button("Choose folder…") { choose(directory: true) }.disabled(panel != nil)
+            }
+            Text("Environment variable names · Optional").fontWeight(.medium)
+            TextField("e.g. API_TOKEN, DB_HOST", text: $draft.environment).astraField()
+                .accessibilityLabel("Environment variable names").accessibilityIdentifier("mcp-env-vars")
+        }
     }
 }
 
@@ -116,18 +151,28 @@ private struct MCPLiteralInput: View {
     let title: String
     let prompt: String
     @Binding var value: String
+    var previous: String?
     @FocusState private var focused: Bool
+    @State private var editing = false
 
     var body: some View {
-        if !focused && (value.hasPrefix("/") || value.contains("=/")) {
+        if !editing && !focused && value.contains("/") {
             HStack {
-                Text(verbatim: (value as NSString).lastPathComponent).lineLimit(1)
-                WorkspacePathButton(path: value, actionLabel: "Copy \(title.lowercased())")
+                if case let .path(option, path) = ToolArgument(value, previous: previous) {
+                    Text(verbatim: (option.isEmpty ? "" : option + "=") + WorkspaceLocation.pathLabel(path))
+                        .lineLimit(1).truncationMode(.middle)
+                    WorkspacePathButton(path: path, actionLabel: "Copy \(title.lowercased()) path")
+                } else {
+                    Text(verbatim: title)
+                }
                 Spacer()
+                AstraIconButton("Edit \(title.lowercased())", icon: "pencil") { editing = true }
                 AstraIconButton("Clear \(title.lowercased())", icon: "circle-x") { value = "" }
             }.padding(.horizontal, 10).frame(height: 38).astraCard(radius: 9)
         } else {
             TextField(prompt, text: $value).focused($focused).astraField().accessibilityLabel(title)
+                .onAppear { if editing { focused = true } }
+                .onChange(of: focused) { _, active in if !active { editing = false } }
         }
     }
 }

@@ -14,6 +14,7 @@ struct ProjectWorkSnapshot {
     }
 
     let directory: URL
+    let path: String
     let summary: String
     let truncated: Bool
 
@@ -31,10 +32,19 @@ struct ProjectWorkSnapshot {
         guard reply.evidenceID == "work", parts.count == 2, parts[1].hasPrefix("Branch "),
               parts[0].hasPrefix("/"), parts[0].count > 1,
               !parts[0].contains(where: { $0.isNewline }) else { throw NativeHostError.invalidFrame }
-        let directory = try await verifiedDirectory(String(parts[0]))
+        let path = String(parts[0])
+        let directory = try await verifiedDirectory(path)
         try Task.checkCancellation()
         guard current(target, host: host) else { throw NativeHostError.stale }
-        return Self(directory: directory, summary: String(parts[1]), truncated: reply.truncated)
+        // A retired worktree receipt repeats the recovery path as its final line.
+        // Keep the exact first line for copying. Live Git output stays verbatim.
+        var summary = String(parts[1])
+        let suffix = "\n" + path
+        if host.snapshot?.agents.contains(where: { $0.target == target && $0.state == "retired" }) == true,
+           summary.utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8) {
+            summary.removeLast(suffix.count)
+        }
+        return Self(directory: directory, path: path, summary: summary, truncated: reply.truncated)
     }
 
     // The host sends the physical checkout path. Foundation can display an
@@ -51,6 +61,19 @@ struct ProjectWorkSnapshot {
             throw NativeHostError.invalidFrame
         }
         return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
+    func cleanupLabel(_ receipt: String) -> String {
+        let prefix = "Worktree retained at " + path + ". "
+        guard receipt.utf8.starts(with: prefix.utf8) else { return receipt }
+        return "Worktree retained. " + receipt.dropFirst(prefix.count)
+    }
+
+    static func recoveryPath(_ receipt: String) -> String? {
+        let prefix = "Agent retired. Branch and files kept on disk at "
+        guard receipt.hasPrefix(prefix + "/"), receipt.hasSuffix(".") else { return nil }
+        let path = String(receipt.dropFirst(prefix.count).dropLast())
+        return path.count > 1 && path.rangeOfCharacter(from: .controlCharacters) == nil ? path : nil
     }
 
     @MainActor static func canReviewCleanup(_ target: NativeTarget, host: NativeHostStore) -> Bool {
@@ -113,9 +136,8 @@ private struct ProjectWorkSheet: View {
             } else {
                 if let work {
                     HStack {
-                        Text(work.directory.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                            .help(work.directory.lastPathComponent)
-                        WorkspacePathButton(path: work.directory.path)
+                        Text(retired ? "Recovery folder" : "Worktree").fontWeight(.medium)
+                        WorkspacePathButton(path: work.path, actionLabel: retired ? "Copy recovery folder path" : "Copy worktree path")
                         Spacer()
                         AstraIconButton("Reveal work in Finder", icon: "reveal") { Task { await load(reveal: true) } }
                         if !retired {
@@ -166,7 +188,10 @@ private struct ProjectWorkSheet: View {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        do { message = try await ProjectWorkSnapshot.reviewCleanup(target, host: host) }
+        do {
+            let receipt = try await ProjectWorkSnapshot.reviewCleanup(target, host: host)
+            message = work?.cleanupLabel(receipt) ?? receipt
+        }
         catch { message = error.localizedDescription }
     }
 }

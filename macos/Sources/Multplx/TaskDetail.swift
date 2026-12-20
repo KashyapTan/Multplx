@@ -196,7 +196,7 @@ struct TaskDetail: View {
                             HStack {
                                 Text(verbatim: file.displayTitle)
                                 Text(file.kind)
-                                if let path = file.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
+                                if let path = file.copyPath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                             }
                         }
                     }.padding(10)

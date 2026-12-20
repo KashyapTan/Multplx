@@ -11,9 +11,9 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func libraryClick(_ id: String, in app: XCUIApplication,
+    private func libraryClick(_ id: String, in app: XCUIApplication, button: XCUIElement? = nil,
                               file: StaticString = #filePath, line: UInt = #line) throws {
-        let control = element(id, app)
+        let control = button ?? element(id, app)
         try requireSetup(control.existsOrWait(timeout: 10), "Missing " + id, file: file, line: line)
         try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                          "Disabled " + id, file: file, line: line)
@@ -61,6 +61,281 @@ extension MultplxUITests {
         app.typeKey(",", modifierFlags: .command)
         try libraryClick("settings-library", in: app)
         try requireSetup(app.textFields["library-search"].existsOrWait(timeout: 8), "Missing Library search")
+    }
+
+    @MainActor
+    private func reopenLibrary(in app: XCUIApplication) throws {
+        closeSheet(app, "Done")
+        try requireSetup(ownsForeground(app), "Lost foreground before relaunch")
+        app.terminate()
+        app.launch()
+        try requireSetup(element("chat-composer", app).existsOrWait(timeout: 18), "Missing workspace after relaunch")
+        try openLibrary(in: app)
+    }
+
+    @MainActor
+    private func reviewShows(_ text: String, in app: XCUIApplication,
+                             file: StaticString = #filePath, line: UInt = #line) throws {
+        let detail = app.windows["Multplx"].sheets.staticTexts.matching(
+            NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", text, text)).firstMatch
+        try requireSetup(detail.existsOrWait(timeout: 5), "Missing review detail " + text, file: file, line: line)
+    }
+
+    @MainActor
+    private func expandReview(_ title: String, in app: XCUIApplication,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let disclosure = app.buttons[title]
+        try requireSetup(disclosure.existsOrWait(timeout: 5), "Missing " + title, file: file, line: line)
+        XCTAssertEqual(disclosure.value as? String, "Collapsed", file: file, line: line)
+        try libraryClick(title, in: app, button: disclosure, file: file, line: line)
+        XCTAssertEqual(disclosure.value as? String, "Expanded", file: file, line: line)
+    }
+
+    @MainActor
+    private func checkAccess(_ summary: String, providers: String, roles: String? = nil,
+                             in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let destinations = app.staticTexts[providers]
+        try expandReview(summary, in: app, file: file, line: line)
+        XCTAssertTrue(destinations.existsOrWait(timeout: 5), file: file, line: line)
+        if let roles { XCTAssertTrue(app.staticTexts[roles].exists, file: file, line: line) }
+        let disclosure = app.buttons[summary]
+        try libraryClick(summary, in: app, button: disclosure, file: file, line: line)
+        XCTAssertEqual(disclosure.value as? String, "Collapsed", file: file, line: line)
+        XCTAssertTrue(destinations.waitForNonExistence(timeout: 5), file: file, line: line)
+    }
+
+    // Check the exact review targets without writing to the system clipboard.
+    @MainActor
+    private func inspectPaths(_ entries: [(label: String, path: String)], in app: XCUIApplication,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let buttons = app.windows["Multplx"].sheets.buttons.matching(identifier: "show-path")
+        let details = app.staticTexts.matching(identifier: "path-details")
+        let heading = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == 'Full path' OR title == 'Full path' OR identifier == 'Full path'")).firstMatch
+        func checkValues(open: String? = nil) throws {
+            for (label, path) in entries {
+                let matches = buttons.matching(NSPredicate(format: "label == %@", label))
+                try requireSetup(matches.count == 1, "Expected one " + label, file: file, line: line)
+                XCTAssertEqual(matches.firstMatch.value as? String ?? "", open == label ? path : "",
+                               label, file: file, line: line)
+            }
+        }
+        for (label, path) in entries {
+            try checkValues()
+            let matchesPath = NSPredicate(format: "value == %@ OR label == %@", path, path)
+            let text = app.staticTexts.matching(matchesPath).firstMatch
+            XCTAssertFalse(details.firstMatch.exists || text.exists || heading.exists, file: file, line: line)
+            let show = buttons.matching(NSPredicate(format: "label == %@", label))
+            let revealed = show.matching(NSPredicate(format: "value == %@", path)).firstMatch
+            try libraryClick("show-path", in: app, button: show.firstMatch, file: file, line: line)
+            try requireSetup(revealed.existsOrWait(timeout: 5), "Missing exact " + label, file: file, line: line)
+            try checkValues(open: label)
+            // AppKit can omit the entire child window from a sheet’s accessibility tree.
+            // Keep the exact button value mandatory and verify the popover text whenever exposed.
+            if details.firstMatch.existsOrWait(timeout: 1) {
+                let exact = details.matching(matchesPath).firstMatch
+                try requireSetup(exact.existsOrWait(timeout: 5), "Missing exact path in review", file: file, line: line)
+            } else if heading.exists {
+                // Native selectable text sometimes omits the SwiftUI identifier.
+                try requireSetup(text.existsOrWait(timeout: 5), "Missing path under Full path", file: file, line: line)
+            }
+            try requireSetup(ownsForeground(app), "Lost foreground during review", file: file, line: line)
+            captureReview("Opened path details — " + label, in: app)
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            try requireSetup(revealed.waitForNonExistence(timeout: 5), "Path still announced", file: file, line: line)
+            try requireSetup(details.firstMatch.waitForNonExistence(timeout: 5), "Path remained open", file: file, line: line)
+            XCTAssertFalse(text.exists || heading.exists, file: file, line: line)
+            try checkValues()
+        }
+    }
+
+    @MainActor
+    private func captureReview(_ name: String, in app: XCUIApplication) {
+        let preview = XCTAttachment(screenshot: app.windows["Multplx"].screenshot())
+        preview.name = name
+        preview.lifetime = .keepAlways
+        add(preview)
+    }
+
+    @MainActor
+    private func waitForLedger(_ state: String, handshakes: Int,
+                               file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        repeat {
+            let lease = try await ledger()
+            if lease.state == state && lease.handshakes == handshakes { return }
+            try await Task.sleep(for: .milliseconds(80))
+        } while ContinuousClock.now < deadline
+        try requireSetup(false, "Expected \(state) server after \(handshakes) handshakes", file: file, line: line)
+    }
+
+    private struct Ledger: Decodable {
+        let state: String
+        let handshakes: Int
+    }
+
+    private func ledger() async throws -> Ledger {
+        try JSONDecoder().decode(Ledger.self, from: await fixtureRequest("ledger"))
+    }
+
+    @MainActor @objc
+    func testLocalServerStartsOnlyAfterAddAndRestartsOnceUntilDisabled() async throws {
+        let app = try await launch(profile: "startup")
+        let directory = try settingsRoot() + "/commands"
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        try requireSetup(ownsForeground(app), "Lost foreground before opening Settings")
+        app.typeKey(",", modifierFlags: .command)
+        try libraryClick("settings-mcp", in: app)
+        try libraryClick("mcp-add", in: app)
+        try libraryClick("mcp-name", in: app)
+        sheet.textFields["mcp-name"].typeText("ledger")
+        let local = sheet.buttons["Local command"]
+        try requireSetup(local.isHittable && ownsForeground(app), "Missing command option")
+        local.click()
+        for (id, path) in [("mcp-command", directory + "/local-ledger"), ("mcp-cwd", directory)] {
+            try libraryClick(id, in: app)
+            let field = sheet.textFields[id]
+            try requireSetup(ownsForeground(app), "Lost foreground before entering fixture path")
+            field.typeText(path)
+            try requireSetup(field.value as? String == path, "Unexpected fixture path")
+        }
+        let start = sheet.checkBoxes["mcp-autostart"]
+        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
+        XCTAssertTrue((start.value as? NSNumber)?.boolValue == false || start.value as? String == "0")
+        try libraryClick("mcp-autostart", in: app)
+        try libraryClick("mcp-submit", in: app)
+        try reviewShows("Start now and when Multplx opens", in: app)
+        try reviewShows("local-ledger", in: app)
+        try requirePathControl("Copy executable path", in: sheet)
+        try requirePathControl("Copy working directory path", in: sheet)
+        assertDetailsHidden(["/commands/", "[]"], in: sheet)
+        captureReview("Local server before starting with Multplx", in: app)
+        let pending = try await ledger()
+        XCTAssertEqual(pending.state, "new", "Review ran an unapproved command")
+        try libraryClick("mcp-submit", in: app)
+        try reviewShows("Added ledger to Tool library.", in: app)
+        try await waitForLedger("running", handshakes: 1)
+        try libraryClick("library-open", in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Enabled", in: app)
+        try reviewShows("Start with Multplx · Running", in: app)
+        closeSheet(app, "Done")
+        try requireSetup(ownsForeground(app), "Lost foreground before restarting local server")
+        app.terminate()
+        try await waitForLedger("stopped", handshakes: 1)
+        app.launch()
+        try requireSetup(element("chat-composer", app).existsOrWait(timeout: 18), "Missing workspace after relaunch")
+        // Confirm startup without visiting Settings or starting a provider turn.
+        try await waitForLedger("running", handshakes: 2)
+        try openLibrary(in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Enabled", in: app)
+        try reviewShows("Start with Multplx · Running", in: app)
+        try libraryClick("library-toggle-ledger", in: app)
+        try libraryStatus("ledger", "Off", in: app)
+        try await waitForLedger("stopped", handshakes: 2)
+        try reopenLibrary(in: app)
+        try librarySearch("ledger", in: app)
+        try libraryStatus("ledger", "Off", in: app)
+        try await waitForLedger("stopped", handshakes: 2)
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    @MainActor @objc
+    func testLibrarySelectsHelperBundleAndAddsNestedEndpointAcrossRelaunch() async throws {
+        let app = try await launch(profile: "compatibility")
+        try openLibrary(in: app)
+        try librarySearch("monthly-sales", in: app)
+        try libraryStatus("monthly-sales", "Available", in: app)
+        try libraryClick("library-select-monthly-sales", in: app)
+        try libraryClick("library-review", in: app)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        try checkAccess("All 3 providers · All roles", providers: "For Codex, Claude Code, Cursor Agent", in: app)
+        assertDetailsHidden(["run.sh", "select.sql", ".codex/skills/"], in: sheet)
+        try expandReview("2 supporting files · 1 executable", in: app)
+        try reviewShows("run.sh (executable)", in: app)
+        try reviewShows("select.sql", in: app)
+        try requirePathControl("Copy supporting file 1 path", in: sheet)
+        try requirePathControl("Copy supporting file 2 path", in: sheet)
+        assertDetailsHidden(["scripts/run.sh", "references/select.sql", ".codex/skills/"], in: sheet)
+        try inspectPaths([("Show supporting file 1 path", "references/select.sql"),
+                          ("Show supporting file 2 path", "scripts/run.sh")], in: app)
+        try libraryClick("library-apply", in: app)
+        try libraryStatus("monthly-sales", "Enabled", in: app)
+
+        try librarySearch("invoices", in: app)
+        try libraryStatus("invoices", "Available", in: app)
+        XCTAssertTrue(app.checkBoxes["library-select-invoices"].isEnabled)
+        try libraryClick("library-add-invoices", in: app)
+        try requireSetup(sheet.buttons["127.0.0.1:31419"].existsOrWait(timeout: 5), "Missing endpoint host")
+        assertDetailsHidden(["/v1/invoices/export"], in: sheet)
+        try expandReview("127.0.0.1:31419", in: app)
+        try reviewShows("127.0.0.1:31419/v1/invoices/export", in: app)
+        XCTAssertFalse(app.checkBoxes["library-autostart-invoices"].exists)
+        try libraryClick("library-cancel", in: app)
+        try libraryStatus("invoices", "Available", in: app)
+        XCTAssertFalse(app.buttons["library-remove-invoices"].exists)
+        XCTAssertFalse(app.buttons["library-review"].isEnabled)
+        try libraryClick("library-add-invoices", in: app)
+        try libraryClick("library-apply", in: app)
+        try libraryStatus("invoices", "Enabled", in: app)
+
+        try reopenLibrary(in: app)
+        for name in ["monthly-sales", "invoices"] {
+            try librarySearch(name, in: app)
+            try libraryStatus(name, "Enabled", in: app)
+            XCTAssertEqual(app.buttons.matching(identifier: "library-remove-" + name).count, 1)
+            XCTAssertFalse(app.buttons["library-add-" + name].exists)
+        }
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    @MainActor @objc
+    func testLibraryWrappedServerRequiresFreshEnvironmentConsent() async throws {
+        let app = try await launch(profile: "compatibility")
+        try openLibrary(in: app)
+        try librarySearch("inventory", in: app)
+        try libraryStatus("inventory", "Available", in: app)
+        try libraryClick("library-select-inventory", in: app)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        for review in 1...2 {
+            try libraryClick("library-review", in: app)
+            try reviewShows("inventory-wrapper", in: app)
+            try requirePathControl("Copy executable path", in: sheet)
+            try requirePathControl("Copy working directory path", in: sheet)
+            assertDetailsHidden(["/commands/", "--offline", "[]"], in: sheet)
+            if review == 1 { captureReview("Wrapped command before inspecting arguments", in: app) }
+            try expandReview("1 argument", in: app)
+            try reviewShows("--offline", in: app)
+            assertDetailsHidden(["/commands/", #"["--offline"]"#], in: sheet)
+            let approval = app.checkBoxes["library-environment-inventory"]
+            try requireSetup(approval.existsOrWait(timeout: 5), "Missing environment approval")
+            XCTAssertTrue((approval.label + approval.title).contains("LIBRARY_FIXTURE_MISSING_KEY"))
+            XCTAssertFalse(app.buttons["library-apply"].isEnabled)
+            try libraryClick("library-environment-inventory", in: app)
+            XCTAssertTrue(app.buttons["library-apply"].isEnabled)
+            try libraryClick(review == 1 ? "library-cancel" : "library-apply", in: app)
+        }
+        try libraryStatus("inventory", "Needs sign-in", in: app)
+        try libraryClick("library-credentials-inventory", in: app)
+        let session = app.buttons["library-session-inventory"]
+        XCTAssertFalse(session.isEnabled)
+        let input = "library-credential-LIBRARY_FIXTURE_MISSING_KEY"
+        try libraryClick(input, in: app)
+        try requireSetup(ownsForeground(app), "Lost foreground before entering fixture value")
+        app.secureTextFields[input].typeText("fixture-only")
+        try libraryClick("library-session-inventory", in: app)
+        try libraryStatus("inventory", "Enabled", in: app)
+        XCTAssertTrue(app.buttons["library-forget-inventory"].isEnabled)
+        try reopenLibrary(in: app)
+        try librarySearch("inventory", in: app)
+        try libraryStatus("inventory", "Needs sign-in", in: app)
+        XCTAssertTrue(app.buttons["library-credentials-inventory"].isEnabled)
+        XCTAssertFalse(element("library-startup-inventory", app).exists)
+        let events = try await peer()
+        XCTAssertTrue(events.isEmpty)
     }
 
     @MainActor @objc
@@ -114,7 +389,7 @@ extension MultplxUITests {
         XCTAssertFalse(app.buttons["library-review"].isEnabled)
         try libraryClick("library-select-all", in: app)
         try libraryClick("library-review", in: app)
-        XCTAssertTrue(app.staticTexts["For Codex, Claude Code, Cursor Agent"].existsOrWait(timeout: 5))
+        try checkAccess("All 3 providers · All roles", providers: "For Codex, Claude Code, Cursor Agent", in: app)
         try libraryClick("library-apply", in: app)
         try libraryStatus("annual-report", "Enabled", in: app)
         try librarySearch("format-notes", in: app)
@@ -138,14 +413,30 @@ extension MultplxUITests {
         let app = try await launchLibrary()
         try openLibrary(in: app)
         try libraryOption("Cursor Agent", from: "library-source", in: app)
-        for (name, status) in [("legacy", "Unsupported"), ("disabled", "Disabled at source")] {
+        for (name, status) in [("relocated", "Needs changes"), ("disabled", "Disabled at source")] {
             try librarySearch(name, in: app)
             try libraryStatus(name, status, in: app)
             let box = app.checkBoxes["library-select-" + name]
             XCTAssertTrue(box.exists)
             XCTAssertFalse(box.isEnabled)
             XCTAssertFalse(app.buttons["library-select-all"].isEnabled)
+            XCTAssertFalse(app.buttons["library-add-" + name].exists)
+            if name == "relocated" {
+                try reviewShows("Set cwd to an existing working directory", in: app)
+                try await peer("restore-directory")
+                try libraryClick("library-recheck-relocated", in: app)
+                try libraryStatus("relocated", "Available", in: app)
+                XCTAssertTrue(box.isEnabled)
+                XCTAssertTrue(app.buttons["library-add-relocated"].isEnabled)
+            }
         }
+        try librarySearch("legacy", in: app)
+        try libraryStatus("legacy", "Available", in: app)
+        XCTAssertTrue(app.checkBoxes["library-select-legacy"].isEnabled)
+        try libraryClick("library-add-legacy", in: app)
+        try expandReview("example.invalid", in: app)
+        try reviewShows("example.invalid/mcp", in: app)
+        try libraryClick("library-cancel", in: app)
         try librarySearch("archive", in: app)
         try libraryStatus("archive", "Available", in: app)
         let details = app.buttons["library-details-archive"]
@@ -154,6 +445,10 @@ extension MultplxUITests {
         XCTAssertFalse(command.exists)
         try libraryClick("library-details-archive", in: app)
         XCTAssertTrue(command.existsOrWait(timeout: 5))
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        try reviewShows("inert-server", in: app)
+        try requirePathControl("Copy executable path", in: sheet)
+        assertDetailsHidden(["/commands/", "[]"], in: sheet)
         XCTAssertEqual(details.value as? String, "Expanded")
         try libraryClick("library-details-archive", in: app)
         XCTAssertTrue(command.waitForNonExistence(timeout: 5))
@@ -162,12 +457,14 @@ extension MultplxUITests {
         try libraryOption("Claude Code", from: "library-destinations", in: app)
         try libraryOption("Reviewer", from: "library-roles", in: app)
         try libraryClick("library-review", in: app)
-        XCTAssertTrue(app.staticTexts["For Codex, Cursor Agent"].existsOrWait(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer"].exists)
-        let preview = XCTAttachment(screenshot: app.windows["Multplx"].screenshot())
-        preview.name = "Cursor server with selected destinations and roles"
-        preview.lifetime = .keepAlways
-        add(preview)
+        try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
+                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
+        try reviewShows("inert-server", in: app)
+        try requirePathControl("Copy executable path", in: sheet)
+        assertDetailsHidden(["/commands/", "[]"], in: sheet)
+        captureReview("Cursor server with selected destinations and roles", in: app)
+
+        try inspectPaths([("Show executable path", try settingsRoot() + "/commands/inert-server")], in: app)
         try libraryClick("library-apply", in: app)
         try libraryStatus("archive", "Enabled", in: app)
         try libraryClick("library-toggle-archive", in: app)
@@ -178,7 +475,8 @@ extension MultplxUITests {
         try librarySearch("archive", in: app)
         try libraryStatus("archive", "Off", in: app)
         try libraryClick("library-toggle-archive", in: app)
-        XCTAssertTrue(app.staticTexts["For Codex, Cursor Agent"].existsOrWait(timeout: 5))
+        try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
+                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
         try libraryClick("library-apply", in: app)
         try libraryStatus("archive", "Enabled", in: app)
         XCTAssertTrue(app.staticTexts["For Codex, Cursor Agent"].exists)
@@ -263,9 +561,16 @@ extension MultplxUITests {
         let answer = app.staticTexts["Invoice total is 42."]
         try requireSetup(empty.existsOrWait(timeout: 8), "Scanning tools should not import chats")
         XCTAssertFalse(answer.exists)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        try requirePathControl("Copy transcript folder path", in: sheet)
+        assertDetailsHidden([".codex/sessions"], in: sheet)
         try libraryClick("history-choose", in: app)
         try chooseSettingsItem("Invoice.jsonl", in: settingsRoot() + "/user/.codex/sessions", app: app)
         try requireSetup(answer.existsOrWait(timeout: 8), "Missing reply preview")
+        let source = NSPredicate(format: "label CONTAINS %@ OR title CONTAINS %@", "Invoice.jsonl", "Invoice.jsonl")
+        XCTAssertTrue(sheet.buttons.matching(source).firstMatch.exists)
+        try requirePathControl("Copy source file path", in: sheet)
+        assertDetailsHidden([".codex/sessions", "/tmp/Acme"], in: sheet)
         XCTAssertFalse(app.buttons["history-save"].isEnabled)
         try libraryClick("history-select-0", in: app)
         try libraryClick("history-save", in: app)

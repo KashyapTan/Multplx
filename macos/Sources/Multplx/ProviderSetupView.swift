@@ -70,6 +70,10 @@ struct ProviderSetupControls: View {
                     else if setup.phase == .ready { AstraIcon("circle-check") }
                     Text(verbatim: setup.title).fontWeight(.medium)
                         .accessibilityIdentifier("provider-setup-status")
+                    if let package = setup.detectedPackage {
+                        WorkspacePathButton(path: package.path, actionLabel: "Copy detected executable path",
+                                            showsReviewButton: true)
+                    }
                 }
             }
             if let issue = setup.diagnostics.first {
@@ -96,8 +100,20 @@ struct ProviderSetupControls: View {
                     .foregroundStyle(AstraStyle.text.opacity(0.82)).font(.callout)
                     .accessibilityIdentifier("provider-setup-detail")
             }
+            if let details = setup.profileDetails {
+                AstraDisclosure("Which profile settings apply?") {
+                    Text(verbatim: details).font(.callout).textSelection(.enabled)
+                }
+                .accessibilityIdentifier("provider-profile-details")
+            }
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
+            }
+            if let alternate = setup.alternateSignIn {
+                Button(alternate.title) { connections.select(alternate.action, from: setup) }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier(alternativeID(alternate.action))
+                    .disabled(connections.changingPlan || connections.signingOut || connections.pendingSignOut != nil || connections.refreshingUsage != nil)
             }
             if setup.usesOptionsMenu || setup.rescan != nil {
                 HStack(spacing: 16) {

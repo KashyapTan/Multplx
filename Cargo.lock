@@ -1179,6 +1179,7 @@ dependencies = [
  "multplx-core",
  "multplx-domain",
  "nix",
+ "regex",
  "rustix",
  "semver",
  "serde",

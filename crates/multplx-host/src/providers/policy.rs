@@ -210,16 +210,23 @@ pub(super) fn validate(c: &Config) -> Result<(), Error> {
     Ok(())
 }
 
+pub(super) fn shell_path(c: &Config) -> Option<String> {
+    // Never reintroduce a path after a CLI policy has restricted inheritance.
+    if c.codex_shell.is_some() {
+        return None;
+    }
+    let scope = c.git_scope.as_ref()?;
+    let python = scope.python.as_ref()?;
+    let helpers = scope.git.parent()?;
+    Some(format!(
+        "{}:{}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        helpers.display(),
+        python.display()
+    ))
+}
+
 pub(super) fn args(c: &Config, args: &mut Vec<String>) {
-    if let Some(scope) = &c.git_scope
-        && let Some(python) = &scope.python
-        && let Some(helpers) = scope.git.parent()
-    {
-        let path = format!(
-            "{}:{}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            helpers.display(),
-            python.display()
-        );
+    if let Some(path) = shell_path(c) {
         args.extend([
             "-c".into(),
             format!("shell_environment_policy.set.PATH={}", json!(path)),

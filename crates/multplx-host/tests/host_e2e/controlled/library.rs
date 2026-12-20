@@ -6,6 +6,12 @@ use extensions::read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+#[path = "library/compatibility.rs"]
+mod compatibility;
+
+#[path = "library/startup.rs"]
+mod startup;
+
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
 const VISIBLE: &str =
     "Inventory [guide-claude,guide-codex,guide-cursor] [lookup-claude,lookup-codex,lookup-cursor]";
@@ -140,7 +146,11 @@ fn import(h: &mut Host) {
             assert_eq!(row["source"], source);
             assert_eq!(row["kind"], kind);
             assert_eq!(row["imported"], false);
-            choices.push(choice(row));
+            let mut selected = choice(row);
+            if row["source_values"] == true {
+                selected["approve_environment"] = json!(true);
+            }
+            choices.push(selected);
         }
     }
     apply(h, &choices);
@@ -258,8 +268,11 @@ fn send(h: &mut Host, task: &str, text: &str) {
 
 fn matrix(destination: &str, auth: &str) {
     let lab = Lab::new();
-    seed(&lab);
+    let profiles = compatibility::seed(&lab);
     let mut h = session(&lab, destination, auth);
+    compatibility::supply(&mut h, &lab);
+    assert!(!lab.controls.join("helper-events").exists());
+    let mut helpers = String::new();
     let mut log = vec![];
     let mut sessions = std::collections::BTreeMap::new();
     for (task, stage) in [
@@ -273,7 +286,7 @@ fn matrix(destination: &str, auth: &str) {
             lab.no_children();
             h = lab.launch();
             h.read("hello");
-            assert_eq!(saved(&mut h)["items"].as_array().unwrap().len(), 6);
+            compatibility::supply(&mut h, &lab);
             assert_eq!(events(&lab), log);
         }
         if stage != "delegated" {
@@ -286,6 +299,13 @@ fn matrix(destination: &str, auth: &str) {
             let key = format!("{stage}-{token}");
             let question = pending(&mut h, task, &name);
             assert!(question["text"].as_str().unwrap().contains(&key));
+            if source == "codex" {
+                helpers.push_str(&format!("{stage}\n"));
+                assert_eq!(
+                    fs::read_to_string(lab.controls.join("helper-events")).unwrap(),
+                    helpers
+                );
+            }
             log.extend([format!("{name} start"), format!("{name} list")]);
             assert_eq!(events(&lab), log, "only listing may run before approval");
             decide(&mut h, &question, true);
@@ -313,6 +333,7 @@ fn matrix(destination: &str, auth: &str) {
         }
     }
     assert_ne!(sessions["main"], sessions["reader"]);
+    compatibility::verify(&mut h, &lab, profiles);
     if destination == "codex" && auth == "cli" {
         assert!(
             lab.events()

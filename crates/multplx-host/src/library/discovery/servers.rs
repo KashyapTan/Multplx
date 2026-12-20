@@ -4,25 +4,39 @@ use super::super::{Candidate, Payload, Server, mcp};
 use multplx_core::mcp::visible;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::path::Path;
+mod bindings;
+mod paths;
+use bindings::Bindings;
 
 const INVALID: &str = "Check the server type and settings in the source profile.";
 const SECRET: &str =
     "Remove inline credentials and use environment variable references in the source profile.";
-const UNSUPPORTED: &str =
-    "This server uses settings Multplx cannot preserve. Keep it in the original app.";
+const UNSUPPORTED: &str = "Review the setting in the source profile. Use a stdio command or Streamable HTTP server with explicit tool restrictions.";
 type Result<T> = std::result::Result<T, String>;
 
 pub(super) fn fingerprint(entry: &Value) -> String {
     format!("{:x}", Sha256::digest(entry.to_string()))
 }
 
-pub(super) fn candidate(
+pub(in crate::library) fn candidate(
     source: &str,
     name: &str,
     entry: &Value,
     disabled: bool,
     restricted: bool,
+) -> Candidate {
+    candidate_at(source, name, entry, disabled, restricted, None, None)
+}
+
+pub(super) fn candidate_at(
+    source: &str,
+    name: &str,
+    entry: &Value,
+    disabled: bool,
+    restricted: bool,
+    home: Option<&Path>,
+    project: Option<&Path>,
 ) -> Candidate {
     let mut item = Candidate {
         name: name.into(),
@@ -40,7 +54,8 @@ pub(super) fn candidate(
         item.blocked = Some(
             "Multplx cannot verify or preserve the server restrictions in this profile.".into(),
         );
-    } else if let Err(reason) = parse(&mut item, entry) {
+    } else if let Err(reason) = parse(&mut item, entry, paths::Roots { home, project }) {
+        item.env_file = None;
         item.blocked = Some(reason);
     }
     item
@@ -72,94 +87,21 @@ fn filter(entry: &Value, codex: bool, allow: bool) -> Result<Option<Vec<String>>
     Ok(values)
 }
 
-fn reference(source: &str, value: &Value) -> Result<String> {
-    let prefix = match source {
-        "claude" => "${",
-        "cursor" => "${env:",
-        _ => return Err(SECRET.into()),
-    };
-    let name = value
-        .as_str()
-        .and_then(|s| s.strip_prefix(prefix))
-        .and_then(|s| s.strip_suffix('}'))
-        .ok_or(SECRET)?;
-    if !visible(name) {
-        return Err(SECRET.into());
-    }
-    Ok(name.to_owned())
-}
-
-fn environment(source: &str, entry: &Value) -> Result<BTreeMap<String, String>> {
-    let mut vars = BTreeMap::new();
-    if let Some(value) = entry.get("env_vars") {
-        if source != "codex" {
-            return Err(INVALID.into());
-        }
-        for name in strings(value)? {
-            if !visible(&name) || vars.insert(name.clone(), name).is_some() {
-                return Err(INVALID.into());
-            }
-        }
-    }
-    if let Some(value) = entry.get("env") {
-        for (key, value) in value.as_object().ok_or(INVALID)? {
-            if !visible(key)
-                || vars
-                    .insert(key.clone(), reference(source, value)?)
-                    .is_some()
-            {
-                return Err(INVALID.into());
-            }
-        }
-    }
-    Ok(vars)
-}
-
-fn bearer(source: &str, entry: &Value) -> Result<Option<String>> {
-    if let Some(value) = entry.get("bearer_token_env_var") {
-        if source != "codex" || entry.get("headers").is_some() {
-            return Err(INVALID.into());
-        }
-        return value
-            .as_str()
-            .filter(|s| visible(s))
-            .map(|s| Some(s.to_owned()))
-            .ok_or_else(|| INVALID.into());
-    }
-    let Some(headers) = entry.get("headers") else {
-        return Ok(None);
-    };
-    let mut bearer = None;
-    for (key, value) in headers.as_object().ok_or(INVALID)? {
-        if !key.eq_ignore_ascii_case("Authorization") || bearer.is_some() {
-            return Err(SECRET.into());
-        }
-        let var = value
-            .as_str()
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .ok_or(SECRET)?;
-        bearer = Some(reference(source, &Value::from(var))?);
-    }
-    Ok(bearer)
-}
-
+// Arguments and the resolved path are public review information. Keep
+// credentials in the provider's environment / header tables instead.
 fn sensitive(s: &str) -> bool {
-    if matches!(s, "--transport=stdio" | "--mode=stdio") {
-        return false;
-    }
     let lower = s.to_ascii_lowercase();
-    lower.contains(['=', '$', '?', '#', '\\', '`', ':'])
+    matches!(
+        s,
+        "--header" | "--headers" | "-H" | "--cookie" | "--client-secret"
+    ) || lower.starts_with("--header=")
+        || lower.contains(['$', '?', '#', '\\', '`'])
         || s.chars().any(char::is_control)
-        || lower.split('/').any(|part| {
-            if part.is_empty() {
-                return false;
-            }
-            let name = if s.starts_with('/') {
-                part.strip_prefix('@').unwrap_or(part).replace(' ', "_")
-            } else {
-                part.trim_start_matches('-').to_owned()
-            };
-            !visible(&name) || (name.len() >= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        || lower.split(['/', ':', '=', '@', ' ', ',']).any(|part| {
+            let name = part.trim_start_matches('-');
+            !name.is_empty()
+                && (!visible(name)
+                    || (name.len() >= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric())))
         })
         || [
             "--auth",
@@ -178,48 +120,109 @@ fn sensitive(s: &str) -> bool {
         ]
         .iter()
         .any(|needle| lower.contains(needle))
+        || (s.contains("://")
+            && !multplx_core::mcp::endpoint(s.split_once('=').map_or(s, |(_, value)| value)))
 }
 
-fn parse(item: &mut Candidate, entry: &Value) -> Result<()> {
-    let codex = item.source == "codex";
+fn approval(mode: &Value) -> bool {
+    matches!(
+        mode.as_str(),
+        Some("auto" | "prompt" | "writes" | "approve")
+    )
+}
+
+fn tool_approvals(value: &Value) -> bool {
+    value.as_object().is_some_and(|rules| {
+        rules.iter().all(|(name, rule)| {
+            visible(name)
+                && rule
+                    .as_object()
+                    .is_some_and(|fields| fields.len() == 1 && approval(&rule["approval_mode"]))
+        })
+    })
+}
+
+fn settings(entry: &Value, local: bool, codex: bool, source: &str) -> Result<bool> {
+    if entry.get("type").is_some()
+        && entry.get("transport").is_some()
+        && entry["type"] != entry["transport"]
+    {
+        return Err("Use a single consistent type and transport in the source profile.".into());
+    }
+    let mut metadata = false;
+    for (key, value) in entry.as_object().ok_or(INVALID)? {
+        match key.as_str() {
+            "enabled" | "disabled" if value.is_boolean() => (),
+            "headers" | "http_headers" | "env_http_headers" | "env" | "oauth"
+                if value.as_object().is_some_and(|fields| fields.is_empty()) => (),
+            "args" | "env_vars" | "scopes" | "alwaysAllow" | "autoApprove"
+                if value.as_array().is_some_and(Vec::is_empty) => (),
+            "type" | "transport" if (local && value == "stdio")
+                || (!local && matches!(value.as_str(), Some("http" | "streamable-http" | "streamableHttp"))) => (),
+            "type" | "transport" if !local && !codex && value == "sse" => (),
+            "type" | "transport" => return Err("Switch this server to Streamable HTTP or use a local stdio command in the source profile.".into()),
+            "enabled_tools" | "disabled_tools" if codex => (),
+            // The bridge requests human approval even for read-only tools.
+            "default_tools_approval_mode" if codex && approval(value) => (),
+            "tools" if codex && tool_approvals(value) => (),
+            "tools" | "default_tools_approval_mode" => return Err(
+                "Check tool permissions. Use explicit allow and deny lists or standard approval modes. Custom output budgets cannot be enforced.".into(),
+            ),
+            "environment_id" if codex && value == "local" => (),
+            "startup_readiness" if codex && matches!(value.as_str(), Some("connection" | "catalog")) => (),
+            "enabledTools" | "disabledTools" if !codex => (),
+            "command" | "args" | "env" | "cwd" if local => (),
+            "env_vars" if local && codex => (),
+            "url" if !local => (),
+            "headers" if !local && !codex => (),
+            "http_headers" | "env_http_headers" | "bearer_token_env_var" if !local && codex => (),
+            "auth" if !local && codex && value == "oauth" => (),
+            "startup_timeout_sec" | "tool_timeout_sec" | "startup_timeout_ms" | "timeout" if value.is_number() => (),
+            "required" if codex && value.is_boolean() => (),
+            "envFile" if local && source == "cursor" => (),
+            "headersHelper" | "http_headers_helper" | "oauth" | "envFile" => return Err(
+                "Replace helper scripts or environment files with explicit header or environment variable bindings in the source profile.".into(),
+            ),
+            // Private extensions may record a previous, unwrapped command.
+            // Cover them in the fingerprint but never copy or execute them.
+            "metadata" | "description" | "displayName" | "icon" => metadata = true,
+            key if key.starts_with('_') || key.starts_with("x-") => metadata = true,
+            _ => return Err(UNSUPPORTED.into()),
+        }
+    }
+    Ok(metadata)
+}
+
+fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result<()> {
+    let codex = matches!(item.source.as_str(), "codex" | "multplx");
     let local = entry.get("command").is_some();
     if local == entry.get("url").is_some() {
         return Err(INVALID.into());
     }
-    for (key, value) in entry.as_object().ok_or(INVALID)? {
-        match key.as_str() {
-            "enabled" | "disabled" if value.is_boolean() => (),
-            "type"
-                if !codex
-                    && ((local && value == "stdio")
-                        || (!local && (value == "http" || value == "streamable-http"))) => {}
-            "enabled_tools" | "disabled_tools" if codex => (),
-            "enabledTools" | "disabledTools" if !codex => (),
-            "command" | "args" | "env" | "env_vars" if local => (),
-            "url" | "headers" | "bearer_token_env_var" if !local => (),
-            "http_headers" | "env_http_headers"
-                if !local && codex && value.as_object().is_some_and(|m| m.is_empty()) => {}
-            "startup_timeout_sec" | "tool_timeout_sec" | "startup_timeout_ms"
-                if codex && value.is_number() => {}
-            "required" if codex && value == false => (),
-            "http_headers" | "headersHelper" | "env_http_headers" | "oauth" | "envFile" => {
-                return Err(
-                    "Custom authentication or environment files require setup in the source app."
-                        .into(),
-                );
-            }
-            "cwd" => {
-                return Err(
-                    "A custom working directory is required. Keep this server in the source app."
-                        .into(),
-                );
-            }
-            _ => return Err(UNSUPPORTED.into()),
-        }
-    }
+    let metadata = settings(entry, local, codex, &item.source)?;
     let allow = filter(entry, codex, true)?;
     let deny = filter(entry, codex, false)?.unwrap_or_default();
     let mut warnings = vec![];
+    if entry.get("tools").is_some() || entry.get("default_tools_approval_mode").is_some() {
+        warnings.push("Multplx asks before every tool call, including read-only tools.".into());
+    }
+    if entry["required"] == true || entry.get("startup_readiness").is_some() {
+        warnings.push("Server readiness does not block Multplx startup. Configure automatic start separately.".into());
+    }
+    if [
+        "startup_timeout_sec",
+        "startup_timeout_ms",
+        "tool_timeout_sec",
+        "timeout",
+    ]
+    .iter()
+    .any(|key| entry.get(key).is_some())
+    {
+        warnings.push("Multplx uses its own connection and tool timeouts.".into());
+    }
+    if metadata {
+        warnings.push("Only the current server definition is used. Extra metadata stays in the source profile.".into());
+    }
     if let Some(allowed) = &allow {
         warnings.push(format!(
             "Only these tools may be used — {}",
@@ -230,32 +233,28 @@ fn parse(item: &mut Candidate, entry: &Value) -> Result<()> {
         warnings.push(format!("Excluded tools — {}", deny.join(", ")));
     }
     let (server, summary, detail) = if local {
-        let env = environment(&item.source, entry)?;
-        let command = entry["command"].as_str().ok_or(INVALID)?;
-        let args = entry
-            .get("args")
-            .map(strings)
-            .transpose()?
-            .unwrap_or_default();
-        if command.is_empty() || sensitive(command) || args.iter().any(|s| sensitive(s)) {
-            return Err("The command may contain credentials or unsupported arguments. Review it in the source app.".into());
+        let vars = Bindings::environment(&item.source, entry, &roots)?;
+        if entry.get("envFile").is_some() {
+            crate::library::envfile::review(item, entry, roots.home, roots.project, &mut warnings)?;
         }
-        let command = mcp::resolve(command)?;
-        if sensitive(&command) {
-            return Err(SECRET.into());
+        let (command, args, cwd) = roots.launch(entry)?;
+        if let Some(dir) = &cwd {
+            warnings.push(format!("Working directory — {dir}"));
         }
-        let sha256 = mcp::stdio_digest(&command, &args)?;
+        let sha256 = mcp::stdio_digest_at(&command, &args, cwd.as_deref())?;
         let detail = format!("{command} {}", Value::from(args.clone()));
-        for (target, source) in &env {
-            warnings.push(format!(
-                "Supply {source} in Multplx to share it as {target} with this server."
-            ));
+        vars.describe(&mut warnings);
+        if metadata || args.iter().any(|arg| !arg.starts_with('-')) {
+            warnings.push("Trust the launcher and its dependencies. It can run other programs and fetch packages when started.".into());
         }
         (
             Server::Stdio {
                 command,
                 args,
-                env,
+                cwd,
+                automatic: !vars.names.is_empty(),
+                env: vars.names,
+                literals: vars.literals,
                 sha256,
                 allow,
                 deny,
@@ -264,29 +263,41 @@ fn parse(item: &mut Candidate, entry: &Value) -> Result<()> {
             detail,
         )
     } else {
-        let url = entry["url"].as_str().ok_or(INVALID)?;
-        let bearer_env = bearer(&item.source, entry)?;
+        let endpoint = entry["url"].as_str().ok_or(INVALID)?;
+        let (url, query) = match endpoint.split_once('?') {
+            Some((url, raw)) => {
+                warnings.push("Use the static URL options from this profile. Review them in the source app. Browser sign-in is unavailable for URLs with options.".into());
+                (url, Some(raw.to_string()))
+            }
+            None => (endpoint, None),
+        };
+        let vars = Bindings::headers(entry)?;
+        vars.describe(&mut warnings);
         let uri = url.parse::<http::Uri>().map_err(|_| INVALID)?;
         let host = uri.authority().ok_or(INVALID)?;
-        if let Some(name) = &bearer_env {
-            warnings.push(format!(
-                "Supply {name} in Multplx to send a bearer token to this host."
-            ));
-        }
+        let legacy_sse = entry["type"] == "sse" || entry["transport"] == "sse";
         (
             Server::Http {
+                legacy_sse,
+                query_digest: query.as_ref().map(crate::library::digest).transpose()?,
+                query,
                 url: url.into(),
-                bearer_env,
+                automatic: vars.bearer.is_some() || !vars.names.is_empty(),
+                bearer_env: vars.bearer,
+                literals: vars.literals,
+                headers: vars.names,
                 allow,
                 deny,
             },
-            if uri.scheme_str() == Some("https") {
+            if legacy_sse {
+                "HTTP + SSE server"
+            } else if uri.scheme_str() == Some("https") {
                 "HTTPS server"
             } else {
                 "Loopback HTTP server"
             }
             .to_owned(),
-            host.to_string(),
+            format!("{}{}", host, uri.path()),
         )
     };
     mcp::validate(&server)?;
@@ -296,6 +307,12 @@ fn parse(item: &mut Candidate, entry: &Value) -> Result<()> {
     item.summary = summary;
     item.detail = detail;
     item.warnings = warnings;
+    // Distinguish effective service inputs without retaining source values,
+    // ignoring metadata that has no effect on a launch.
+    let (Server::Stdio { literals, .. } | Server::Http { literals, .. }) = &server;
+    if !literals.is_empty() || item.env_file.is_some() {
+        item.binding_digest = Some(crate::library::digest(&(&item.env_file, literals))?);
+    }
     item.payload = Some(Payload::Mcp(server));
     Ok(())
 }

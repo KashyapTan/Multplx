@@ -50,7 +50,7 @@ struct TasksWidget: View {
 
     private func row(_ task: PortfolioTask, expanded: Bool) -> some View {
         let owner = task.nativeAgent?.name ?? task.role
-        let label = [task.title, task.project.name, owner, task.statusLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+        let label = [task.title, task.project.displayName, owner, task.statusLabel].filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             guard context.workspace.store.snapshot?.tasks.contains(where: { $0.key == task.key }) == true else { return }
             context.workspace.showTask(task.key)
@@ -62,7 +62,7 @@ struct TasksWidget: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: task.title).lineLimit(context.size.width < 106 ? 3 : 1)
                     if expanded {
-                        Text(verbatim: task.project.name + " · " + owner).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: task.project.displayName + " · " + owner).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }

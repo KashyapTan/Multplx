@@ -35,12 +35,12 @@ struct ProjectsWidgetRow: Identifiable {
 
     static func rows(_ snapshot: PortfolioSnapshot) -> [Self] {
         let registered = snapshot.projects.filter(\.registered)
-        let counts = Dictionary(grouping: registered) { WorkspaceLocation.label($0.name) }
+        let counts = Dictionary(grouping: registered, by: \.displayName)
         let work = Dictionary(grouping: snapshot.tasks, by: \.project.id)
         let current = snapshot.primary?.nativeAgent?.projectID
         return registered.compactMap { project in
             guard let path = project.path, !path.isEmpty else { return nil }
-            let name = WorkspaceLocation.label(project.name)
+            let name = project.displayName
             let label = counts[name]?.count == 1 ? name : WorkspaceLocation.distinguish(name, id: project.id)
             return Self(project: NativeProject(id: project.id, name: project.name, path: path),
                         label: label, isDefault: project.id == current, work: work[project.id] ?? [])
@@ -111,12 +111,16 @@ struct ProjectsWidgetRow: Identifiable {
     @State private var model = ProjectSettingsModel()
 
     var body: some View {
-        WidgetRecordInspector(title: "Project", close: close) {
-            if let snapshot = workspace.store.snapshot, row.current(in: snapshot, home: home),
-               let current = ProjectsWidgetRow.rows(snapshot).first(where: { $0.id == row.id }) {
+        let snapshot = workspace.store.snapshot
+        let current = snapshot.flatMap { state -> ProjectsWidgetRow? in
+            guard row.current(in: state, home: home) else { return nil }
+            return ProjectsWidgetRow.rows(state).first { $0.id == row.id }
+        }
+        let copy = current.map { WorkspacePathButton(path: $0.project.path, actionLabel: "Copy project path") }
+        WidgetRecordInspector(title: "Project", close: close, pathButton: copy) {
+            if let snapshot, let current {
                 let stale = workspace.store.isStale || snapshot.freshness.partial
                 Text(verbatim: current.label).font(.headline)
-                Text(verbatim: row.project.path).textSelection(.enabled).foregroundStyle(.secondary)
                 if stale { Text("Last known. Reconnect to make changes.") }
                 if current.isDefault {
                     AstraLabel("Default for new work", icon: "check")

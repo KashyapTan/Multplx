@@ -13,18 +13,34 @@ struct HistoryImportButton: View {
         } label: { AstraLabel("Imported chats…", icon: "history") }
         .disabled(ExtensionSettings.current(workspace.host) == nil)
         .accessibilityIdentifier("history-import-open")
-        .sheet(item: $model) { HistorySheet(model: $0) }
+        .sheet(item: $model) { HistorySheet(model: $0, historyHome: historyHome) }
+    }
+
+    private var historyHome: URL? {
+        #if MULTPLX_UI_TESTS
+        guard let profile = NativeUITestHome.libraryProfile(for: workspace.host.home) else { return nil }
+        return URL(fileURLWithPath: profile, isDirectory: true)
+        #else
+        return FileManager.default.homeDirectoryForCurrentUser
+        #endif
     }
 }
 
-private struct HistorySheet: View {
+struct HistorySheet: View {
     @Bindable var model: HistoryImportModel
+    let historyHome: URL?
+    var pasteboard: NSPasteboard = .general
     @Environment(\.dismiss) private var dismiss
     @State private var panel: NSOpenPanel?
     @State private var confirming = false
 
+    private var transcriptFolder: URL? {
+        guard let folder = model.folderHint else { return nil }
+        return historyHome?.appending(path: folder)
+    }
+
     private func choose() {
-        guard panel == nil else { return }
+        guard panel == nil, historyHome != nil else { return }
         let picker = NSOpenPanel()
         picker.title = "Review local chats"
         picker.message = "Select up to 16 JSONL files. Multplx reads only your selection. Check for sensitive text before importing."
@@ -32,13 +48,7 @@ private struct HistorySheet: View {
         picker.allowsMultipleSelection = true
         picker.canCreateDirectories = false
         picker.resolvesAliases = false
-        #if MULTPLX_UI_TESTS
-        guard let profile = NativeUITestHome.libraryProfile(for: model.host.home) else { return }
-        let home = URL(fileURLWithPath: profile, isDirectory: true)
-        #else
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        #endif
-        if let folder = model.folderHint { picker.directoryURL = home.appending(path: folder) }
+        if let transcriptFolder { picker.directoryURL = transcriptFolder }
         if let type = UTType(filenameExtension: "jsonl") { picker.allowedContentTypes = [type] }
         panel = picker
         picker.begin { response in
@@ -108,8 +118,11 @@ private struct HistorySheet: View {
                 Text(model.provider == .cursor
                      ? "JSONL or saved stream-json files. Databases aren’t supported."
                      : "Multplx reads only the JSONL files you select.")
-                if let folder = model.folderHint {
-                    AstraInfoButton("Where to find chats", detail: "Start in ~/\(folder) or choose another folder.")
+                if let transcriptFolder {
+                    Spacer(minLength: 4)
+                    Text("Transcript folder")
+                    WorkspacePathButton(path: transcriptFolder.path, actionLabel: "Copy transcript folder path",
+                                        pasteboard: pasteboard)
                 }
             }.font(.callout).foregroundStyle(AstraStyle.muted)
         }
@@ -141,7 +154,7 @@ private struct HistorySheet: View {
                                     .labelsHidden().toggleStyle(.checkbox)
                                     .accessibilityIdentifier("history-select-\(index)")
                                 row(item.preview.digest, item.url.lastPathComponent,
-                                    item.preview.chat.project ?? "Unknown project")
+                                    item.preview.chat.projectLabel)
                             }
                         }
                     } else {
@@ -173,10 +186,18 @@ private struct HistorySheet: View {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(LibraryAudience.label(chat.provider.rawValue)).font(.headline)
-                        Text(verbatim: chat.project ?? "Unknown project")
+                        HStack(spacing: 6) {
+                            Text(verbatim: chat.projectLabel)
+                            if let path = chat.projectPath {
+                                WorkspacePathButton(path: path, actionLabel: "Copy chat project path",
+                                                    pasteboard: pasteboard)
+                            }
+                        }
                         if let source = model.source {
-                            AstraDisclosure("Source file") {
-                                Text(verbatim: source.path)
+                            HStack(spacing: 6) {
+                                Text("Source file")
+                                WorkspacePathButton(path: source.path, actionLabel: "Copy source file path",
+                                                    pasteboard: pasteboard, showsReviewButton: true)
                             }
                         }
                     }.font(.callout).foregroundStyle(AstraStyle.muted)

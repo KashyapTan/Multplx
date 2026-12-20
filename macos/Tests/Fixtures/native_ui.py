@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CASES = {"start", "projects", "signed-out", "conflict", "settings", "library"}
+CASES = {"start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup"}
 FLAGS = {"finish-login", "finish-wait", "finish-main", "finish-scope", "finish-leaf", "foreign-queue"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
@@ -70,6 +70,7 @@ def library_inputs(root):
                      "headers": {"Authorization": "Bearer ${env:RECEIPTS_KEY}"}},
         "disabled": {"url": "https://example.invalid/mcp", "disabled": True},
         "legacy": {"url": "https://example.invalid/mcp", "type": "sse"},
+        "relocated": {"command": str(script), "cwd": str(root / "commands/working")},
     }}))
     sessions = user / ".codex/sessions"
     sessions.mkdir()
@@ -77,6 +78,56 @@ def library_inputs(root):
         '{"type":"session_meta","payload":{"id":"invoice","cwd":"/tmp/Acme"}}\n'
         '{"type":"event_msg","payload":{"type":"user_message","message":"Check the invoice"}}\n'
         '{"type":"event_msg","payload":{"type":"agent_message","message":"Invoice total is 42."}}\n')
+
+
+def compatibility_inputs(root):
+    commands = root / "commands"
+    commands.mkdir(mode=0o700)
+    profile = root / "user/.codex"
+    bundle = profile / "skills/monthly-sales"
+    (bundle / "scripts").mkdir(parents=True)
+    (bundle / "references").mkdir()
+    (bundle / "SKILL.md").write_text(
+        "---\nname: monthly-sales\ndescription: Summarize sales.\nenvironments: [test]\n---\n"
+        "Use scripts/run.sh with references/select.sql.\n")
+    (bundle / "references/select.sql").write_text("SELECT 42;\n")
+    wrapper = commands / "inventory-wrapper"
+    for script in (wrapper, bundle / "scripts/run.sh"):
+        script.write_text(f'#!/bin/sh\n: > "{commands}/executed"\nexit 1\n')
+        script.chmod(0o700)
+    (profile / "config.toml").write_text(
+        '[mcp_servers.invoices]\nurl = "http://127.0.0.1:31419/v1/invoices/export"\n'
+        f'[mcp_servers.inventory]\ncommand = "{wrapper}"\nargs = ["--offline"]\ncwd = "{commands}"\n'
+        '_scanner_original_command = "historical"\n'
+        'env = { MODE = "sample" }\nenv_vars = ["LIBRARY_FIXTURE_MISSING_KEY"]\n')
+
+
+def startup_input(root):
+    commands = root / "commands"
+    commands.mkdir(mode=0o700)
+    server = commands / "local-ledger"
+    server.write_text('''#!/usr/bin/python3
+import fcntl, json, sys
+from pathlib import Path
+
+assert Path.cwd() == Path(__file__).parent
+lease = (Path.cwd().parent / ".host-e2e/live-ledger").open("ab")
+fcntl.flock(lease, fcntl.LOCK_SH)
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "notifications/initialized":
+        lease.write(b"1")
+        lease.flush()
+        continue
+    if "id" not in request:
+        continue
+    result = {"tools": []}
+    if request["method"] == "initialize":
+        result = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "local-ledger", "version": "1"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+''')
+    server.chmod(0o700)
 
 
 class Fixture:
@@ -118,6 +169,11 @@ class Fixture:
             # Foundation canonicalizes /private/var to /var only for an existing
             # path. Match the app's temporary directory without relaxing its checks.
             (root / "Workspace").mkdir(mode=0o700)
+        if profile == "compatibility":
+            compatibility_inputs(root)
+            self.profiles.append(root / "user/.codex")
+        if profile == "startup":
+            startup_input(root)
         if profile == "library":
             library_inputs(root)
             self.profiles.extend(root / "user" / name for name in (".codex", ".claude", ".cursor"))
@@ -193,6 +249,28 @@ class Fixture:
             with revision.open("xb") as file:
                 file.write(b"Updated annual report.\n")
             self.files[revision] = b"Updated annual report.\n"
+        elif command == "restore-directory":
+            folder = root / "commands"
+            if root / "user/.cursor/mcp.json" not in self.files or folder.resolve() != folder:
+                raise ValueError("Unknown command directory")
+            (folder / "working").mkdir(mode=0o700)
+        elif command == "ledger":
+            # Count actual MCP handshakes independently of the app's displayed state.
+            lease = controls / "live-ledger"
+            if root / "commands/local-ledger" not in self.files or lease.is_symlink():
+                raise ValueError("Unknown server")
+            if not lease.exists():
+                return {"state": "new", "handshakes": 0}
+            with lease.open("rb") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    state = "stopped"
+                except BlockingIOError:
+                    state = "running"
+                count = handle.read(3)
+            if not re.fullmatch(b"1{0,2}", count):
+                raise ValueError("Unexpected local server launches")
+            return {"state": state, "handshakes": len(count)}
         elif command == "events":
             log = controls / "events"
             if log.is_symlink():

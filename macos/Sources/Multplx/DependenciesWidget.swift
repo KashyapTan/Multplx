@@ -163,12 +163,12 @@ private struct DependencyRead: Equatable {
             close()
             workspace.showTask(task.key)
         } label: {
-            WidgetRecordRow(title: task.title, badge: revision, subtitle: "\(task.project.name), \(subtitle)",
+            WidgetRecordRow(title: task.title, badge: revision, subtitle: "\(task.project.displayName), \(subtitle)",
                             extra: extra.isEmpty ? nil : extra)
         }
         .astraSelection(false)
         .help("Open task details in the task browser.")
-        .accessibilityLabel(Text(verbatim: "\(task.title), \(task.project.name)"))
+        .accessibilityLabel(Text(verbatim: "\(task.title), \(task.project.displayName)"))
         .accessibilityValue(Text(verbatim: "\(revision), \(subtitle), \(extra)"))
         .disabled(workspace.store.isStale)
         .accessibilityHint("Open task")

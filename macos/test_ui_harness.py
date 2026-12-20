@@ -151,6 +151,11 @@ class FixturesTests(unittest.TestCase):
                                  ("library", "user/.claude/settings.json"),
                                  ("library", "commands/executed"),
                                  ("library", "user/.cursor/mcp.json"),
+                                 ("compatibility", "user/.codex/skills/monthly-sales/scripts/run.sh"),
+                                 ("compatibility", "user/.codex/skills/monthly-sales/references/select.sql"),
+                                 ("compatibility", "user/.codex/config.toml"),
+                                 ("compatibility", "commands/executed"),
+                                 ("startup", "commands/local-ledger"),
                                  ("settings", "imports/Original/notes.txt")):
             with self.isolated() as (lab, root, url):
                 lab.request(url + profile)
@@ -158,6 +163,52 @@ class FixturesTests(unittest.TestCase):
                 (root / mutated).write_text("unexpected")
                 with self.assertRaises(RuntimeError):
                     lab.verify()
+
+    def test_startup_lease_counts_handshakes_and_detects_shutdown(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "start")
+            with self.assertRaises(ValueError):
+                lab.request(url + "ledger")
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "startup")
+            self.assertEqual(lab.request(url + "ledger"), {"state": "new", "handshakes": 0})
+            lease = root / ".host-e2e/live-ledger"
+            with lease.open("wb") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                handle.write(b"1")
+                handle.flush()
+                self.assertEqual(lab.request(url + "ledger"), {"state": "running", "handshakes": 1})
+            self.assertEqual(lab.request(url + "ledger"), {"state": "stopped", "handshakes": 1})
+            lab.verify()
+            lease.write_bytes(b"111")
+            with self.assertRaises(ValueError):
+                lab.request(url + "ledger")
+            lease.unlink()
+            lease.symlink_to(lab.peer)
+            with self.assertRaises(ValueError):
+                lab.request(url + "ledger")
+
+    def test_repair_is_limited_to_the_missing_library_working_directory(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "settings")
+            with self.assertRaises(ValueError):
+                lab.request(url + "restore-directory")
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "library")
+            folder = root / "commands"
+            original = root / "original"
+            folder.rename(original)
+            folder.symlink_to(original)
+            with self.assertRaises(ValueError):
+                lab.request(url + "restore-directory")
+            folder.unlink()
+            original.rename(folder)
+            self.assertFalse((folder / "working").exists())
+            lab.request(url + "restore-directory")
+            self.assertTrue((folder / "working").is_dir())
+            with self.assertRaises(FileExistsError):
+                lab.request(url + "restore-directory")
+            lab.verify()
 
     def test_only_the_library_fixture_can_change_reviewed_input_once(self):
         with self.isolated() as (lab, root, url):

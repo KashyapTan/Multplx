@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 mod catalog;
 mod disk;
+mod envfile;
+mod local;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -26,7 +28,7 @@ pub(crate) mod mcp;
 pub(crate) mod secrets;
 pub(crate) mod skills;
 
-/// Source is codex/claude/cursor/shared, origin a stable opaque locator (never
+/// Source is codex/claude/cursor/shared/multplx, origin a stable opaque locator (never
 /// a file's contents), project refers only to the supplied project root.
 /// Summary, detail and warnings are safe display text. blocked gives a reason
 /// to keep this entry off for all destinations. No raw secrets in any field.
@@ -44,6 +46,10 @@ pub(crate) struct Candidate {
     pub disabled: bool,
     pub manual: bool,
     pub fingerprint: String, // digest to detect edits incl. omitted material
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::library) env_file: Option<envfile::Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_digest: Option<String>,
     pub payload: Option<Payload>,
 }
 
@@ -53,15 +59,29 @@ pub(crate) enum Payload {
     Mcp(Server),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub(crate) struct Skill {
     pub instructions: String,
     pub references: BTreeMap<String, String>, // relative path to safe text
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub executable: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub asset_bytes: BTreeMap<String, Vec<u8>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Server {
     Stdio {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(skip)]
+        literals: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
         command: String,
         args: Vec<String>,
         sha256: String,
@@ -70,6 +90,18 @@ pub(crate) enum Server {
         deny: Vec<String>,
     },
     Http {
+        #[serde(skip)]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_digest: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        legacy_sse: bool,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        headers: BTreeMap<String, String>,
+        #[serde(skip)]
+        literals: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
         url: String,
         bearer_env: Option<String>,
         allow: Option<Vec<String>>,
@@ -84,6 +116,7 @@ pub(crate) struct Scan {
 }
 
 pub(crate) struct Approved {
+    pub autostart: bool,
     pub id: String,
     pub revision: String,
     pub name: String,
@@ -195,9 +228,13 @@ impl Scope {
 struct Record {
     project: Option<Scope>,
     copy: Candidate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    env_file: Option<envfile::Pin>,
     providers: Vec<String>,
     roles: Vec<String>,
     enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    autostart: bool,
     nonce: String,
     revision: String,
 }

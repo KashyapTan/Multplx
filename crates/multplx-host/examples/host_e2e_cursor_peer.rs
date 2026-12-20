@@ -91,13 +91,17 @@ fn main() {
         Path::new(&args[0])
     );
     let signed_out = trace.controls.join("signed-out");
+    let expired = trace.controls.join("expired");
     if args[1..] == ["status", "--format", "json"] {
         account::expect_probe_eof();
         trace.record("status", json!({"email":trace.email()}));
         let signed_in = !signed_out.exists();
         let mut result = json!({"status":if signed_in{"authenticated"}else{"unauthenticated"},
             "isAuthenticated":signed_in,"hasAccessToken":signed_in,"hasRefreshToken":signed_in});
-        if signed_in {
+        if expired.exists() {
+            result = json!({"status":"partially-authenticated","isAuthenticated":false,
+                "hasAccessToken":true,"hasRefreshToken":false});
+        } else if signed_in {
             result["userInfo"] = json!({"userId":if trace.controls.join("changed-account").exists(){99}else{12},
                 "teamId":34,"email":trace.email()});
         }
@@ -135,7 +139,12 @@ fn main() {
             "authenticate" => {
                 assert_eq!(p["methodId"], "cursor_login");
                 trace.record("login", json!(true));
-                fs::remove_file(&signed_out).unwrap();
+                fs::remove_file(if expired.exists() {
+                    &expired
+                } else {
+                    &signed_out
+                })
+                .unwrap();
                 json!({})
             }
             "cursor/list_available_models" => {

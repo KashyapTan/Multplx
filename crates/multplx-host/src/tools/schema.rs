@@ -141,7 +141,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_read_skill",
-            "Read a reviewed skill and its list of references. To read one bundled text file, copy its exact name into reference. Skills cannot grant permissions.",
+            "Read a reviewed skill and its list of references. To read one bundled text file, copy its exact name into reference. Resolve relative paths from skill_directory when present. Provider permissions still apply. Skills cannot grant permissions.",
             object(json!({"id":id,"reference":text(1024)}), &["id"]),
         ),
         tool(

@@ -4,6 +4,7 @@ use super::*;
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{ErrorKind, Read},
     os::unix::fs::MetadataExt,
@@ -21,9 +22,8 @@ pub(super) fn check(config: &Config) -> Result<(), Error> {
         }
         cursor_files(&config.cwd.join(".cursor"))?;
         claude_hooks(&config.cwd, true)?;
-        for name in [".mcp.json", ".envrc"] {
-            absent(&config.cwd.join(name))?;
-        }
+        check_file::<Mcp>(&config.cwd, ".mcp.json")?;
+        absent(&config.cwd, ".envrc")?;
     }
     Ok(())
 }
@@ -32,24 +32,50 @@ fn cursor_files(dir: &Path) -> Result<(), Error> {
     match dir.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Ok(meta) if meta.is_dir() => (),
-        _ => return Err(Error::CursorAmbient),
+        _ => return Err(Error::CursorAmbient("the Cursor configuration directory")),
     }
-    for name in [
-        "mcp.json",
-        "hooks.json",
-        "plugins",
-        "cli.json",
-        "worktrees.json",
-    ] {
-        absent(&dir.join(name))?;
-    }
+    check_file::<Mcp>(dir, "mcp.json")?;
+    check_file::<Hooks>(dir, "hooks.json")?;
+    check_file::<Empty>(dir, "cli.json")?;
+    check_file::<Empty>(dir, "worktrees.json")?;
+    absent(dir, "plugins")?;
     Ok(())
 }
 
-fn absent(path: &Path) -> Result<(), Error> {
-    match path.symlink_metadata() {
+fn absent(dir: &Path, name: &'static str) -> Result<(), Error> {
+    match dir.join(name).symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        _ => Err(Error::CursorAmbient),
+        _ => Err(Error::CursorAmbient(name)),
+    }
+}
+
+// A native tool file with no entries grants nothing. Only accept known
+// empty shapes. Never materialize the values of any server definitions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mcp {
+    #[serde(default, rename = "mcpServers")]
+    _servers: Empty,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hooks {
+    #[serde(default, rename = "hooks")]
+    _hooks: Empty,
+    #[serde(default, rename = "version")]
+    _version: u8,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(try_from = "BTreeMap<String, serde::de::IgnoredAny>")]
+struct Empty;
+
+impl TryFrom<BTreeMap<String, serde::de::IgnoredAny>> for Empty {
+    type Error = &'static str;
+
+    fn try_from(entries: BTreeMap<String, serde::de::IgnoredAny>) -> Result<Self, Self::Error> {
+        entries.is_empty().then_some(Self).ok_or("active entries")
     }
 }
 
@@ -58,48 +84,44 @@ fn absent(path: &Path) -> Result<(), Error> {
 #[derive(Deserialize)]
 struct Settings {
     #[serde(rename = "hooks")]
-    _hooks: Option<EmptyHooks>,
+    _hooks: Option<Empty>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyHooks {}
-
 fn claude_hooks(root: &Path, project: bool) -> Result<(), Error> {
+    let dir = root.join(".claude");
+    check_file::<Settings>(&dir, "settings.json")?;
+    if project {
+        check_file::<Settings>(&dir, "settings.local.json")?;
+    }
+    Ok(())
+}
+
+fn check_file<T: serde::de::DeserializeOwned>(dir: &Path, name: &'static str) -> Result<(), Error> {
     const LIMIT: u64 = 1024 * 1024;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let dir = match open(
-        root.join(".claude"),
-        flags | OFlags::DIRECTORY,
-        Mode::empty(),
-    ) {
+    let dir = match open(dir, flags | OFlags::DIRECTORY, Mode::empty()) {
         Ok(dir) => dir,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(_) => return Err(Error::CursorAmbient),
+        Err(_) => return Err(Error::CursorAmbient(name)),
     };
-    for name in ["settings.json", "settings.local.json"] {
-        if name == "settings.local.json" && !project {
-            continue;
-        }
-        let file = match openat(&dir, name, flags, Mode::empty()) {
-            Ok(fd) => File::from(fd),
-            Err(rustix::io::Errno::NOENT) => continue,
-            Err(_) => return Err(Error::CursorAmbient),
-        };
-        let meta = file.metadata().map_err(|_| Error::CursorAmbient)?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT {
-            return Err(Error::CursorAmbient);
-        }
-        let mut data = Vec::new();
-        file.take(LIMIT + 1)
-            .read_to_end(&mut data)
-            .map_err(|_| Error::CursorAmbient)?;
-        if data.len() as u64 != meta.len()
-            || data.trim_ascii_start().first() != Some(&b'{')
-            || serde_json::from_slice::<Settings>(&data).is_err()
-        {
-            return Err(Error::CursorAmbient);
-        }
+    let file = match openat(&dir, name, flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(_) => return Err(Error::CursorAmbient(name)),
+    };
+    let meta = file.metadata().map_err(|_| Error::CursorAmbient(name))?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > LIMIT {
+        return Err(Error::CursorAmbient(name));
+    }
+    let mut data = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| Error::CursorAmbient(name))?;
+    if data.len() as u64 != meta.len()
+        || data.trim_ascii_start().first() != Some(&b'{')
+        || serde_json::from_slice::<T>(&data).is_err()
+    {
+        return Err(Error::CursorAmbient(name));
     }
     Ok(())
 }

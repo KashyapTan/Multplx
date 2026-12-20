@@ -14,8 +14,22 @@ pub(crate) fn open(path: &Path, directory: bool) -> io::Result<File> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let mut file = File::open("/")?;
-    let mut parts = path.components().skip(1).peekable();
+    open_relative(
+        &File::open("/")?,
+        path.strip_prefix("/").unwrap(),
+        directory,
+    )
+}
+
+/// Bundle reads begin at the reviewed directory, including the empty path
+/// for enumerating the root. Never resolve a descendant link or parent step.
+pub(in crate::library) fn open_relative(
+    base: &File,
+    path: &Path,
+    directory: bool,
+) -> io::Result<File> {
+    let mut file = base.try_clone()?;
+    let mut parts = path.components().peekable();
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
             return Err(ErrorKind::InvalidInput.into());
@@ -27,7 +41,8 @@ pub(crate) fn open(path: &Path, directory: bool) -> io::Result<File> {
         file = openat(&file, name, flags, Mode::empty())?.into();
     }
     let meta = file.metadata()?;
-    if (!directory && (!meta.is_file() || meta.nlink() != 1))
+    if (directory && !meta.is_dir())
+        || (!directory && (!meta.is_file() || meta.nlink() != 1))
         || meta.mode() & 0o022 != 0
         || (meta.uid() != rustix::process::geteuid().as_raw() && meta.uid() != 0)
     {

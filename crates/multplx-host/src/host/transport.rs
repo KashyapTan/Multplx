@@ -122,6 +122,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
         }
     }
     host.drain().map_err(|e| e.1)?;
+    drop(host.local_servers.take());
     if let Some(mut reply) = quit {
         if let Reply::Receipt {
             id,

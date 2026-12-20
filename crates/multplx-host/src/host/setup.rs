@@ -139,6 +139,25 @@ fn adoption_error(
     format!("Could not import {selection}. {reason}")
 }
 
+fn sign_in_error(provider: &str, source: AuthSource, error: crate::providers::Error) -> String {
+    use crate::providers::Error;
+    match (provider, source, error) {
+        ("codex", AuthSource::Cli, Error::Auth) => {
+            "Codex could not verify the ChatGPT account and workspace. Run codex login for your default profile, then retry. Use the original account and workspace for saved work."
+        }
+        ("claude", AuthSource::Cli, Error::Auth) => {
+            "Claude Code could not verify the original account and organization. Run claude auth login for your default profile, then retry. You can also use a separate sign-in for new work."
+        }
+        ("claude", AuthSource::Private, Error::Auth) => {
+            "Claude Code could not verify this workspace’s login. Retry with the original Claude account and organization."
+        }
+        ("cursor", AuthSource::Private, Error::Auth) => {
+            "Cursor could not verify the account and team. Check your connection and choose Continue with Cursor again. Use the original account for saved work."
+        }
+        _ => return error.to_string(),
+    }.into()
+}
+
 impl Host {
     fn unused_claude(&self, state: &State) -> bool {
         !state.providers.contains_key("claude")
@@ -192,7 +211,13 @@ impl Host {
                 p.auth_source = Some(account.source());
                 p.account = Some(account.identity.clone());
                 p.account_display = account.display.clone();
-                p.reason = Some(accounts::VERIFY.into());
+                p.reason = Some(match (p.id.as_str(), account.source()) {
+                    ("codex", AuthSource::Cli) => "Verify the original ChatGPT account and workspace. If the CLI login expired, run codex login and verify again.",
+                    ("claude", AuthSource::Cli) => "Verify the original Claude account and organization. If the CLI login expired, run claude auth login and verify again.",
+                    ("claude", AuthSource::Private) => "Verify the original Claude account and organization. If the workspace login expired, disconnect and sign in again with that account.",
+                    ("cursor", AuthSource::Private) => "Verify the original Cursor account and team. If the workspace login expired, disconnect and choose Continue with Cursor again.",
+                    _ => accounts::VERIFY,
+                }.into());
             } else if let Some(error) = self.diagnostics.get(&p.id) {
                 p.state = "failed".into();
                 p.can_retry_private_login =
@@ -314,6 +339,7 @@ impl Host {
         };
         if provider != "cursor"
             || source != AuthSource::Private
+            || account.verification_required
             || account.source() != source
             || account.identity != identity
             || approved
@@ -443,7 +469,11 @@ impl Host {
                     if !Registry::supports_cli_login(provider) {
                         return Err(Fault(
                             "unsupported",
-                            "Using a CLI login is unavailable for this provider.".into(),
+                            if provider == "cursor" {
+                                "Cursor Agent can clear saved CLI credentials at startup. Choose Continue with Cursor to reuse this workspace’s sign-in or sign in through your browser."
+                            } else {
+                                "Using a CLI login is unavailable for this provider."
+                            }.into(),
                         ));
                     }
                     if current.is_some() {
@@ -666,7 +696,26 @@ impl Host {
                     });
                     return Ok(());
                 }
-                prepared.execute(action, &id).map(|_| ())
+                let result = prepared.execute(action, &id).map(|_| ());
+                if result.is_ok()
+                    && matches!(
+                        action,
+                        SettingsAction::LibraryApply { .. }
+                            | SettingsAction::LibraryRemove { .. }
+                            | SettingsAction::SetSkill { .. }
+                            | SettingsAction::EditSkill { .. }
+                            | SettingsAction::RemoveSkill { .. }
+                    )
+                {
+                    for chat in self.store.state().chats.values() {
+                        if let Some(access) =
+                            chat.execution.as_ref().and_then(|d| d.library.as_ref())
+                        {
+                            access.bundles.revoke(action);
+                        }
+                    }
+                }
+                result
             }
             _ => return Err("Unexpected action".to_owned().into()),
         };
@@ -766,6 +815,9 @@ impl Host {
             self.registry
                 .use_cli_profile(&mut config, None)
                 .map_err(|e| match e {
+                    crate::providers::Error::Auth if provider == "codex" => "Codex could not find your default profile. Run codex login or use a separate sign-in.".to_owned(),
+                    crate::providers::Error::Auth if provider == "claude" => "Claude Code could not find your default profile. Run claude auth login or use a separate sign-in.".to_owned(),
+                    crate::providers::Error::Policy if provider == "claude" => "Check that your default Claude profile and its settings and history belong to you, are not redirected and cannot be edited by other users. You can also use a separate sign-in.".to_owned(),
                     crate::providers::Error::Auth => "No compatible CLI profile was found. Check your CLI sign-in or choose a separate sign-in.".to_owned(),
                     crate::providers::Error::Policy => "This CLI profile has incompatible settings or permissions. Choose a separate sign-in.".to_owned(),
                     _ => e.to_string(),
@@ -984,8 +1036,11 @@ impl Host {
                     || (provider != "codex"
                         && matches!(event, Observation::Event(Event::LoginUrl(_)))) =>
             {
-                op.failed =
-                    Some("Sign-in could not be verified. Review this provider in Settings.".into());
+                op.failed = Some(sign_in_error(
+                    &provider,
+                    probe.account.source(),
+                    crate::providers::Error::Auth,
+                ));
                 control = Some(Control::Shutdown);
             }
             Observation::Event(Event::SignedOut)
@@ -1009,7 +1064,7 @@ impl Host {
             Observation::Event(Event::Probed) if !probe.logout => probe.completed = true,
             Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
                 uncertain = e == crate::providers::Error::Uncertain;
-                op.failed = Some(e.to_string());
+                op.failed = Some(sign_in_error(&provider, probe.account.source(), e));
                 remove = op.proof.is_none();
             }
             Observation::Exited(exit) => {

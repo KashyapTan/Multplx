@@ -12,25 +12,34 @@ impl Choice {
         let row = &self.row;
         if row.blocked.is_some()
             || self.candidate.payload.is_none()
+            || (selection.autostart
+                && (!selection.enabled || !row.local_stdio || self.candidate.project))
             || (selection.enabled
                 && (row.disabled
                     || selection
                         .providers
                         .iter()
                         .any(|p| row.incompatible.contains_key(p))
-                    || (!row.environment.is_empty() && !selection.approve_environment)))
+                    || ((row.source_values || !row.environment.is_empty())
+                        && !selection.approve_environment)))
         {
             return Err(INVALID.into());
         }
         let mut record = Record {
             project: scope.filter(|_| self.candidate.project).cloned(),
             copy: self.candidate.clone(),
+            env_file: envfile::approve(&self.candidate, selection)?,
             nonce: disk::nonce()?,
             roles: selection.roles.clone(),
             providers: selection.providers.clone(),
             enabled: selection.enabled,
+            autostart: selection.autostart,
             revision: String::new(),
         };
+        // Only an explicit, enabled reapproval upgrades v1 named inputs.
+        if selection.enabled && selection.approve_environment && !row.environment.is_empty() {
+            record.copy.set_automatic_bindings(true);
+        }
         record.revision = record.digest(&row.id)?;
         Ok(record)
     }
@@ -67,6 +76,8 @@ fn apply(
         {
             review.check_saved(&choice.id, &choice.revision, saved, scope)?;
             saved.enabled = false;
+            saved.autostart = false;
+            saved.env_file = None;
             saved.nonce = disk::nonce()?;
             saved.revision = saved.digest(&choice.id)?;
             continue;
@@ -100,7 +111,19 @@ pub(crate) fn execute(
     let mut catalog = disk::load(root)?;
     let review = Review::build(root, scope.as_ref(), &catalog, action)?;
     let changed = match action {
-        LibraryScan { .. } | LibraryList { .. } => return review.view(),
+        LibraryScan { .. } | LibraryList { .. } | LibraryPreviewLocal { .. } => {
+            return review.view();
+        }
+        LibraryAddLocal { choice, .. } => {
+            // Adding a definition cannot replace or revoke an existing grant.
+            if !choice.enabled {
+                return Err(INVALID.into());
+            }
+            let choices = std::slice::from_ref(choice);
+            validate_choices(choices)?;
+            apply(&mut catalog, &review, None, choices)?;
+            vec![&choice.id]
+        }
         LibraryApply { choices, .. } => {
             apply(&mut catalog, &review, scope.as_ref(), choices)?;
             choices.iter().map(|c| &c.id).collect::<Vec<_>>()
@@ -121,6 +144,7 @@ pub(crate) fn execute(
     for id in changed {
         auth::forget(root, id);
         secrets::forget(root, id);
+        mcp::catalog_changed(root, id, catalog.saved.get(id).map(|r| r.revision.as_str()));
     }
     Ok(Value::Null)
 }

@@ -219,16 +219,27 @@ impl Policy {
     }
 
     pub(in crate::library) fn skill(&self, dir: &Path, item: &mut Candidate) {
-        let source = item.source.as_str();
+        self.skill_path(dir, item, None);
+    }
+
+    pub(super) fn skill_path(&self, dir: &Path, item: &mut Candidate, linked_source: Option<&str>) {
+        let source = linked_source.unwrap_or(&item.source);
         if self.unsafe_skills.contains(source)
             || (source == "shared" && !self.unsafe_skills.is_empty())
         {
             item.blocked = Some("The source skill settings could not be verified.".into());
             item.payload = None;
         }
-        item.manual |= self.manual.contains(&item.name);
+        // A link's folder name may differ from the frontmatter name.
+        let alias = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|_| linked_source.is_some());
+        item.manual |= self.manual.contains(&item.name)
+            || alias.is_some_and(|name| self.manual.contains(name));
         if self.deny_all_skills
             || self.disabled.contains(&item.name)
+            || alias.is_some_and(|name| self.disabled.contains(name))
             || self.paths.contains(dir)
             || self.paths.contains(&dir.join("SKILL.md"))
         {

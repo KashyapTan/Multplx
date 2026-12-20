@@ -10,9 +10,9 @@ You can try it without a project or any terminal setup.
 1. Open **Multplx.app** in Finder on an Apple silicon Mac running macOS 14 or later.
    See [availability and installation](mac-app.md#availability-and-installation) if you need a build.
 2. Choose a [provider](mac-app.md#packages-and-sign-in) and review what it will share.
-   - If Multplx finds a profile, choose **Continue with Codex** or **Continue with Claude** to check its login.
+   - If Multplx finds a CLI profile, choose **Use Codex profile** or **Use Claude profile** to check and reuse its login.
      The provider can refresh that login and save chats in your CLI history.
-     Choose **More options → Use a separate account** to keep your login and history separate.
+     Choose **Use a separate account** to keep your login and history separate.
    - Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
    - Choose **Continue with Cursor** to use this workspace's private Cursor sign-in.
    - If Multplx can't find a local installation, use the download offered for your sign-in method.
@@ -21,7 +21,7 @@ You can try it without a project or any terminal setup.
    For Cursor, choose **Use my Cursor plan** only if you accept possible charges.
    If prompted, choose a model for **Current chat**.
 4. If offered, choose **Skip** to start chatting or **Browse** to [review skills and MCP servers](mac-app.md#skills-and-mcp).
-   You can do this later in **Workspace settings → Tool library**.
+   You can do this later in **Workspace settings → Tool library** or [add a local server](mac-app.md#adding-a-local-server) yourself.
    Sign-in leaves your old CLI chats where they are.
    [Import read-only copies](mac-app.md#imported-chats) separately if you want them.
 

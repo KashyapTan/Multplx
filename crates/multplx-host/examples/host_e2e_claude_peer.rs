@@ -24,6 +24,7 @@ fn main() {
         home
     };
     let signed_out = trace.controls.join("signed-out");
+    let expired = trace.controls.join("expired");
     let wrong_plan = trace.controls.join("unsupported-plan");
     if args
         == [
@@ -44,11 +45,13 @@ fn main() {
             );
             process::exit(1);
         }
-        println!(
-            "{}",
-            json!({"loggedIn":true,"configDirectory":profile,"apiProvider":"firstParty",
-            "authMethod":"claude.ai","email":trace.email(),"orgId":"org001","orgName":"fixture","subscriptionType":if wrong_plan.exists(){"team"}else{"max"}})
-        );
+        let mut result = json!({"loggedIn":true,"configDirectory":profile,"apiProvider":"firstParty",
+            "authMethod":"claude.ai","email":trace.email(),"orgId":"org001","orgName":"fixture","subscriptionType":if wrong_plan.exists(){"team"}else{"max"}});
+        if expired.exists() {
+            result["storedClaudeAiLogin"] = json!(true);
+            result["loginExpiresAt"] = json!("2023-01-01T00:00:00Z");
+        }
+        println!("{result}");
         return;
     }
     if args
@@ -73,7 +76,12 @@ fn main() {
                 fs::write(trace.controls.join("changed-account"), []).unwrap();
             }
         } else {
-            fs::remove_file(signed_out).unwrap();
+            fs::remove_file(if expired.exists() {
+                expired
+            } else {
+                signed_out
+            })
+            .unwrap();
         }
         return;
     }
@@ -166,8 +174,22 @@ fn main() {
                     "models":[{"value":"fixture","resolvedModel":MODEL,"supportedEffortLevels":["low","medium","high"]}]})
             }
             "get_settings" => {
-                json!({"applied":{"model":MODEL,"effort":arg("--effort"),"outsideFileToolReadsBlocked":!full_access,
-                "outsideFileToolWritesBlocked":!full_access},"effective":settings,"sources":[{"source":"flagSettings","settings":settings}]})
+                let mut response = json!({"applied":{"model":MODEL,"effort":arg("--effort"),"outsideFileToolReadsBlocked":!full_access,
+                "outsideFileToolWritesBlocked":!full_access},"effective":settings,"sources":[{"source":"flagSettings","settings":settings}]});
+                if borrowed && profile.join("remote-settings.json").exists() {
+                    let policy: Value = serde_json::from_slice(
+                        &fs::read(profile.join("remote-settings.json")).unwrap(),
+                    )
+                    .unwrap();
+                    for (key, value) in policy.as_object().unwrap() {
+                        response["effective"][key] = value.clone();
+                    }
+                    response["sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"source":"policySettings","settings":policy}));
+                }
+                response
             }
             "get_hooks_listing" => {
                 json!({"safeMode":{"managedHooksStillApply":false},"policy":{"allDisabled":true,"policyHookCount":0},"hooks":[],"events":[]})

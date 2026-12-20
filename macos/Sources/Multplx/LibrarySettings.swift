@@ -63,6 +63,17 @@ struct LibrarySettings: View {
         HStack(spacing: 10) {
             Text(model.reviewing ? "Review tools" : model.removing != nil ? "Remove tool?" : "Skills and MCP")
                 .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if model.reviewing {
+                AstraInfoButton("About tool access") {
+                    Text("Original files stay in place. Use the access summary to change destinations and roles.")
+                    if model.serverPermissions != nil {
+                        Text("Agents can start servers to list tools on demand. Approve each tool call in Inbox.")
+                    }
+                    if model.review.contains(where: { $0.choice.providers.contains("cursor") }) {
+                        Text("Cursor’s private profile can load project skills, organization policies and team hooks.")
+                    }
+                }
+            }
             if model.removing == nil && !model.reviewing {
                 AstraInfoButton("About local scans") {
                     Text("Multplx checks Codex, Claude Code, Cursor Agent and shared folders on this Mac. Scanning never starts tools or connects to servers.")
@@ -154,10 +165,13 @@ struct LibrarySettings: View {
                     Task { await model.scan(host: host, project: project) }
                 })) {
                     Text("Workspace").tag(String?.none)
-                    ForEach(projects) { Text($0.name).tag(Optional($0.id)) }
+                    ForEach(projects) { Text($0.label(in: projects)).tag(Optional($0.id)) }
                 }.labelsHidden().frame(maxWidth: 190)
                     .accessibilityIdentifier("library-project")
                     .help("Scan a project in addition to your personal folders. Project tools stay in that project.")
+                if let project = projects.first(where: { $0.id == model.projectID }) {
+                    WorkspacePathButton(path: project.path, actionLabel: "Copy project path")
+                }
             }
         }
     }
@@ -216,7 +230,7 @@ struct LibrarySettings: View {
 
     private func scope(_ item: LibraryItem) -> String {
         guard let id = item.projectID else { return "Workspace" }
-        return (projects.first(where: { $0.id == id })?.name ?? "Project") + " only"
+        return (projects.first(where: { $0.id == id })?.label(in: projects) ?? "Project") + " only"
     }
 
     private var footer: some View {
@@ -242,47 +256,98 @@ struct LibrarySettings: View {
     private var review: some View {
         let entries = model.review
         let common = model.commonAccess
-        return VStack(alignment: .leading, spacing: 12) {
-            AstraScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    AstraLabel("Multplx saves copies. Originals stay in place.", icon: "copy")
-                        .foregroundStyle(AstraStyle.muted)
-                    if let common {
-                        AstraDisclosure(common.accessSummary) {
-                            accessDetails(common)
-                        }.accessibilityIdentifier("library-common-access")
-                    }
-                    if let notice = model.serverPermissions {
-                        AstraLabel(notice, icon: "shield-check")
-                    }
-                    if entries.contains(where: { $0.choice.providers.contains("cursor") }) {
-                        Text("Cursor’s private profile can load project skills, organization policies and team hooks.")
-                    }
-                    ForEach(entries, id: \.item.id) { item, choice in
-                        VStack(alignment: .leading, spacing: 8) {
-                            AstraLabel(item.name, icon: item.kind == "mcp" ? "server" : "skill").font(.headline)
-                            Text("\(LibraryAudience.label(item.source)) · \(scope(item)) · \(choice.enabled ? "Enable" : "Keep off")")
-                            if common == nil { accessDetails(choice) }
-                            LibraryDetails(item: item)
-                            if !item.environment.isEmpty && choice.enabled {
-                                Toggle("Allow \(item.name) to use \(item.environment.joined(separator: ", "))", isOn: Binding(
-                                    get: { model.approvals.contains(item.id) },
-                                    set: { if $0 { model.approvals.insert(item.id) } else { model.approvals.remove(item.id) } }
-                                )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityIdentifier("library-environment-" + item.name)
-                            }
-                        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
-                    }
-                }.font(.callout).padding(.trailing, 4)
-            }
-            HStack {
-                Button("Back") { model.back() }.accessibilityIdentifier("library-cancel")
-                Spacer()
-                Button("Apply") { Task { await model.apply(host: host) } }
-                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(!model.canApply)
-                    .accessibilityIdentifier("library-apply")
+        return ScrollViewReader { reader in
+            VStack(alignment: .leading, spacing: 12) {
+                AstraScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if let common {
+                            AstraDisclosure(common.accessSummary) {
+                                accessDetails(common)
+                            }.accessibilityIdentifier("library-common-access")
+                        }
+                        if let notice = model.serverPermissions {
+                            AstraLabel(notice, icon: "shield-check")
+                        }
+                        ForEach(entries, id: \.item.id) { item, choice in
+                            reviewCard(item, choice: choice, shared: common != nil)
+                                .id(item.id)
+                        }
+                    }.font(.callout).padding(.trailing, 4)
+                }
+                if let issue = model.issue {
+                    Text(issue).font(.callout)
+                } else if let pending = model.pendingApproval {
+                    Button("Review permissions for \(pending.name)") {
+                        reader.scrollTo(pending.id, anchor: .bottom)
+                    }.buttonStyle(.link)
+                }
+                HStack {
+                    Button(model.directReview ? "Cancel" : "Back") { model.back() }
+                        .accessibilityIdentifier("library-cancel")
+                    Spacer()
+                    Button(entries.allSatisfy { !$0.item.imported } ? "Add" : "Apply") {
+                        Task { await model.apply(host: host) }
+                    }.buttonStyle(AstraButtonStyle(primary: true)).disabled(!model.canApply)
+                        .accessibilityIdentifier("library-apply")
+                }
             }
         }.disabled(!editable)
+    }
+
+    private func reviewCard(_ item: LibraryItem, choice: LibraryChoice, shared: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AstraLabel(item.name, icon: item.kind == "mcp" ? "server" : "skill").font(.headline)
+            Text("\(LibraryAudience.label(item.source)) · \(scope(item)) · \(choice.enabled ? "Enable" : "Keep off")")
+            if let audience = model.selected[item.id] {
+                let menus = LibraryMenus(audience: audience, item: item) { model.customize($0, item: item) }
+                if choice.providers.isEmpty || choice.roles.isEmpty {
+                    menus
+                } else {
+                    AstraDisclosure(shared ? "Change access" : choice.accessSummary) {
+                        if !shared { accessDetails(choice) }
+                        menus
+                    }
+                }
+            }
+            LibraryDetails(item: item)
+            if choice.enabled && item.kind == "mcp" {
+                serverOptions(item)
+            }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+    }
+
+    @ViewBuilder private func serverOptions(_ item: LibraryItem) -> some View {
+        if item.savedEnabled && (!item.environment.isEmpty || item.serviceAuth == "connected") {
+            Text("Applying changes clears this server’s saved credentials and file links. Original files stay on your Mac.")
+                .foregroundStyle(AstraStyle.muted)
+        }
+        if let path = item.envFile {
+            LibraryFileApproval(item: item, path: path, model: model)
+        }
+        if item.requiresApproval {
+            Toggle(item.approvalLabel, isOn: Binding(
+                get: { model.approvals.contains(item.id) },
+                set: { if $0 { model.approvals.insert(item.id) } else { model.approvals.remove(item.id) } }
+            )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("library-environment-" + item.name)
+            if !item.environment.isEmpty {
+                Text("After saving, enter missing values or link a file for each one.")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+        }
+        if item.allowsAutostart {
+            Toggle("Start now and when Multplx opens", isOn: Binding(
+                get: { model.startup.contains(item.id) },
+                set: { if $0 { model.startup.insert(item.id) } else { model.startup.remove(item.id) } }
+            )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                .help("Leave off to start only when an agent needs the server")
+                .accessibilityLabel("Start \(item.name) now and when Multplx opens")
+                .accessibilityIdentifier("library-autostart-" + item.name)
+            Text("Runs as you. Leave off to start on demand.")
+                .foregroundStyle(AstraStyle.muted)
+        } else if item.isLocal {
+            Text("Runs as you on demand.").foregroundStyle(AstraStyle.muted)
+        }
     }
 
     @ViewBuilder private func accessDetails(_ choice: LibraryChoice) -> some View {
@@ -292,7 +357,15 @@ struct LibrarySettings: View {
 
     private func removal(_ item: LibraryItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Remove the Multplx copy of \(item.name)? The original stays in \(LibraryAudience.label(item.source)) and may appear in future scans.")
+            if item.source == "multplx" {
+                Text("Remove \(item.name) from Multplx? This deletes its server settings.")
+            } else {
+                Text("Remove the Multplx copy of \(item.name)? The original stays in \(LibraryAudience.label(item.source)) and may appear in future scans.")
+            }
+            if !item.environment.isEmpty || item.serviceAuth == "connected" {
+                Text("Multplx clears this server’s saved credentials and file links. Original files stay on your Mac.")
+                    .foregroundStyle(AstraStyle.muted)
+            }
             HStack {
                 Button("Cancel") { model.back() }.accessibilityIdentifier("library-cancel")
                 Spacer()

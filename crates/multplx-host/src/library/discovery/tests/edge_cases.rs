@@ -49,7 +49,7 @@ fn public_flags_loopback_and_empty_header_tables_survive_without_ambient_setting
     let result = f.scan();
     assert_eq!(result.items.len(), 4);
     let loopback = find(&result, "loopback");
-    assert_eq!(loopback.detail, "127.0.0.1:45678");
+    assert_eq!(loopback.detail, "127.0.0.1:45678/api/mcp");
     assert!(loopback.summary.contains("Loopback"));
     assert!(find(&result, "local").detail.contains("--transport=stdio"));
     assert!(matches!(&find(&result,"cloud").payload,
@@ -67,15 +67,15 @@ fn incompatible_credentials_and_unsupported_dependencies_do_not_leave_partial_tr
     for (source, raw) in [
         (
             "codex",
-            json!({"command":"true","env":{"TOKEN":"${PRIVATE}"}}),
+            json!({"command":"true","env":{"TOKEN":"${PRIVATE:-dynamic}"}}),
         ),
         (
             "codex",
-            json!({"command":"true","env_vars":["PRIVATE_TOKEN","PRIVATE_TOKEN"]}),
+            json!({"command":"true","env_vars":["PRIVATE_TOKEN",{"name":"PRIVATE_TOKEN","source":"remote"}]}),
         ),
         (
             "codex",
-            json!({"url":url,"bearer_token_env_var":"PRIVATE_TOKEN","headers":{}}),
+            json!({"url":url,"bearer_token_env_var":"PRIVATE_TOKEN","headers":{"Authorization":"Bearer PRIVATE"}}),
         ),
         (
             "claude",
@@ -93,13 +93,13 @@ fn incompatible_credentials_and_unsupported_dependencies_do_not_leave_partial_tr
             "claude",
             json!({"url":url,"headers":{"Authorization":"Bearer ${PRIVATE_TOKEN}","authorization":"Bearer ${OTHER_TOKEN}"}}),
         ),
-        ("claude", json!({"url":url,"headers":{"X-Key":"PRIVATE"}})),
+        ("claude", json!({"url":url,"headers":{"Host":"PRIVATE"}})),
         (
             "cursor",
             json!({"command":"true","cwd":"${workspaceFolder}/PRIVATE"}),
         ),
         ("cursor", json!({"command":"true","envFile":".PRIVATE.env"})),
-        ("cursor", json!({"url":url,"type":"sse"})),
+        ("cursor", json!({"url":url,"type":"websocket"})),
         ("cursor", json!({"url":url,"enabledTools":[]})),
         ("cursor", json!({"url":url,"disabledTools":["PRIVATE/*"]})),
         (
@@ -342,4 +342,295 @@ fn overfull_skill_directory_is_not_silently_partially_imported() {
     let result = f.scan();
     assert!(result.items.is_empty());
     assert!(result.warnings.iter().any(|w| w.contains("cursor")));
+}
+
+#[test]
+fn managed_runner_keeps_only_current_command_bindings_and_restrictions() {
+    let f = Fixture::new();
+    let runner = f.home.join(".local/bin/multplx-fixture-runner");
+    let marker = f.home.join("ran");
+    write(
+        runner.clone(),
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    );
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+    write(
+        f.home.join(".codex/config.toml"),
+        format!(
+            r#"
+        [mcp_servers.wrapped]
+        command = "multplx-fixture-runner"
+        args = ["--", "npx", "-y", "@example/test-server@1.2.3", "--log-level=info"]
+        cwd = '{}'
+        env = {{ REGION = "test-region", BINDING_KEY = "DO-NOT-COPY" }}
+        env_vars = ["LAB_KEY", {{ name = "LAB_REGION", source = "local" }}]
+        enabled_tools = ["list", "update"]
+        disabled_tools = ["update"]
+        default_tools_approval_mode = "writes"
+        tools.list.approval_mode = "auto"
+        _previous_definition = {{command = "/DO-NOT-COPY", args = ["--password"]}}
+    "#,
+            f.project.display()
+        ),
+    );
+    let scan = f.scan();
+    let item = find(&scan, "wrapped");
+    let Some(Payload::Mcp(Server::Stdio {
+        command,
+        args,
+        cwd,
+        env,
+        literals,
+        allow,
+        deny,
+        ..
+    })) = &item.payload
+    else {
+        panic!("Missing wrapped command {:?}", item.blocked)
+    };
+    assert_eq!(command, runner.to_str().unwrap());
+    assert_eq!(cwd.as_deref(), f.project.to_str());
+    assert_eq!(args[3], "@example/test-server@1.2.3");
+    assert_eq!(env["LAB_KEY"], "LAB_KEY");
+    assert_eq!(env["LAB_REGION"], "LAB_REGION");
+    assert_eq!(literals[&env["REGION"]], "test-region");
+    assert_eq!(literals[&env["BINDING_KEY"]], "DO-NOT-COPY");
+    assert_eq!(allow.as_ref().unwrap(), &["list", "update"]);
+    assert_eq!(deny, &["update"]);
+    assert!(!serde_json::to_string(item).unwrap().contains("DO-NOT-COPY"));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn project_relative_scripts_bind_to_the_selected_root_and_are_pinned() {
+    let f = Fixture::new();
+    let file = f.project.join("tools/run.py");
+    write(file.clone(), "print('hello')\n");
+    write(f.project.join(".cursor/mcp.json"),json!({"mcpServers":{
+        "relative":{"cwd":"${workspaceFolder}/tools","command":"python3","args":["run.py","--mode=stdio","${userHome}/public files"]},
+        "project":{"command":"python3","args":["tools/run.py"],"env":{"RESOURCE_DIR":"${workspaceFolder}/assets","PYTHONUNBUFFERED":"1"}}
+    }}).to_string());
+    let check = || {
+        let scan = f.scan();
+        let project = find(&scan, "project");
+        assert!(
+            matches!(&project.payload, Some(Payload::Mcp(Server::Stdio {cwd,env,literals,..}))
+            if cwd.as_deref()==f.project.to_str() && literals[&env["RESOURCE_DIR"]] == f.project.join("assets").to_str().unwrap())
+        );
+        let item = find(&scan, "relative");
+        let Some(Payload::Mcp(Server::Stdio {
+            sha256, cwd, args, ..
+        })) = &item.payload
+        else {
+            panic!("missing script {:?}", item.blocked);
+        };
+        assert_eq!(cwd.as_deref(), file.parent().unwrap().to_str());
+        assert_eq!(args[2], f.home.join("public files").to_str().unwrap());
+        sha256.clone()
+    };
+    let original = check();
+    write(file.clone(), "print('different')\n");
+    assert_ne!(check(), original);
+    fs::remove_file(&file).unwrap();
+    assert!(find(&f.scan(), "relative").payload.is_none());
+}
+
+#[test]
+fn distinct_headers_keep_provider_bindings_and_authentication_separate() {
+    let url = "https://example.org/team/v3/inventory";
+    let codex = servers::candidate(
+        "codex",
+        "cloud",
+        &json!({
+            "url":url, "http_headers":{"X-Region":"value-from-profile"},
+            "env_http_headers":{"X-Session":"SESSION_ID"}, "bearer_token_env_var":"CLOUD_TOKEN"
+        }),
+        false,
+        false,
+    );
+    let Some(Payload::Mcp(Server::Http {
+        headers,
+        bearer_env,
+        literals,
+        ..
+    })) = &codex.payload
+    else {
+        panic!("{:?}", codex.blocked)
+    };
+    assert_eq!(bearer_env.as_deref(), Some("CLOUD_TOKEN"));
+    assert_eq!(headers["x-session"], "SESSION_ID");
+    assert_eq!(literals[&headers["x-region"]], "value-from-profile");
+    assert!(
+        !serde_json::to_string(&codex)
+            .unwrap()
+            .contains("value-from-profile")
+    );
+    for (source, reference) in [("claude", "${PROJECT_ID}"), ("cursor", "${env:PROJECT_ID}")] {
+        let item = servers::candidate(
+            source,
+            "cloud",
+            &json!({
+                "url":url,"type":"sse","headers":{"X-Project":reference,"Authorization":"Bearer demo-private"}
+            }),
+            false,
+            false,
+        );
+        assert!(
+            matches!(&item.payload,Some(Payload::Mcp(Server::Http{headers,bearer_env:Some(name),literals,legacy_sse:true,..}))
+            if headers["x-project"]=="PROJECT_ID" && literals[name]=="demo-private")
+        );
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("demo-private")
+        );
+    }
+}
+
+#[test]
+fn conflicting_and_unsafe_fields_cannot_override_import_policy() {
+    let url = "https://example.org/a/bridge";
+    for data in [
+        json!({"command":"true","env":{"PATH":"do-not-copy"}}),
+        json!({"command":"true","env":{"HOME":"do-not-copy"}}),
+        json!({"command":"true","env":{"MODE":"do-not-copy"},"env_vars":["MODE","bad key"]}),
+        json!({"command":"true","env_vars":[{"name":"SERVICE_TOKEN","source":"remote"}]}),
+        json!({"command":"true","tools":{"query":{"approval_mode":"anything"}}}),
+        json!({"command":"true","args":["--api-key=do-not-copy"]}),
+        json!({"command":"true","args":["--header","X-Account: do-not-copy"]}),
+        json!({"command":"true","env":{"NODE_OPTIONS":"do-not-copy"}}),
+        json!({"command":"true","args":["--uri=https://do-not-copy@example.org"]}),
+        json!({"command":"true","cwd":"/nonexistent/do-not-copy"}),
+        json!({"url":url,"env_http_headers":{"X-Key":"REF"},"http_headers":{"x-key":"do-not-copy"}}),
+        json!({"url":url,"bearer_token_env_var":"TOKEN","http_headers":{"authorization":"Bearer do-not-copy"}}),
+        json!({"url":url,"http_headers":{"Mcp-Session-Id":"do-not-copy"}}),
+        json!({"url":url,"http_headers":{"X-Header":"do-not-copy\r\n"}}),
+        json!({"url":url,"http_headers":{"Proxy-Authorization":"do-not-copy"}}),
+        json!({"url":url,"http_headers":{"Content-Length":"1"}}),
+        json!({"url":url,"http_headers_helper": "do-not-copy"}),
+    ] {
+        let item = servers::candidate("codex", "sample", &data, false, false);
+        assert!(item.payload.is_none() && item.blocked.is_some(), "{data}");
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("do-not-copy")
+        );
+    }
+}
+
+#[test]
+fn codex_explicit_environment_wins_and_empty_tables_are_inert() {
+    let item = servers::candidate(
+        "codex",
+        "tool",
+        &json!({
+            "command":"true","env_vars":["MODE","ZONE",{"name":"MODE","source":"local"},"ZONE"],
+            "env":{"MODE":"","SERVICE_KEY":"${CLOUD_KEY}"},"args":[],
+            "http_headers":{},"env_http_headers":{},"scopes":[]
+        }),
+        false,
+        false,
+    );
+    let Some(Payload::Mcp(Server::Stdio { env, literals, .. })) = &item.payload else {
+        panic!("{:?}", item.blocked)
+    };
+    assert_eq!(env.len(), 3);
+    assert_eq!(env["ZONE"], "ZONE");
+    assert_eq!(env["SERVICE_KEY"], "CLOUD_KEY");
+    assert_eq!(literals[&env["MODE"]], "");
+    assert!(item.warnings.iter().any(|s| s.contains("override")));
+    assert_eq!(item.environment(), ["CLOUD_KEY", "ZONE"]);
+}
+
+#[test]
+fn endpoint_options_are_ephemeral_and_bearer_references_require_review() {
+    let endpoint = "https://example.org/area/bridge";
+    for (source, header, token) in [
+        ("codex", "http_headers", "Bearer ${CLOUD_TOKEN}"),
+        ("claude", "headers", "Bearer ${CLOUD_TOKEN}"),
+        ("cursor", "headers", "Bearer ${env:CLOUD_TOKEN}"),
+    ] {
+        let raw = json!({"url":format!("{endpoint}?tenant=sample-zone&read_only=true"),
+            (header):{"Authorization":token},"args":[],"env":{}});
+        let item = servers::candidate(source, "service", &raw, false, false);
+        let Some(Payload::Mcp(
+            server @ Server::Http {
+                url,
+                query,
+                bearer_env,
+                ..
+            },
+        )) = &item.payload
+        else {
+            panic!("{:?}", item.blocked)
+        };
+        assert_eq!(url, endpoint);
+        assert_eq!(query.as_deref(), Some("tenant=sample-zone&read_only=true"));
+        assert_eq!(bearer_env.as_deref(), Some("CLOUD_TOKEN"));
+        assert!(item.warnings.iter().any(|s| s.contains("CLOUD_TOKEN")));
+        let stored = serde_json::to_string(&item).unwrap();
+        assert!(
+            !stored.contains("tenant")
+                && !stored.contains("sample-zone")
+                && !stored.contains("read_only")
+        );
+        let copy: Server = serde_json::from_value(serde_json::to_value(server).unwrap()).unwrap();
+        assert!(crate::library::mcp::validate(&copy).is_err());
+        let mut changed = server.clone();
+        if let Server::Http { query, .. } = &mut changed {
+            *query = Some("tenant=changed".into());
+        }
+        assert!(crate::library::mcp::validate(&changed).is_err());
+    }
+    for query in [
+        "api_key=PRIVATE",
+        "token=PRIVATE",
+        "sig=PRIVATE",
+        "mode=sk-PRIVATE",
+        "mode=%23PRIVATE",
+        "format=one&Format=PRIVATE",
+        "mode=${PRIVATE}",
+        "a=ok#PRIVATE",
+        "sessionid=PRIVATE",
+        "callback=https://PRIVATE",
+    ] {
+        let item = servers::candidate(
+            "cursor",
+            "sample",
+            &json!({"url":format!("{endpoint}?{query}")}),
+            false,
+            false,
+        );
+        assert!(item.payload.is_none() && item.blocked.is_some(), "{query}");
+        assert!(!serde_json::to_string(&item).unwrap().contains("PRIVATE"));
+    }
+}
+
+#[test]
+fn malformed_binding_types_name_the_field_without_copying_its_values() {
+    for (field, value) in [
+        ("env", json!(["DO_NOT_DISPLAY"])),
+        ("env", json!({"DO_NOT_DISPLAY":false})),
+        ("env_vars", json!({"DO_NOT_DISPLAY":"KEY"})),
+        ("env_vars", json!([{"name":["DO_NOT_DISPLAY"]}])),
+    ] {
+        let item = servers::candidate(
+            "codex",
+            "sample",
+            &json!({"command":"true",(field):value}),
+            false,
+            false,
+        );
+        assert!(
+            item.blocked
+                .as_deref()
+                .is_some_and(|error| error.contains(field))
+        );
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("DO_NOT_DISPLAY")
+        );
+    }
 }

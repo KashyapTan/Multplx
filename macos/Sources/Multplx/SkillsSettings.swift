@@ -167,15 +167,7 @@ struct SkillsSettingsPane: View {
             AstraDisclosure(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
                 ForEach(catalog.warnings.indices, id: \.self) { index in
                     let warning = catalog.warnings[index]
-                    if let separator = warning.range(of: " /") {
-                        let path = String(warning[warning.index(after: separator.lowerBound)...])
-                        HStack {
-                            Text(verbatim: String(warning[..<separator.lowerBound]) + " " + WorkspaceLocation.label(path))
-                            WorkspacePathButton(path: path, actionLabel: "Copy affected path", pasteboard: pasteboard)
-                        }
-                    } else {
-                        Text(verbatim: warning).textSelection(.enabled)
-                    }
+                    ToolNotice(message: warning, pasteboard: pasteboard)
                 }
             }.padding(14)
             Divider()
@@ -251,7 +243,7 @@ struct SkillSettingsRow: View {
                         .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
                         .accessibilityIdentifier("skills-toggle-" + skill.controlID)
                         .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
-                        .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : skill.reason)
+                        .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : "Expand for details")
                 }
             }
             if expanded { details.padding(.leading, 29).padding(.bottom, 8) }
@@ -261,7 +253,10 @@ struct SkillSettingsRow: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !skill.reason.isEmpty {
-                AstraLabel(skill.reason, icon: "circle-alert").foregroundStyle(AstraStyle.text)
+                HStack {
+                    AstraIcon("circle-alert")
+                    ToolNotice(message: skill.reason, pasteboard: pasteboard)
+                }.foregroundStyle(AstraStyle.text)
             }
             if skill.explicitOnly == true && (!skill.available || !skill.reason.isEmpty) {
                 Text("Requires an explicit request.")
@@ -274,8 +269,15 @@ struct SkillSettingsRow: View {
             } else {
                 useButton.disabled(busy)
                 if skill.source == "library" {
-                    Text("Choose a chat or manage access in Tool library. Drafts include approved text references.")
-                    if let project = skill.project { Text("Project · " + project) }
+                    Text("Choose a chat or manage access to this skill and its supporting files in Tool library.")
+                    if let project = skill.project {
+                        HStack(spacing: 6) {
+                            Text("Project · " + WorkspaceLocation.label(project))
+                            if WorkspaceLocation.label(project) != project {
+                                WorkspacePathButton(path: project, actionLabel: "Copy project path", pasteboard: pasteboard)
+                            }
+                        }
+                    }
                 } else if skill.source == "custom" {
                     Text("Only verified imports can be edited or removed here.")
                 }

@@ -291,7 +291,7 @@ struct TaskBrowser: View {
                     AstraIcon(TaskSections.icon(task))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(task.title).font(.system(size: 14, weight: .medium)).lineLimit(2)
-                        Text("\(task.project.name) · \(task.statusLabel)").font(.system(size: 12))
+                        Text("\(task.project.displayName) · \(task.statusLabel)").font(.system(size: 12))
                             .foregroundStyle(AstraStyle.muted).lineLimit(1)
                     }
                     .multilineTextAlignment(.leading)
@@ -299,7 +299,7 @@ struct TaskBrowser: View {
                 }.padding(11).contentShape(Rectangle())
             }
             .astraSelection(chosen)
-            .help("\(task.title)\n\(task.project.name) · \(task.statusLabel) · \(task.role.capitalized)")
+            .help("\(task.title)\n\(task.project.displayName) · \(task.statusLabel) · \(task.role.capitalized)")
             .accessibilityAddTraits(chosen ? .isSelected : [])
             .accessibilityIdentifier("task-row-\(task.id)")
         }

@@ -24,13 +24,13 @@ struct MCPServerCard: View {
         let server = row.server
         let tools = row.tools
         return VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: row.source).foregroundStyle(AstraStyle.muted)
+            ToolNotice(message: row.source).foregroundStyle(AstraStyle.muted)
             ForEach(server.harnesses, id: \.harness) { provider in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: provider.name + " · " + MCPServerRow.status(provider.status))
                         .fontWeight(.medium)
                     if !provider.detail.isEmpty && !(provider.harness == "codex" && provider.status == "connected") {
-                        ExtensionDetailText(text: provider.detail, subject: "details").foregroundStyle(AstraStyle.muted)
+                        ToolNotice(message: provider.detail).foregroundStyle(AstraStyle.muted)
                     }
                 }
             }

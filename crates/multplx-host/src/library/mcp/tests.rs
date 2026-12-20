@@ -1,6 +1,8 @@
+mod legacy;
 mod validation;
 
 use super::*;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -82,6 +84,9 @@ fn fixture(args: &[&str]) -> (tempfile::TempDir, Server) {
     (
         tmp,
         Server::Stdio {
+            cwd: None,
+            literals: Default::default(),
+            automatic: false,
             command,
             args,
             sha256,
@@ -97,7 +102,14 @@ fn run_test(
     server: &Server,
     call: Option<(&str, &Value, &str)>,
 ) -> Result<Value, String> {
-    invoke(tmp.path(), "id", "rev", server, call, &|| false, &|| Ok(()))
+    invoke(
+        tmp.path(),
+        ("id", "rev", None),
+        server,
+        call,
+        &|| false,
+        &|| Ok(()),
+    )
 }
 
 #[test]
@@ -140,7 +152,7 @@ fn stdio_rechecks_permissions_schema_and_pin_before_effects() {
 }
 
 #[test]
-fn stdio_rejects_wrappers_and_pins_interpreter_script() {
+fn stdio_rejects_inline_code_and_pins_interpreter_script() {
     let (tmp, _) = fixture(&[]);
     let program = resolve("python3").unwrap();
     let args = [tmp.path().join("server.py").to_str().unwrap().into()];
@@ -154,13 +166,15 @@ fn stdio_rejects_wrappers_and_pins_interpreter_script() {
     for args in [
         vec!["-c".into(), "do_something".into()],
         vec!["relative.py".into()],
-        vec!["-m".into(), "server".into()],
+        vec!["-m".into(), "bad/module".into()],
     ] {
         assert!(stdio_digest(&program, &args).is_err());
     }
-    assert!(resolve("/bin/sh").is_err());
+    assert!(stdio_digest(&program, &["-m".into(), "package.server".into()]).is_ok());
+    let shell = resolve("/bin/sh").unwrap();
+    assert!(stdio_digest(&shell, &["-c".into(), "echo".into()]).is_err());
     assert!(resolve("relative/path").is_err());
-    assert!(resolve("npx").is_err());
+    assert!(resolve("/bin/../usr/bin/env").is_err());
 }
 
 #[test]
@@ -168,7 +182,15 @@ fn stdio_cancellation_reaps_hanging_peer() {
     let (tmp, server) = fixture(&["--hang"]);
     let started = tmp.path().join("started");
     let cancel = || started.exists() && fs::metadata(&started).unwrap().len() > 0;
-    let err = invoke(tmp.path(), "id", "rev", &server, None, &cancel, &|| Ok(())).unwrap_err();
+    let err = invoke(
+        tmp.path(),
+        ("id", "rev", None),
+        &server,
+        None,
+        &cancel,
+        &|| Ok(()),
+    )
+    .unwrap_err();
     assert!(err.contains("cancelled"));
     let pid = rustix::process::Pid::from_raw(fs::read_to_string(started).unwrap().parse().unwrap())
         .unwrap();
@@ -225,6 +247,12 @@ fn missing_credentials_block_launch_and_private_echoes_are_withheld() {
 
 fn endpoint(url: &str) -> Server {
     Server::Http {
+        query: None,
+        query_digest: None,
+        legacy_sse: false,
+        headers: Default::default(),
+        literals: Default::default(),
+        automatic: false,
         url: url.into(),
         bearer_env: None,
         allow: None,
@@ -270,7 +298,7 @@ fn write_http(mut stream: TcpStream, status: &str, headers: &str, body: &str) {
     .unwrap();
 }
 
-fn http_peer(listen: TcpListener) {
+fn http_peer(listen: TcpListener, path: &str) {
     for method in [
         "initialize",
         "notifications/initialized",
@@ -289,11 +317,11 @@ fn http_peer(listen: TcpListener) {
             assert!(headers.contains("mcp-protocol-version: 2025-11-25"));
         }
         if method == "cleanup" {
-            assert!(headers.starts_with("delete /mcp "));
+            assert!(headers.starts_with(&format!("delete {path} ")));
             write_http(stream, "204 No Content", "", "");
             continue;
         }
-        assert!(headers.starts_with("post /mcp "));
+        assert!(headers.starts_with(&format!("post {path} ")));
         assert!(headers.contains("accept: application/json, text/event-stream"));
         assert_eq!(msg["method"], method);
         let result = match method {
@@ -331,8 +359,22 @@ fn http_peer(listen: TcpListener) {
 fn streamable_http_json_and_sse_round_trip() {
     let tmp = tempfile::tempdir().unwrap();
     let listen = TcpListener::bind("127.0.0.1:0").unwrap();
-    let server = endpoint(&format!("http://{}/mcp", listen.local_addr().unwrap()));
-    let peer = std::thread::spawn(move || http_peer(listen));
+    let path = "/alpha/v7/workspace-2/bridge/";
+    let target = format!("{path}?read_only=true&features=lookup,search");
+    let url = format!("http://{}{target}", listen.local_addr().unwrap());
+    let item = crate::library::discovery::server_candidate(
+        "codex",
+        "nested",
+        &json!({"url":url}),
+        false,
+        false,
+    );
+    assert!(item.detail.ends_with(path));
+    let Some(crate::library::Payload::Mcp(server)) = item.payload else {
+        panic!("Expected a reviewable route");
+    };
+    assert!(!item.detail.contains("features"));
+    let peer = std::thread::spawn(move || http_peer(listen, &target));
     let inventory = run_test(&tmp, &server, None).unwrap();
     let digest = inventory["tools"][0]["schema_digest"].as_str().unwrap();
     let result = run_test(&tmp, &server, Some(("read", &json!({}), digest))).unwrap();
@@ -348,6 +390,10 @@ fn http_refuses_redirects_challenges_and_disallowed_endpoints() {
         "https://10.0.0.1/mcp",
         "http://127.0.0.1/mcp?key=hidden",
         "https://example.org/secret",
+        "http://localhost:0/svc/test",
+        "http://localhost:1234/../b",
+        "http://localhost:1234/%2E%2E/b",
+        "https://example.org/v1/sk-api-hidden",
         "https://user:pass@example.org/mcp",
     ] {
         assert!(validate(&endpoint(url)).is_err());
@@ -396,8 +442,7 @@ fn http_cancellation_interrupts_a_blocked_response() {
     });
     let err = invoke(
         tmp.path(),
-        "id",
-        "rev",
+        ("id", "rev", None),
         &server,
         None,
         &|| rx.try_recv().is_ok(),
@@ -540,8 +585,7 @@ fn revoke_during_paginated_listing_prevents_calls() {
     let seen = std::cell::Cell::new(0);
     let result = invoke(
         tmp.path(),
-        "id",
-        "rev",
+        ("id", "rev", None),
         &server,
         Some(("echo", &json!({"word":"ok"}), digest)),
         &|| false,
@@ -557,4 +601,17 @@ fn revoke_during_paginated_listing_prevents_calls() {
     assert_eq!(seen.get(), 1);
     assert_eq!(result.unwrap_err(), "Approval changed.");
     assert!(!tmp.path().join("called").exists());
+}
+
+#[test]
+fn echoed_authorization_tokens_are_withheld_even_without_the_scheme() {
+    for auth in [
+        "basic synthetic-basic-value",
+        "BeArEr   synthetic-bearer-value",
+    ] {
+        let token = auth.split_whitespace().last().unwrap();
+        let err = checked(json!({"text":token}), &[&auth.to_owned()]).unwrap_err();
+        assert!(!err.contains(token));
+        assert!(err.contains("withheld"));
+    }
 }

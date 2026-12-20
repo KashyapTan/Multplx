@@ -72,7 +72,7 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
         var labels: [String: String] = [:]
         for provider in snapshot.providers { labels[provider.id] = verifiedLabel(provider) }
         var projects: [String: String] = [:]
-        for group in Dictionary(grouping: snapshot.projects, by: \.name).values {
+        for group in Dictionary(grouping: snapshot.projects, by: \.displayName).values {
             for project in group { projects[project.id] = project.decisionLabel(ambiguous: group.count > 1) }
         }
         return pending.compactMap { question in
@@ -81,7 +81,7 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
                   agents[index].target == question.target, agents[index].allowsConversation else { return nil }
             let agent = agents[index]
             return Self(question, agent: agent, in: snapshot,
-                        project: agent.projectID.map { projects[$0] ?? $0 }, label: labels[agent.provider])
+                        project: agent.projectID.map { projects[$0] ?? WorkspaceLocation.label($0) }, label: labels[agent.provider])
         }
     }
 

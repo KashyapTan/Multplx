@@ -52,8 +52,11 @@ struct ProviderSetup: Equatable {
     private(set) var detail = ""
     private(set) var diagnostics: [String] = []
     private(set) var skippedPackages: [String] = []
-    private(set) var detectedVersion: String?
+    private(set) var profileDetails: String?
+    private(set) var detectedPackage: ProviderCandidate?
+    var detectedVersion: String? { detectedPackage?.build }
     private(set) var primary: Option?
+    private(set) var alternateSignIn: Option?
     private(set) var alternatives: [Option] = []
     private(set) var cancel: Option?
     private(set) var working = false
@@ -63,18 +66,17 @@ struct ProviderSetup: Equatable {
     var usesOptionsMenu: Bool { !menuOptions.isEmpty }
 
     func offers(_ action: Action) -> Bool {
-        primary?.action == action || cancel?.action == action || alternatives.contains { $0.action == action }
+        primary?.action == action || alternateSignIn?.action == action || cancel?.action == action ||
+            alternatives.contains { $0.action == action }
     }
 
     static let hookNotice = "Managed Codex hooks can run local commands for all agents, see prompts and tool activity, and change or block actions."
     static let privateGuidance = "Private sign-in uses this app’s current and future AGENTS.md for the orchestrator and workers across projects. " + hookNotice
     private static let terms = "Plan limits and charges apply. " + privateGuidance
     private static let cliTerms = """
-    Codex uses your CLI profile’s ChatGPT login and active workspace. Organization policies, plan limits and charges apply. Codex may refresh your login and save chats in Codex history. Multplx shows only its own chats.
+    With your CLI profile, Codex uses your ChatGPT login and active workspace. It may refresh your login and save chats in Codex history. Multplx shows only its own chats. Organization policies, plan limits and charges apply.
 
-    The orchestrator and workers across projects share your current and future personal AGENTS.md. A separate account uses an app-only file in User Preferences.
-
-    Managed Codex hooks and trusted personal command hooks from the CLI profile can run local commands for all agents, see prompts and tool activity, and change or block actions.
+    The orchestrator and workers across projects share your current and future personal AGENTS.md. Private sign-in uses the app-only file in User Preferences. Managed Codex hooks and the CLI profile’s trusted personal command hooks can run local commands for all agents, see prompts and tool activity, and change or block actions.
     """
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
@@ -104,7 +106,7 @@ struct ProviderSetup: Equatable {
         if ProviderAccount(provider).status == .verificationRequired {
             phase = .account
             title = "Verify your " + harness.displayName + " account"
-            detail = notice ?? provider.reason ?? "Verify your original account or disconnect it in Settings."
+            detail = notice ?? provider.reason ?? "Check your original account and profile, then choose Verify. To change accounts, disconnect in Models & accounts."
             primary = Option("Verify", .verifyAccount)
             return
         }
@@ -155,7 +157,7 @@ struct ProviderSetup: Equatable {
         let account = ProviderAccount(provider)
         if account.status == .connected {
             phase = .ready
-            title = provider.approvalWarning == nil ? "Codex connected" : "Codex signed in · Limited"
+            title = provider.approvalWarning == nil ? "Codex connected" : "Codex signed in · Approval limits"
             detail = [account.display, provider.approvalWarning].compactMap { $0 }.joined(separator: "\n")
         } else if ["signed_out", "installed", "failed"].contains(provider.state) {
             phase = .account
@@ -221,13 +223,13 @@ struct ProviderSetup: Equatable {
             primary = Option("Use a different Claude account", .differentClaudeAccount)
             detail = ProviderAccount.claudeTerms + "\n\nClaude may open your browser to change only this workspace’s private sign-in. Your CLI profile stays separate. Stopping setup won’t undo a sign-in completed in the browser."
             if offersCLI {
-                alternatives.append(Option("Use Claude CLI profile", .useCLI(.connect)))
+                alternateSignIn = Option("Use Claude CLI profile", .useCLI(.connect))
                 detail += "\n\nIf you choose “Use Claude CLI profile”, Claude may refresh your CLI login and save chats in Claude history."
             }
             return
         }
         configureSignIn(provider, choice: .connect, preferPrivate: provider.state == "signed_out" ||
-                        (attemptedSource == .cli && (provider.state == "failed" || notice != nil)))
+                        (attemptedSource != nil && (provider.state == "failed" || notice != nil)))
     }
 
     private mutating func configurePackage(_ provider: NativeProviderInfo, notice: String?,
@@ -259,7 +261,7 @@ struct ProviderSetup: Equatable {
         let size = harness == .codex ? "176 MB" : (harness == .claude ? "333 MB" : "170 MB")
         let publisher = harness == .codex ? "OpenAI on GitHub" : (harness == .claude ? "Anthropic" : "Cursor")
         if let selected {
-            detectedVersion = selected.build
+            detectedPackage = selected
             title = selected.build.map { "\(name) \($0) detected" } ?? "\(name) detected · Version checked on connection"
             choice = .detected
         } else {
@@ -279,7 +281,7 @@ struct ProviderSetup: Equatable {
             installation = "Connecting replaces \(name) \(installed) in this workspace. Saved sessions or active work can prevent replacement."
             alternatives.append(Option("Keep \(installed)", .keepPackage))
         } else {
-            installation = "Multplx verifies \(name) and keeps a private copy for this workspace."
+            installation = "Multplx verifies \(name) and keeps a private copy of the CLI for this workspace."
         }
         let origin = choice == .download ? "Downloads \(download) from \(publisher) (\(size)). " : ""
         detail = origin + installation + "\n\n" + detail
@@ -310,7 +312,7 @@ struct ProviderSetup: Equatable {
         alternatives.append(Option("Check again", .check))
     }
 
-    private static let claudeProfile = "Claude checks your CLI profile and may refresh its login and save chats in Claude history. Multplx shows only its own chats. A separate account keeps history private."
+    private static let claudeProfile = "With your CLI profile, Claude may refresh your login and save chats in Claude history. Multplx shows only its own chats. Private sign-in keeps history separate."
 
     private mutating func configureSignIn(_ provider: NativeProviderInfo, choice: ProviderPrompt.Consent,
                                           preferPrivate: Bool) {
@@ -318,11 +320,14 @@ struct ProviderSetup: Equatable {
         switch harness {
         case .codex:
             detail = offersCLI ? Self.cliTerms : "Sign in with ChatGPT. " + Self.terms
+            if offersCLI {
+                profileDetails = "Multplx keeps supported shell environment filters and skips custom environment values. It manages its own agents and disables native subagents and optional CLI extensions. Choose skills and MCP servers separately in Tool library."
+            }
         case .claude:
             detail = ProviderAccount.claudeTerms + "\n\n" + (offersCLI ? Self.claudeProfile :
                 "Claude checks this workspace’s private sign-in and may open your browser.")
         case .cursor:
-            detail = "Cursor Agent opens your browser if this workspace’s private sign-in is missing or expires. After sign-in, choose whether to allow plan charges."
+            detail = "Cursor Agent reuses this workspace’s private sign-in and leaves your CLI login alone. If the sign-in is missing or expires, your browser opens. After sign-in, choose whether to allow plan charges."
         }
         // A manual file selection is available only from More options,
         // even if this architecture cannot download a provider.
@@ -332,18 +337,15 @@ struct ProviderSetup: Equatable {
         default: harness == .cursor ? "Continue with Cursor" : "Sign in to " + name
         }
         if offersCLI && (!preferPrivate || !provider.canUsePrivate) {
-            primary = Option("Continue with " + name, .useCLI(choice))
-            if provider.canUsePrivate { alternatives = [Option("Use a separate account", .use(choice))] }
+            primary = Option(choice == .download ? "Download and use profile" : "Use \(name) profile", .useCLI(choice))
+            if provider.canUsePrivate {
+                alternateSignIn = Option(choice == .download ? "Download and sign in privately" : "Use a separate account", .use(choice))
+            }
         } else if offersCLI {
             let alternate = "Check \(name) CLI profile"
-            alternatives = [Option(alternate, .useCLI(choice))]
+            alternateSignIn = Option(alternate, .useCLI(choice))
             primary = Option("Sign in privately", .use(choice))
-            detail = "Private sign-in keeps this workspace’s login and chats separate and may open your browser. "
-            if harness == .codex {
-                detail += Self.terms + "\n\nIf you choose “\(alternate)”, Codex uses your active workspace and personal AGENTS.md for all agents. Organization policies apply. Codex may refresh your login, save chats in Codex history and run trusted personal command hooks that can see prompts and tool activity and change or block actions."
-            } else {
-                detail += ProviderAccount.claudeTerms + "\n\nIf you choose “\(alternate)”, Claude may refresh your login and save chats in Claude history."
-            }
+            detail = "Private sign-in keeps your login and chats separate and may open your browser.\n\n" + detail
         } else {
             primary = Option(signIn, .use(choice))
         }

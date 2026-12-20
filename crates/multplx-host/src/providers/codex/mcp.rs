@@ -92,11 +92,10 @@ fn override_arg(c: &Config) -> String {
 pub(crate) fn validate_inactive(names: &BTreeSet<String>) -> Result<()> {
     if names.len() > 256
         || names.iter().any(|name| {
-            name.is_empty()
+            name.trim().is_empty()
                 || name.len() > 128
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                || name.contains(char::is_control)
+                || name.contains(['"', '=', '{', '}'])
         })
     {
         return Err(Error::CodexMcpIsolation);
@@ -109,7 +108,7 @@ pub(super) fn args(c: &Config, args: &mut Vec<String>) {
         let entries = c
             .codex_inactive_servers
             .iter()
-            .map(|name| format!(r#""{name}"={{enabled=false}}"#))
+            .map(|name| format!("{}={{enabled=false}}", json!(name)))
             .collect::<Vec<_>>()
             .join(",");
         args.extend(["-c".into(), format!("mcp_servers={{{entries}}}")]);

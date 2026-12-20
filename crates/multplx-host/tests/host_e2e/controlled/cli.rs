@@ -318,3 +318,171 @@ fn external_cli_upgrade_does_not_replace_the_private_copy() {
     no_auth_changes(&lab);
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn four_workers_share_cli_profile() {
+    use std::collections::BTreeSet;
+
+    let lab = Lab::new();
+    let mut host = lab.adopt();
+    let profile = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let path = profile.join("config.toml");
+    let settings = r#"
+        notify=["/usr/bin/false"]
+        [agents]
+        max_threads=3
+        max_depth=2
+        [shell_environment_policy]
+        inherit="core"
+        exclude=["*_TOKEN"]
+        include_only=["PATH","LANG"]
+        ignore_default_excludes=false
+        [features]
+        multi_agent=true
+        plugins=true
+        [plugins."sample@local"]
+        enabled=true
+        [skills]
+        include_instructions=true
+        [mcp_servers."sample.local"]
+        command="/usr/bin/false"
+        env={SAMPLE="no-profile-values-on-wire"}
+    "#;
+    fs::write(&path, settings).unwrap();
+    connect(&mut host);
+    host.select_model();
+    let connected = host.read("snapshot");
+    let account = &codex(&connected)["account"];
+    assert_eq!(codex(&connected)["auth_source"], "cli");
+    assert!(account.as_str().unwrap().starts_with("cli:"));
+    assert!(lab.inputs().is_empty());
+
+    // Chat owns one slot. A fourth worker must wait at four total slots
+    // and run at five without editing the provider's own agent settings.
+    let resize = |expected: u16, limit: u16| {
+        json!({"op":"settings",
+        "action":{"kind":"save_concurrency","expected":expected,"limit":limit}})
+    };
+    host.main(resize(multplx_host::protocol::DEFAULT_ACTIVE_TURNS, 4));
+    let items = (0..4)
+        .map(|i| {
+            let id = format!("worker{i}");
+            json!({"id":id,"name":id,"role":"researcher","provider":"codex","model":"fixture",
+            "text":format!("capacity-stall-{i}")})
+        })
+        .collect::<Vec<_>>();
+    host.main(json!({"op":"batch","items":items}));
+    let held = host.until(|s| {
+        let rows = s["agents"].as_array().unwrap();
+        rows.iter().filter(|a| a["state"] == "busy").count() == 3
+            && rows.iter().any(|a| a["state"] == "blocked")
+    });
+    let waiting = held["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["state"] == "blocked")
+        .unwrap();
+    assert!(
+        waiting["reason"]
+            .as_str()
+            .unwrap()
+            .contains("reserved for main Chat")
+    );
+    assert_eq!(lab.inputs().len(), 3);
+    host.main(resize(4, 5));
+    let peak = host.until(|s| {
+        s["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["state"] == "busy" && a["target"]["turn_id"].is_string())
+            .count()
+            == 4
+    });
+    let slots = host.ask(json!({"op":"settings","target":main_target(&peak),
+        "action":{"kind":"concurrency"}}));
+    assert_eq!(slots["value"]["active"], 4);
+    assert_eq!(slots["value"]["limit"], 5);
+    let events = lab.events();
+    assert!(!events.iter().any(|e| e["event"] == "terminal"));
+    let mut sessions = BTreeSet::new();
+    for item in &items {
+        let worker = agent(&peak, item["id"].as_str().unwrap());
+        assert_eq!(worker["parent_id"], main_target(&peak)["conversation_id"]);
+        let target = &worker["target"];
+        assert!(sessions.insert(target["session_id"].as_str().unwrap()));
+        assert!(events.iter().any(|e| e["event"] == "input"
+            && e["session"] == target["session_id"]
+            && e["turn"] == target["turn_id"]
+            && e["data"] == item["text"]));
+    }
+    lab.mark("finish-wait");
+    host.until(|s| {
+        s["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["state"] == "idle")
+    });
+    host.quit();
+    lab.no_children();
+
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(codex(&reopened)["account"], *account);
+    assert_eq!(codex(&reopened)["auth_source"], "cli");
+    assert!(!reopened.to_string().contains("no-profile-values-on-wire"));
+    host.quit();
+    assert_eq!(fs::read_to_string(path).unwrap(), settings);
+    assert_eq!(lab.inputs().len(), 4);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["event"] == "cli-servers-inactive")
+            .count(),
+        5
+    );
+    assert!(!events.iter().any(|e| e["event"] == "mcpServerStatus/list"));
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn weaker_effective_shell_policy_stops_before_account_read() {
+    let lab = Lab::new();
+    let mut host = lab.adopt();
+    let profile = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let settings = "[shell_environment_policy]\ninherit='none'\nexclude=['SYNTHETIC_PRIVATE']\n";
+    let config = profile.join("config.toml");
+    fs::write(&config, settings).unwrap();
+    lab.mark("relaxed-shell");
+    connect(&mut host);
+    let failed = host.until(|s| codex(s)["state"] == "failed");
+    let info = codex(&failed);
+    assert!(info["account"].is_null());
+    assert!(
+        info["reason"]
+            .as_str()
+            .unwrap()
+            .contains("shell_environment_policy"),
+        "{info}"
+    );
+    assert!(!failed.to_string().contains("SYNTHETIC_PRIVATE"));
+    host.quit();
+    lab.no_children();
+    let events = lab.events();
+    assert!(events.iter().any(|e| e["event"] == "config/read"));
+    assert!(!events.iter().any(|e| e["event"] == "account/read"));
+    assert!(lab.inputs().is_empty());
+    assert_eq!(fs::read_to_string(config).unwrap(), settings);
+    no_auth_changes(&lab);
+}

@@ -1,9 +1,13 @@
-//! Streamable HTTP. Every response is a bounded JSON document or a bounded
-//! SSE stream on its own POST. Never open a side channel or resume a stream.
+//! Streamable HTTP by default. Only an explicitly selected legacy SSE
+//! transport opens a GET stream. Never reconnect or replay a request.
+mod legacy;
+
 use super::{
     Budget, EXPIRED, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, checked, response,
 };
+use crate::protocol::SessionCredentials;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::IpAddr;
 use std::sync::mpsc;
@@ -22,10 +26,7 @@ pub(super) fn validate_url(url: &str) -> Result<(), String> {
     if multplx_core::mcp::endpoint(url)
         && (url.starts_with("https://") || url.starts_with("http://"))
         && let Ok(uri) = url.parse::<Uri>()
-        && matches!(
-            uri.path().trim_end_matches('/'),
-            "" | "/mcp" | "/v1/mcp" | "/api/mcp"
-        )
+        && uri.path().split('/').all(public_segment)
         && uri.port_u16() != Some(0)
         && let Some(host) = uri.host()
         && (uri.scheme_str() == Some("http")
@@ -38,7 +39,52 @@ pub(super) fn validate_url(url: &str) -> Result<(), String> {
     {
         return Ok(());
     }
-    Err("Choose public HTTPS or loopback HTTP at /, /mcp, /v1/mcp or /api/mcp without embedded credentials or queries.".into())
+    Err("Use public HTTPS or loopback HTTP. Remove credentials, private path tokens and fragments from the URL.".into())
+}
+
+// Paths are reviewed and saved. Allow nested routes, never a bearer link,
+// encoded delimiter, interpolated value or traversal segment.
+fn public_segment(part: &str) -> bool {
+    part.is_empty()
+        || (multplx_core::mcp::visible(part)
+            && !matches!(
+                part.to_ascii_lowercase().as_str(),
+                "." | ".." | "password" | "secret" | "token" | "api-key" | "access_token"
+            )
+            && !(part.len() >= 32 && part.bytes().all(|b| b.is_ascii_alphanumeric())))
+}
+
+pub(super) fn custom_header(name: &str) -> bool {
+    multplx_core::mcp::visible(name)
+        && !name.bytes().any(|b| b.is_ascii_uppercase())
+        && !["proxy-", "mcp-", "x-forwarded-", "sec-", "access-control-"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        && !matches!(
+            name,
+            "accept"
+                | "accept-encoding"
+                | "connection"
+                | "host"
+                | "origin"
+                | "cookie"
+                | "content-length"
+                | "content-type"
+                | "content-encoding"
+                | "transfer-encoding"
+                | "expect"
+                | "range"
+                | "te"
+                | "upgrade"
+                | "trailer"
+                | "keep-alive"
+                | "via"
+                | "forwarded"
+                | "x-http-method-override"
+                | "x-original-url"
+                | "x-rewrite-url"
+        )
+        && ureq::http::HeaderName::from_bytes(name.as_bytes()).is_ok()
 }
 
 fn public(ip: IpAddr) -> bool {
@@ -112,11 +158,21 @@ fn agent(https: bool) -> Agent {
 pub(super) struct Session<'a> {
     agent: Agent,
     url: &'a str,
-    bearer: Option<HeaderValue>,
+    request_url: String,
+    headers: ureq::http::HeaderMap,
     session: Option<String>,
+    legacy_sse: bool,
+    stream: Option<Box<legacy::Stream>>,
     protocol: Option<String>,
     pub rejected: bool,
     pub challenge: Option<String>,
+}
+
+fn transport_error(error: ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => EXPIRED,
+        _ => UNAVAILABLE,
+    }
 }
 
 fn header(value: &str) -> Result<HeaderValue, String> {
@@ -137,27 +193,106 @@ fn challenge(headers: &ureq::http::HeaderMap) -> Option<String> {
 }
 
 impl<'a> Session<'a> {
-    pub fn new(url: &'a str, token: Option<&str>) -> Result<Self, String> {
+    pub fn new(
+        url: &'a str,
+        token: Option<&str>,
+        bindings: &BTreeMap<String, String>,
+        values: &SessionCredentials,
+    ) -> Result<Self, String> {
         validate_url(url)?;
+        let mut headers = ureq::http::HeaderMap::new();
+        if let Some(token) = token {
+            headers.insert("authorization", header(&format!("Bearer {token}"))?);
+        }
+        for (key, reference) in bindings {
+            let name = ureq::http::HeaderName::from_bytes(key.as_bytes()).map_err(|_| INVALID)?;
+            let value = values.get(reference).ok_or(INVALID)?;
+            if !custom_header(key) || headers.insert(name, header(value)?).is_some() {
+                return Err(INVALID.into());
+            }
+        }
+        if !headers.is_empty() && !url.starts_with("https://") {
+            return Err(INVALID.into());
+        }
         Ok(Self {
             agent: agent(url.starts_with("https://")),
             url,
-            bearer: token.map(|t| header(&format!("Bearer {t}"))).transpose()?,
+            request_url: url.into(),
+            headers,
             session: None,
+            legacy_sse: false,
+            stream: None,
             protocol: None,
             rejected: false,
             challenge: None,
         })
     }
 
+    // The caller validates the reviewed options. Keep the unadorned URL
+    // for origin comparisons and access handling. Never copy options onto
+    // a server-supplied POST target.
+    pub fn with_options(mut self, query: Option<&str>) -> Result<Self, String> {
+        if let Some(query) = query {
+            if query.is_empty()
+                || self.url.len() + 1 + query.len() > 2048
+                || !query.bytes().all(|b| b.is_ascii_graphic())
+                || query.contains(['#', '?', '\\'])
+            {
+                return Err(INVALID.into());
+            }
+            self.request_url = format!("{}?{query}", self.url);
+            if self
+                .request_url
+                .parse::<Uri>()
+                .map_err(|_| INVALID)?
+                .query()
+                != Some(query)
+            {
+                return Err(INVALID.into());
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn use_legacy_sse(&mut self) {
+        self.legacy_sse = true;
+    }
+
+    fn check_access(&mut self, reply: &ureq::http::Response<ureq::Body>) -> Result<(), String> {
+        if !matches!(reply.status().as_u16(), 401 | 403) {
+            return Ok(());
+        }
+        self.rejected = true;
+        self.challenge = challenge(reply.headers());
+        if let (Some(stream), Some(challenge)) = (&self.stream, &mut self.challenge)
+            && stream.contains_secret(challenge)
+        {
+            challenge.clear();
+        }
+        if self.challenge.as_deref() == Some("") {
+            return Err("The service returned an ambiguous or malformed sign-in challenge.".into());
+        }
+        if self.url.starts_with("http://") {
+            return Err("The local service requires sign-in or additional access. Configure the service and retry.".into());
+        }
+        if self.headers.contains_key("authorization") {
+            return Err("Check the service sign-in or credential in Settings and retry.".into());
+        }
+        Err(LOGIN.into())
+    }
+
     fn post(&mut self, msg: Value) -> Result<Value, String> {
+        let target = self
+            .stream
+            .as_ref()
+            .map_or(self.request_url.as_str(), |s| s.endpoint.as_str());
         let mut req = self
             .agent
-            .post(self.url)
+            .post(target)
             .header("accept", "application/json, text/event-stream")
             .header("content-type", "application/json");
-        if let Some(token) = &self.bearer {
-            req = req.header("authorization", token);
+        for (name, value) in &self.headers {
+            req = req.header(name, value);
         }
         if let Some(session) = &self.session {
             req = req.header(SESSION, header(session)?);
@@ -165,29 +300,16 @@ impl<'a> Session<'a> {
         if let Some(version) = &self.protocol {
             req = req.header(PROTOCOL, version);
         }
-        let mut reply = req.send(msg.to_string()).map_err(|e| match e {
-            ureq::Error::Timeout(_) => EXPIRED,
-            _ => UNAVAILABLE,
-        })?;
-        match reply.status().as_u16() {
-            401 | 403 => {
-                self.rejected = true;
-                self.challenge = challenge(reply.headers());
-                if self.challenge.as_deref() == Some("") {
-                    return Err(
-                        "The service returned an ambiguous or malformed sign-in challenge.".into(),
-                    );
-                }
-                if self.url.starts_with("http://") {
-                    return Err("The local service requires sign-in or additional access. Configure the service and retry.".into());
-                }
-                if self.bearer.is_some() {
-                    return Err(
-                        "Check the service sign-in or credential in Settings and retry.".into(),
-                    );
-                }
-                return Err(LOGIN.into());
+        let mut reply = req.send(msg.to_string()).map_err(transport_error)?;
+        self.check_access(&reply)?;
+        if let Some(stream) = &mut self.stream {
+            if !matches!(reply.status().as_u16(), 200 | 202 | 204) {
+                return Err(UNAVAILABLE.into());
             }
+            drop(reply);
+            return stream.receive(msg["id"].as_u64());
+        }
+        match reply.status().as_u16() {
             202 | 204 if msg.get("id").is_none() => return Ok(Value::Null),
             200 => {}
             _ => return Err(UNAVAILABLE.into()),
@@ -238,17 +360,32 @@ impl<'a> Session<'a> {
 
 impl Transport for Session<'_> {
     fn initialized(&mut self, version: &str) {
-        self.protocol = Some(version.into());
+        if !self.legacy_sse {
+            self.protocol = Some(version.into());
+        }
     }
 
     fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String> {
+        if self.legacy_sse && self.stream.is_none() {
+            self.interruptible(budget, Self::open_stream)?;
+        }
+        self.interruptible(budget, |s| s.post(msg))
+    }
+}
+
+impl Session<'_> {
+    fn interruptible<T: Send>(
+        &mut self,
+        budget: &Budget,
+        operation: impl FnOnce(&mut Self) -> Result<T, String> + Send,
+    ) -> Result<T, String> {
         budget.check()?;
         let interrupt = self.agent.clone();
         std::thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(1);
             std::thread::Builder::new()
                 .spawn_scoped(scope, move || {
-                    let _ = tx.send(self.post(msg));
+                    let _ = tx.send(operation(self));
                 })
                 .map_err(|_| UNAVAILABLE)?;
             loop {
@@ -265,10 +402,12 @@ impl Transport for Session<'_> {
             }
         })
     }
-}
 
-impl Session<'_> {
     pub fn close(&mut self) {
+        if self.legacy_sse {
+            self.stream = None;
+            return;
+        }
         // Best effort session termination. No retry or reconnect on expiry.
         if !self.rejected
             && let (Some(id), Some(version)) = (&self.session, &self.protocol)
@@ -276,11 +415,11 @@ impl Session<'_> {
         {
             let mut req = self
                 .agent
-                .delete(self.url)
+                .delete(self.request_url.as_str())
                 .header(SESSION, session)
                 .header(PROTOCOL, version);
-            if let Some(token) = &self.bearer {
-                req = req.header("authorization", token);
+            for (name, value) in &self.headers {
+                req = req.header(name, value);
             }
             let _ = req
                 .config()
@@ -292,24 +431,44 @@ impl Session<'_> {
 }
 
 fn sse(mut reader: impl BufRead, id: u64) -> Result<Value, String> {
-    let mut line = String::new();
-    let mut data = String::new();
     let mut left = FRAME;
     loop {
+        let (_, data) = event(&mut reader, &mut left)?;
+        if let Some(result) = response(serde_json::from_str(&data).map_err(|_| INVALID)?, id)? {
+            return Ok(result);
+        }
+    }
+}
+
+// A legacy reader survives multiple requests. Bound each read before
+// allocating and count comments and ignored events against the same limit.
+fn event(reader: &mut impl BufRead, left: &mut usize) -> Result<(String, String), String> {
+    let mut line = String::new();
+    let mut kind = String::new();
+    let mut data = String::new();
+    loop {
         line.clear();
-        let count = reader.read_line(&mut line).map_err(|_| INVALID)?;
-        left = left.checked_sub(count).ok_or(TOO_LARGE)?;
+        let count = reader
+            .take(*left as u64 + 1)
+            .read_line(&mut line)
+            .map_err(|_| INVALID)?;
+        *left = left.checked_sub(count).ok_or(TOO_LARGE)?;
         if count == 0 {
             return Err(INVALID.into());
         }
         let field = line.trim_end_matches(['\r', '\n']);
-        if field.is_empty() && !data.trim().is_empty() {
-            if let Some(result) = response(serde_json::from_str(&data).map_err(|_| INVALID)?, id)? {
-                return Ok(result);
+        if field.is_empty() {
+            if !data.trim().is_empty() {
+                data.pop();
+                return Ok((kind, data));
             }
+            kind.clear();
             data.clear();
+        } else if let Some(value) = field.strip_prefix("event:") {
+            kind.clear();
+            kind.push_str(value.strip_prefix(' ').unwrap_or(value));
         } else if let Some(value) = field.strip_prefix("data:") {
-            data.push_str(value);
+            data.push_str(value.strip_prefix(' ').unwrap_or(value));
             data.push('\n');
         }
     }
@@ -318,6 +477,42 @@ fn sse(mut reader: impl BufRead, id: u64) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_headers_require_https_approved_values_and_safe_names() {
+        let url = "https://service.example/events";
+        let bindings = BTreeMap::from([("x-client-key".into(), "@x-client-key".into())]);
+        let values = SessionCredentials(BTreeMap::from([(
+            "@x-client-key".into(),
+            "private-value".into(),
+        )]));
+        let session = Session::new(url, Some("private-token"), &bindings, &values).unwrap();
+        assert_eq!(session.headers["x-client-key"], "private-value");
+        assert_eq!(session.headers["authorization"], "Bearer private-token");
+        assert!(session.headers.values().all(HeaderValue::is_sensitive));
+        assert!(!format!("{:?}", session.headers).contains("private"));
+        assert!(Session::new("http://localhost/sse", None, &bindings, &values).is_err());
+        assert!(Session::new(url, None, &bindings, &SessionCredentials(BTreeMap::new())).is_err());
+        for name in [
+            "authorization",
+            "mcp-session-id",
+            "host",
+            "proxy-authorization",
+            "x-forwarded-host",
+            "origin",
+            "connection",
+            "content-length",
+            "cookie",
+        ] {
+            let invalid = BTreeMap::from([(name.into(), "@x-client-key".into())]);
+            assert!(Session::new(url, Some("token"), &invalid, &values).is_err());
+        }
+        let invalid = SessionCredentials(BTreeMap::from([(
+            "@x-client-key".into(),
+            "one\r\nHost: two".into(),
+        )]));
+        assert!(Session::new(url, None, &bindings, &invalid).is_err());
+    }
 
     #[test]
     fn malformed_challenges_are_distinct_from_missing_headers() {

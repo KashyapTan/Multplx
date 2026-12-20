@@ -321,7 +321,7 @@ struct RuntimeSetup: View {
                 AstraDisclosure("Advanced", isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 0) {
                         ConcurrencySettings(host: host)
-                        AstraSettingRow(title: "Workspace folder", detail: host.home.path, icon: "folder") {
+                        AstraSettingRow(title: "Workspace folder", icon: "folder") {
                             WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
                         }
                         AstraSettingRow(title: "Multplx " + Self.version,

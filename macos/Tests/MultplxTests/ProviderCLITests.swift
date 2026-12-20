@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -45,8 +46,9 @@ struct ProviderCLITests {
         try await waitForSettings { connections.setup.phase == .package }
         let setup = connections.setup
         #expect(setup.title == "Codex 0.174.0 detected")
-        #expect(setup.primary?.title == "Continue with Codex")
-        #expect(setup.usesOptionsMenu && setup.alternatives.first?.title == "Use a separate account")
+        #expect(setup.primary?.title == "Use Codex profile")
+        #expect(setup.usesOptionsMenu && setup.alternateSignIn?.title == "Use a separate account")
+        #expect(!setup.menuOptions.contains { $0.action == .use(.detected) })
         #expect(setup.primary?.action == .useCLI(.detected))
         #expect(setup.offers(.use(.detected)))
         #expect(setup.detail.contains("CLI profile") && setup.detail.contains("refresh"))
@@ -65,6 +67,30 @@ struct ProviderCLITests {
         #expect(connections.models(.codex) == ["base", "custom/v2"])
         #expect(host.snapshot?.providers.first?.accountSource == .cli)
         #expect(connections.reviewSignOut()?.disconnect == true)
+    }
+
+    @Test func providerCLIInlineRecoveryChecksTheSameProfileWithoutAnAutomaticFallback() async throws {
+        let peer = SettingsPeer("installed")
+        await peer.supportsCLI(true, mode: "failed")
+        let (host, connections) = await setup(peer)
+        let view = HostedView(ProviderSetupControls(connections: connections, context: .chat)
+            .environment(\.accessibilityEnabled, true), width: 446, height: 580)
+        defer { view.close() }
+        try await view.wait(for: "visible private sign-in choice") {
+            view.widgetElements().contains { $0.id == "provider-private-sign-in" && $0.isEnabled }
+        }
+        #expect(await peer.connectSources.isEmpty)
+        try await view.pressWidget("Use Codex profile")
+        try await view.wait(for: "inline retry") {
+            view.widgetElements().contains { $0.id == "provider-cli-sign-in" && $0.isEnabled }
+        }
+        #expect(await peer.connectSources == ["cli"])
+        #expect(connections.models(.codex).isEmpty)
+        await peer.supportsCLI(true)
+        try await view.pressWidget("Check Codex CLI profile")
+        try await waitForSettings { connections.setup.phase == .ready }
+        #expect(host.snapshot?.providers.first?.accountSource == .cli)
+        #expect(await peer.connectSources == ["cli", "cli"])
     }
 
     @Test func providerCLIFailedCheckOnlyOffersPrivateLoginUntilUserChooses() async throws {
@@ -113,6 +139,8 @@ struct ProviderCLITests {
         let plan = connections.setup
         #if arch(arm64)
         #expect(plan.offers(.useCLI(.download)) && plan.offers(.use(.download)))
+        #expect(plan.primary?.title == "Download and use profile")
+        #expect(plan.alternateSignIn?.action == .use(.download))
         #expect(plan.detail.contains("176 MB") && plan.detail.contains("Codex history"))
         #endif
         #expect(plan.offers(.use(.choose)))

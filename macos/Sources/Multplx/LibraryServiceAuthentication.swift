@@ -58,7 +58,7 @@ struct LibraryServiceAuthentication: View {
                     Button(message == nil ? (item.serviceAuth == "required" ? "Reconnect" : "Sign in") : "Retry") {
                         start("review")
                     }
-                    Text(verbatim: item.detail).textSelection(.enabled)
+                    ToolEndpoint(address: item.detail)
                 }
             }
             if let message { Text(verbatim: message).textSelection(.enabled) }

@@ -1,6 +1,26 @@
 //! Library management under the existing main-target settings protocol.
 use serde::{Deserialize, Serialize};
 
+/// A workspace stdio definition accepts named session inputs only.
+/// Keep even rejected command lines out of request diagnostics.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env_vars: Vec<String>,
+}
+
+impl std::fmt::Debug for LocalServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[local MCP definition]")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryChoice {
@@ -9,6 +29,10 @@ pub struct LibraryChoice {
     pub providers: Vec<String>, // codex, claude, cursor
     pub roles: Vec<String>, // orchestrator, coordinator, sub-orchestrator, researcher, reviewer, implementer
     pub enabled: bool,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_env_file: Option<String>,
     #[serde(default)]
     pub approve_environment: bool, // explicit per service, after review of environment names
 }
@@ -29,6 +53,10 @@ pub(crate) struct LibraryItem {
     pub project_id: Option<String>, // null = workspace
     pub summary: String,
     pub detail: String,
+    /// Positions in the full reference list. A filename can end in the same
+    /// text used to label an executable, so the suffix alone is ambiguous.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_executable_indices: Option<Vec<usize>>,
     pub warnings: Vec<String>,
     pub blocked: Option<String>,
     pub conflicts: Vec<String>,
@@ -38,6 +66,14 @@ pub(crate) struct LibraryItem {
     pub environment: Vec<String>,       // variable names only
     pub authentication: Option<String>, // sign-in issue on approved server
     pub service_auth: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_file_external: Option<bool>,
+    pub source_values: bool,
+    pub autostart: bool,
+    pub local_stdio: bool,
+    pub startup_status: Option<String>,
     pub saved_enabled: bool,
     pub imported: bool,
     pub changed: bool,

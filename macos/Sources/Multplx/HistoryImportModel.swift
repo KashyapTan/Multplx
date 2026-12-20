@@ -9,6 +9,16 @@ import Observation
         let provider: ChatHarness
         let project: String?
         let messages: [Message]
+
+        // The host supplies the transcript's filtered working directory.
+        // Preserve a redaction or a plain project name as a label only.
+        var projectPath: String? {
+            guard let project, project.contains("/") else { return nil }
+            return project
+        }
+        var projectLabel: String {
+            projectPath.map(WorkspaceLocation.pathLabel) ?? project ?? "Unknown project"
+        }
     }
 
     struct Row: Decodable, Sendable {

@@ -125,6 +125,11 @@ extension MultplxUITests {
         name.click()
         name.typeText("local-proof")
         sheet.buttons["Local command"].click()
+        let profiles = sheet.buttons["Private profiles"]
+        try requireSetup(profiles.existsOrWait(timeout: 5), "Missing private profile destination")
+        profiles.click()
+        try requireSetup(sheet.checkBoxes["mcp-autostart"].waitForNonExistence(timeout: 5),
+                         "Private profile writes must not opt into workspace startup")
         let command = sheet.textFields["mcp-command"]
         XCTAssertTrue(command.waitForExistence(timeout: 5))
         command.click()
@@ -147,6 +152,8 @@ extension MultplxUITests {
         // The form can still be focused in the full path editor after choosing a file.
         // Check the reviewed executable independently from the persisted provider files.
         XCTAssertTrue(sheet.staticTexts["inert-server · Local command"].waitForExistence(timeout: 5))
+        try requirePathControl("Copy executable path", in: sheet)
+        assertDetailsHidden(["/commands/", "--verbose"], in: sheet)
         let title = "Review command and arguments"
         let disclosure = sheet.disclosureTriangles[title]
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
@@ -160,6 +167,7 @@ extension MultplxUITests {
         )).click()
         XCTAssertTrue(sheet.staticTexts["Argument 1"].waitForExistence(timeout: 5))
         XCTAssertFalse(sheet.staticTexts["Argument 2"].exists)
+        assertDetailsHidden(["/commands/"], in: sheet)
         // Saving used to clear the array while SwiftUI was still rendering these rows.
         submit.click()
         XCTAssertTrue(sheet.staticTexts["Added local-proof."].waitForExistence(timeout: 10))

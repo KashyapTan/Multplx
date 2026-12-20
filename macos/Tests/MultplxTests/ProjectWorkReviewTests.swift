@@ -57,9 +57,11 @@ private actor ProjectReviewPeer: NativeHostTransport {
                 await change()
             }
             let path = mode == .invalidPath ? "../unverified" : directory
+            let summary = mode == .retired ? "Retired worktree kept on disk.\n\(path)" :
+                "HEAD def\n\nWorking tree\n\nTracked changes from base\n+Hello"
             return try frame("artifact", [
                 "evidence_id": mode == .wrongArtifact ? "other" : "work",
-                "text": "\(path)\nBranch local\nBase abc\nHEAD def\n\nWorking tree\n\nTracked changes from base\n+Hello",
+                "text": "\(path)\nBranch local\nBase abc\n\(summary)",
                 "truncated": true
             ])
         case "cleanup":
@@ -91,6 +93,11 @@ private actor ProjectReviewPeer: NativeHostTransport {
         #expect(work.directory.path == folder.path)
         #expect(work.summary.hasPrefix("Branch local"))
         #expect(work.summary.hasSuffix("+Hello"))
+        #expect(work.cleanupLabel("Worktree retained at \(work.path). Modified.") == "Worktree retained. Modified.")
+        #expect(work.cleanupLabel("Other") == "Other")
+        let path = "/folder/name. with spaces."
+        #expect(ProjectWorkSnapshot.recoveryPath("Agent retired. Branch and files kept on disk at \(path).") == path)
+        #expect(ProjectWorkSnapshot.recoveryPath("Agent retired. No worktree was created.") == nil)
         #expect(work.truncated)
         #expect(try await ProjectWorkSnapshot.reviewCleanup(target, host: host) == "Retained for review.")
         #expect(await peer.actions == ["read_work", "cleanup"])
@@ -137,6 +144,9 @@ private actor ProjectReviewPeer: NativeHostTransport {
         let target = try #require(host.snapshot?.agents.first?.target)
         let work = try await ProjectWorkSnapshot.read(target, host: host)
         #expect(work.directory.path == folder.path)
+        #expect(work.path.utf8.elementsEqual(folder.path.utf8))
+        #expect(work.summary.hasSuffix("Retired worktree kept on disk."))
+        #expect(!work.summary.contains(folder.path))
         #expect(!ProjectWorkSnapshot.canReviewCleanup(target, host: host))
         #expect(await peer.actions == ["read_work"])
     }

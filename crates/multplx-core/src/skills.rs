@@ -12,7 +12,7 @@ use crate::filesystem::{atomic_replace, read_bounded_regular};
 
 mod import;
 mod launch;
-pub use import::{import, import_with};
+pub use import::{import, import_checked, import_with};
 pub use launch::Projection;
 
 const PROVIDERS: &[&str] = &["claude", "codex", "cursor", "pi"];

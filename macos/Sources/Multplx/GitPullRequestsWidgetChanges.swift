@@ -51,7 +51,7 @@ import SwiftUI
         AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let project = host.snapshot?.projects.first(where: { $0.id == scope.projectID }) {
-                    Text(project.name).font(.headline)
+                    Text(verbatim: project.displayName).font(.headline)
                 }
                 if scope.managed {
                     AstraDisclosure(scope.target.taskID) {
@@ -83,7 +83,7 @@ import SwiftUI
                             .help("Return to the changed files")
                             .accessibilityLabel("Show all changed files")
                         if let row = result.data.files.first(where: { $0.id == file }) {
-                            fileLabel(row)
+                            fileRow(row, name: fileName(row.path), selectable: false)
                             if issue == nil, !busy, let patch = result.data.patch {
                                 GitPatchPreview(text: patch, truncated: result.data.truncated)
                             }
@@ -119,22 +119,10 @@ import SwiftUI
                 .foregroundStyle(.orange)
         }
         if data.tracked == 0 { Text("No tracked changes for this comparison.").foregroundStyle(.secondary) }
+        let names = Dictionary(grouping: data.files.map(\.path) + data.names, by: fileName)
         LazyVStack(alignment: .leading, spacing: 6) {
             ForEach(data.files) { row in
-                if row.additions == nil {
-                    fileLabel(row)
-                } else {
-                    Button { file = row.id } label: {
-                        HStack {
-                            fileLabel(row)
-                            AstraIcon("chevron-right", size: 12).foregroundStyle(.secondary)
-                        }
-                        .padding(8).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
-                    }.buttonStyle(.plain).disabled(busy || issue != nil)
-                    .help("View changes to \(displayPath(row.path))")
-                    .accessibilityLabel("View changes to \(displayPath(row.path))")
-                    .accessibilityValue(fileDescription(row))
-                }
+                fileRow(row, name: fileName(row.path, distinguishing: names), selectable: row.additions != nil)
             }
         }
         if data.untracked > 0 {
@@ -144,28 +132,57 @@ import SwiftUI
                 Text("Showing the first \(data.names.count) names.").foregroundStyle(.orange)
             }
             ForEach(data.names.indices, id: \.self) { index in
-                Text(verbatim: displayPath(data.names[index])).font(.callout.monospaced()).textSelection(.enabled)
+                let path = data.names[index]
+                HStack(spacing: 6) {
+                    Text(verbatim: fileName(path, distinguishing: names)).font(.callout.monospaced()).textSelection(.enabled)
+                    WorkspacePathButton(path: path, actionLabel: "Copy file path")
+                }
             }
         }
     }
 
-    private func displayPath(_ path: String) -> String {
-        path.rangeOfCharacter(from: .controlCharacters) == nil
-            && path == path.trimmingCharacters(in: .whitespaces) ? path : path.debugDescription
+    private func fileName(_ path: String) -> String {
+        let name = WorkspaceLocation.pathLabel(path)
+        return name.rangeOfCharacter(from: .controlCharacters) == nil
+            && name == name.trimmingCharacters(in: .whitespaces) ? name : name.debugDescription
     }
 
-    private func fileDescription(_ row: GitChanges.File) -> String {
-        let origin = row.previous.map { "Renamed from " + displayPath($0) + ", " } ?? ""
-        guard let plus = row.additions, let minus = row.deletions else { return origin + "Line counts unavailable" }
-        return origin + "\(plus) additions, \(minus) deletions"
+    private func fileName(_ path: String, distinguishing names: [String: [String]]) -> String {
+        let name = fileName(path)
+        return names[name]?.count == 1 ? name : WorkspaceLocation.distinguish(name, id: path)
     }
 
-    private func fileLabel(_ row: GitChanges.File) -> some View {
+    private func fileRow(_ row: GitChanges.File, name: String, selectable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if let previous = row.previous {
-                Text(verbatim: "From " + displayPath(previous)).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(verbatim: "From " + fileName(previous)).font(.caption).foregroundStyle(.secondary)
+                    WorkspacePathButton(path: previous, actionLabel: "Copy previous file path")
+                }
             }
-            Text(verbatim: displayPath(row.path)).font(.callout.monospaced())
+            HStack(spacing: 6) {
+                if selectable, let plus = row.additions, let minus = row.deletions {
+                    Button { file = row.id } label: {
+                        HStack {
+                            fileLabel(row, name: name)
+                            AstraIcon("chevron-right", size: 12).foregroundStyle(.secondary)
+                        }
+                        .padding(8).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
+                    }.buttonStyle(.plain).disabled(busy || issue != nil)
+                    .help("View changes to \(name)")
+                    .accessibilityLabel("View changes to \(name)")
+                    .accessibilityValue(Text(verbatim: "\(plus) additions, \(minus) deletions"))
+                } else {
+                    fileLabel(row, name: name)
+                }
+                WorkspacePathButton(path: row.path, actionLabel: "Copy file path")
+            }
+        }
+    }
+
+    private func fileLabel(_ row: GitChanges.File, name: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: name).font(.callout.monospaced())
             if let plus = row.additions, let minus = row.deletions {
                 GitDelta(plus: plus, minus: minus).font(.caption.weight(.semibold))
             } else { Text("Binary").font(.caption).foregroundStyle(.secondary) }

@@ -40,7 +40,8 @@ impl Catalog {
 
 impl Record {
     pub(super) fn digest(&self, id: &str) -> LibraryResult<String> {
-        digest(&(
+        // Preserve the v1 digest for all existing, on-demand records.
+        let fields = (
             id,
             &self.project,
             &self.copy,
@@ -48,7 +49,14 @@ impl Record {
             &self.roles,
             self.enabled,
             &self.nonce,
-        ))
+        );
+        if let Some(pin) = &self.env_file {
+            digest(&("envFile", pin, self.autostart, fields))
+        } else if self.autostart {
+            digest(&("autostart", fields))
+        } else {
+            digest(&fields)
+        }
     }
 
     fn for_provider(&self, provider: &str) -> bool {
@@ -60,6 +68,12 @@ impl Record {
 }
 
 impl Server {
+    pub(super) fn automatic(&self) -> bool {
+        match self {
+            Self::Stdio { automatic, .. } | Self::Http { automatic, .. } => *automatic,
+        }
+    }
+
     pub(super) fn entry(&self) -> Value {
         match self {
             Self::Stdio { command, args, .. } => json!({"command":command,"args":args}),
@@ -69,6 +83,56 @@ impl Server {
 }
 
 impl Candidate {
+    // Presentation changes (for example showing the approved URL path) do
+    // not change the source, its effective policy or the executable pin.
+    pub(super) fn approval_digest(&self) -> LibraryResult<String> {
+        digest(&(
+            &self.source,
+            &self.origin,
+            self.project,
+            &self.name,
+            &self.kind,
+            &self.blocked,
+            self.disabled,
+            self.manual,
+            &self.fingerprint,
+            &self.env_file,
+            &self.binding_digest,
+            &self.payload,
+        ))
+    }
+
+    // A v1 variable reference granted manual entry only. Keep that mode for
+    // this exact definition on upgrade, including after a host restart.
+    pub(super) fn retain_manual_bindings(&mut self, saved: &Candidate) {
+        if saved.server().is_none_or(Server::automatic)
+            || self.fingerprint != saved.fingerprint
+            || self.env_file.is_some()
+        {
+            return;
+        }
+        self.set_automatic_bindings(false);
+    }
+
+    pub(super) fn set_automatic_bindings(&mut self, approved: bool) {
+        if let Some(Payload::Mcp(
+            Server::Stdio {
+                automatic,
+                literals,
+                ..
+            }
+            | Server::Http {
+                automatic,
+                literals,
+                ..
+            },
+        )) = self.payload.as_mut()
+            && literals.is_empty()
+        {
+            *automatic = approved;
+        }
+    }
+
     pub(super) fn server(&self) -> Option<&Server> {
         if let Some(Payload::Mcp(server)) = &self.payload {
             Some(server)
@@ -78,16 +142,11 @@ impl Candidate {
     }
 
     pub(super) fn environment(&self) -> Vec<String> {
-        match self.server() {
-            Some(Server::Stdio { env, .. }) => env
-                .values()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            Some(Server::Http { bearer_env, .. }) => bearer_env.iter().cloned().collect(),
-            None => vec![],
-        }
+        self.server()
+            .into_iter()
+            .flat_map(secrets::names)
+            .cloned()
+            .collect()
     }
 
     pub(super) fn native_conflict(&self, root: &Path) -> bool {
@@ -119,7 +178,7 @@ fn fresh(
     project: Option<&Path>,
     checkout: Option<&Path>,
     selected: &[&Candidate],
-) -> LibraryResult<std::collections::BTreeSet<String>> {
+) -> LibraryResult<BTreeMap<String, Candidate>> {
     let scan = if let Some(worktree) =
         checkout.filter(|path| Some(*path) != project && !selected.is_empty())
     {
@@ -127,7 +186,22 @@ fn fresh(
     } else {
         catalog.refresh(root, project, selected)?
     };
-    scan.items.iter().map(digest).collect()
+    // The reviewed digest includes the original definition fingerprint.
+    // Only the matching in-memory candidate can supply source-bound values.
+    scan.items
+        .into_iter()
+        .map(|mut item| {
+            if let Some(saved) = selected.iter().find(|c| {
+                c.origin == item.origin
+                    && c.source == item.source
+                    && c.kind == item.kind
+                    && c.project == item.project
+            }) {
+                item.retain_manual_bindings(saved);
+            }
+            Ok((item.approval_digest()?, item))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -164,22 +238,29 @@ pub(crate) fn approved_in_checkout(
         .filter(|(id, r)| eligible(id, r))
         .map(|(_, r)| &r.copy)
         .collect::<Vec<_>>();
-    let current = fresh(&catalog, root, project, checkout, &selected)?;
+    let mut current = fresh(&catalog, root, project, checkout, &selected)?;
     let mut result = vec![];
     for (id, r) in catalog.saved {
-        if !eligible(&id, &r)
-            || !current.contains(&digest(&r.copy)?)
-            || (provider == "codex" && r.copy.native_conflict(root))
-        {
+        if !eligible(&id, &r) || (provider == "codex" && r.copy.native_conflict(root)) {
+            continue;
+        }
+        let Some(mut live) = current.remove(&r.copy.approval_digest()?) else {
+            continue;
+        };
+        // Inventory and access snapshots never need environment values.
+        if requested.is_some() {
+            envfile::bind(&r, &mut live)?;
+        } else if envfile::change(&r).is_some() {
             continue;
         }
         result.push(Approved {
+            autostart: r.autostart,
             id,
             revision: r.revision,
             name: r.copy.name,
             summary: r.copy.summary,
             manual: r.copy.manual,
-            payload: r.copy.payload.ok_or(UNSAFE)?,
+            payload: live.payload.ok_or(UNSAFE)?,
         });
     }
     Ok(result)
@@ -211,12 +292,14 @@ pub(crate) fn auth_target(root: &Path, id: &str, revision: &str) -> LibraryResul
         .filter(|r| r.revision == revision && r.enabled)
         .ok_or(STALE)?;
     let project = record.project.as_ref().map(|s| s.path.as_path());
-    if record.project.as_ref().is_some_and(|s| !s.matches(project))
-        || !fresh(&catalog, root, project, None, &[&record.copy])?.contains(&digest(&record.copy)?)
-    {
+    if record.project.as_ref().is_some_and(|s| !s.matches(project)) {
         return Err(STALE.into());
     }
-    record.copy.server().cloned().ok_or_else(|| INVALID.into())
+    let mut live = fresh(&catalog, root, project, None, &[&record.copy])?
+        .remove(&record.copy.approval_digest()?)
+        .ok_or(STALE)?;
+    envfile::bind(record, &mut live)?;
+    live.server().cloned().ok_or_else(|| INVALID.into())
 }
 
 pub(crate) fn skill_rows(root: &Path, projects: &[PathBuf]) -> LibraryResult<Vec<SkillRow>> {
@@ -249,7 +332,7 @@ pub(crate) fn skill_rows(root: &Path, projects: &[PathBuf]) -> LibraryResult<Vec
                 revision: r.revision.clone(),
                 name: r.copy.name.clone(),
                 summary: r.copy.summary.clone(),
-                enabled: r.enabled && current.contains(&digest(&r.copy)?),
+                enabled: r.enabled && current.contains_key(&r.copy.approval_digest()?),
                 manual: r.copy.manual,
                 providers: r.providers.clone(),
                 project: project.map(Path::to_path_buf),

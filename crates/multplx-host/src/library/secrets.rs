@@ -1,5 +1,6 @@
-//! No ambient environment fallback. Only an explicit main-window request can
-//! supply all references for one saved approval in this host process.
+//! The host never inherits a shell environment. Only the main-window pipe
+//! supplies named inputs. Source literals come from the exact, freshly verified
+//! definition and never appear in the persisted server or credential form.
 use super::{Server, auth_target, mcp};
 use crate::protocol::SessionCredentials;
 use std::{
@@ -13,6 +14,9 @@ type Binding = (PathBuf, String, String);
 enum Slot {
     Checking(Weak<()>),
     Ready(u64, Arc<SessionCredentials>),
+    // Reuse the same identity during a call without keeping a second copy of
+    // the source in memory between operations. Its grant is the revision itself.
+    Source(Weak<SessionCredentials>),
 }
 type Sessions = BTreeMap<Binding, Slot>;
 static SESSIONS: Mutex<Sessions> = Mutex::new(BTreeMap::new());
@@ -46,13 +50,103 @@ impl SessionCredentials {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub(crate) fn sensitive(&self) -> Vec<&String> {
+        self.0
+            .iter()
+            .filter_map(|(key, value)| {
+                (!value.is_empty() && !ordinary_setting(key, value)).then_some(value)
+            })
+            .collect()
+    }
 }
 
-fn names(server: &Server) -> BTreeSet<&String> {
+// Common options (DEBUG=1, MODE=read, LANG=es) can match fixed schema
+// keys or syntax in every response. Never exempt a credential by its value.
+fn ordinary_setting(key: &str, value: &str) -> bool {
+    const PRIVATE: &[&str] = &[
+        "AUTH",
+        "TOKEN",
+        "KEY",
+        "SECRET",
+        "PASS",
+        "CREDENTIAL",
+        "COOKIE",
+        "PIN",
+    ];
+    const FLAGS: &[&str] = &[
+        "DEBUG", "PORT", "ENABLED", "VERBOSE", "FLAG", "TRACE", "DISABLED",
+    ];
+    const SCALAR: &[&str] = &[
+        "LANG", "LOCALE", "LANGUAGE", "MODE", "ENV", "LEVEL", "FORMAT", "TYPE",
+    ];
+    let name = key.trim_start_matches('@').to_ascii_uppercase();
+    if PRIVATE.iter().any(|part| name.contains(part)) {
+        return false;
+    }
+    let option = name.rsplit('_').next().unwrap_or_default();
+    if (key.starts_with('@') || FLAGS.contains(&option))
+        && (matches!(value, "true" | "false" | "on" | "off") || value.parse::<u16>().is_ok())
+    {
+        return true;
+    }
+    SCALAR.contains(&option)
+        && ((value.len() <= 3 && value.bytes().all(|b| b.is_ascii_alphabetic()))
+            || matches!(
+                value,
+                "read"
+                    | "write"
+                    | "text"
+                    | "object"
+                    | "string"
+                    | "json"
+                    | "array"
+                    | "number"
+                    | "boolean"
+            ))
+}
+
+pub(super) fn references(server: &Server) -> BTreeSet<&String> {
     match server {
         Server::Stdio { env, .. } => env.values().collect(),
-        Server::Http { bearer_env, .. } => bearer_env.iter().collect(),
+        Server::Http {
+            bearer_env,
+            headers,
+            ..
+        } => bearer_env.iter().chain(headers.values()).collect(),
     }
+}
+
+pub(super) fn names(server: &Server) -> BTreeSet<&String> {
+    references(server)
+        .into_iter()
+        .filter(|name| !name.starts_with('@'))
+        .collect()
+}
+
+fn literals(server: &Server) -> Result<&Values, String> {
+    let (automatic, values) = match server {
+        Server::Stdio {
+            automatic,
+            literals,
+            ..
+        }
+        | Server::Http {
+            automatic,
+            literals,
+            ..
+        } => (*automatic, literals),
+    };
+    if (!automatic && !values.is_empty())
+        || !values.keys().eq(references(server)
+            .into_iter()
+            .filter(|name| name.starts_with('@')))
+    {
+        return Err(
+            "Source settings changed or are unavailable. Scan and review this server again.".into(),
+        );
+    }
+    Ok(values)
 }
 
 fn validate(server: &Server, values: &Values) -> Result<(), String> {
@@ -60,14 +154,18 @@ fn validate(server: &Server, values: &Values) -> Result<(), String> {
     if values.is_empty() || !values.keys().eq(names(server)) {
         return Err("Supply only the requested credentials for this service.".into());
     }
-    for value in values.values() {
+    for (name, value) in values {
+        let http = matches!(server, Server::Http { .. });
+        let bearer = matches!(server, Server::Http { bearer_env: Some(key), .. } if name == key);
         if value.len() > 8192
             || value.trim().is_empty()
             || value.chars().any(char::is_control)
-            || (matches!(server, Server::Http { .. })
-                && !value.bytes().all(|b| b.is_ascii_graphic()))
+            || (http && !value.is_ascii())
+            || (bearer && value.contains(' '))
         {
-            return Err("Check each credential and enter it again.".into());
+            return Err(format!(
+                "Check {name} and enter a valid single-line value for this service."
+            ));
         }
     }
     Ok(())
@@ -79,7 +177,7 @@ pub(crate) fn prepare(
     home: &Path,
     id: String,
     revision: String,
-    values: SessionCredentials,
+    mut values: SessionCredentials,
     projects: Vec<multplx_domain::project_registry::ProjectBinding>,
 ) -> Result<impl FnOnce() -> Result<(), String> + Send + 'static, String> {
     let key: Binding = (home.into(), id, revision);
@@ -100,12 +198,15 @@ pub(crate) fn prepare(
         super::auth_scope(root, id, &projects)?;
         let server = auth_target(root, id, revision)?;
         validate(&server, &values.0)?;
+        values.0.extend(literals(&server)?.clone());
         let mut entries = sessions();
         if !matches!(entries.get(&key), Some(Slot::Checking(p)) if p.ptr_eq(&Arc::downgrade(&ticket)))
         {
             return Err("Credential entry cancelled. Review this service again.".into());
         }
-        entries.insert(key, Slot::ready(values));
+        entries.insert(key.clone(), Slot::ready(values));
+        drop(entries);
+        mcp::refresh(root, id);
         Ok(())
     })
 }
@@ -118,23 +219,42 @@ pub(crate) fn credentials(
     revision: &str,
     server: &Server,
 ) -> Result<Arc<SessionCredentials>, String> {
+    let source = literals(server)?;
     let required = names(server);
-    let Some(first) = required.first() else {
+    if required.is_empty() && source.is_empty() {
         return Ok(Arc::new(SessionCredentials(Values::new())));
-    };
-    let entries = sessions();
-    if let Some(Slot::Ready(_, values)) = entries.get(&(home.into(), id.into(), revision.into()))
-        && values.0.keys().eq(required.iter().copied())
-    {
-        return Ok(Arc::clone(values));
     }
-    Err(format!(
-        "Enter {first} in the tools library for this session."
-    ))
+    let key: Binding = (home.into(), id.into(), revision.into());
+    let mut entries = sessions();
+    let current = match entries.get(&key) {
+        Some(Slot::Ready(_, values)) => Some(Arc::clone(values)),
+        Some(Slot::Source(weak)) => weak.upgrade(),
+        _ => None,
+    };
+    if let Some(values) = current {
+        if values.0.keys().eq(references(server))
+            && source
+                .iter()
+                .all(|(name, value)| values.get(name) == Some(value))
+        {
+            return Ok(values);
+        }
+        return Err("The server settings changed. Review this server again.".into());
+    }
+    if let Some(first) = required.first() {
+        return Err(format!(
+            "Enter {first} in the tools library for this session."
+        ));
+    }
+    let values = Arc::new(SessionCredentials(source.clone()));
+    entries.retain(|_, entry| !matches!(entry, Slot::Source(p) if p.strong_count() == 0));
+    entries.insert(key, Slot::Source(Arc::downgrade(&values)));
+    Ok(values)
 }
 
 pub(crate) fn revoke(home: &Path, id: &str, revision: &str) {
     sessions().remove(&(home.into(), id.into(), revision.into()));
+    mcp::refresh(home, id);
 }
 
 pub(crate) fn forget(home: &Path, id: &str) {
@@ -142,8 +262,9 @@ pub(crate) fn forget(home: &Path, id: &str) {
 }
 
 #[cfg(test)]
-pub(crate) fn fixture(home: &Path, id: &str, revision: &str, server: &Server, values: Values) {
+pub(crate) fn fixture(home: &Path, id: &str, revision: &str, server: &Server, mut values: Values) {
     validate(server, &values).unwrap();
+    values.extend(literals(server).unwrap().clone());
     sessions().insert(
         (home.into(), id.into(), revision.into()),
         Slot::ready(SessionCredentials(values)),
@@ -162,6 +283,9 @@ mod tests {
     #[test]
     fn checks_exact_names_and_safe_values_before_use() {
         let server = Server::Stdio {
+            cwd: None,
+            literals: Default::default(),
+            automatic: false,
             command: "/test/mcp".into(),
             args: vec![],
             sha256: "0".repeat(64),
@@ -262,3 +386,6 @@ mod tests {
         forget(&root, id);
     }
 }
+
+#[cfg(test)]
+mod bindings;

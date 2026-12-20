@@ -121,6 +121,13 @@ struct MCPDraft {
     var arguments: [Argument] = []
     var targets = Set(ChatHarness.allCases)
     var enableCodex = false
+    var privateProfiles = false
+    var cwd = ""
+    var environment = ""
+    var audience = LibraryAudience()
+    var autostart = false
+
+    var usesLibrary: Bool { !remote && !privateProfiles }
 
     var providers: [ChatHarness] { ChatHarness.allCases.filter { targets.contains($0) } }
 
@@ -184,7 +191,8 @@ struct MCPDraft {
 
 @MainActor @Observable final class MCPSettingsModel {
     enum Screen {
-        case list, add, confirmAdd(MCPDraft), remove(MCPInventory.Server), changeCodex(MCPInventory.Server, MCPInventory.Review?)
+        case list, add, confirmAdd(MCPDraft), confirmLocal(MCPLocalReview)
+        case remove(MCPInventory.Server), changeCodex(MCPInventory.Server, MCPInventory.Review?)
     }
 
     private(set) var target: NativeTarget?
@@ -193,6 +201,7 @@ struct MCPDraft {
     private(set) var error: String?
     private(set) var result: String?
     private(set) var screen = Screen.list
+    var approveEnvironment = false
     var draft = MCPDraft()
     var search = ""
     var expanded: Int?
@@ -200,6 +209,7 @@ struct MCPDraft {
     func show(_ screen: Screen) {
         guard !busy else { return }
         self.screen = screen
+        approveEnvironment = false
         error = nil
         result = nil
         if case .list = screen { draft = MCPDraft() }
@@ -213,8 +223,22 @@ struct MCPDraft {
         return try draft.request(existing: configured.map(\.name))
     }
 
+    func reviewLocal(host: NativeHostStore) async {
+        guard !busy, case .add = screen, draft.usesLibrary else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        approveEnvironment = false
+        do {
+            guard let target, target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
+            screen = .confirmLocal(try await MCPLocalReview.preview(draft, host: host, target: target))
+        } catch {
+            self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
     func review() {
-        guard !busy, case .add = screen else { return }
+        guard !busy, case .add = screen, !draft.usesLibrary else { return }
         do {
             _ = try server(draft)
             show(.confirmAdd(draft))
@@ -280,11 +304,16 @@ struct MCPDraft {
         error = nil
         do {
             guard let target, target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
-            let change: ExtensionSettings.Change
+            let change: ExtensionSettings.Change?
             let notice: String
             var addedName: String?
             switch screen {
             case .list, .add: return
+            case .confirmLocal(let review):
+                guard !review.item.requiresApproval || approveEnvironment else { return }
+                let message = try await review.add(host: host, target: target, approved: approveEnvironment)
+                change = nil
+                notice = "Added \(review.server.name) to Tool library." + (message.map { " " + $0 } ?? "")
             case .confirmAdd(let draft):
                 change = .addMCP(try server(draft))
                 addedName = draft.name
@@ -306,7 +335,7 @@ struct MCPDraft {
                 change = .removeMCP(server.name, revision)
                 notice = "Removed \(server.name)."
             }
-            try await ExtensionSettings.save(change, host: host, target: target)
+            if let change { try await ExtensionSettings.save(change, host: host, target: target) }
             // A receipt settles the edit even if the catalog read below fails.
             screen = .list
             draft = MCPDraft()

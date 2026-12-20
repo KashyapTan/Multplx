@@ -28,6 +28,8 @@ struct PortfolioFreshness: Sendable {
 }
 
 struct PortfolioProject: Identifiable, Sendable {
+    var displayName: String { WorkspaceLocation.label(name) }
+
     let id: String
     let name: String
     let path: String?

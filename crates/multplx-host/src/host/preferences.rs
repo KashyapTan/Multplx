@@ -271,6 +271,10 @@ impl Account {
         };
         if drift {
             self.set_plan(false)?;
+            // A revoked charge approval cannot repair a stale login.
+            // Recheck the original identity first, then review the plan.
+            self.verification_required = true;
+            self.usage = None;
         }
         Ok(drift)
     }
@@ -723,6 +727,9 @@ fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
             .invalidate_plan(&Observation::Failure(Error::Auth), Some(&id))
             .is_ok()
     );
+    assert!(state.providers["cursor"].verification_required);
+    assert!(!state.providers["cursor"].plan_allowed("cursor"));
+    assert!(state.verified_account("cursor").is_none());
     assert!(state.chats[MAIN].launch_account(&state).is_err());
 }
 

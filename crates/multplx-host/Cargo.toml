@@ -15,6 +15,7 @@ multplx-domain = { path = "../multplx-domain" }
 base64 = "0.23"
 flate2 = "1"
 http = "1.5"
+regex.workspace = true
 rustix = { workspace = true, features = ["rand", "event"] }
 semver = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }

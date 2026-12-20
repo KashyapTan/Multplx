@@ -14,12 +14,13 @@ const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK);
 
-struct Budget {
+struct Budget<'a> {
+    check_name: &'a dyn Fn(&OsStr) -> Result<(), String>,
     entries: usize,
     bytes: u64,
 }
 
-impl Budget {
+impl Budget<'_> {
     fn copy(&mut self, source: File, target: &Path, depth: u8) -> Result<(), String> {
         if self.entries == 0 || depth > 16 {
             return Err("Folder exceeds 2048 entries or 16 levels".into());
@@ -40,6 +41,7 @@ impl Budget {
                 if name == ".git" {
                     return Err("Select a skill folder without Git metadata".into());
                 }
+                (self.check_name)(name)?;
                 let child = openat(&source, name, READ, Mode::empty())
                     .map_err(|_| "Cannot import linked or unreadable files")?;
                 self.copy(child.into(), &target.join(name), depth + 1)?;
@@ -109,6 +111,17 @@ pub fn import_with(
     path: &Path,
     prepare: impl FnOnce(&Path, &str) -> Result<(), String>,
 ) -> Result<(), String> {
+    import_checked(home, path, |_| Ok(()), prepare)
+}
+
+/// Reject a disallowed entry before opening it or creating a staged copy.
+/// The CLI uses the ordinary unfiltered importer above.
+pub fn import_checked(
+    home: &Path,
+    path: &Path,
+    check_name: impl Fn(&OsStr) -> Result<(), String>,
+    prepare: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let config =
         crate::paths::ExistingRoot::open(home.join("config")).map_err(|e| e.to_string())?;
     let input = open_selection(path)?;
@@ -129,6 +142,7 @@ pub fn import_with(
         .map_err(|e| e.to_string())?;
     let tree = staging.path().join("skill");
     let mut budget = Budget {
+        check_name: &check_name,
         entries: 2048,
         bytes: 32 * 1024 * 1024,
     };

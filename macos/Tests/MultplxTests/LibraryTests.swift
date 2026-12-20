@@ -25,11 +25,135 @@ private func libraryScan(_ rows: [[String: Any]]) throws -> ExtensionSettingsPee
 }
 
 extension ExtensionSettingsTests {
+    @Test func libraryDiagnosticPreservesExactPathsWithPunctuation() {
+        let path = "/Volumes/Dr. Smith/skills/report (2)  "
+        for prefix in ["Cannot read ", "Broken link at ", "Cannot resolve ", "Expected a regular file at ",
+                       "Local command · ", "Remote URL · ", "MCP server · "] {
+            #expect(ToolNotice(message: prefix + path).location?.path == path)
+        }
+        #expect(ToolNotice(message: "Check /tmp/file. Please rescan.").location == nil)
+        #expect(ToolNotice(message: "Local command · Managed").location == nil)
+    }
+
+    @Test func librarySupportingFilesPreserveLiteralExecutableSuffixesAndSpaces() throws {
+        var row = libraryRow("folder")
+        row["skill_executable_indices"] = [1, 2]
+        let data = try JSONSerialization.data(withJSONObject: row)
+        let indices = try JSONDecoder().decode(Multplx.LibraryItem.self, from: data).skillExecutableIndices
+        let reported = "scripts/read (executable)"
+        let plain = ToolFileEntry(reported, index: 0, executableIndices: indices)
+        let script = ToolFileEntry(reported, index: 1, executableIndices: indices)
+        #expect(!plain.executable && !plain.ambiguous && plain.path == reported)
+        #expect(script.executable && script.path == "scripts/read")
+        let path = "scripts/  read (SQL) (executable)  "
+        let padded = ToolFileEntry(path + " (executable)", index: 2, executableIndices: indices)
+        #expect(padded.path == path)
+        let legacy = ToolFileEntry(reported, index: 0, executableIndices: nil)
+        #expect(legacy.ambiguous && legacy.path == reported && !legacy.executable)
+    }
+
+    @Test func libraryCommandDetailSeparatesArgumentsAndCopyTargets() throws {
+        let executable = "/private/tmp/Local Tools [Dev]/commands/archive"
+        let launch = try #require(ToolCommand(detail: executable + #" ["--data=/tmp/Quarter 1/output","--offline"]"#))
+        #expect(launch.executable == executable)
+        #expect(launch.arguments == ["--data=/tmp/Quarter 1/output", "--offline"])
+        #expect(ToolArgument(launch.arguments[0]) == .path(option: "--data", value: "/tmp/Quarter 1/output"))
+        #expect(ToolArgument(launch.arguments[1]) == .literal("--offline"))
+        #expect(ToolArgument("/tmp/value", previous: "--password") == .hidden)
+        #expect(ToolArgument("--token=/tmp/private") == .hidden)
+        #expect(ToolArgument("https://user:password@fixture.invalid/path") == .hidden)
+        #expect(ToolArgument("/tmp/script --key=hidden") == .hidden)
+        #expect(ToolArgument("--data=/tmp/report?token=hidden") == .hidden)
+        #expect(ToolArgument("/tmp/config=x") == .path(option: "", value: "/tmp/config=x"))
+        #expect(ToolArgument("/tmp/Project - Blue/data") == .path(option: "", value: "/tmp/Project - Blue/data"))
+        #expect(ToolArgument("/tmp/check --quiet") == .literal("/tmp/check --quiet"))
+        #expect(ToolArgument("--config=./folder/a=b") == .path(option: "--config", value: "./folder/a=b"))
+        for literal in ["@scope/pkg@1", "owner/repo", "https://fixture.invalid/path", "run /tmp/f",
+                        "alpha:beta/sub", "=./foo", "two words"] {
+            #expect(ToolArgument(literal) == .literal(literal))
+        }
+        #expect(ToolCommand(detail: "/bin/program --unsafe []") == nil)
+        #expect(ToolCommand(detail: "/bin/program --token=hidden []") == nil)
+        #expect(ToolCommand(detail: "/bin/program && echo []") == nil)
+        let unusual = "/Volumes/R&D/Tools/archive"
+        #expect(ToolCommand(detail: unusual + " []")?.executable == unusual)
+        #expect(ToolArgument(unusual) == .literal(unusual))
+        #expect(ToolCommand(detail: executable + " []")?.arguments.isEmpty == true)
+        #expect(ToolCommand(detail: executable + " [invalid]") == nil)
+    }
+
+    @Test func libraryCommandDetailsAreOptInAndCopyExactPaths() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let command = "/private/tmp/Local Tools/archive"
+        let argument = "/private/tmp/Local Tools/data.json"
+        let view = HostedView(ToolCommandSummary(command: command, arguments: ["--data=" + argument, "--offline"],
+                                                 pasteboard: board)
+            .environment(\.accessibilityEnabled, true).padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).astraPanel(),
+            width: 340, height: 244)
+        view.window.appearance = NSAppearance(named: .darkAqua)
+        defer { view.close() }
+        func visible(_ text: String) -> Bool {
+            view.widgetElements().contains { $0.label.contains(text) || $0.value.contains(text) }
+        }
+        try await view.wait(for: "executable button") { visible("Copy executable path") }
+        #expect(!visible("/private/tmp") && !visible("--offline") && !visible("[]"))
+        try await view.pressWidget("Copy executable path")
+        try await view.wait(for: "exact command path") { board.string(forType: .string) == command }
+        try await view.pressWidget("2 arguments")
+        try await view.wait(for: "argument copy button") { visible("Copy argument 1 path") }
+        #expect(!visible("/private/tmp"))
+        try await captureLayout(view.host, name: "library-command-arguments-340")
+        try await view.pressWidget("Copy argument 1 path")
+        try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
+    }
+
+    @Test func libraryCommandReviewLayout() async throws {
+        let path = "/private/var/folders/demo/T/multplx-ui.sample/Local Tools/commands/inert-server"
+        var server = libraryRow("archive", source: "cursor", kind: "mcp")
+        server["local_stdio"] = true
+        server["summary"] = "Local command"
+        server["detail"] = path + " []"
+        let scan = try libraryScan([server])
+        for width in [340, 720] {
+            let peer = ExtensionSettingsPeer([scan])
+            let host = await peer.connect()
+            let domain = "LibraryCommand." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: domain))
+            defer {
+                defaults.removePersistentDomain(forName: domain)
+                try? FileManager.default.removeItem(at: host.home)
+            }
+            let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+            let model = LibraryModel()
+            let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+                .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
+                .padding(16).font(.system(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
+                width: CGFloat(width), height: 680)
+            defer { view.close() }
+            view.window.appearance = NSAppearance(named: .darkAqua)
+            try await view.wait(for: "new local server") { model.visible.count == 1 }
+            model.customize(.init(destinations: ["codex", "cursor"], recipients: Set(LibraryAudience.roles.dropLast())))
+            let candidate = try #require(model.visible.first)
+            model.beginReview(of: candidate)
+            #expect(model.canApply && model.startup.isEmpty)
+            try await captureLayout(view.host, name: "library-command-review-\(width)")
+            #expect(!view.widgetElements().contains { $0.label.contains("/private/") || $0.value.contains("/private/") })
+            let details = HostedView(WorkspacePathButton(path: path).details.astraPanel(),
+                                     width: CGFloat(width), height: 180)
+            defer { details.close() }
+            details.window.appearance = NSAppearance(named: .darkAqua)
+            try await captureLayout(details.host, name: "library-command-path-\(width)")
+            #expect(await peer.kinds == ["library_scan"])
+        }
+    }
+
     @Test func librarySelectsVisibleCompatibleItemsAndRequiresExplicitServiceConsent() async throws {
         let scan = try libraryScan([
             libraryRow("query", kind: "mcp", incompatible: ["cursor": "Unavailable"], environment: ["QUERY_KEY"]),
             libraryRow("disabled", disabled: true),
-            libraryRow("unsafe", blocked: "Unsupported"),
+            libraryRow("unsafe", blocked: "Fix the directory and rescan."),
             libraryRow("other", source: "claude"),
             libraryRow("saved", imported: true)
         ])
@@ -38,7 +162,7 @@ extension ExtensionSettingsTests {
         let model = LibraryModel()
         await model.scan(host: host, project: "fixture")
         #expect(model.visible.count == 5 && model.selected.isEmpty)
-        #expect(model.visible.map(\.status) == ["Available", "Disabled at source", "Unsupported", "Available", "Off"])
+        #expect(model.visible.map(\.status) == ["Available", "Disabled at source", "Needs changes", "Available", "Off"])
         model.source = "codex"
         model.query = "QUERY"
         #expect(model.visible.map(\.name) == ["query"])
@@ -47,6 +171,7 @@ extension ExtensionSettingsTests {
         #expect(model.selected.count == 2 && model.review.first?.choice.providers == ["codex", "claude"])
         #expect(model.review.last?.choice.enabled == false)
         let server = try #require(model.visible.first)
+        #expect(server.approvalLabel.contains("QUERY_KEY from the app environment"))
         model.customize(LibraryAudience(destinations: ["claude"], recipients: ["reviewer"]), item: server)
         model.beginReview()
         #expect(model.reviewing && !model.canApply)
@@ -71,6 +196,180 @@ extension ExtensionSettingsTests {
         #expect(choices[1]["enabled"] as? Bool == false)
         #expect(choices[1]["approve_environment"] as? Bool == false)
         #expect(!String(decoding: calls[1], as: UTF8.self).contains("QUERY_KEY"))
+    }
+
+    @Test func libraryDirectReviewScopesSourceConsentAndStartupToThisApproval() async throws {
+        var command = libraryRow("compile", source: "cursor", kind: "mcp", incompatible: ["codex": "Already configured."])
+        command["source_values"] = true
+        command["local_stdio"] = true
+        var saved = command
+        saved["imported"] = true
+        saved["enabled"] = true
+        saved["saved_enabled"] = true
+        saved["autostart"] = true
+        saved["startup_status"] = "Running"
+        saved["providers"] = ["claude"]
+        saved["roles"] = ["researcher"]
+        let peer = ExtensionSettingsPeer([try libraryScan([command]), .saved, try libraryScan([saved])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let item = try #require(model.visible.first)
+        #expect(item.allowsAutostart && item.requiresApproval && item.environment.isEmpty)
+        #expect(item.approvalLabel.contains("Cursor Agent"))
+        model.beginReview(of: item)
+        #expect(model.review.first?.choice.providers == ["claude", "cursor"])
+        #expect(model.pendingApproval?.id == item.id && !model.canApply)
+        #expect(model.startup.isEmpty)
+        model.startup.insert(item.id)
+        model.approvals.insert(item.id)
+        #expect(model.canApply)
+        model.back()
+        #expect(!model.reviewing && model.selected.isEmpty && model.approvals.isEmpty && model.startup.isEmpty)
+        #expect(await peer.kinds == ["library_scan"])
+
+        model.beginReview(of: item)
+        model.approvals.insert(item.id)
+        model.customize(.init(destinations: ["claude"], recipients: ["researcher"]), item: item)
+        #expect(!model.canApply && model.approvals.isEmpty)
+        model.approvals.insert(item.id)
+        model.startup.insert(item.id)
+        await model.apply(host: host)
+        let calls = await peer.calls
+        let choices = try #require(try extensionAction(calls[1])["choices"] as? [[String: Any]])
+        #expect(choices.first?["autostart"] as? Bool == true)
+        #expect(choices.first?["approve_environment"] as? Bool == true)
+        #expect(choices.first?["providers"] as? [String] == ["claude"])
+        #expect(choices.first?["roles"] as? [String] == ["researcher"])
+        let current = try #require(model.visible.first)
+        #expect(current.active && current.startupStatus == "Running")
+        model.beginReview(of: current)
+        #expect(model.review.first?.choice.autostart == true && !model.canApply)
+        model.startup.remove(current.id)
+        model.approvals.insert(current.id)
+        #expect(model.review.first?.choice.autostart == false && model.canApply)
+    }
+
+    @Test func libraryStartupIsUnavailableOutsideEligibleLocalServersAndResetsOnChanges() async throws {
+        var project = libraryRow("private", kind: "mcp")
+        project["project_id"] = "project"
+        project["local_stdio"] = true
+        var remote = libraryRow("docs", kind: "mcp", environment: ["API_KEY"])
+        remote["source_values"] = true
+        remote["local_stdio"] = false
+        var changed = libraryRow("old", kind: "mcp", imported: true, enabled: true, changed: true)
+        changed["autostart"] = true
+        changed["local_stdio"] = true
+        let peer = ExtensionSettingsPeer([try libraryScan([
+            project, remote, libraryRow("runbook"), changed, libraryRow("broken", blocked: "Fix a broken link.")
+        ])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host, project: "project")
+        #expect(model.visible.map(\.allowsAutostart) == [false, false, false, true, false])
+        let blocked = try #require(model.visible.last)
+        model.beginReview(of: blocked)
+        #expect(!model.reviewing)
+        model.visible.forEach { model.select($0, true) }
+        model.beginReview()
+        #expect(model.review.count == 4 && model.startup.isEmpty)
+        let service = try #require(model.pendingApproval)
+        #expect(service.approvalLabel.contains("API_KEY") && service.approvalLabel.contains("Codex"))
+        model.approvals.insert(service.id)
+        model.startup = Set(model.visible.prefix(3).map(\.id))
+        #expect(model.review.allSatisfy { !$0.choice.autostart })
+        #expect(model.canApply)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
+    @Test func libraryEnvironmentFileRequiresSeparateExactReviewEvenWithOtherConsent() async throws {
+        let path = "/private/var/fixture/secret-inputs.env"
+        var command = libraryRow("run", kind: "mcp", environment: ["OTHER_NAME"])
+        command["env_file"] = path
+        command["env_file_external"] = true
+        command["local_stdio"] = true
+        let scan = try libraryScan([command])
+        let peer = ExtensionSettingsPeer([scan, .saved, scan])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let item = try #require(model.visible.first)
+        #expect(item.envFileExternal == true && item.envFile == path)
+        model.beginReview(of: item)
+        model.approvals.insert(item.id)
+        #expect(model.approveFile(for: item, path: "/var/fixture/secret-inputs.env"))
+        #expect(!model.approveFile(for: item, path: "/tmp/fixture/secret-inputs.env"))
+        #expect(!model.approveFile(for: item, path: "/var/fixture/other.env"))
+        #expect(!model.approveFile(for: item, path: "/fixture/other.env"))
+        #expect(!model.canApply && model.pendingApproval?.id == item.id)
+        #expect(model.approveFile(for: item, path: path))
+        #expect(model.canApply)
+        #expect(model.approveFile(for: item, path: nil))
+        #expect(!model.canApply)
+        #expect(model.approveFile(for: item, path: path))
+        model.back()
+        #expect(model.fileApprovals.isEmpty && !model.approveFile(for: item, path: path))
+        model.beginReview(of: item)
+        #expect(model.approveFile(for: item, path: path) && !model.canApply)
+        model.approvals.insert(item.id)
+        await model.apply(host: host)
+        let calls = await peer.calls
+        let action = try extensionAction(calls[1])
+        let choices = try #require(action["choices"] as? [[String: Any]])
+        #expect(choices.first?["approve_env_file"] as? String == path)
+        #expect(choices.first?["approve_environment"] as? Bool == true)
+        #expect(!String(decoding: calls[1], as: UTF8.self).contains("OTHER_NAME"))
+    }
+
+    @Test func libraryChatChoicesRespectRoleProjectAndSessionAccess() async throws {
+        func item(_ kind: String, local: Bool) throws -> Multplx.LibraryItem {
+            var row = libraryRow("run", kind: kind, imported: true, enabled: true)
+            row["roles"] = ["researcher"]
+            row["project_id"] = "fixture"
+            row["local_stdio"] = local
+            return try JSONDecoder().decode(Multplx.LibraryItem.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let skill = try item("skill", local: false)
+        let local = try item("mcp", local: true)
+        let service = try item("mcp", local: false)
+        var agent = ChatFixture.agent()
+        #expect(!skill.canUse(in: agent))
+        #expect(skill.chatGuidance([agent]).contains("this project"))
+        agent.projectID = "fixture"
+        #expect(skill.canUse(in: agent) && !local.canUse(in: agent) && !service.canUse(in: agent))
+        #expect(local.chatGuidance([agent]).contains("Full access"))
+        #expect(service.chatGuidance([agent]).contains("Workspace edit"))
+        for level in AgentPermission.allCases {
+            agent.preferences = NativePreferences(permission: level.rawValue, permissions: [], editable: true, revision: 1)
+            #expect(local.canUse(in: agent) == (level == .fullAccess))
+            #expect(service.canUse(in: agent) == (level != .readOnly))
+        }
+        var other = ChatFixture.agent(provider: "cursor")
+        other.projectID = agent.projectID
+        #expect(!skill.canUse(in: other))
+        #expect(skill.chatGuidance([other]).contains("providers"))
+        let reviewer = NativeAgent(target: agent.target, name: "Review", role: "reviewer",
+                                   provider: "codex", state: "busy", projectID: "fixture")
+        #expect(!skill.canUse(in: reviewer))
+        #expect(skill.chatGuidance([reviewer]).contains("roles"))
+    }
+
+    @Test func libraryConflictingSavedDestinationCanBeRepairedWithoutExpandingAccess() async throws {
+        let row = libraryRow("server", kind: "mcp", imported: true, enabled: true,
+                             incompatible: ["codex": "Review the private Codex server first."])
+        let peer = ExtensionSettingsPeer([try libraryScan([row])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let item = try #require(model.visible.first)
+        #expect(!item.active && item.status == "Needs changes")
+        model.beginReview(of: item)
+        #expect(model.reviewing && !model.canApply && model.issue != nil)
+        #expect(model.review.first?.choice.providers.isEmpty == true)
+        model.customize(.init(destinations: ["cursor"], recipients: ["reviewer"]), item: item)
+        #expect(model.review.first?.choice.providers == ["cursor"] && model.canApply)
+        model.back()
+        #expect(await peer.kinds == ["library_scan"])
     }
 
     @Test func libraryReviewsAndRemovesChangedItemsWithoutReenabling() async throws {

@@ -1,7 +1,7 @@
 //! An import receipt is outside the untrusted tree. Its key identifies the
 //! directory and the exact SKILL.md file, including its contents. Its value
 //! binds the other entries without indexing or executing adjacent files.
-use crate::{protocol::SettingsAction, store::private_directory_handle};
+use crate::{library, protocol::SettingsAction, store::private_directory_handle};
 use multplx_core::skills::Skill;
 use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, openat, renameat_with, statat};
 use rustix::process::geteuid;
@@ -170,6 +170,32 @@ impl Copy {
     }
 }
 
+// A folder selection approves only its recorded neighbors. Single-file
+// imports have no reference grant, even when selected next to a script.
+fn bundle(copy: &Copy, path: &Path, adjacent: &[u8; 32]) -> Result<Option<library::Skill>, String> {
+    if *adjacent == <[u8; 32]>::from(Sha256::digest([])) {
+        return Ok(None);
+    }
+    let candidate = library::skills::inspect_at(path, &copy.dir);
+    match candidate.payload {
+        Some(library::Payload::Skill(skill)) => Ok(skill.document.is_some().then_some(skill)),
+        _ => Err(candidate.blocked.unwrap_or_else(|| STALE.into())),
+    }
+}
+
+pub(super) fn verified_bundle(home: &Path, row: &Skill) -> Result<Option<library::Skill>, String> {
+    let parent = directory(&home.join("config/skills"), false).map_err(|_| STALE)?;
+    let records = directory(&home.join(RECORDS), false).map_err(|_| STALE)?;
+    let copy = Copy::at(&parent, &row.name, &row.name).map_err(|_| STALE)?;
+    if Some(copy.revision(row.enabled)) != row.revision {
+        return Err(STALE.into());
+    }
+    let adjacent = copy.verify(&records).map_err(|_| STALE)?;
+    let skill = bundle(&copy, row.path.parent().ok_or(STALE)?, &adjacent)?;
+    copy.verify(&records).map_err(|_| STALE)?;
+    Ok(skill)
+}
+
 pub(super) fn prepare(home: &Path, tree: &Path, name: &str) -> Result<(), String> {
     let parent = directory(&home.join("config/skills"), false).map_err(|_| STALE)?;
     if !super::display(name)
@@ -184,6 +210,11 @@ pub(super) fn prepare(home: &Path, tree: &Path, name: &str) -> Result<(), String
     let file = read(&dir, DOC).map_err(|_| STALE)?;
     let copy = Copy::load(dir, name, file).map_err(|_| INVALID)?;
     let adjacent = neighbors(&copy.dir, &mut 2046, 0).map_err(|_| STALE)?;
+    let (header, body) = copy.parts()?;
+    if library::skills::private_header(header) || library::skills::sensitive(body) {
+        return Err(library::skills::PRIVACY.into());
+    }
+    bundle(&copy, tree, &adjacent)?;
     copy.record(
         &directory(&home.join(RECORDS), true).map_err(|_| STALE)?,
         &adjacent,
@@ -242,10 +273,16 @@ pub(super) fn manage(
     let (header, body) = old.parts()?;
     match action {
         SettingsAction::ReviewSkill { .. } => {
+            if library::skills::sensitive(body) {
+                return Err(library::skills::PRIVACY.into());
+            }
             Ok(json!({"instructions":body,"max_instruction_bytes":LIMIT-header.len()}))
         }
         SettingsAction::EditSkill { instructions, .. } => {
             let next = &instructions.0;
+            if library::skills::private_header(header) || library::skills::sensitive(next) {
+                return Err(library::skills::PRIVACY.into());
+            }
             if next.trim().is_empty() || next.contains('\0') || header.len() + next.len() > LIMIT {
                 return Err(INVALID.into());
             }

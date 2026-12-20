@@ -119,21 +119,7 @@ struct LegacySettings: View {
                 if busy { ProgressView().controlSize(.small) }
             }
             if let preview {
-                Text(preview.path).textSelection(.enabled)
-                Text("\(preview.homes) homes · \(preview.projects) projects · \(preview.tasks) tasks · \(preview.files) records")
-                ForEach(preview.blockers.prefix(6), id: \.self) { reason in
-                    AstraLabel(reason, icon: "triangle-alert")
-                }
-                AstraDisclosure("Review recovery") {
-                    VStack(alignment: .leading) {
-                        ForEach(Array(preview.records.prefix(20).enumerated()), id: \.offset) { _, record in
-                            Text(verbatim: record).textSelection(.enabled)
-                        }
-                        if preview.records.count > 20 || preview.blockers.count > 6 {
-                            Text("Export the report to see the remaining details.")
-                        }
-                    }
-                }
+                LegacyInspection(preview: preview)
                 if preview.eligible && host.hasLiveSnapshot && status?.status != "archived" {
                     Button("Archive history…") {
                         proposed = LegacyAction(kind: "import_legacy", path: preview.path, digest: preview.digest)
@@ -171,9 +157,11 @@ struct LegacySettings: View {
             Button(action.kind == "import_legacy" ? "Save private copy" : "Undo archive") { run(action, target: selected) }
             Button("Cancel", role: .cancel) {}
         } message: { action in
-            Text(action.kind == "import_legacy"
-                ? "Copy the inspected history into this workspace’s private archive? The original stays unchanged."
-                : "Withdraw this archive from use? The backup and original will be retained.")
+            if action.kind == "import_legacy", let path = action.path {
+                Text("Copy the inspected history from “\(WorkspaceLocation.pathLabel(path))” into this workspace’s private archive? The original stays unchanged.")
+            } else {
+                Text("Withdraw this archive from use? The backup and original will be retained.")
+            }
         }
     }
 
@@ -184,7 +172,7 @@ struct LegacySettings: View {
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
         panel.showsHiddenFiles = true
-        panel.message = "Select a workspace or a backup folder inside state/.migration-backups. Only historical backup records can be archived."
+        panel.message = "Select a workspace or a backup from the hidden .migration-backups folder inside state. Only historical backup records can be archived."
         guard panel.runModal() == .OK, let path = panel.url?.path else { return }
         busy = true
         preview = nil

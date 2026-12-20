@@ -118,10 +118,9 @@ private func portfolioProject(_ row: Row) -> PortfolioProject {
 
 private func portfolioArtifact(_ row: Row) -> PortfolioArtifact? {
     guard let route = row.text("url"), PortfolioEndpoint.isArtifactRoute(route) else { return nil }
-    return PortfolioArtifact(
-        title: row.text("label") ?? row.text("path") ?? "Artifact",
-        kind: row.text("kind") ?? "artifact", sourcePath: row.text("source_path"), route: route
-    )
+    let path = row.text("source_path") ?? row.text("path")
+    let title = row.text("label") ?? path.map(WorkspaceLocation.pathLabel) ?? "Artifact"
+    return PortfolioArtifact(title: title, kind: row.text("kind") ?? "artifact", sourcePath: path, route: route)
 }
 
 private func legacyTaskPlan(_ row: Row, home: String, dataRoot: String?, artifacts: [String: PortfolioArtifact]) -> PortfolioArtifact? {

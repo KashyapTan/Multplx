@@ -13,6 +13,12 @@ enum ProviderSignIn: String, Sendable {
 }
 
 extension NativeProviderInfo {
+    var profileSwitchGuidance: String? {
+        guard state == "connected", accountSource == .workspace, canUseCLI, cliProfile == true else { return nil }
+        let action = id == "codex" ? "sign out of Multplx" : "disconnect from Multplx"
+        return "To use your CLI profile, \(action) first. Existing chats still need this private sign-in."
+    }
+
     var approvalWarning: String? {
         guard id == "codex", state == "connected", manualApprovalsUnavailable else { return nil }
         return "A Codex hook can approve actions automatically. Sessions requiring manual approvals are blocked, including sessions with MCP servers. Review PermissionRequest hooks with your administrator."
@@ -103,7 +109,7 @@ struct ProviderAccount: Equatable, Sendable {
         case "connecting": status = .connecting
         case "verification_required":
             guard let source = info.accountSource, info.allows(source), info.account?.isEmpty == false,
-                  info.id == "claude" || source == .cli else {
+                  info.id == "claude" || source == .cli || (info.id == "cursor" && source == .workspace) else {
                 status = .unknown
                 return
             }

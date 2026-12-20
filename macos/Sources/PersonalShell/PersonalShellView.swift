@@ -82,6 +82,7 @@ public struct PersonalShellView: View {
     @State private var tabs: PersonalShellTabs
     private let onLastClose: () -> Void
     private var iconProvider: (@MainActor (String, CGFloat) -> NSImage?)?
+    private var startFolderControl: (@MainActor (URL) -> AnyView)?
     @State private var showingShortcuts = false
 
     public init(directory: URL, tabs: PersonalShellTabs? = nil, onLastClose: @escaping () -> Void = {}) {
@@ -94,6 +95,15 @@ public struct PersonalShellView: View {
     public func shellIcons(_ provider: @escaping @MainActor (String, CGFloat) -> NSImage?) -> Self {
         var view = self
         view.iconProvider = provider
+        return view
+    }
+
+    /// Keep the app's path controls outside the terminal module and its process.
+    public func shellStartFolder<Control: View>(
+        @ViewBuilder _ control: @escaping @MainActor (URL) -> Control
+    ) -> Self {
+        var view = self
+        view.startFolderControl = { AnyView(control($0)) }
         return view
     }
 
@@ -121,15 +131,13 @@ public struct PersonalShellView: View {
                 HStack(spacing: 10) {
                     if let message = current.exitMessage {
                         Text(message)
+                        startFolderControl?(current.directory)
                         Spacer()
                         Button("New Terminal") { tabs.open(in: directory) }
                     } else {
                         icon("terminal", fallback: "terminal", size: 14)
                         Text("zsh").monospaced()
-                        Text("Started in \(current.directory.path)")
-                            .truncationMode(.middle).lineLimit(1)
-                            .textSelection(.enabled)
-                            .help(current.directory.path)
+                        startFolderControl?(current.directory)
                         Spacer()
                         shortcuts
                     }
@@ -214,7 +222,6 @@ public struct PersonalShellView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help(tab.directory.path)
                             .accessibilityAddTraits(selected ? .isSelected : [])
                             .id(tab.id)
                         }

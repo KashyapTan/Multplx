@@ -1,16 +1,19 @@
 //! Read-only inventory. The only environment values consulted here locate
 //! profile roots. Scanning never probes a server or invokes a provider.
 mod files;
+mod links;
 mod policy;
 mod servers;
 #[cfg(test)]
 mod tests;
 
-use super::{Candidate, Scan, skills};
+use super::{Candidate, Scan, local, skills};
 pub(crate) use files::open;
+pub(super) use files::open_relative;
 use multplx_core::mcp::visible;
 use policy::Policy;
 use serde_json::Value;
+pub(super) use servers::candidate as server_candidate;
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -99,6 +102,22 @@ impl Root {
     }
 }
 
+/// The policy is shared across a provider's standard and custom profiles.
+/// Reuse discovery's root checks and watch only that provider's known files.
+pub(super) fn supervised_files(home: &Path, item: &Candidate) -> Vec<PathBuf> {
+    supervised_paths(home, &item.source, Overrides::for_home(home))
+}
+
+fn supervised_paths(home: &Path, source: &str, overrides: Overrides) -> Vec<PathBuf> {
+    let mut roots = Root::standard(home, false);
+    Inventory::new(home, None, None).extend_profiles(&mut roots, overrides);
+    roots
+        .iter()
+        .filter(|root| root.source == source)
+        .flat_map(|root| root.files(home))
+        .collect()
+}
+
 /// Existing project-skill guidance may run before an import. Limit that path
 /// to the selected project's own policy files, without inspecting profiles.
 pub(super) fn project_skill_policy(project: &Path) -> Policy {
@@ -156,9 +175,15 @@ pub(crate) fn refresh_in_checkout(
     checkout: Option<&Path>,
     selected: &[&Candidate],
 ) -> Scan {
-    let mut inventory = Inventory::new(user_home, project, Some(selected));
-    inventory.checkout = checkout.filter(|path| Some(*path) != project);
-    inventory.read(Overrides::for_home(user_home))
+    let mut scan = if selected.iter().all(|item| item.source == local::SOURCE) {
+        Scan::default()
+    } else {
+        let mut inventory = Inventory::new(user_home, project, Some(selected));
+        inventory.checkout = checkout.filter(|path| Some(*path) != project);
+        inventory.read(Overrides::for_home(user_home))
+    };
+    local::refresh(selected, &mut scan);
+    scan
 }
 
 pub(super) fn origin(file: &Path, key: &str, project: Option<&Path>) -> String {
@@ -191,27 +216,7 @@ impl<'a> Inventory<'a> {
         }
     }
 
-    fn read(mut self, overrides: Overrides) -> Scan {
-        if open(self.home, true).is_err() {
-            self.warn("Cannot verify the user profile folder.");
-            return self.scan;
-        }
-        let mut roots = Root::standard(self.home, false);
-        if let Some(project) = self.project {
-            if open(project, true).is_err() || self.home.starts_with(project) {
-                self.warn("Cannot verify the selected project folder.");
-                return self.scan;
-            }
-            roots.extend(Root::standard(project, true));
-        }
-        if let Some(checkout) = self.checkout
-            && (open(checkout, true).is_err()
-                || self.home.starts_with(checkout)
-                || checkout.to_str().is_none())
-        {
-            self.warn("Cannot verify the assigned checkout.");
-            return self.scan;
-        }
+    fn extend_profiles(&mut self, roots: &mut Vec<Root>, overrides: Overrides) {
         // A custom directory never replaces, or changes the identity of,
         // a standard profile. A checkout cannot become a personal root.
         for (source, dir) in [
@@ -248,6 +253,30 @@ impl<'a> Inventory<'a> {
                 custom: true,
             });
         }
+    }
+
+    fn read(mut self, overrides: Overrides) -> Scan {
+        if open(self.home, true).is_err() {
+            self.warn("Cannot verify the user profile folder.");
+            return self.scan;
+        }
+        let mut roots = Root::standard(self.home, false);
+        if let Some(project) = self.project {
+            if open(project, true).is_err() || self.home.starts_with(project) {
+                self.warn("Cannot verify the selected project folder.");
+                return self.scan;
+            }
+            roots.extend(Root::standard(project, true));
+        }
+        if let Some(checkout) = self.checkout
+            && (open(checkout, true).is_err()
+                || self.home.starts_with(checkout)
+                || checkout.to_str().is_none())
+        {
+            self.warn("Cannot verify the assigned checkout.");
+            return self.scan;
+        }
+        self.extend_profiles(&mut roots, overrides);
 
         let mut personal = Policy::default();
         let mut local = Policy::default();
@@ -275,9 +304,9 @@ impl<'a> Inventory<'a> {
                 self.servers(document, &personal, &local);
             }
         }
-        for root in roots {
+        for root in &roots {
             if self.wants(root.source, "skill", root.project) {
-                self.skills(&root, &personal, &local);
+                self.skills(root, &roots, &personal, &local);
             }
         }
         self.scan
@@ -406,7 +435,15 @@ impl<'a> Inventory<'a> {
                 || local.worker_denies(doc.source, name, entry);
             let restricted =
                 personal.server_restricted(doc.source) || local.server_restricted(doc.source);
-            let mut item = servers::candidate(doc.source, name, entry, disabled, restricted);
+            let mut item = servers::candidate_at(
+                doc.source,
+                name,
+                entry,
+                disabled,
+                restricted,
+                Some(self.home),
+                self.project.filter(|_| project),
+            );
             item.project = project;
             item.origin = id;
             if project && doc.path.ends_with(".claude.json") {
@@ -417,19 +454,23 @@ impl<'a> Inventory<'a> {
         }
     }
 
-    fn skills(&mut self, profile: &Root, personal: &Policy, local: &Policy) {
+    fn skills(&mut self, profile: &Root, roots: &[Root], personal: &Policy, local: &Policy) {
         let source = profile.source;
         let project = profile.project;
         let root = &profile.dir.join("skills");
-        let names = match open(root, true).and_then(|dir| files::names(&dir)) {
-            Ok(list) => list,
-            Err(e) if e.kind() == ErrorKind::NotFound => return,
-            Err(_) => {
-                self.warn(&format!(
-                    "Skipped an unsafe or unreadable {source} skills folder."
-                ));
+        let folder = match self.skill_dir(root, project) {
+            Ok(Some(folder)) => folder,
+            Ok(None) => return,
+            Err(reason) => {
+                self.warn(&format!("Skipped the {source} skills folder. {reason}"));
                 return;
             }
+        };
+        let Ok(names) = files::names(&folder.file) else {
+            self.warn(&format!(
+                "Check the size and permissions of the {source} skills folder."
+            ));
+            return;
         };
         for name in names {
             if self.full() {
@@ -440,29 +481,40 @@ impl<'a> Inventory<'a> {
                 continue;
             }
             let dir = root.join(&name);
-            match open(&dir.join("SKILL.md"), false) {
+            let skill = match self.skill_dir(&dir, project) {
+                Ok(Some(skill)) => skill,
+                Ok(None) => continue,
+                Err(reason) => {
+                    self.warn(&format!("Skipped a {source} skill. {reason}"));
+                    continue;
+                }
+            };
+            match open_relative(&skill.file, Path::new("SKILL.md"), false) {
                 Ok(_) => (),
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound && !skill.linked() => continue,
                 Err(_) => {
-                    self.warn(&format!("Skipped an unreadable or linked {source} skill."));
+                    self.warn(&format!(
+                        "Check that each {source} skill contains a readable, regular SKILL.md file."
+                    ));
                     continue;
                 }
             }
-            let mut item = skills::inspect(&dir);
+            let mut item = skills::inspect_at(skill.target(), &skill.file);
+            if skill.linked()
+                && !self
+                    .skill_dir(&dir, project)
+                    .is_ok_and(|now| now.is_some_and(|now| skill.matches(&now)))
+            {
+                self.warn(links::CHANGED);
+                continue;
+            }
             item.source = source.into();
             item.origin = id;
             item.project = project;
-            personal.skill(&dir, &mut item);
+            skill.bind(&mut item);
+            skill.policy(personal, &mut item, self, roots);
             let manual = item.manual;
-            local.skill(&dir, &mut item);
-            if project
-                && let (Some(checkout), Some(base)) = (self.checkout, self.project)
-                && let Ok(relative) = dir.strip_prefix(base)
-            {
-                let assigned = checkout.join(relative);
-                personal.skill(&assigned, &mut item);
-                local.skill(&assigned, &mut item);
-            }
+            skill.policy(local, &mut item, self, roots);
             if !project && !manual && item.manual && item.blocked.is_none() {
                 item.blocked =
                     Some("This project restricts the personal skill to manual use.".into());
@@ -487,6 +539,13 @@ impl<'a> Inventory<'a> {
     fn push(&mut self, mut item: Candidate, custom: bool) {
         if custom {
             item.warnings.push("From a custom profile folder.".into());
+        }
+        // Only the one-item invocation refresh needs transient asset bytes.
+        // Bulk scans and reviews keep the file manifest and its digests.
+        if self.selected.is_none_or(|rows| rows.len() != 1)
+            && let Some(super::Payload::Skill(skill)) = &mut item.payload
+        {
+            skill.asset_bytes.clear();
         }
         self.bytes += serde_json::to_vec(&item).map_or(MAX_BYTES, |v| v.len());
         if self.bytes > MAX_BYTES {

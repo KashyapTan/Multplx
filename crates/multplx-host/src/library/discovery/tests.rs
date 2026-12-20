@@ -1,4 +1,5 @@
 mod edge_cases;
+mod links;
 
 use super::super::{Payload, Server};
 use super::*;
@@ -235,7 +236,7 @@ fn never_runs_a_command_or_returns_hidden_configuration() {
             "secret":{"command":"true","args":["--password","PRIVATE"]},
             "url":{"url":"https://PRIVATE@example.org/mcp"},
             "query":{"url":"https://example.org/mcp?token=PRIVATE"},
-            "path":{"url":"https://example.org/PRIVATE"},
+            "path":{"url":"https://example.org/sk-PRIVATE"},
             "header":{"url":"https://example.org/mcp","headers":{"Authorization":"Bearer PRIVATE"}},
             "helper":{"url":"https://example.org/mcp","headersHelper":"PRIVATE"},
             "access":{"command":"true","allowedTools":["PRIVATE"]},
@@ -247,12 +248,11 @@ fn never_runs_a_command_or_returns_hidden_configuration() {
     write(file.clone(), &data);
     let result = f.scan();
     assert_eq!(result.items.len(), 10);
-    assert!(
-        result
-            .items
-            .iter()
-            .all(|i| i.payload.is_none() && i.blocked.is_some())
-    );
+    for item in &result.items {
+        let accepted = matches!(item.name.as_str(), "probe" | "inline" | "header");
+        assert_eq!(item.payload.is_some(), accepted, "{}", item.name);
+        assert_eq!(item.blocked.is_none(), accepted, "{}", item.name);
+    }
     assert!(
         !serde_json::to_string(&(&result.items, &result.warnings))
             .unwrap()
@@ -452,4 +452,41 @@ fn worker_server_restrictions_can_only_reduce_source_access() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn idle_watch_includes_shared_policy_from_both_approved_profile_roots() {
+    let f = Fixture::new();
+    let custom = f.home.join("work-profile");
+    fs::create_dir(&custom).unwrap();
+    let paths = supervised_paths(
+        &f.home,
+        "claude",
+        Overrides {
+            claude: Some(custom.clone()),
+            cursor: Some(f.project.clone()),
+            codex: None,
+        },
+    );
+    for path in [
+        f.home.join(".claude.json"),
+        f.home.join(".claude/settings.json"),
+        custom.join(".claude.json"),
+        custom.join("settings.local.json"),
+    ] {
+        assert!(paths.contains(&path));
+    }
+    assert!(paths.iter().all(|p| p.starts_with(&f.home)));
+    assert!(
+        supervised_paths(
+            &f.home,
+            "cursor",
+            Overrides {
+                cursor: Some(f.project.clone()),
+                ..Default::default()
+            }
+        )
+        .iter()
+        .all(|p| p.starts_with(&f.home))
+    );
 }

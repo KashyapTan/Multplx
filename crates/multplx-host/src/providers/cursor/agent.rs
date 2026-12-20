@@ -103,10 +103,15 @@ impl Adapter {
         if code != 0 || !matches!(self.phase, Phase::New | Phase::Catalog) || agent.authenticated {
             return Err(Error::Auth);
         }
-        if v["status"] == "unauthenticated"
+        // The vendor can report a leftover access token without a refresh
+        // token. Only a fresh, explicit private sign-in may repair it.
+        // Missing user details on a claimed login can be a network failure.
+        let needs_login = (v["status"] == "unauthenticated" && v["hasAccessToken"] == false)
+            || (v["status"] == "partially-authenticated" && v["hasAccessToken"] == true);
+        if needs_login
             && v["isAuthenticated"] == false
-            && v["hasAccessToken"] == false
             && v["hasRefreshToken"] == false
+            && v["userInfo"].is_null()
             && self.phase == Phase::New
             && self.config.probe
             && self.config.private_login

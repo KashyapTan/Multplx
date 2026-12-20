@@ -42,6 +42,8 @@ pub struct Config {
     pub codex_store: Option<String>,
     /// Registration names only. Never pass shared server definitions to tools.
     pub codex_inactive_servers: std::collections::BTreeSet<String>,
+    /// Restrictive CLI environment policy pinned for this launch only.
+    pub codex_shell: Option<super::codex::ShellPolicy>,
     /// This turn has access to external MCP through the host library.
     pub library_mcp: bool,
     /// Registry-verified existing native profile. The hash binds the
@@ -293,9 +295,9 @@ pub enum Error {
     )]
     ClaudeInventory,
     #[error(
-        "Cursor Agent cannot isolate this profile or project’s hooks, plugins or servers. Check the Cursor and Claude settings or use another provider."
+        "Cursor Agent can load extra commands from {0}. Multplx could not confirm this file or directory is inactive. Check the profile or project, or use another provider."
     )]
-    CursorAmbient,
+    CursorAmbient(&'static str),
     #[error("The saved conversation needs recovery")]
     Resume,
     #[error("Unexpected response from the provider")]

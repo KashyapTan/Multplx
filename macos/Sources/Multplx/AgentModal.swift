@@ -220,7 +220,7 @@ struct AgentModal: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(task.title).font(.system(size: 17, weight: .semibold)).textSelection(.enabled)
                 HStack(spacing: 4) {
-                    Text(task.project.name)
+                    Text(task.project.displayName)
                     if let path = projectPath(task.project) {
                         WorkspacePathButton(path: path, actionLabel: "Copy project path", pasteboard: pathPasteboard)
                     }
@@ -273,7 +273,7 @@ struct AgentModal: View {
         }
         let context = model.taskContext(for: node)
         if let project = context?.project {
-            folder(node.native == nil ? "Project" : "Parent project", name: project.name, path: projectPath(project))
+            folder(node.native == nil ? "Project" : "Parent project", name: project.displayName, path: projectPath(project))
         }
         folder("Workspace", path: snapshot.home)
         if let agent = node.hostAgent {

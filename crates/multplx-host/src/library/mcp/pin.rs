@@ -1,5 +1,5 @@
-//! Review exactly the executable and script we will run. Never invoke a shell,
-//! package resolver or a profile's PATH to discover or install a command.
+//! Pin the reviewed executable, explicit entry script, arguments and directory.
+//! Package resolution and wrapper execution only happen after approval.
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 pub(super) const PATH: &str = "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin";
 const UNSAFE: &str = "Choose an installed executable or script without shared write access.";
-const WRAPPER: &str = "Use the installed MCP executable or an absolute Node or Python script. Package launchers, shells and inline code cannot be pinned.";
-const ARG: &str = "Use short public flags and an absolute installed script path. Relative files, expansions and command strings are unsupported.";
+const WRAPPER: &str = "Use a native MCP executable or a script with an installed interpreter. Replace inline shell code with a script file.";
+const ARG: &str = "Use literal arguments and a script path. Set cwd for relative scripts and remove shell expressions or inline credentials.";
+const CWD: &str = "Set cwd to an existing working directory owned by you or the system without shared write access.";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 fn filename(path: &str) -> Result<&str, String> {
@@ -44,43 +45,98 @@ pub(crate) fn resolve(command: &str) -> Result<String, String> {
     if !executable(&target) || name.len() > 1024 || name.contains(char::is_control) {
         return Err(UNSAFE.into());
     }
-    reject_launcher(filename(name)?)?;
+    let resolved = filename(name)?;
+    reject_launcher(resolved)?;
+    let alias = filename(command)?;
+    // Some launchers select their operation from argv[0]. Python also uses
+    // the invoked pathname to locate pyvenv.cfg next to a virtual environment.
+    if path != target
+        && (matches!((alias, resolved), ("uvx", "uv") | ("bunx", "bun"))
+            || (alias.starts_with("python")
+                && resolved.starts_with("python")
+                && venv_config(&path).is_some()))
+    {
+        return path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| UNSAFE.into());
+    }
     Ok(name.into())
+}
+
+fn venv_config(program: &Path) -> Option<std::path::PathBuf> {
+    let config = program.parent()?.parent()?.join("pyvenv.cfg");
+    config.is_file().then_some(config)
 }
 
 fn reject_launcher(name: &str) -> Result<(), String> {
     match name {
-        "env" | "sh" | "dash" | "zsh" | "bash" | "fish" | "ksh" | "csh" | "xargs" | "uv"
-        | "uvx" | "bun" | "bunx" | "deno" | "npm" | "npm-cli.js" | "npx" | "npx-cli.js"
-        | "pnpm" | "yarn" | "pip" | "pipx" | "poetry" | "docker" | "sudo" | "osascript"
-        | "open" | "ruby" | "perl" | "lua" | "swift" | "java" | "php" | "go" | "cargo" => {
-            Err(WRAPPER.into())
-        }
+        "env" | "xargs" | "sudo" | "osascript" | "open" | "su" | "eval" => Err(WRAPPER.into()),
         _ => Ok(()),
     }
 }
 
 fn interpreter(name: &str) -> bool {
-    matches!(name, "node" | "nodejs")
-        || name
-            .strip_prefix("python")
-            .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    matches!(
+        name,
+        "node"
+            | "nodejs"
+            | "sh"
+            | "dash"
+            | "zsh"
+            | "bash"
+            | "fish"
+            | "ksh"
+            | "csh"
+            | "ruby"
+            | "perl"
+            | "lua"
+            | "php"
+    ) || name
+        .strip_prefix("python")
+        .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
+
+pub(crate) fn working_directory(dir: &str) -> Result<String, String> {
+    if !Path::new(dir).is_absolute() || dir.len() > 1024 || dir.contains(char::is_control) {
+        return Err(CWD.into());
+    }
+    let path = Path::new(dir).canonicalize().map_err(|_| CWD)?;
+    let meta = path.metadata().map_err(|_| CWD)?;
+    if !meta.is_dir()
+        || meta.mode() & 0o022 != 0
+        || (meta.uid() != 0 && meta.uid() != rustix::process::getuid().as_raw())
+    {
+        return Err(CWD.into());
+    }
+    path.into_os_string().into_string().map_err(|_| CWD.into())
 }
 
 struct Image {
     path: std::path::PathBuf,
+    alias: Option<std::path::PathBuf>,
     meta: fs::Metadata,
 }
 
 impl Image {
     fn current(&self) -> bool {
+        if let Some(alias) = &self.alias
+            && !fs::metadata(alias)
+                .is_ok_and(|m| m.dev() == self.meta.dev() && m.ino() == self.meta.ino())
+        {
+            return false;
+        }
         fs::symlink_metadata(&self.path).is_ok_and(|m| {
-            m.is_file()
-                && m.dev() == self.meta.dev()
+            m.dev() == self.meta.dev()
                 && m.ino() == self.meta.ino()
-                && m.ctime() == self.meta.ctime()
-                && m.ctime_nsec() == self.meta.ctime_nsec()
-                && m.len() == self.meta.len()
+                && if self.meta.is_dir() {
+                    m.is_dir() && m.uid() == self.meta.uid() && m.mode() == self.meta.mode()
+                } else {
+                    m.is_file()
+                        && m.ctime() == self.meta.ctime()
+                        && m.ctime_nsec() == self.meta.ctime_nsec()
+                        && m.len() == self.meta.len()
+                }
         })
     }
 }
@@ -93,6 +149,22 @@ struct Pin {
 }
 
 impl Pin {
+    fn program(&mut self, command: &str) -> Result<Vec<u8>, String> {
+        let resolved = Path::new(command).canonicalize().map_err(|_| UNSAFE)?;
+        let target = resolved.to_str().ok_or(UNSAFE)?;
+        if filename(command)?.starts_with("python")
+            && let Some(config) = venv_config(Path::new(command))
+        {
+            self.file(config.to_str().ok_or(UNSAFE)?, false)?;
+        }
+        let head = self.file(target, true)?;
+        if command != target {
+            self.hash.update(command.as_bytes());
+            self.images.last_mut().ok_or(UNSAFE)?.alias = Some(command.into());
+        }
+        Ok(head)
+    }
+
     // Return the first bytes for shebang checks without retaining the image.
     fn file(&mut self, path: &str, command: bool) -> Result<Vec<u8>, String> {
         let path = Path::new(path);
@@ -156,6 +228,7 @@ impl Pin {
         }
         let image = Image {
             path: path.into(),
+            alias: None,
             meta,
         };
         if !image.current() {
@@ -186,6 +259,7 @@ pub(super) struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub digest: String,
+    pub cwd: Option<String>,
     images: Vec<Image>,
 }
 
@@ -198,7 +272,11 @@ impl Launch {
     }
 }
 
-pub(super) fn launch(command: &str, args: &[String]) -> Result<Launch, String> {
+pub(super) fn launch_at(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<Launch, String> {
     if resolve(command)? != command || args.len() > 64 {
         return Err(UNSAFE.into());
     }
@@ -209,63 +287,83 @@ pub(super) fn launch(command: &str, args: &[String]) -> Result<Launch, String> {
         until: Instant::now() + Duration::from_secs(5),
     };
     pin.hash.update(serde_json::to_vec(args).map_err(|_| ARG)?);
-    let head = pin.file(command, true)?;
+    if let Some(dir) = cwd {
+        if working_directory(dir)? != dir {
+            return Err(CWD.into());
+        }
+        let meta = fs::symlink_metadata(dir).map_err(|_| CWD)?;
+        pin.hash.update(b"cwd\0");
+        pin.hash.update(dir.as_bytes());
+        pin.hash.update(meta.dev().to_le_bytes());
+        pin.hash.update(meta.ino().to_le_bytes());
+        pin.images.push(Image {
+            path: dir.into(),
+            alias: None,
+            meta,
+        });
+    }
+    let head = pin.program(command)?;
     let mut argv = args.to_vec();
     let mut program = command.to_owned();
-    let mut rest = args;
+    for arg in args {
+        // All accepted arguments are passed as individual argv elements.
+        if arg.is_empty()
+            || arg.len() > 2048
+            || arg.contains(char::is_control)
+            || arg.contains(['$', '`', ';', '|', '&', '>', '<', '\\'])
+            || arg.split(['=', '/']).any(|s| s == "..")
+            || (arg.starts_with('@')
+                && !arg[1..].split_once('/').is_some_and(|(scope, package)| {
+                    multplx_core::mcp::visible(scope) && !package.is_empty()
+                }))
+        {
+            return Err(ARG.into());
+        }
+    }
     if head.starts_with(b"#!") {
         program = shebang(&head)?;
-        if pin.file(&program, true)?.starts_with(b"#!") {
+        if pin.program(&program)?.starts_with(b"#!") {
             return Err(WRAPPER.into());
         }
         argv.insert(0, command.into());
     } else if interpreter(filename(command)?) {
-        // Only switches with well-defined, local semantics may precede the
-        // entry point. In particular never accept -c/-m, eval, imports or
-        // injected runtime options.
-        let python = filename(command)?.starts_with("python");
+        // Interpret only known switches before a local script. Never convert
+        // a command string into a shell invocation.
+        let name = filename(command)?;
+        let mut rest = args;
         while let Some((flag, others)) = rest.split_first() {
-            if (python && matches!(flag.as_str(), "-u" | "-B" | "-I" | "-E"))
-                || (!python && matches!(flag.as_str(), "--no-warnings" | "--enable-source-maps"))
+            if (name.starts_with("python") && matches!(flag.as_str(), "-u" | "-B" | "-I" | "-E"))
+                || (matches!(name, "node" | "nodejs")
+                    && matches!(flag.as_str(), "--no-warnings" | "--enable-source-maps"))
+                || (matches!(name, "sh" | "dash" | "zsh" | "bash")
+                    && matches!(flag.as_str(), "-e" | "-u" | "-eu"))
             {
                 rest = others;
             } else {
                 break;
             }
         }
-        let (script, other) = rest.split_first().ok_or(WRAPPER)?;
-        if !script.starts_with('/')
-            || script.len() > 1024
-            || script.contains(char::is_control)
-            || !matches!(
-                (
-                    python,
-                    Path::new(script).extension().and_then(|s| s.to_str())
-                ),
-                (false, Some("js" | "mjs" | "cjs")) | (true, Some("py"))
-            )
-        {
-            return Err(WRAPPER.into());
-        }
-        pin.file(script, false)?;
-        rest = other;
-    }
-    // No absolute or relative secondary files, interpreter switches before a
-    // script, response files or option values hiding paths or credentials.
-    for arg in rest {
-        if arg.is_empty()
-            || arg.len() > 64
-            || !arg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='))
-            || !(arg.starts_with('-')
-                || matches!(arg.as_str(), "stdio" | "serve" | "mcp" | "server")
-                || arg.parse::<u32>().is_ok())
-        {
-            return Err(ARG.into());
+        let script = rest.first().ok_or(WRAPPER)?;
+        if name.starts_with("python") && script == "-m" {
+            let module = rest.get(1).ok_or(WRAPPER)?;
+            if !module.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) {
+                return Err(WRAPPER.into());
+            }
+        } else {
+            if script.starts_with('-') || script.len() > 1024 {
+                return Err(WRAPPER.into());
+            }
+            let path = match cwd {
+                Some(dir) => Path::new(dir).join(script),
+                None => script.into(),
+            };
+            pin.file(path.to_str().ok_or(WRAPPER)?, false)?;
         }
     }
     Ok(Launch {
+        cwd: cwd.map(String::from),
         program,
         args: argv,
         images: pin.images,
@@ -273,6 +371,20 @@ pub(super) fn launch(command: &str, args: &[String]) -> Result<Launch, String> {
     })
 }
 
-pub(crate) fn stdio_digest(command: &str, args: &[String]) -> Result<String, String> {
-    Ok(launch(command, args)?.digest)
+pub(crate) fn stdio_digest_at(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<String, String> {
+    Ok(launch_at(command, args, cwd)?.digest)
+}
+
+#[cfg(test)]
+pub(super) fn launch(command: &str, args: &[String]) -> Result<Launch, String> {
+    launch_at(command, args, None)
+}
+
+#[cfg(test)]
+pub(super) fn stdio_digest(command: &str, args: &[String]) -> Result<String, String> {
+    stdio_digest_at(command, args, None)
 }

@@ -44,13 +44,18 @@ impl Binding {
     }
 }
 
-fn endpoint(server: &Server) -> Option<&str> {
+pub(super) fn endpoint(server: &Server) -> Option<&str> {
     match server {
+        // Never turn endpoint query options into OAuth resource or
+        // issuer parameters. Explicit Authorization owns its transport.
         Server::Http {
             url,
+            query_digest: None,
+            query: None,
             bearer_env: None,
+            headers,
             ..
-        } if url.starts_with("https://") => Some(url),
+        } if url.starts_with("https://") && !headers.contains_key("authorization") => Some(url),
         _ => None,
     }
 }

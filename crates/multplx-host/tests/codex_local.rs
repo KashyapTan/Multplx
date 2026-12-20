@@ -50,6 +50,7 @@ fn responses(listener: TcpListener, changed: bool) {
         assert!(!wire.contains("ambient-skill-marker"));
         assert!(wire.contains(MESSAGE));
         assert!(!wire.contains("private-mcp-marker"));
+        assert!(!wire.contains("private-shell-marker"));
         if changed {
             let request: Value = serde_json::from_str(&wire).unwrap();
             assert_eq!(
@@ -167,6 +168,7 @@ fn exercise(cfg: &mut Config, port: u16) {
     let mut saw_final = false;
     let mut saw_server = false;
     let mut saw_untrusted_hook = false;
+    let mut checked_environment = false;
     let mut submissions = 0;
     let mut resumes = 0;
     let mut done = false;
@@ -178,6 +180,14 @@ fn exercise(cfg: &mut Config, port: u16) {
             let mut v = rx
                 .recv_timeout(Duration::from_secs(12))
                 .expect("missing Codex frame");
+            if shared && v["id"] == "fixture-environment" {
+                assert_eq!(v["result"]["exitCode"], 0);
+                let environment = v["result"]["stdout"].as_str().unwrap();
+                assert!(environment.contains("PATH="));
+                assert!(!environment.contains("private-shell-marker"));
+                checked_environment = true;
+                continue;
+            }
             if shared && previous == "hooks/list" && v["result"]["data"].is_array() {
                 assert_eq!(
                     v["result"]["data"][0]["hooks"][0]["trustStatus"],
@@ -193,6 +203,19 @@ fn exercise(cfg: &mut Config, port: u16) {
                     assert_eq!(v["result"]["config"]["model_provider"], "fixture");
                     v["result"]["config"]["model_provider"] = json!("openai");
                     if shared {
+                        let effective = &v["result"]["config"];
+                        assert_eq!(effective["agents"]["enabled"], false);
+                        assert_eq!(effective["agents"]["max_concurrent_threads_per_session"], 3);
+                        assert_eq!(
+                            effective["shell_environment_policy"]["exclude"],
+                            json!(["*_TOKEN"])
+                        );
+                        // Exercise the vendor's shell filter in the disposable
+                        // process. No model, login or user environment is used.
+                        let check = json!({"id":"fixture-environment", "method":"command/exec",
+                            "params":{"command":["/usr/bin/env"], "cwd":cfg.cwd,
+                            "sandboxPolicy":{"type":"readOnly","networkAccess":false}}});
+                        writeln!(stdin, "{check}").unwrap();
                         let providers = v["result"]["config"]["model_providers"]
                             .as_object_mut()
                             .unwrap();
@@ -364,6 +387,7 @@ fn exercise(cfg: &mut Config, port: u16) {
     assert!(server.0.wait().unwrap().success());
     if mock {
         assert_eq!(saw_untrusted_hook, shared);
+        assert_eq!(checked_environment, shared);
         assert_eq!((resumes, submissions), (usize::from(resume), 1));
         assert_eq!(
             (saw_call, saw_permission, saw_final),
@@ -421,6 +445,17 @@ plugins=true
 apps=true
 skill_mcp_dependency_install=true
 mcp_connection_sharing=true
+multi_agent=true
+[agents]
+enabled=true
+max_threads=3
+max_depth=2
+[shell_environment_policy]
+inherit="core"
+exclude=["*_TOKEN"]
+set={{EXAMPLE="private-shell-marker"}}
+[plugins."fixture@local"]
+enabled=true
 [projects."/synthetic/unrelated"]
 trust_level="trusted"
 [mcp_servers."local.test"]
@@ -467,6 +502,12 @@ enabled=false
         std::fs::write(cli.join("sessions/fixture"), "unrelated synthetic session").unwrap();
         cfg.codex_home = Some(cli.clone());
         cfg.codex_store = Some("file".into());
+        cfg.codex_shell = Some(
+            codex::ShellPolicy::read(&json!({
+                "inherit":"core", "exclude":["*_TOKEN"], "set":{"EXAMPLE":"private-shell-marker"}
+            }))
+            .unwrap(),
+        );
         cfg.existing_codex = Some("a".repeat(64));
         cfg.account = Some(format!(
             "cli:{:x}",

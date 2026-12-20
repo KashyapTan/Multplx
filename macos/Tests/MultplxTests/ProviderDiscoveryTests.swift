@@ -210,7 +210,7 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
         try await waitForSettings { connections.setup.phase == .package }
         let setup = connections.setup
         #expect(setup.primary?.action == (present ? .useCLI(.detected) : .use(.detected)))
-        #expect(setup.primary?.title == (present ? "Continue with Codex" : "Sign in to Codex"))
+        #expect(setup.primary?.title == (present ? "Use Codex profile" : "Sign in to Codex"))
         #expect(setup.offers(.useCLI(.detected)) == present)
         #expect(setup.offers(.useCLI(.choose)) == present)
         #expect(setup.offers(.use(.detected)))
@@ -306,7 +306,7 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
     connections.select(.check, from: empty)
     try await waitForSettings { connections.setup.detectedVersion == "0.179.0" }
     let found = connections.setup
-    #expect(found.primary?.title == "Continue with Codex" && found.primary?.action == .useCLI(.detected))
+    #expect(found.primary?.title == "Use Codex profile" && found.primary?.action == .useCLI(.detected))
     #expect(found.offers(.check) && found.offers(.use(.detected)))
     connections.select(.use(.download), from: empty)
     #expect(connections.active == nil)

@@ -1,6 +1,6 @@
-//! Outbound, tools-only MCP. This entry point runs only after the bridge
-//! authorizes a particular item, recipient and invocation. One session per
-//! operation. Re-list before every call and never reconnect or replay a POST.
+//! Outbound, tools-only MCP. Only explicit startup consent can initialize
+//! an idle program. The bridge authorizes every list and call separately.
+//! Re-list before every call. Never replay an operation on transport failure.
 mod http;
 mod pin;
 mod schema;
@@ -11,12 +11,15 @@ mod tests;
 use super::{Server, secrets::credentials};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub(crate) use http::https_agent;
-pub(crate) use pin::{resolve, stdio_digest};
+#[cfg(test)]
+use pin::stdio_digest;
+pub(crate) use pin::{resolve, stdio_digest_at, working_directory};
+pub(crate) use stdio::lifecycle::{LocalServers, catalog_changed, refresh, startup_status};
 
 const VERSION: &str = "2025-11-25";
 const INVALID: &str = "The MCP server returned an incompatible response.";
@@ -48,6 +51,9 @@ impl Budget<'_> {
 trait Transport {
     fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String>;
     fn initialized(&mut self, _version: &str) {}
+    fn ready(&self) -> bool {
+        false
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -67,22 +73,118 @@ fn allowed(server: &Server, name: &str) -> bool {
             .is_none_or(|list| list.iter().any(|s| s == name))
 }
 
-// Require an explicit, service-specific reference. In particular, never let
-// an imported definition alter the loader, interpreter, home, PATH or proxy.
+// Names describe explicitly approved bindings, never the host environment.
+// Keep process-wide settings and runtime injection knobs out of the child.
 fn reference(key: &str) -> bool {
-    key.len() <= 128
-        && key.starts_with(|c: char| c.is_ascii_uppercase())
-        && key
-            .bytes()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+    let upper = key.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "NODE_ENV" | "PYTHONUNBUFFERED" | "PYTHONNOUSERSITE"
+    ) {
+        return true;
+    }
+    multplx_core::mcp::visible(key)
+        && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && !matches!(
+            upper.as_str(),
+            "HOME"
+                | "USER"
+                | "LOGNAME"
+                | "PATH"
+                | "TMPDIR"
+                | "TMP"
+                | "TEMP"
+                | "SHELL"
+                | "ENV"
+                | "IFS"
+                | "CDPATH"
+                | "ZDOTDIR"
+                | "JAVA_TOOL_OPTIONS"
+                | "_JAVA_OPTIONS"
+                | "JDK_JAVA_OPTIONS"
+                | "RUBYOPT"
+                | "RUBYLIB"
+                | "GIT_SSH_COMMAND"
+                | "NO_PROXY"
+                | "ALL_PROXY"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+        )
         && ![
-            "DYLD_", "LD_", "PYTHON", "NODE_", "BASH_", "MULTPLX_", "MX_",
+            "DYLD_",
+            "LD_",
+            "PYTHON",
+            "NODE_",
+            "BASH_",
+            "MULTPLX_",
+            "MX_",
+            "PERL5",
+            "GIT_CONFIG",
+            "NPM_CONFIG_",
         ]
         .iter()
-        .any(|p| key.starts_with(p))
-        && ["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH"]
+        .any(|p| upper.starts_with(p))
+}
+
+fn binding(reference_name: &str, target: &str) -> bool {
+    match reference_name.strip_prefix('@') {
+        Some(name) => name == target,
+        None => reference(reference_name),
+    }
+}
+
+// Only non-secret, static service options are eligible. Keep the raw query
+// in a live candidate and verify its fingerprint again before opening a socket.
+fn static_options(url: &str, raw: &str) -> bool {
+    if url.len() + 1 + raw.len() > 2048 {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    raw.split('&').all(|field| {
+        let Some((key, value)) = field.split_once('=') else {
+            return false;
+        };
+        let name = key.to_ascii_lowercase().replace(['_', '-', '.'], "");
+        multplx_core::mcp::visible(key)
+            && !name.is_empty()
+            && !matches!(
+                name.as_str(),
+                "key"
+                    | "sig"
+                    | "code"
+                    | "state"
+                    | "nonce"
+                    | "session"
+                    | "sessionid"
+                    | "url"
+                    | "redirect"
+                    | "callback"
+            )
+            && ![
+                "token",
+                "password",
+                "passwd",
+                "auth",
+                "apikey",
+                "secret",
+                "signature",
+                "credential",
+                "cookie",
+                "bearer",
+                "accesskey",
+                "privatekey",
+            ]
             .iter()
-            .any(|s| key == *s || key.strip_suffix(s).is_some_and(|p| p.ends_with('_')))
+            .any(|word| name.contains(word))
+            && seen.insert(key.to_ascii_lowercase())
+            && seen.len() <= 32
+            && value.split(',').all(|v| {
+                multplx_core::mcp::visible(v)
+                    && !(v.len() >= 32 && v.bytes().all(|b| b.is_ascii_alphanumeric()))
+            })
+    })
 }
 
 /// Pure validation. Neither env references nor DNS are resolved for discovery.
@@ -93,9 +195,19 @@ pub(crate) fn validate(server: &Server) -> Result<(), String> {
             args,
             sha256,
             env,
+            cwd,
             allow,
             deny,
+            ..
         } => {
+            if cwd
+                .as_ref()
+                .is_some_and(|dir| !Path::new(dir).is_absolute() || dir.contains(char::is_control))
+            {
+                return Err(
+                    "Set cwd to an absolute working directory in the source profile.".into(),
+                );
+            }
             if !Path::new(command).is_absolute()
                 || args.len() > 64
                 || sha256.len() != 64
@@ -103,9 +215,9 @@ pub(crate) fn validate(server: &Server) -> Result<(), String> {
             {
                 return Err("Select an installed MCP executable and review it again.".into());
             }
-            if env.len() > 16 || env.iter().any(|(k, v)| !reference(k) || !reference(v)) {
+            if env.len() > 64 || env.iter().any(|(k, v)| !reference(k) || !binding(v, k)) {
                 return Err(
-                    "Only explicitly named service credential variables are supported.".into(),
+                    "Use up to 64 named service variables. Remove overrides of PATH, HOME, proxy and runtime settings.".into(),
                 );
             }
             (allow, deny)
@@ -113,14 +225,35 @@ pub(crate) fn validate(server: &Server) -> Result<(), String> {
         Server::Http {
             url,
             bearer_env,
+            headers,
+            query,
+            query_digest,
             allow,
             deny,
+            ..
         } => {
             http::validate_url(url)?;
-            if bearer_env.is_some() && !url.starts_with("https://") {
-                return Err("Bearer credentials require an HTTPS endpoint.".into());
+            match (query, query_digest) {
+                (None, None) => (),
+                (Some(raw), Some(hash)) if static_options(url, raw)
+                    && &crate::library::digest(raw)? == hash => (),
+                _ => return Err("Use static URL options only. Move credentials to HTTPS headers and remove redirects, repeated names and encoded values.".into()),
             }
-            if bearer_env.as_deref().is_some_and(|name| !reference(name)) {
+            if (bearer_env.is_some() || !headers.is_empty()) && !url.starts_with("https://") {
+                return Err("Credentials and custom headers require an HTTPS endpoint.".into());
+            }
+            if headers.len() > 32
+                || headers
+                    .iter()
+                    .any(|(key, name)| !http::custom_header(key) || !binding(name, key))
+                || (bearer_env.is_some() && headers.contains_key("authorization"))
+            {
+                return Err("Use distinct service header names and variables. Remove transport or routing header overrides.".into());
+            }
+            if bearer_env
+                .as_deref()
+                .is_some_and(|name| !binding(name, "authorization"))
+            {
                 return Err("Use a named service token variable for this MCP server.".into());
             }
             (allow, deny)
@@ -145,6 +278,17 @@ pub(crate) fn auth_ready(
     credentials(home, id, revision, server).map(|_| ())
 }
 
+// Some services echo only the token portion of an Authorization header.
+fn secret_parts(value: &str) -> impl Iterator<Item = &str> {
+    let token = value.split_once(' ').and_then(|(scheme, rest)| {
+        let token = rest.trim();
+        (!token.is_empty()
+            && (scheme.eq_ignore_ascii_case("Bearer") || scheme.eq_ignore_ascii_case("Basic")))
+        .then_some(token)
+    });
+    std::iter::once(value).chain(token)
+}
+
 // The server is untrusted. In particular, credential echoes in either keys
 // or values of its schemas/results must never become model or receipt text.
 fn checked(value: Value, secrets: &[&String]) -> Result<Value, String> {
@@ -152,7 +296,7 @@ fn checked(value: Value, secrets: &[&String]) -> Result<Value, String> {
     if encoded.len() > LIMIT {
         return Err(TOO_LARGE.into());
     }
-    for secret in secrets {
+    for secret in secrets.iter().flat_map(|value| secret_parts(value)) {
         let quoted = serde_json::to_string(secret).map_err(|_| INVALID)?;
         if encoded.contains(&quoted[1..quoted.len() - 1]) {
             return Err(
@@ -165,8 +309,7 @@ fn checked(value: Value, secrets: &[&String]) -> Result<Value, String> {
 
 pub(crate) fn invoke(
     home: &Path,
-    id: &str,
-    revision: &str,
+    (id, revision, recipient): (&str, &str, Option<&str>),
     server: &Server,
     call: Option<(&str, &Value, &str)>,
     cancelled: &dyn Fn() -> bool,
@@ -188,13 +331,12 @@ pub(crate) fn invoke(
         return Err("This MCP tool or request is outside the approved limits.".into());
     }
     let values = credentials(home, id, revision, server)?;
-    let oauth = || match server {
-        Server::Http {
-            url,
-            bearer_env: None,
-            ..
-        } if url.starts_with("https://") => super::auth::bearer(home, id, revision, url),
-        _ => Ok(None),
+    let endpoint = super::auth::endpoint(server);
+    let oauth = || {
+        endpoint
+            .map(|url| super::auth::bearer(home, id, revision, url))
+            .transpose()
+            .map(Option::flatten)
     };
     let grant = oauth()?;
     // A sign-out or replacement invalidates even an in-flight connection.
@@ -211,51 +353,68 @@ pub(crate) fn invoke(
         ..budget
     };
     match server {
-        Server::Stdio {
-            command,
-            args,
-            sha256,
-            env,
-            ..
-        } => {
-            let launch = pin::launch(command, args)?;
-            if launch.digest != *sha256 {
-                return Err("The MCP program changed. Scan and review this server again.".into());
+        Server::Stdio { .. } => {
+            let operation = |session: &mut stdio::Session, budget: &Budget| {
+                run(
+                    session,
+                    server,
+                    call,
+                    budget,
+                    &values.sensitive(),
+                    revalidate,
+                )
+            };
+            if let Some(recipient) = recipient {
+                return stdio::lifecycle::invoke(
+                    home,
+                    (id, revision, recipient),
+                    &budget,
+                    revalidate,
+                    |budget| stdio::Session::connect(server, &values, budget),
+                    operation,
+                );
             }
-            let vars = env
-                .iter()
-                .map(|(k, v)| Ok((k, values.get(v).ok_or(INVALID)?)))
-                .collect::<Result<BTreeMap<_, _>, String>>()?;
             budget.check()?;
-            let mut session = stdio::Session::start(launch, &vars)?;
-            run(
-                &mut session,
-                server,
-                call,
-                &budget,
-                &vars.into_values().collect::<Vec<_>>(),
-                revalidate,
-            )
+            let mut session = stdio::Session::connect(server, &values, &budget)?;
+            operation(&mut session, &budget)
         }
         Server::Http {
-            url, bearer_env, ..
+            url,
+            bearer_env,
+            headers,
+            legacy_sse,
+            query,
+            ..
         } => {
             let token = match bearer_env {
                 Some(name) => Some(values.get(name).ok_or(INVALID)?),
                 None => grant.as_ref(),
             };
-            let mut session = http::Session::new(url, token.map(String::as_str))?;
-            let result = run(
-                &mut session,
-                server,
-                call,
-                &budget,
-                token.as_slice(),
-                revalidate,
-            );
+            let mut session = http::Session::new(url, token.map(String::as_str), headers, &values)?
+                .with_options(query.as_deref())?;
+            if *legacy_sse {
+                session.use_legacy_sse();
+            }
+            let mut secrets = values.sensitive();
+            secrets.extend(token);
+            // Suppress URL echoes without treating common public option values
+            // such as "true" or "read" as credentials in tool schemas.
+            let options: Vec<_> = query
+                .iter()
+                .flat_map(|s| s.split('&'))
+                .map(String::from)
+                .collect();
+            secrets.extend(&options);
+            let result = run(&mut session, server, call, &budget, &secrets, revalidate);
             if budget.check().is_ok() {
-                if session.rejected && bearer_env.is_none() && url.starts_with("https://") {
-                    super::auth::reject(home, id, revision, url, session.challenge.as_deref());
+                if session.rejected && endpoint.is_some() {
+                    let challenge = session.challenge.as_deref().filter(|s| {
+                        !secrets
+                            .iter()
+                            .flat_map(|value| secret_parts(value))
+                            .any(|v| s.contains(v))
+                    });
+                    super::auth::reject(home, id, revision, url, challenge);
                 } else {
                     session.close();
                 }
@@ -293,14 +452,7 @@ fn response(mut msg: Value, id: u64) -> Result<Option<Value>, String> {
     Ok(Some(msg["result"].take()))
 }
 
-fn run(
-    session: &mut dyn Transport,
-    server: &Server,
-    call: Option<(&str, &Value, &str)>,
-    budget: &Budget,
-    secrets: &[&String],
-    revalidate: &dyn Fn() -> Result<(), String>,
-) -> Result<Value, String> {
+fn initialize(session: &mut dyn Transport, budget: &Budget) -> Result<(), String> {
     let init = session.exchange(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
         "protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"Multplx","version":env!("CARGO_PKG_VERSION")}
     }}),budget)?;
@@ -317,6 +469,20 @@ fn run(
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         budget,
     )?;
+    Ok(())
+}
+
+fn run(
+    session: &mut dyn Transport,
+    server: &Server,
+    call: Option<(&str, &Value, &str)>,
+    budget: &Budget,
+    secrets: &[&String],
+    revalidate: &dyn Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    if !session.ready() {
+        initialize(session, budget)?;
+    }
     let mut cursor = json!({});
     let mut names = BTreeSet::new();
     let mut tools = vec![];
