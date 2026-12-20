@@ -25,6 +25,130 @@ private func libraryScan(_ rows: [[String: Any]]) throws -> ExtensionSettingsPee
 }
 
 extension ExtensionSettingsTests {
+    @Test func libraryDiagnosticPreservesExactPathsWithPunctuation() {
+        let path = "/Volumes/Dr. Smith/skills/report (2)  "
+        for prefix in ["Cannot read ", "Broken link at ", "Cannot resolve ", "Expected a regular file at ",
+                       "Local command · ", "Remote URL · ", "MCP server · "] {
+            #expect(ToolNotice(message: prefix + path).location?.path == path)
+        }
+        #expect(ToolNotice(message: "Check /tmp/file. Please rescan.").location == nil)
+        #expect(ToolNotice(message: "Local command · Managed").location == nil)
+    }
+
+    @Test func librarySupportingFilesPreserveLiteralExecutableSuffixesAndSpaces() throws {
+        var row = libraryRow("folder")
+        row["skill_executable_indices"] = [1, 2]
+        let data = try JSONSerialization.data(withJSONObject: row)
+        let indices = try JSONDecoder().decode(Multplx.LibraryItem.self, from: data).skillExecutableIndices
+        let reported = "scripts/read (executable)"
+        let plain = ToolFileEntry(reported, index: 0, executableIndices: indices)
+        let script = ToolFileEntry(reported, index: 1, executableIndices: indices)
+        #expect(!plain.executable && !plain.ambiguous && plain.path == reported)
+        #expect(script.executable && script.path == "scripts/read")
+        let path = "scripts/  read (SQL) (executable)  "
+        let padded = ToolFileEntry(path + " (executable)", index: 2, executableIndices: indices)
+        #expect(padded.path == path)
+        let legacy = ToolFileEntry(reported, index: 0, executableIndices: nil)
+        #expect(legacy.ambiguous && legacy.path == reported && !legacy.executable)
+    }
+
+    @Test func libraryCommandDetailSeparatesArgumentsAndCopyTargets() throws {
+        let executable = "/private/tmp/Local Tools [Dev]/commands/archive"
+        let launch = try #require(ToolCommand(detail: executable + #" ["--data=/tmp/Quarter 1/output","--offline"]"#))
+        #expect(launch.executable == executable)
+        #expect(launch.arguments == ["--data=/tmp/Quarter 1/output", "--offline"])
+        #expect(ToolArgument(launch.arguments[0]) == .path(option: "--data", value: "/tmp/Quarter 1/output"))
+        #expect(ToolArgument(launch.arguments[1]) == .literal("--offline"))
+        #expect(ToolArgument("/tmp/value", previous: "--password") == .hidden)
+        #expect(ToolArgument("--token=/tmp/private") == .hidden)
+        #expect(ToolArgument("https://user:password@fixture.invalid/path") == .hidden)
+        #expect(ToolArgument("/tmp/script --key=hidden") == .hidden)
+        #expect(ToolArgument("--data=/tmp/report?token=hidden") == .hidden)
+        #expect(ToolArgument("/tmp/config=x") == .path(option: "", value: "/tmp/config=x"))
+        #expect(ToolArgument("/tmp/Project - Blue/data") == .path(option: "", value: "/tmp/Project - Blue/data"))
+        #expect(ToolArgument("/tmp/check --quiet") == .literal("/tmp/check --quiet"))
+        #expect(ToolArgument("--config=./folder/a=b") == .path(option: "--config", value: "./folder/a=b"))
+        for literal in ["@scope/pkg@1", "owner/repo", "https://fixture.invalid/path", "run /tmp/f",
+                        "alpha:beta/sub", "=./foo", "two words"] {
+            #expect(ToolArgument(literal) == .literal(literal))
+        }
+        #expect(ToolCommand(detail: "/bin/program --unsafe []") == nil)
+        #expect(ToolCommand(detail: "/bin/program --token=hidden []") == nil)
+        #expect(ToolCommand(detail: "/bin/program && echo []") == nil)
+        let unusual = "/Volumes/R&D/Tools/archive"
+        #expect(ToolCommand(detail: unusual + " []")?.executable == unusual)
+        #expect(ToolArgument(unusual) == .literal(unusual))
+        #expect(ToolCommand(detail: executable + " []")?.arguments.isEmpty == true)
+        #expect(ToolCommand(detail: executable + " [invalid]") == nil)
+    }
+
+    @Test func libraryCommandDetailsAreOptInAndCopyExactPaths() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let command = "/private/tmp/Local Tools/archive"
+        let argument = "/private/tmp/Local Tools/data.json"
+        let view = HostedView(ToolCommandSummary(command: command, arguments: ["--data=" + argument, "--offline"],
+                                                 pasteboard: board)
+            .environment(\.accessibilityEnabled, true).padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).astraPanel(),
+            width: 340, height: 244)
+        view.window.appearance = NSAppearance(named: .darkAqua)
+        defer { view.close() }
+        func visible(_ text: String) -> Bool {
+            view.widgetElements().contains { $0.label.contains(text) || $0.value.contains(text) }
+        }
+        try await view.wait(for: "executable button") { visible("Copy executable path") }
+        #expect(!visible("/private/tmp") && !visible("--offline") && !visible("[]"))
+        try await view.pressWidget("Copy executable path")
+        try await view.wait(for: "exact command path") { board.string(forType: .string) == command }
+        try await view.pressWidget("2 arguments")
+        try await view.wait(for: "argument copy button") { visible("Copy argument 1 path") }
+        #expect(!visible("/private/tmp"))
+        try await captureLayout(view.host, name: "library-command-arguments-340")
+        try await view.pressWidget("Copy argument 1 path")
+        try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
+    }
+
+    @Test func libraryCommandReviewLayout() async throws {
+        let path = "/private/var/folders/demo/T/multplx-ui.sample/Local Tools/commands/inert-server"
+        var server = libraryRow("archive", source: "cursor", kind: "mcp")
+        server["local_stdio"] = true
+        server["summary"] = "Local command"
+        server["detail"] = path + " []"
+        let scan = try libraryScan([server])
+        for width in [340, 720] {
+            let peer = ExtensionSettingsPeer([scan])
+            let host = await peer.connect()
+            let domain = "LibraryCommand." + UUID().uuidString
+            let defaults = try #require(UserDefaults(suiteName: domain))
+            defer {
+                defaults.removePersistentDomain(forName: domain)
+                try? FileManager.default.removeItem(at: host.home)
+            }
+            let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+            let model = LibraryModel()
+            let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+                .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
+                .padding(16).font(.system(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
+                width: CGFloat(width), height: 680)
+            defer { view.close() }
+            view.window.appearance = NSAppearance(named: .darkAqua)
+            try await view.wait(for: "new local server") { model.visible.count == 1 }
+            model.customize(.init(destinations: ["codex", "cursor"], recipients: Set(LibraryAudience.roles.dropLast())))
+            let candidate = try #require(model.visible.first)
+            model.beginReview(of: candidate)
+            #expect(model.canApply && model.startup.isEmpty)
+            try await captureLayout(view.host, name: "library-command-review-\(width)")
+            #expect(!view.widgetElements().contains { $0.label.contains("/private/") || $0.value.contains("/private/") })
+            let details = HostedView(WorkspacePathButton(path: path).details.astraPanel(),
+                                     width: CGFloat(width), height: 180)
+            defer { details.close() }
+            details.window.appearance = NSAppearance(named: .darkAqua)
+            try await captureLayout(details.host, name: "library-command-path-\(width)")
+            #expect(await peer.kinds == ["library_scan"])
+        }
+    }
+
     @Test func librarySelectsVisibleCompatibleItemsAndRequiresExplicitServiceConsent() async throws {
         let scan = try libraryScan([
             libraryRow("query", kind: "mcp", incompatible: ["cursor": "Unavailable"], environment: ["QUERY_KEY"]),

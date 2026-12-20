@@ -70,6 +70,10 @@ struct ProviderSetupControls: View {
                     else if setup.phase == .ready { AstraIcon("circle-check") }
                     Text(verbatim: setup.title).fontWeight(.medium)
                         .accessibilityIdentifier("provider-setup-status")
+                    if let package = setup.detectedPackage {
+                        WorkspacePathButton(path: package.path, actionLabel: "Copy detected executable path",
+                                            showsReviewButton: true)
+                    }
                 }
             }
             if let issue = setup.diagnostics.first {

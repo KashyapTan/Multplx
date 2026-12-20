@@ -76,14 +76,21 @@ private struct ServiceEntry: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if editing {
-                Text(verbatim: item.detail).textSelection(.enabled)
+                ToolDetail(item: item)
                 Text("Only continue if you trust this server. It receives the values when it starts or connects.")
                 ForEach(item.environment, id: \.self) { key in
                     LabeledContent {
-                        if files[key] != nil {
-                            Text("Linked file")
-                            Button("Choose again…") { chooseFile(for: key) }
-                            Button("Unlink") { files[key] = nil }
+                        if let file = files[key] {
+                            VStack(alignment: .leading) {
+                                HStack(spacing: 6) {
+                                    Text("Linked file")
+                                    WorkspacePathButton(path: file.path, actionLabel: "Copy linked file path", showsReviewButton: true)
+                                }
+                                HStack {
+                                    Button("Choose again…") { chooseFile(for: key) }
+                                    Button("Unlink") { files[key] = nil }
+                                }
+                            }
                         } else if automatic.contains(key) {
                             Text("App environment")
                             Button("Enter manually") { automatic.remove(key) }

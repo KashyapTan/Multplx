@@ -16,6 +16,8 @@ import Testing
     connections.bind(host: host)
     try await waitForSettings { connections.setup.phase == .package }
     let review = connections.setup
+    #expect(review.detectedPackage?.path == "/opt/homebrew/Caskroom/codex/0.174.0/bin/codex")
+    #expect(!review.title.contains("/opt/") && !review.detail.contains("/opt/"))
     #expect(review.primary?.action == .use(.detected))
     #expect(review.alternatives.contains { $0.action == .use(.choose) })
     #expect(await peer.changes.isEmpty)
@@ -24,6 +26,7 @@ import Testing
     try await waitForSettings { connections.browser == .ready }
     #expect(opened == 0)
     let login = connections.setup
+    #expect(login.detectedPackage == nil)
     #expect(login.primary?.title == "Open auth.openai.com")
     #expect(login.cancel?.title == "Cancel sign-in")
     #expect(!String(describing: login).contains("private-token"))

@@ -16,6 +16,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
     let startupStatus: String?
     let envFile: String?
     let envFileExternal: Bool?
+    let skillExecutableIndices: [Int]?
     let imported, changed: Bool
     let providers, roles: [String]
     let enabled, savedEnabled: Bool
@@ -26,6 +27,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
         case projectID = "project_id", serviceAuth = "service_auth", savedEnabled = "saved_enabled"
         case sourceValues = "source_values", localStdio = "local_stdio", autostart, startupStatus = "startup_status"
         case envFile = "env_file", envFileExternal = "env_file_external"
+        case skillExecutableIndices = "skill_executable_indices"
     }
 
     var compatible: [String] {
@@ -96,7 +98,8 @@ struct LibraryChoice: Encodable, Equatable, Sendable {
 
     var accessSummary: String {
         let destinations = providers == LibraryAudience.providers ? "All 3 providers" : LibraryAudience.names(providers)
-        let recipients = roles == LibraryAudience.roles ? "All roles" : LibraryAudience.names(roles)
+        let recipients = roles == LibraryAudience.roles ? "All roles" :
+            roles.count > 1 ? "\(roles.count) roles" : LibraryAudience.names(roles)
         return destinations + " · " + recipients
     }
 }
@@ -174,9 +177,9 @@ private struct LibraryRequest: Encodable, Sendable {
     var serverPermissions: String? {
         let servers = review.filter { $0.item.kind == "mcp" && $0.choice.enabled }
         guard !servers.isEmpty else { return nil }
-        var notice = "Agents can list tools on demand. Each tool call needs approval."
+        var notice = "Each tool call needs approval."
         if servers.contains(where: { $0.item.isLocal }) {
-            notice += " Agents need Full access to use local commands."
+            notice += " Local commands need Full access."
         }
         if servers.contains(where: { !$0.item.isLocal }) {
             notice += " HTTP servers need Workspace edit or Full access."

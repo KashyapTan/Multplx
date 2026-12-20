@@ -13,16 +13,18 @@ struct LibraryFileApproval: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Each launch shares every variable in this file with \(item.name). Review again if the file changes.")
-            Text(verbatim: path).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Text("Environment file")
+                WorkspacePathButton(path: path, actionLabel: "Copy environment file path", showsReviewButton: true)
+            }
             if item.envFileExternal != false {
                 Button(approved ? "Revoke file access" : "Choose file to allow access…") {
                     if approved { _ = model.approveFile(for: item, path: nil) }
                     else { choose() }
                 }.disabled(panel != nil)
                     .accessibilityIdentifier("library-file-picker-" + item.name)
-                    .help("Select the exact file shown above for \(item.name)")
-                if mismatch { Text("Choose the file at the displayed path or correct the server settings and rescan.") }
+                    .help("Inspect the path and select that exact file for \(item.name)")
+                if mismatch { Text("Inspect the path and choose that file, or correct the server settings and rescan.") }
             } else {
                 Toggle("Allow \(item.name) to use this file", isOn: Binding(
                     get: { approved },
@@ -43,7 +45,7 @@ struct LibraryFileApproval: View {
         let picker = NSOpenPanel()
         picker.title = "Allow environment file access"
         picker.prompt = "Allow"
-        picker.message = "Select \(path) to share its variables with \(item.name)."
+        picker.message = "Select the reviewed file to share its variables with \(item.name)."
         picker.showsHiddenFiles = true
         picker.canCreateDirectories = false
         picker.resolvesAliases = false

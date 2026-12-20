@@ -83,6 +83,10 @@ struct CompanionToolSheet: View {
                 case .terminal:
                     PersonalShellView(directory: tools.shells.homeDirectory, tabs: tools.shells, onLastClose: { dismiss() })
                         .shellIcons { AstraResources.icon($0, size: $1) }
+                        .shellStartFolder { directory in
+                            Text("Start folder")
+                            WorkspacePathButton(path: directory.path, actionLabel: "Copy terminal start folder path")
+                        }
                 case .browser:
                     CompanionBrowserView(tabs: tools.browser, workspace: workspace)
                 case .github:

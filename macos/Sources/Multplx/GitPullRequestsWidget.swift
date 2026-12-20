@@ -26,7 +26,7 @@ import SwiftUI
     }
 
     private func title(_ agent: NativeAgent) -> String {
-        let name = host.snapshot?.projects.first { $0.id == agent.projectID }?.name
+        let name = host.snapshot?.projects.first { $0.id == agent.projectID }?.displayName
         if agent.target.taskID == "main" { return name ?? "Main conversation" }
         return name.map { "\($0) / \(agent.name)" } ?? agent.name
     }

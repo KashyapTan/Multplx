@@ -112,6 +112,7 @@ private struct AgentLifecycle: View {
     @State private var confirmation: Intent?
     @State private var discard: CancelledQueueDiscard?
     @State private var working = false
+    @State private var recoveryPath: String?
     @State private var result: String?
 
     private struct Intent: Identifiable {
@@ -142,7 +143,12 @@ private struct AgentLifecycle: View {
             } else if actions.isEmpty && !agent.allowsConversation {
                 Text("Read-only entry.")
             }
-            if let result { Text(verbatim: result).textSelection(.enabled) }
+            if let result {
+                HStack {
+                    Text(verbatim: result).textSelection(.enabled)
+                    if let recoveryPath { WorkspacePathButton(path: recoveryPath, actionLabel: "Copy recovery folder path") }
+                }
+            }
             if let issue = host.problem { AgentDisclosure(text: issue.message, subject: "error") }
             ViewThatFits(in: .horizontal) {
                 HStack { controls(actions) }
@@ -155,6 +161,7 @@ private struct AgentLifecycle: View {
             Button("Discard Draft", role: .destructive) {
                 guard !working, !readOnly, agent.target == request.target else { return }
                 working = true
+                recoveryPath = nil
                 Task {
                     defer { working = false }
                     do {
@@ -199,6 +206,7 @@ private struct AgentLifecycle: View {
     @ViewBuilder private func controls(_ actions: [AgentAction]) -> some View {
         Button("Check delivery") {
             working = true
+            recoveryPath = nil
             Task {
                 defer { working = false }
                 await host.refresh()
@@ -225,11 +233,17 @@ private struct AgentLifecycle: View {
         guard !working, !readOnly, intent.target == agent.target else { return }
         confirmation = nil
         working = true
+        recoveryPath = nil
         Task {
             defer { working = false }
             do {
                 let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString, reviewed: intent.resume)
-                result = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
+                if intent.action == .retire, let path = ProjectWorkSnapshot.recoveryPath(receipt.message) {
+                    result = "\(GraphModel.display(receipt.status)) · Agent retired. Branch and files kept on disk."
+                    recoveryPath = path
+                } else {
+                    result = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
+                }
             } catch {
                 result = error.localizedDescription
             }

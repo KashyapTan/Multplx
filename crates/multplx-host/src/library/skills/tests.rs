@@ -666,3 +666,40 @@ fn folder_picker_refuses_credentials_before_open_and_pins_neighbors() {
     });
     assert!(!Path::new(&path).exists());
 }
+
+#[test]
+fn executable_positions_disambiguate_literal_permission_suffixes() {
+    use crate::{library, protocol::SettingsAction};
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap().join("workspace");
+    crate::store::private_directory(&home).unwrap();
+    let dir = home.join("test-user/.codex/skills/report");
+    fs::create_dir_all(dir.join("scripts")).unwrap();
+    fs::write(
+        dir.join(DOC),
+        "---\nname: report\ndescription: Report\n---\nRead the files.",
+    )
+    .unwrap();
+    let command = dir.join("scripts/read");
+    fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(dir.join("scripts/read (executable)"), "Just text.").unwrap();
+    let scan = || {
+        library::execute(
+            &home,
+            None,
+            &SettingsAction::LibraryScan { project_id: None },
+        )
+        .unwrap()
+    };
+    let plain = scan();
+    assert_eq!(plain["items"][0]["skill_executable_indices"], json!([]));
+    fs::set_permissions(&command, Permissions::from_mode(0o755)).unwrap();
+    let marked = scan();
+    let row = &marked["items"][0];
+    assert_eq!(
+        row["detail"],
+        "SKILL.md · References · scripts/read (executable), scripts/read (executable)"
+    );
+    assert_eq!(row["skill_executable_indices"], json!([0]));
+    assert_ne!(row["revision"], plain["items"][0]["revision"]);
+}

@@ -1,6 +1,34 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
+
+@MainActor @Test func recoveryCopiesTheFolderAndOpaqueReportEntriesSeparately() async throws {
+    let path = "/fixture/Example #1/Recovered"
+    let issue = "Checkout or disk changed at \(path). Expected original disk."
+    let record = "Example · managed · \(path) · Git /fixture/other/…"
+    let preview = LegacyPreview(path: path, digest: String(repeating: "a", count: 64),
+                                homes: 1, projects: 2, tasks: 3, files: 4, blockers: [issue],
+                                records: [record], canImport: false)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let view = HostedView(VStack { LegacyInspection(preview: preview, pasteboard: board) }
+        .environment(\.accessibilityEnabled, true), width: 620, height: 360)
+    defer { view.close() }
+    try await view.wait(for: "recovery warning") {
+        view.widgetElements().contains { $0.label.contains("Archiving is blocked") || $0.value.contains("Archiving is blocked") }
+    }
+    #expect(!view.widgetElements().contains { $0.id == "copy-report-entry" })
+    try await view.pressWidget("Copy inspected workspace path")
+    try await view.wait(for: "inspected path") { board.string(forType: .string) == path }
+    try await view.pressWidget("Review recovery")
+    try await view.pressWidget("Copy reported issue 1")
+    try await view.wait(for: "original issue") { board.string(forType: .string) == issue }
+    try await view.pressWidget("Copy reported record 1")
+    try await view.wait(for: "original record") { board.string(forType: .string) == record }
+    #expect(view.displayedText { $0.contains("/fixture/") } == nil)
+    let exported = try JSONDecoder().decode(LegacyPreview.self, from: JSONEncoder().encode(preview))
+    #expect(exported.blockers == [issue] && exported.records == [record] && exported.path == path)
+}
 
 @Test func legacyBlockedOrMalformedReportsCannotOfferImport() throws {
     let digest = String(repeating: "0a", count: 32)

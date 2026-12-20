@@ -227,7 +227,9 @@ struct OrbitInbox: View {
     private func row(_ event: NativeEvent, compact: Bool, indices: [String: Int]) -> some View {
         let key = event.origin.taskID == "main" ? GraphModel.rootID : PortfolioTask.key(for: event.origin)
         let available = workspace.host.hasLiveSnapshot && feed.problem == nil
-        return InboxRow(event: event, source: event.source(in: workspace.host.snapshot)?.name ?? event.origin.taskID,
+        let source = event.source(in: workspace.host.snapshot)
+        return InboxRow(event: event, source: source?.name ?? event.origin.taskID,
+                        preview: CodexPermissionReview(event, provider: source?.provider)?.preview ?? event.text,
                         index: indices[key], compact: compact,
                         actionable: available && feed.displayedQuestion(for: event) != nil,
                         mayMark: available && !marking.contains(event.id),
@@ -283,6 +285,7 @@ struct OrbitInbox: View {
 private struct InboxRow: View {
     let event: NativeEvent
     let source: String
+    let preview: String
     let index: Int?
     let compact, actionable, mayMark: Bool
     let open, acknowledge: () -> Void
@@ -306,7 +309,7 @@ private struct InboxRow: View {
                                 Circle().frame(width: 5, height: 5).accessibilityLabel("Needs review")
                             }
                         }.font(.system(size: 13))
-                        Text(verbatim: event.text).font(.system(size: 15)).lineLimit(compact ? 3 : 2)
+                        Text(verbatim: preview).font(.system(size: 15)).lineLimit(compact ? 3 : 2)
                         if compact { timestamp }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if !compact { timestamp }

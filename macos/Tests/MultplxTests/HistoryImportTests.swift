@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -11,6 +11,36 @@ private let samplePreview = """
 """
 
 extension ExtensionSettingsTests {
+    @Test func historyReviewCopiesOnlyTheRequestedLocationWithoutImporting() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(emptyArchive), .catalog(samplePreview)])
+        let host = await peer.connect()
+        let model = HistoryImportModel(host: host, target: try #require(ExtensionSettings.current(host)))
+        model.provider = .cursor
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let home = URL(fileURLWithPath: "/fixture/Profile #1", isDirectory: true)
+        let view = HostedView(HistorySheet(model: model, historyHome: home, pasteboard: board)
+                                .environment(\.accessibilityEnabled, true),
+                              width: 750, height: 525)
+        defer { view.close() }
+        try await view.wait(for: "empty archive") { !model.busy && model.folderHint != nil }
+        try await view.pressWidget("Copy transcript folder path")
+        try await view.wait(for: "folder path copied") { board.string(forType: .string) == "/fixture/Profile #1/.cursor/projects" }
+        let source = URL(fileURLWithPath: "/fixture/Chats Café #2/Review.jsonl")
+        await model.review([source])
+        try await view.wait(for: "source location") {
+            view.widgetElements().contains { $0.label == "Copy source file path" }
+        }
+        #expect(view.displayedText { $0.contains("/fixture/") || $0.contains("/tmp/Example") } == nil)
+        #expect(model.transcript?.projectLabel == "Example")
+        try await view.pressWidget("Copy source file path")
+        try await view.wait(for: "source path copied") { board.string(forType: .string) == source.path }
+        try await view.pressWidget("Copy chat project path")
+        try await view.wait(for: "project path copied") { board.string(forType: .string) == "/tmp/Example" }
+        #expect(model.choices.first?.selected == false)
+        #expect(await peer.kinds == ["history_list", "history_review"])
+    }
+
     @Test func historyOnlySavesReviewedSelectionsAndRemovesTheDisplayedCopy() async throws {
         let other = samplePreview.replacingOccurrences(of: "first", with: "second")
         let list = #"{"folders":{},"rows":[{"digest":"second","provider":"cursor","project":"/tmp/Example","title":"Private request"}]}"#

@@ -56,9 +56,9 @@ struct OrbitInboxDetail: View {
                         .accessibilityIdentifier("orbit-inbox-artifact")
                     }
                 } else {
-                    Text(verbatim: selection.question?.text ?? event.text)
+                    PermissionRequestText(text: selection.question?.text ?? event.text,
+                                          review: CodexPermissionReview(event, provider: source?.provider))
                         .font(.system(size: 17, weight: .medium))
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
                 if event.category == "question" || event.category == "permission" {
                     decision(event, available: available)
@@ -158,7 +158,15 @@ struct OrbitInboxResult: View {
                 AstraDisclosure("Evidence details") {
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                         InboxFact("Evidence ID", id)
-                        if let path = event.evidence(in: snapshot)?.path { InboxFact("File", path) }
+                        if let path = PortfolioArtifact.filePath(event.evidence(in: snapshot)?.path) {
+                            GridRow {
+                                Text("File").foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text(verbatim: WorkspaceLocation.pathLabel(path))
+                                    WorkspacePathButton(path: path, actionLabel: "Copy artifact path")
+                                }
+                            }
+                        }
                     }
                     .font(.callout)
                 }

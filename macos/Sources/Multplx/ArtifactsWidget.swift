@@ -25,7 +25,7 @@ struct ArtifactsWidgetRow: Identifiable {
             guard task != nil || target == main.target else { return nil }
             // An earlier result need not share the current checkout.
             let project = report.isHistorical ? "History" : task.map {
-                WorkspaceLocation.label($0.project.name)
+                $0.project.displayName
             } ?? "Workspace"
             return Self(report: report, source: source, recordID: id,
                         assignment: task?.title ?? main.name, project: project, workspace: main.target)
@@ -103,13 +103,18 @@ struct ArtifactsWidgetRow: Identifiable {
     @State private var retry = 0
 
     var body: some View {
-        WidgetRecordInspector(title: "Verified report", close: close) {
-            if row.available(in: store.snapshot, stale: store.isStale) {
+        let available = row.available(in: store.snapshot, stale: store.isStale)
+        let copy = row.report.copyPath.map { WorkspacePathButton(path: $0, actionLabel: "Copy artifact path") }
+        WidgetRecordInspector(title: "Verified report", close: close, pathButton: available ? copy : nil) {
+            if available {
                 Text(verbatim: row.report.displayTitle).font(.headline)
                 Text(verbatim: row.origin)
-                Text(verbatim: "\(row.period), result \(row.recordID)").textSelection(.enabled)
-                Text(verbatim: "Task \(row.source.taskID), attempt \(row.source.attemptID), generation \(row.source.generation)")
-                    .foregroundStyle(.secondary).textSelection(.enabled)
+                Text(verbatim: row.period)
+                AstraDisclosure("Evidence details") {
+                    Text(verbatim: "Result \(row.recordID)").textSelection(.enabled)
+                    Text(verbatim: "Task \(row.source.taskID), attempt \(row.source.attemptID), generation \(row.source.generation)")
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 Text("This record alone does not confirm delivery.").foregroundStyle(.secondary)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {

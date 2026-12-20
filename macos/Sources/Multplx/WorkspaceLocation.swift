@@ -4,11 +4,16 @@ import Foundation
 /// Display names stay separate from the exact spelling copied to the clipboard.
 enum WorkspaceLocation {
     static func label(_ value: String) -> String {
-        guard value.hasPrefix("/") || value.hasPrefix("~/") || value.hasPrefix("file://") || value.hasPrefix("projects/") else {
+        guard ["/", "~/", "file://", "projects/", "./", "../"].contains(where: value.hasPrefix) else {
             return value
         }
+        return pathLabel(value)
+    }
+
+    /// Use for a known filesystem value, including a relative file within a checkout.
+    static func pathLabel(_ value: String) -> String {
         let leaf = (value as NSString).lastPathComponent
-        return leaf == "/" ? "Workspace" : leaf
+        return ["", "/", ".", ".."].contains(leaf) ? "Workspace" : leaf
     }
 
     static func aliases(_ values: [String]) -> String {
@@ -25,7 +30,8 @@ enum WorkspaceLocation {
 
 extension PortfolioProject {
     func label(in projects: [PortfolioProject]) -> String {
-        projects.contains { $0.id != id && $0.name == name }
-            ? WorkspaceLocation.distinguish(name, id: id) : name
+        let label = displayName
+        return projects.contains { $0.id != id && $0.displayName == label }
+            ? WorkspaceLocation.distinguish(label, id: id) : label
     }
 }

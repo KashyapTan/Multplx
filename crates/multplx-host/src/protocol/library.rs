@@ -53,6 +53,10 @@ pub(crate) struct LibraryItem {
     pub project_id: Option<String>, // null = workspace
     pub summary: String,
     pub detail: String,
+    /// Positions in the full reference list. A filename can end in the same
+    /// text used to label an executable, so the suffix alone is ambiguous.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_executable_indices: Option<Vec<usize>>,
     pub warnings: Vec<String>,
     pub blocked: Option<String>,
     pub conflicts: Vec<String>,

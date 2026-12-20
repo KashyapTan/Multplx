@@ -265,6 +265,7 @@ private struct TaskCreationEditor: View {
                             .padding(.horizontal, 13).padding(.vertical, 9).allowsHitTesting(false)
                     }
                 }
+            let project = snapshot.projects.first { $0.id == item.projectID }
             HStack {
                 Picker("Role", selection: $item.role) {
                     ForEach(TaskCreationRole.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
@@ -273,15 +274,18 @@ private struct TaskCreationEditor: View {
                 Picker("Project", selection: $item.projectID) {
                     Text("No project").tag(String?.none)
                     ForEach(snapshot.projects) { project in
-                        Text("\(project.name) · \(project.path)").tag(Optional(project.id))
+                        Text(verbatim: project.label(in: snapshot.projects)).tag(Optional(project.id))
                     }
-                    if let id = item.projectID, !snapshot.projects.contains(where: { $0.id == id }) {
+                    if let id = item.projectID, project == nil {
                         Text("Unavailable").tag(Optional(id))
                     }
                 }.accessibilityIdentifier("taskCreation.project")
+                if let project {
+                    WorkspacePathButton(path: project.path, actionLabel: "Copy project path")
+                }
             }
-            if let project = snapshot.projects.first(where: { $0.id == item.projectID }) {
-                Text("\(project.path) · Uses the latest commit. Uncommitted changes stay in place.")
+            if project != nil {
+                Text("Uses the latest commit. Uncommitted changes stay in place.")
                     .font(.callout).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
             }
             HStack {

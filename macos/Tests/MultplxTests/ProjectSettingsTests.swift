@@ -39,6 +39,22 @@ import Testing
         #expect(model.target == nil)
     }
 
+    @Test func taskCheckoutNamesDistinguishDuplicateFoldersWithoutShowingPaths() throws {
+        let one = NativeProject(id: "/workspace/a/app", name: "/workspace/a/app", path: "/workspace/a/app")
+        let two = NativeProject(id: "/workspace/b/app", name: "app", path: "/workspace/b/app")
+        let projects = [one, two]
+        #expect(one.label(in: [one]) == "app")
+        #expect(one.label(in: projects) != two.label(in: projects))
+        #expect(!one.label(in: projects).contains("/"))
+        #expect(!one.decisionLabel(ambiguous: true).contains("/"))
+        var native = AgentFixture.snapshot()
+        native.projects = projects
+        let portfolio = try PortfolioSnapshot(native: native, home: AgentFixture.home)
+        let registered = portfolio.projects.filter(\.registered)
+        #expect(registered.map { $0.label(in: registered) } == projects.map { $0.label(in: projects) })
+        #expect(ProjectsWidgetRow.rows(portfolio).contains { $0.project == one })
+    }
+
     @Test func projectSettingsPickerCopiesWithoutSelectingOrShowingFolders() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

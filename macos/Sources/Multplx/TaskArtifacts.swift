@@ -9,7 +9,29 @@ extension PortfolioSnapshot {
 }
 
 extension PortfolioArtifact {
-    var displayTitle: String { WorkspaceLocation.label(title) }
+    // Native evidence can also refer to a web resource. Keep URLs and
+    // internal preview routes out of filesystem copy controls.
+    static func filePath(_ value: String?) -> String? {
+        guard let value, !value.isEmpty, !value.utf8.contains(0) else { return nil }
+        if value.contains("://"), !value.hasPrefix("/") {
+            guard value.hasPrefix("file:///"), let url = URLComponents(string: value),
+                  url.query == nil, url.fragment == nil else { return nil }
+        }
+        return value
+    }
+
+    var copyPath: String? {
+        guard sourcePath != route else { return nil }
+        return Self.filePath(sourcePath)
+    }
+
+    var displayTitle: String {
+        // The legacy catalog generates labels such as task/brief.md.
+        if title == sourcePath || (route != nil && title.contains("/")) {
+            return WorkspaceLocation.pathLabel(title)
+        }
+        return WorkspaceLocation.label(title)
+    }
 
     var fileExtension: String {
         ((sourcePath ?? route ?? title) as NSString).pathExtension.lowercased()
@@ -136,7 +158,7 @@ struct ArtifactReader: View {
                 AstraIcon(artifact.format.icon, size: 19)
                 Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                     .truncationMode(.middle).help(artifact.displayTitle)
-                if let path = artifact.sourcePath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
+                if let path = artifact.copyPath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                 Spacer()
                 if case .text(let text) = preview, (isHTML && !htmlFailed) || canRenderMarkdown(text) {
                     Button { source.toggle() } label: {

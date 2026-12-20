@@ -39,6 +39,13 @@ struct GitWidgetDetailTests {
         #expect(view.displayedText("2 files changed") != nil)
         #expect(view.displayedText("Line totals exclude binary files.") != nil)
         #expect(view.displayedText("icon") != nil)
+        #expect(view.displayedText("From old") != nil)
+        #expect(view.widgetElements().contains { $0.label == "Copy file path" })
+        #expect(view.widgetElements().contains { $0.label == "Copy previous file path" })
+        for path in ["src/test", "lib/old", "assets/icon"] {
+            #expect(view.displayedText { $0.contains(path) } == nil)
+            #expect(!view.widgetElements().contains { ($0.label + $0.value).contains(path) })
+        }
         #expect(view.widgetElements().allSatisfy { $0.label != "View changes to icon" })
         #expect(view.widgetElements().contains {
             $0.label == "View changes to test" && $0.value == "9911 additions, 4 deletions"

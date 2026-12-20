@@ -197,6 +197,14 @@ private struct HostedBoard: View {
             let inspector = "widget-inspector-" + kind.rawValue
             try await view.wait(for: inspector) { view.widgetElements().contains { $0.id == inspector } }
             if let detail { try await waitFor(detail) }
+            if kind == .artifacts {
+                try await waitFor("Copy artifact path")
+                #expect(!shows("report.md"))
+            }
+            if kind == .projects {
+                let checkout = try #require(native.projects.first)
+                #expect(!shows(checkout.path))
+            }
             try await view.pressWidget(close)
             try await view.wait(for: "Dismiss \(inspector)") { !view.widgetElements().contains { $0.id == inspector } }
         }
@@ -259,8 +267,7 @@ private struct HostedBoard: View {
             try await inspect("Report", close: "Close Verified report", detail: "Receipt #42")
             #expect(await peer.reports == ["e1"])
         case .projects:
-            let checkout = try #require(native.projects.first)
-            try await inspect("Shop", close: "Close Project", detail: checkout.path)
+            try await inspect("Shop", close: "Close Project", detail: "Copy project path")
         case .stayAwake: try await waitFor("Set timer to 30 minutes")
         case .screenshotTray:
             try await resizePreviews(in: view)

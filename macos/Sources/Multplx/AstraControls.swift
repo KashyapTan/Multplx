@@ -7,16 +7,18 @@ struct AstraIconButton: View {
     let size: CGFloat
     let selected: Bool
     let role: ButtonRole?
+    let help: String?
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
 
     init(_ title: String, icon: String, size: CGFloat = 16, selected: Bool = false,
-         role: ButtonRole? = nil, action: @escaping () -> Void) {
+         role: ButtonRole? = nil, help: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
         self.size = size
         self.selected = selected
         self.role = role
+        self.help = help
         self.action = action
     }
 
@@ -37,7 +39,7 @@ struct AstraIconButton: View {
         }
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(Text(verbatim: title))
+        .help(Text(verbatim: help ?? title))
     }
 }
 

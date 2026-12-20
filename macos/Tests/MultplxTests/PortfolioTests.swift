@@ -117,6 +117,29 @@ struct PortfolioTests {
         #expect(task.unavailableEvidence.map(\.sourcePath) == ["/external/research.md"])
     }
 
+    @Test func artifactLabelsKeepRelativePathsAvailableForSearchAndCopy() throws {
+        let data = Data("""
+        {
+          "snapshot": {"mx_home": "/example", "portfolio": {"schema": "mx-portfolio.v1", "tasks": []}},
+          "artifacts": [
+            {"path":"a/subfolder/brief.md","url":"/artifact/data/a/subfolder/brief.md"},
+            {"label":"Named report","source_path":"/example/report.md","url":"/artifact/data/report.md"}
+          ]
+        }
+        """.utf8)
+        let artifacts = try PortfolioSnapshot.decode(data).artifacts
+        #expect(artifacts.map(\.displayTitle) == ["brief.md", "Named report"])
+        #expect(artifacts.first?.sourcePath == "a/subfolder/brief.md")
+        #expect(artifacts.first?.matches("subfolder") == true)
+        #expect(artifacts.last?.copyPath == "/example/report.md")
+        let legacy = PortfolioArtifact(title: "task/brief.md", kind: "brief", sourcePath: "/task/brief.md",
+                                       route: "/artifact/data/task/brief.md")
+        #expect(legacy.displayTitle == "brief.md")
+        #expect(legacy.copyPath == "/task/brief.md")
+        #expect(PortfolioArtifact.filePath("https://example.invalid/report?key=private") == nil)
+        #expect(PortfolioArtifact.filePath("file:///a/report.md") == "file:///a/report.md")
+    }
+
     @Test func constrainsArchivedArtifactRoutes() {
         #expect(PortfolioEndpoint.isArtifactRoute("/artifact/data/brief%20with%20spaces.md"))
         #expect(PortfolioEndpoint.isArtifactRoute("/artifact/ref/" + String(repeating: "a", count: 64)))

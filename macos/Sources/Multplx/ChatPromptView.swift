@@ -25,8 +25,7 @@ struct ChatPromptView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "\(agent.name) · \(agent.provider.capitalized) · Brief \(question.target.revision)")
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text(verbatim: question.text)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
             if question.status != "pending" {
                 HStack {
                     Text(verbatim: question.status.capitalized)
@@ -61,8 +60,7 @@ struct HistoricalChatRequest: View {
                        icon: "circle-alert").foregroundStyle(.orange)
             Text(verbatim: "\(agent.name) · Brief \(target.revision) · Request \(question.id)")
                 .font(.caption.weight(.medium))
-            Text(verbatim: question.text)
-                .fixedSize(horizontal: false, vertical: true)
+            PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
             Text("This request is read-only. Its outcome is unknown.")
                 .font(.callout).foregroundStyle(.secondary)
             AstraDisclosure("Original request details") {

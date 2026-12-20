@@ -77,6 +77,26 @@ private actor RecoveryPeer: NativeHostTransport {
 
 @MainActor
 struct MacAppRecoveryViewTests {
+    @Test func updateConfirmationDistinguishesSameNamedAppsWithoutShowingPaths() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let files: [SetupFileReview.File] = [
+            .init(title: "Installed app", path: "/fixture/Installed/Example.app"),
+            .init(title: "Update", path: "/fixture/Download Café #2/Example.app")
+        ]
+        let view = HostedView(SetupFileReview(files: files, pasteboard: board).environment(\.accessibilityEnabled, true),
+                              width: 320, height: 100)
+        defer { view.close() }
+        try await view.wait(for: "two review controls") {
+            view.widgetElements().filter { $0.id == "show-path" }.count == 2
+        }
+        #expect(view.displayedText { $0.contains("/fixture/") } == nil)
+        for file in files {
+            try await view.pressWidget("Copy \(file.title.lowercased()) path")
+            try await view.wait(for: file.title) { board.string(forType: .string) == file.path }
+        }
+    }
+
     private func connection(_ peer: RecoveryPeer) async -> NativeHostStore {
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let host = NativeHostStore(home: home, transport: peer)

@@ -53,7 +53,8 @@ struct ProviderSetup: Equatable {
     private(set) var diagnostics: [String] = []
     private(set) var skippedPackages: [String] = []
     private(set) var profileDetails: String?
-    private(set) var detectedVersion: String?
+    private(set) var detectedPackage: ProviderCandidate?
+    var detectedVersion: String? { detectedPackage?.build }
     private(set) var primary: Option?
     private(set) var alternateSignIn: Option?
     private(set) var alternatives: [Option] = []
@@ -260,7 +261,7 @@ struct ProviderSetup: Equatable {
         let size = harness == .codex ? "176 MB" : (harness == .claude ? "333 MB" : "170 MB")
         let publisher = harness == .codex ? "OpenAI on GitHub" : (harness == .claude ? "Anthropic" : "Cursor")
         if let selected {
-            detectedVersion = selected.build
+            detectedPackage = selected
             title = selected.build.map { "\(name) \($0) detected" } ?? "\(name) detected · Version checked on connection"
             choice = .detected
         } else {

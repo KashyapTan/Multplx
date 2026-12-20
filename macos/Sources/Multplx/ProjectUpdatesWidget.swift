@@ -119,6 +119,7 @@ extension NativeEvent {
     private func eventButton(_ event: NativeEvent, in group: ProjectUpdatesHistory.Group,
                              state: NativeHostSnapshot, feed: NativeEventFeed) -> some View {
         let title = event.projectUpdateLabel
+        let preview = CodexPermissionReview(event, provider: event.source(in: state)?.provider)?.preview ?? event.text
         let source = [event.author(in: state), event.agentDate?.formatted()].compactMap { $0 }.joined(separator: ", ")
         return Button {
             context.showInspector { close in
@@ -131,8 +132,8 @@ extension NativeEvent {
                     WidgetSymbol(event.projectGlyph, label: title)
                     Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(2)
                 }
-                if !event.text.isEmpty && event.text != title {
-                    Text(verbatim: event.text).lineLimit(context.compact ? 2 : 4)
+                if !preview.isEmpty && preview != title {
+                    Text(verbatim: preview).lineLimit(context.compact ? 2 : 4)
                 }
                 if !context.compact {
                     Text(verbatim: source).font(.caption).foregroundStyle(.secondary)
@@ -143,7 +144,7 @@ extension NativeEvent {
         }
         .help(Text(verbatim: "\(source)\nRead the full event and inspect its source."))
         .accessibilityLabel(Text(verbatim: "\(group.name), \(title)"))
-        .accessibilityValue(Text(verbatim: "\(source)\n\(event.text)"))
+        .accessibilityValue(Text(verbatim: "\(source)\n\(preview)"))
         .accessibilityHint("Read the source event")
     }
 
@@ -176,7 +177,8 @@ extension NativeEvent {
                         Text(verbatim: current.author(in: state)).foregroundStyle(.secondary)
                         if let date = current.agentDate { Text(date.formatted()).foregroundStyle(.secondary) }
                         if current.text != current.projectUpdateLabel {
-                            Text(verbatim: current.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            PermissionRequestText(text: current.text,
+                                review: CodexPermissionReview(current, provider: current.source(in: state)?.provider))
                         }
                         if let target = current.target {
                             Button("Open conversation activity") {

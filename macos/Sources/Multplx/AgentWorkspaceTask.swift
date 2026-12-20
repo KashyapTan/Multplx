@@ -44,7 +44,7 @@ struct AgentWorkspaceTask: View {
                             .font(.headline)
                         Text(verbatim: "\(scope.recipient(scope.node)) · \(agent.provider) · Revision \(scope.target.revision)")
                             .font(.callout).foregroundStyle(AstraStyle.muted)
-                        Text(verbatim: question.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
                         if question.kind == "permission" {
                             OrbitInboxPermission(question: question, controller: controller)
                         } else {
@@ -76,7 +76,7 @@ struct AgentWorkspaceTask: View {
             }
         }
         VStack(alignment: .leading, spacing: 8) {
-            if let project = scope.node.task?.project, project.registered { fact("Project", project.name) }
+            if let project = scope.node.task?.project, project.registered { fact("Project", project.displayName) }
             if let requested = agent.requestedModel, requested != agent.actualModel {
                 fact("Requested model", requested)
             }
@@ -183,8 +183,12 @@ struct AgentWorkspaceFiles: View {
         if let unavailable = scope.node.task?.unavailableEvidence, !unavailable.isEmpty {
             AstraDisclosure("Evidence without a preview (\(unavailable.count))") {
                 ForEach(unavailable) { file in
-                    Text(verbatim: file.displayTitle).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Text(verbatim: file.displayTitle).textSelection(.enabled)
+                        if let path = file.copyPath {
+                            WorkspacePathButton(path: path, actionLabel: "Copy artifact path")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }

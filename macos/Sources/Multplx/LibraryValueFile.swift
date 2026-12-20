@@ -6,7 +6,7 @@ import Foundation
 struct LibraryValueFile: Codable, Equatable, Sendable {
     enum Issue: Error { case unavailable }
 
-    private let path: String
+    let path: String
     private let device: dev_t
     private let inode: ino_t
     private let changed: Int

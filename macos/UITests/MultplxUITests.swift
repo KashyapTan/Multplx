@@ -163,6 +163,8 @@ final class MultplxUITests: WorkspaceUITestCase {
         let tasks = workspace.sheets.firstMatch
         let reader = tasks.sheets.containing(.button, identifier: "Close preview").element
         try requireSetup(reader.existsOrWait(timeout: 5), "Missing artifact preview")
+        try requirePathControl("Copy artifact path", in: reader)
+        assertDetailsHidden(["/sample/Commerce/", "/artifact/data/"], in: reader)
         let previewSize = reader.frame.size
         let bounds = workspace.frame.size
         XCTAssertTrue((0.70...0.90).contains(previewSize.width / bounds.width))
@@ -691,6 +693,28 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     private let caseDirectory = "mx-ui-" + UUID().uuidString
+
+    @MainActor
+    func requirePathControl(_ label: String, in container: XCUIElement,
+                            file: StaticString = #filePath, line: UInt = #line) throws {
+        let copy = container.buttons.matching(identifier: "copy-path")
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        try requireSetup(copy.existsOrWait(timeout: 5) && copy.isEnabled, "Missing " + label, file: file, line: line)
+    }
+
+    @MainActor
+    func assertDetailsHidden(_ fragments: [String], in container: XCUIElement,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        // Match the unique directory component even if the system resolves /tmp
+        // to /private/tmp. Identifiers may contain routes and are not UI text.
+        let hidden = NSCompoundPredicate(orPredicateWithSubpredicates: ([caseDirectory] + fragments).map {
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", $0, $0, $0)
+        })
+        XCTAssertFalse(container.staticTexts.matching(hidden).firstMatch.exists,
+                       "Unexpected details in text", file: file, line: line)
+        XCTAssertFalse(container.buttons.matching(hidden).firstMatch.exists,
+                       "Unexpected details in a control", file: file, line: line)
+    }
 
     func fixtureValue(_ key: String) throws -> String {
         try XCTUnwrap(Bundle(for: MultplxUITests.self).object(forInfoDictionaryKey: "Multplx" + key) as? String)

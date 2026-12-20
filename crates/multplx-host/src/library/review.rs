@@ -299,6 +299,18 @@ impl<'a> Source<'a> {
             name: candidate.name.clone(),
             summary: candidate.summary.clone(),
             detail: candidate.detail.clone(),
+            skill_executable_indices: match &candidate.payload {
+                Some(Payload::Skill(skill)) => Some(
+                    skill
+                        .references
+                        .keys()
+                        .chain(skill.assets.keys())
+                        .enumerate()
+                        .filter_map(|(i, path)| skill.executable.contains(path).then_some(i))
+                        .collect(),
+                ),
+                _ => None,
+            },
             warnings: candidate.warnings.clone(),
             blocked: candidate.blocked.clone(),
             conflicts: vec![],
@@ -419,6 +431,7 @@ impl Review {
             if row.imported {
                 if bytes > available / saved {
                     row.conflicts.clear();
+                    row.skill_executable_indices = None;
                     if let Some(Payload::Skill(skill)) = &candidate.payload {
                         row.summary = row.summary.chars().take(160).collect();
                         row.detail =
@@ -520,11 +533,17 @@ fn long_descriptions_and_reference_lists_preserve_every_revoke_control() {
     .unwrap();
     let rows = reply["items"].as_array().unwrap();
     assert_eq!(rows.len(), LIMIT);
+    let mut compacted = 0;
     for (i, row) in rows.iter().enumerate() {
         assert_eq!(row["id"], digest(&i).unwrap());
+        if row["detail"] == "SKILL.md and 0 reference files" {
+            compacted += 1;
+            assert!(row.get("skill_executable_indices").is_none());
+        }
         assert_eq!(row["saved_enabled"], true);
         assert_eq!(row["enabled"], true);
         assert!(row["blocked"].is_null());
     }
+    assert!(compacted > 0);
     assert!(serde_json::to_vec(&reply).unwrap().len() < crate::protocol::MAX_FRAME_BYTES - 4096);
 }

@@ -181,6 +181,9 @@ struct ProviderPrompt {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
+        if acquire, let candidate {
+            alert.reviewFiles([.init(title: "Detected executable", path: candidate.path)])
+        }
         for option in choices {
             let button = alert.addButton(withTitle: option.title)
             if option.consent == .cancel { button.keyEquivalent = "\u{1b}" }
@@ -194,7 +197,7 @@ struct ProviderPrompt {
         let panel = NSOpenPanel()
         panel.title = "Choose " + provider.displayName
         panel.message = switch provider {
-        case .codex: "Choose bin/codex inside a macOS package (\(provider.minimumRelease) or later). For an official archive, extract it first unless it’s 0.174.0, 0.177.4 or \(ProviderDownload.version)."
+        case .codex: "Choose codex in the macOS package’s bin folder (\(provider.minimumRelease) or later). For an official archive, extract it first unless it’s 0.174.0, 0.177.4 or \(ProviderDownload.version)."
         case .claude: "Choose the native Claude Code executable (\(provider.minimumRelease) or later). Multplx verifies its signature and version."
         case .cursor: "Choose cursor-agent inside its version folder (\(provider.minimumRelease) or later). The separate grok CLI is unsupported. Verifying a new release may download about 170 MB from Cursor."
         }

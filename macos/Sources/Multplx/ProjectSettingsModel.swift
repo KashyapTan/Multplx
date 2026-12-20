@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+extension NativeProject {
+    var displayName: String { WorkspaceLocation.label(name) }
+
+    func label(in projects: [NativeProject]) -> String {
+        let label = displayName
+        let duplicate = projects.contains { $0.id != id && $0.displayName == label }
+        return duplicate ? WorkspaceLocation.distinguish(label, id: id) : label
+    }
+}
+
 struct ProjectRegistration: Encodable, Sendable {
     let target: NativeTarget
     let path: String
@@ -99,11 +109,7 @@ struct ProjectRegistration: Encodable, Sendable {
     }
 
     func checkoutName(_ project: NativeProject) -> String {
-        let name = WorkspaceLocation.label(project.name)
-        let duplicate = catalog?.projects.contains {
-            $0.id != project.id && WorkspaceLocation.label($0.name) == name
-        } == true
-        return duplicate ? WorkspaceLocation.distinguish(name, id: project.id) : name
+        project.label(in: catalog?.projects ?? [])
     }
 
     func bind(home: URL?, host: NativeHostStore) {

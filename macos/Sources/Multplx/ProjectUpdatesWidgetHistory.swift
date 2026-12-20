@@ -71,7 +71,7 @@ struct ProjectUpdatesHistory {
             }
             let missing = (data != nil && visit == nil) || !remaining.isEmpty
             guard !updates.isEmpty || missing else { return nil }
-            let name = state.projects.first { $0.id == project }?.name ?? project
+            let name = state.projects.first { $0.id == project }?.displayName ?? WorkspaceLocation.label(project)
             return Group(id: project, name: name, events: updates, lastVisit: visit?.date,
                          missingHistory: gap || missing, key: key, seen: seen)
         }

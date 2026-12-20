@@ -96,7 +96,8 @@ struct MacAppUpdateView: View {
             let scope = try await MacAppUpdateScope.review(host, current: current)
             let prompt = NSAlert()
             prompt.messageText = "Install Multplx \(candidate.label) and reopen?"
-            prompt.informativeText = "This replaces \(current.label) and its private runtime at \(app.path). The previous build is retained. Your messages, projects and settings stay in place. Review the new build in Updates & recovery after reopening.\n\nVerified developer team \(candidate.team)\n\(source.path)"
+            prompt.informativeText = "This replaces \(current.label) and its private runtime. Multplx keeps the previous build, messages, projects and settings. Review the new build in Updates & recovery after reopening.\n\nVerified developer team \(candidate.team)"
+            prompt.reviewFiles([.init(title: "Installed app", path: app.path), .init(title: "Update", path: source.path)])
             prompt.addButton(withTitle: "Install and Reopen")
             prompt.addButton(withTitle: "Later")
             message = nil

@@ -88,7 +88,7 @@ private struct IntakeSheetFixture {
     }
 
     func render() -> HostedView<some View> {
-        HostedView(TaskCreationSheet().environment(host).frame(width: 1080, height: 760), width: 1080, height: 760)
+        HostedView(TaskCreationSheet().environment(host).environment(\.accessibilityEnabled, true).frame(width: 1080, height: 760), width: 1080, height: 760)
     }
 }
 
@@ -179,8 +179,11 @@ struct TaskCreationSurfaceTests {
         let view = fixture.render()
         defer { view.close() }
         try await view.wait(for: "checkout and clean revision notice") {
-            view.displayedText { $0.contains("/example") && $0.contains("latest commit") } != nil
+            view.displayedText { $0.contains("latest commit") } != nil &&
+                view.widgetElements().contains { $0.label == "Copy project path" }
         }
+        #expect(view.displayedText { $0.contains("/example") } == nil)
+        #expect(!view.widgetElements().contains { ($0.label + $0.value).contains("/example") })
         #expect(view.briefEditor?.string == item.text)
         #expect(view.views(NSStepper.self).isEmpty)
         try view.submitTasks()

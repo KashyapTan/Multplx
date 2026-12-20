@@ -111,7 +111,8 @@ struct MCPServerForm: View {
                             draft.arguments[current].value = value
                         }
                     }
-                )).accessibilityIdentifier("mcp-argument-\(index + 1)")
+                ), previous: index > 0 && index <= draft.arguments.count ? draft.arguments[index - 1].value : nil)
+                .accessibilityIdentifier("mcp-argument-\(index + 1)")
                 AstraIconButton("Remove argument \(index + 1)", icon: "minus") {
                     draft.arguments.removeAll { $0.id == argument.id }
                 }
@@ -150,18 +151,28 @@ private struct MCPLiteralInput: View {
     let title: String
     let prompt: String
     @Binding var value: String
+    var previous: String?
     @FocusState private var focused: Bool
+    @State private var editing = false
 
     var body: some View {
-        if !focused && (value.hasPrefix("/") || value.contains("=/")) {
+        if !editing && !focused && value.contains("/") {
             HStack {
-                Text(verbatim: (value as NSString).lastPathComponent).lineLimit(1)
-                WorkspacePathButton(path: value, actionLabel: "Copy \(title.lowercased())")
+                if case let .path(option, path) = ToolArgument(value, previous: previous) {
+                    Text(verbatim: (option.isEmpty ? "" : option + "=") + WorkspaceLocation.pathLabel(path))
+                        .lineLimit(1).truncationMode(.middle)
+                    WorkspacePathButton(path: path, actionLabel: "Copy \(title.lowercased()) path")
+                } else {
+                    Text(verbatim: title)
+                }
                 Spacer()
+                AstraIconButton("Edit \(title.lowercased())", icon: "pencil") { editing = true }
                 AstraIconButton("Clear \(title.lowercased())", icon: "circle-x") { value = "" }
             }.padding(.horizontal, 10).frame(height: 38).astraCard(radius: 9)
         } else {
             TextField(prompt, text: $value).focused($focused).astraField().accessibilityLabel(title)
+                .onAppear { if editing { focused = true } }
+                .onChange(of: focused) { _, active in if !active { editing = false } }
         }
     }
 }

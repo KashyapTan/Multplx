@@ -27,7 +27,7 @@ import SwiftUI
                         if let problem { Text(problem).foregroundStyle(.orange) }
                         ForEach(points, id: \.1.id) { agent, point in
                             let available = agent.target.ownerID == state.ownerID && point.recordedTab(in: agent) != nil
-                            let project = state.projects.first { $0.id == agent.projectID }?.name ?? agent.projectID
+                            let project = agent.projectID.map(state.decisionProjectLabel)
                             let tab = point.tab
                             let place = project.map { "\(tab) tab in \($0)" } ?? "\(tab) tab"
                             Button { open(agent.target, point) } label: {
@@ -70,7 +70,7 @@ import SwiftUI
     }
 
     private func label(_ agent: NativeAgent, in state: NativeHostSnapshot) -> String {
-        let project = state.projects.first { $0.id == agent.projectID }?.name ?? agent.projectID
+        let project = agent.projectID.map(state.decisionProjectLabel)
         return [agent.name, project].compactMap { $0 }.joined(separator: " in ")
     }
 

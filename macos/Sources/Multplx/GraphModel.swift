@@ -132,7 +132,7 @@ struct GraphModel {
             }
             return GraphNode(
                 id: task.id, parentID: parentForTask(task), title: task.title,
-                subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.name)",
+                subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.displayName)",
                 role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
                 status: status, statusLabel: label,
                 isHistorical: historical && attention.isEmpty, task: task, attention: attention

@@ -56,12 +56,14 @@ struct WidgetRecordRow: View {
 struct WidgetRecordInspector<Content: View>: View {
     let title: String
     let close: () -> Void
+    var pathButton: WorkspacePathButton? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(spacing: 12) {
             HStack {
                 Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+                pathButton
                 Spacer(minLength: 0)
                 WorkspaceToolbarButton(symbol: "x", label: "Close \(title)", action: close)
             }

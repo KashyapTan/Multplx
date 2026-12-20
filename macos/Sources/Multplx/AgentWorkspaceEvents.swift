@@ -39,7 +39,7 @@ struct AgentWorkspaceEvents: View {
                 Circle().fill(AstraStyle.muted).frame(width: 7, height: 7).padding(.top, 5).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     header(row, elapsed: AgentEventTime.elapsed(row, since: task))
-                    if !row.text.isEmpty { AgentDisclosure(text: row.text, subject: "event") }
+                    eventText(row)
                 }
             }
         }
@@ -85,7 +85,7 @@ struct AgentWorkspaceEvents: View {
         ForEach(rows) { row in
             VStack(alignment: .leading, spacing: 9) {
                 header(row)
-                if !row.text.isEmpty { AgentDisclosure(text: row.text, subject: "event") }
+                eventText(row)
                 if feed.displayedQuestion(for: row)?.target == scope.target, writable {
                     Button("Review decision", action: showDecision)
                 } else if row.category == "update", row.target == scope.target, !row.acknowledged {
@@ -93,6 +93,14 @@ struct AgentWorkspaceEvents: View {
                 }
                 Divider()
             }
+        }
+    }
+
+    @ViewBuilder private func eventText(_ row: NativeEvent) -> some View {
+        if let review = CodexPermissionReview(row, provider: scope.agent.provider) {
+            PermissionRequestText(text: row.text, review: review)
+        } else if !row.text.isEmpty {
+            AgentDisclosure(text: row.text, subject: "event")
         }
     }
 

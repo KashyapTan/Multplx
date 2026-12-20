@@ -75,6 +75,7 @@ struct LibraryRow: View {
                     grantedAccess
                 }
                 LibraryDetails(item: item, includeDestinations: !item.blockedDestinations)
+                linkedFiles
             }
             if item.imported {
                 if item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
@@ -91,9 +92,29 @@ struct LibraryRow: View {
         .frame(maxWidth: .infinity, alignment: .leading).astraCard()
     }
 
+    @ViewBuilder private var linkedFiles: some View {
+        if let path = item.envFile {
+            HStack(spacing: 6) {
+                Text("Environment file")
+                WorkspacePathButton(path: path, actionLabel: "Copy environment file path", showsReviewButton: true)
+            }
+        }
+        if item.imported, !item.environment.isEmpty, let home = workspace.host.snapshot?.homeID {
+            let files = LibraryBindings.shared.files(home: home, item: item)
+            ForEach(files.keys.sorted(), id: \.self) { key in
+                if let file = files[key] {
+                    HStack(spacing: 6) {
+                        Text("Linked file · \(key)")
+                        WorkspacePathButton(path: file.path, actionLabel: "Copy linked file path", showsReviewButton: true)
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var notices: some View {
         if let problem = item.blocked ?? item.authentication {
-            Text(verbatim: problem).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            ToolNotice(message: problem).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("library-problem-" + item.name)
         } else if item.changed {
             Text("Review the updated source before use.")
@@ -216,15 +237,31 @@ struct LibraryDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !item.summary.isEmpty { Text(verbatim: item.summary) }
-            if !item.detail.isEmpty {
-                Text(verbatim: item.detail).font(.system(size: 12, design: .monospaced))
-                    .fixedSize(horizontal: false, vertical: true)
+            if !item.summary.isEmpty {
+                if item.kind == "skill" {
+                    ExtensionDetailText(text: item.summary, subject: "description")
+                } else {
+                    Text(verbatim: item.summary)
+                }
             }
+            ToolDetail(item: item)
             if item.manual { Text("Add manually to a chat draft.") }
             if item.disabled && item.blocked == nil { Text("Enable at the source and rescan.") }
             ForEach(item.warnings.indices, id: \.self) { index in
-                AstraLabel(item.warnings[index], icon: "circle-alert").fixedSize(horizontal: false, vertical: true)
+                let warning = item.warnings[index]
+                let directory = "Working directory — "
+                if warning.hasPrefix(directory) {
+                    let path = String(warning.dropFirst(directory.count))
+                    HStack(spacing: 6) {
+                        Text("Working directory · \(WorkspaceLocation.pathLabel(path))")
+                        WorkspacePathButton(path: path, actionLabel: "Copy working directory path", showsReviewButton: true)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        AstraIcon("circle-alert")
+                        ToolNotice(message: warning)
+                    }.fixedSize(horizontal: false, vertical: true)
+                }
             }
             if includeDestinations { LibraryDestinationIssues(item: item) }
         }.textSelection(.enabled).font(.callout)

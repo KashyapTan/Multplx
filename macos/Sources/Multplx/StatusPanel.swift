@@ -258,7 +258,7 @@ struct StatusPanel: View {
         let tasks = tasks(in: scope)
         if tasks.isEmpty { empty(scope == .active ? "No active tasks" : "No completed tasks") }
         ForEach(tasks) { task in
-            StatusRow(title: task.title, detail: "\(task.project.name) · \(task.statusLabel)",
+            StatusRow(title: task.title, detail: "\(task.project.displayName) · \(task.statusLabel)",
                       icon: scope == .active ? "circle-dashed" : "circle-check", expanded: inWorkspace) {
                 reveal(.tasks, task: task.id)
             }

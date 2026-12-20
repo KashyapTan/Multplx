@@ -3,16 +3,18 @@ import Observation
 
 extension NativeProject {
     func decisionLabel(ambiguous: Bool) -> String {
-        ambiguous ? "\(name) · \(id)" : name
+        guard ambiguous else { return displayName }
+        return id.contains("/") ? WorkspaceLocation.distinguish(displayName, id: id) : "\(displayName) · \(id)"
     }
 }
 
 extension NativeHostSnapshot {
     /// Project names are mutable and can be duplicated. Use the stored ID for
-    /// comparisons and include it in the label when a name is ambiguous.
+    /// comparisons and derive a short reference for ambiguous names.
     func decisionProjectLabel(_ id: String) -> String {
-        guard let project = projects.first(where: { $0.id == id }) else { return id }
-        return project.decisionLabel(ambiguous: projects.contains { $0.id != id && $0.name == project.name })
+        guard let project = projects.first(where: { $0.id == id }) else { return WorkspaceLocation.label(id) }
+        let duplicate = projects.contains { $0.id != id && $0.displayName == project.displayName }
+        return project.decisionLabel(ambiguous: duplicate)
     }
 
     func answeredCount(projectID: String?) -> Int {
@@ -54,7 +56,7 @@ extension NativeDecision {
     func historySource(in snapshot: NativeHostSnapshot?) -> String {
         let name = question.source(in: snapshot)?.name ?? question.actorID ?? question.actor
         let project = question.origin.taskID == "main" ? "Workspace" :
-            projectID.map { snapshot?.decisionProjectLabel($0) ?? $0 }
+            projectID.map { snapshot?.decisionProjectLabel($0) ?? WorkspaceLocation.label($0) }
         let sender = name == taskName ? question.origin.conversationID : name
         return [sender, project].compactMap { $0 }.joined(separator: " · ")
     }

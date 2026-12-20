@@ -140,25 +140,26 @@ struct MCPSettingsPane: View {
                             Text(draft.name).fontWeight(.semibold)
                             if draft.remote {
                                 note(URLComponents(string: draft.address)?.host ?? "Remote server")
+                            } else if case .path(_, let path) = ToolArgument(draft.command) {
+                                note(WorkspaceLocation.pathLabel(path) + " · Local command")
                             } else {
-                                note((draft.command as NSString).lastPathComponent + " · Local command")
+                                note("Local command · Check the executable in Edit")
                             }
                         }
-                        if !draft.remote, draft.command.hasPrefix("/") {
-                            WorkspacePathButton(path: draft.command, actionLabel: "Copy executable path")
+                        if !draft.remote, case .path(_, let path) = ToolArgument(draft.command) {
+                            WorkspacePathButton(path: path, actionLabel: "Copy executable path", showsReviewButton: true)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
-                    DisclosureGroup(draft.remote ? "Review URL" : "Review command and arguments") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if draft.remote {
-                                literal("URL", draft.address)
-                            } else {
-                                literal("Executable", draft.command)
-                                ForEach(Array(draft.arguments.enumerated()), id: \.element.id) { index, argument in
-                                    literal("Argument \(index + 1)", argument.value)
+                    if draft.remote || !draft.arguments.isEmpty {
+                        DisclosureGroup(draft.remote ? "Review URL" : "Review command and arguments") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if draft.remote {
+                                    Text(verbatim: draft.address).textSelection(.enabled)
+                                } else {
+                                    ToolArguments(values: draft.arguments.map(\.value))
                                 }
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                        }
                     }
                     let names = draft.providers.map(\.displayName).formatted()
                     Text("Add to \(names) for this workspace?").fontWeight(.medium)
@@ -189,13 +190,9 @@ struct MCPSettingsPane: View {
                              ? "New Codex sessions can start this local program with your account’s access."
                              : "New Codex sessions can contact this server and send it data when using its tools.")
                         if let review {
-                            if let url = review.url { literal("URL", url) }
+                            if let url = review.url { ToolEndpoint(address: url) }
                             if let command = review.command {
-                                Text("Executable").foregroundStyle(AstraStyle.muted)
-                                Text(verbatim: command).textSelection(.enabled).font(.system(.callout, design: .monospaced))
-                            }
-                            ForEach(Array((review.args ?? []).enumerated()), id: \.offset) { index, value in
-                                literal("Argument \(index + 1)", value)
+                                ToolCommandSummary(command: command, arguments: review.args ?? [])
                             }
                             if let digest = review.digest {
                                 AstraDisclosure("Executable SHA-256") {
@@ -219,18 +216,6 @@ struct MCPSettingsPane: View {
             }
             controls("Remove server")
         }
-    }
-
-    private func literal(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(AstraStyle.muted).frame(width: 95, alignment: .leading)
-            if value.hasPrefix("/") || value.contains("=/") {
-                Text(verbatim: (value as NSString).lastPathComponent)
-                WorkspacePathButton(path: value, actionLabel: "Copy \(label.lowercased())")
-            } else {
-                Text(verbatim: value.debugDescription).textSelection(.enabled)
-            }
-        }.font(.system(size: 13, design: .monospaced))
     }
 
     private func libraryReview(_ review: MCPLocalReview) -> some View {
