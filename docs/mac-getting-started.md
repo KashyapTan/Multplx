@@ -50,7 +50,7 @@ Press **⌘1** there for the full conversation.
 | --- | --- |
 | Check progress | Open **Tasks** with **⌘3** from Home. |
 | Answer a question | Open **Inbox** at the top, select **Questions**, check the sender and reply with **Answer**. |
-| Choose models for workers | Open **Inbox → Questions** and [review the choices](mac-app.md#choose-models-for-new-tasks) for each task. |
+| Choose models for workers | Name the provider, model and optional effort in chat. If prompted, [review the choices](mac-app.md#choose-models-for-new-tasks) in **Inbox → Questions**. |
 | Review tool requests and proposed changes | In **Inbox → Approvals**, check the requester, action and scope before deciding. |
 | Talk to one agent | Click the agent on the graph or use **Find Agent** (**⌘F**). |
 | Review the outcome | Check **Inbox → Results** and open the agent's **Results** or **Files** for details. |

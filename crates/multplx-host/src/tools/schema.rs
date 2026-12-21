@@ -43,9 +43,9 @@ pub fn schemas(role: &str) -> Vec<Value> {
             "id":text(64),"name":text(128),"role":{"type":"string","enum":CHILD_ROLES},
             "text":{"type":"string","minLength":1,"maxLength":32768,"description":"Accepted outcome, scope, constraints, criteria, original references and dependencies."},
             "provider":text(128),"model":text(256),
-            "task_route":{"type":"string","minLength":1,"maxLength":128,"description":"Matching ref from this turn's task_routes, only when the user directs this model for this task. For a genuine request with a missing or ambiguous choice use ask. Omit for comparisons, history, examples and negations."},
-            "effort":{"type":"string","minLength":1,"maxLength":64,"description":"Set alongside task_route only when the user explicitly specifies this task’s reasoning effort."},
-            "forward_routes":{"type":"array","items":text(128),"minItems":1,"maxItems":64,"description":"Coordinator only. Pass only references for its assigned child tasks and explain their mapping in the brief."},
+            "task_route":{"type":"string","minLength":1,"maxLength":128,"description":"For a clear user choice, use this task's current ref from mx_inspect.task_routes and start directly. Use ask only for an ambiguous or unavailable choice, controls beyond effort, or a user request to pick in Inbox. Omit for role defaults."},
+            "effort":{"type":"string","minLength":1,"maxLength":64,"description":"Only for an explicitly requested reasoning effort. Use the matching task_route and copy the supported effort spelling from that route."},
+            "forward_routes":{"type":"array","items":text(128),"minItems":1,"maxItems":64,"description":"Forward child refs once to their coordinator. Map them to tasks in the brief. Keep the coordinator's own choice in task_route."},
             "project_id":{"type":"string","minLength":1,"maxLength":512,"description":"One ID from mx_inspect.projects. A coordinator can delegate project work only within that project. Omit for a project-free assignment."},
             "priority":{"type":"integer","minimum":-32,"maximum":32},
             "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite task ids in this batch. To review an earlier delivered implementation, use its current direct-child binding from mx_inspect instead. One implementation per reviewer."},
@@ -66,7 +66,7 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_delegate",
-            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Honor the user's choice of who asks each question. Omit provider and model for role defaults. Use task_route to select an explicit user choice from task_routes in mx_inspect. The host applies the verified user request or role settings. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
+            "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Honor the user's choice of who asks each question. Omit provider and model. Use task_route for an explicit user choice. Otherwise use role defaults. A shared ref can cover multiple requested tasks in this batch only. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
             object(
                 json!({
                     "items":{"type":"array","minItems":1,"maxItems":128,"items":item}

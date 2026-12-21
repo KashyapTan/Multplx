@@ -308,7 +308,13 @@ If delivery is uncertain, choose **Check delivery** before responding again.
 
 ### Choose models for new tasks
 
-Open the request in **Inbox → Questions** and check the provider, model and available options for each task.
+To choose in chat, name the task, provider and full model name or ID.
+Include the reasoning effort if you want a particular level.
+When your request matches one available model and supported effort on a connected provider, Multplx skips model confirmation.
+For several workers, say which choice applies to each task.
+
+Open **Inbox → Questions** if a choice is unclear or unavailable, if you request additional provider controls or if you ask to pick in the app.
+Check the provider, model and available options for each pending task.
 If the parent is archived, choose **Restore entry** before choosing models.
 The open picker keeps compatible choices during a refresh or reconnection.
 If a task, account or option changes, review the affected choices again.
