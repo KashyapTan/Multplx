@@ -257,9 +257,10 @@ fn real_scale_directory_preserves_late_pages_and_installed_tools() {
             })
         })
         .collect();
-    let snapshot = json!({"data":apps});
-    assert!(serde_json::to_vec(&snapshot).unwrap().len() > 4 * 1024 * 1024);
-    p.notify("app/list/updated", snapshot).unwrap();
+    let snapshot = serde_json::to_vec(&json!({"method":"app/list/updated","params":{"data":apps},"emittedAtMs":1797851123456_u64})).unwrap();
+    assert!(snapshot.len() > 4 * 1024 * 1024);
+    let frame = p.adapter.large_frame(&snapshot).unwrap();
+    p.apply(Input::Frame(frame)).unwrap();
     // An apparently complete notification can be missing the last few apps.
     p.result(json!({"data":[apps[0]],"nextCursor":"late"}))
         .unwrap();
@@ -289,8 +290,10 @@ fn real_scale_directory_preserves_late_pages_and_installed_tools() {
         })
         .collect();
     let page = json!({"data":[{"name":"tools","runtimeStatus":"connected","tools":tools}],"nextCursor":"next"});
-    assert!(serde_json::to_vec(&page).unwrap().len() > 1024 * 1024);
-    p.result(page).unwrap();
+    let bytes = serde_json::to_vec(&json!({"id":p.current()["id"],"result":page})).unwrap();
+    assert!(bytes.len() > 1024 * 1024);
+    let frame = p.adapter.large_frame(&bytes).unwrap();
+    p.apply(Input::Frame(frame)).unwrap();
     assert_eq!(p.current()["params"]["cursor"], "next");
     p.result(json!({"data":[{"name":"last","runtimeStatus":"connected","tools":{}}]}))
         .unwrap();
