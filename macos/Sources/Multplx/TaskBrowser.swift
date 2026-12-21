@@ -225,7 +225,7 @@ struct TaskBrowser: View {
                 }
             }.padding(.horizontal, 15)
             ScrollViewReader { reader in
-                AstraScrollView {
+                AstraScrollView(gutter: .reserved) {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         group("Needs you", sections.urgent, current)
                         group("In progress", sections.active, current)
@@ -249,7 +249,7 @@ struct TaskBrowser: View {
                             .accessibilityValue(history ? "Expanded" : "Collapsed")
                             if history && !loading { rows(sections.archived, current) }
                         }
-                    }.padding(.horizontal, 15).padding(.bottom, 16)
+                    }.padding(AstraScrollGutter.reserved.insets(15)).padding(.bottom, 16)
                 }
                 .task(id: current?.id) {
                     // Expand the lazy stack before asking SwiftUI to find a row

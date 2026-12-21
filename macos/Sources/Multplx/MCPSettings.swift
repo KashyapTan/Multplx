@@ -45,7 +45,9 @@ struct MCPSettingsPane: View {
                         .fixedSize().disabled(!model.editable(host))
                         .accessibilityIdentifier("mcp-add")
                 }.disabled(model.busy)
-                AstraScrollView { inventory.frame(maxWidth: .infinity, alignment: .leading) }
+                AstraScrollView(gutter: .reserved) {
+                    inventory.frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
                 edit
             }

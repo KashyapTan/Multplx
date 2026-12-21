@@ -59,7 +59,7 @@ struct AgentWorkspace<Details: View>: View {
             if !inspecting && tab == .transcript {
                 transcript
             } else {
-                AstraScrollView {
+                AstraScrollView(gutter: .reserved) {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if inspecting {
                             details()
@@ -68,7 +68,7 @@ struct AgentWorkspace<Details: View>: View {
                         }
                     }
                     .frame(maxWidth: 780, alignment: .leading)
-                    .padding(.horizontal, 24).padding(.vertical, 22)
+                    .padding(AstraScrollGutter.reserved.insets(24)).padding(.vertical, 22)
                     .frame(maxWidth: .infinity)
                 }
                 .id(inspecting ? "details" : tab.id)

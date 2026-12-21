@@ -55,7 +55,7 @@ struct ChatSidebar: View {
             .padding(.horizontal, 12)
             .padding(.top, 13)
             .padding(.bottom, 9)
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     Button { select(nil) } label: {
                         HStack(spacing: 10) {
@@ -76,7 +76,7 @@ struct ChatSidebar: View {
                     ForEach(rows) { row in agentRow(row) }
                 }
                 .font(.system(size: 14, weight: .regular))
-                .padding(.horizontal, 12)
+                .padding(AstraScrollGutter.reserved.insets(12))
             }
             Divider().padding(.horizontal, 12).opacity(0.6)
             VStack(spacing: 4) {

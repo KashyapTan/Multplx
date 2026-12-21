@@ -204,7 +204,7 @@ struct OrbitInbox: View {
             .accessibilityIdentifier("orbit-inbox-category")
         }
         Group {
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(requests) { request in
                         ModelRequestButton(request: request, controller: workspace.chat)

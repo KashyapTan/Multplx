@@ -170,7 +170,7 @@ struct LibrarySettings: View {
                     Text(verbatim: status).font(.callout).foregroundStyle(AstraStyle.muted)
                         .accessibilityIdentifier("library-progress")
                 }
-                AstraScrollView {
+                AstraScrollView(gutter: .reserved) {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         heldItems
                         if let notice = model.discoveryNotice {
