@@ -225,13 +225,17 @@ extension MultplxUITests {
         XCTAssertEqual(events.filter { $0.name == "input" }.map(\.session), [session, session])
         XCTAssertTrue(events.contains { $0.name == "thread/resume" })
         XCTAssertFalse(events.contains { $0.name == "account/login/start" || $0.name == "account/logout" })
-        XCTAssertFalse(events.contains { ["app/installed", "app/list", "skills/list"].contains($0.name) })
+        // Opening a Codex session reads its native skills. This must not
+        // trigger app discovery or an app directory download.
+        let sessionSkillReads = events.filter { $0.name == "skills/list" }.count
+        XCTAssertFalse(events.contains { ["app/installed", "app/list"].contains($0.name) })
 
         draft("Keep @oncall", in: app)
         let discover = app.buttons["composer-tool-discover"]
         try requireSetup(discover.existsOrWait(timeout: 8), "Missing opt-in provider lookup")
         let typed = try await observed(["First reply", "Resume here"])
-        XCTAssertFalse(typed.contains { ["app/installed", "app/list", "skills/list"].contains($0.name) })
+        XCTAssertEqual(typed.filter { $0.name == "skills/list" }.count, sessionSkillReads)
+        XCTAssertFalse(typed.contains { ["app/installed", "app/list"].contains($0.name) })
         try requireSetup(ownsForeground(app) && discover.isHittable, "Cannot open provider lookup")
         discover.click()
         try await waitForEvent("app/installed")
@@ -239,7 +243,7 @@ extension MultplxUITests {
         button("Close skills and tools", app).click()
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep @oncall")
         let opened = try await observed(["First reply", "Resume here"])
-        XCTAssertTrue(opened.contains { $0.name == "skills/list" })
+        XCTAssertEqual(opened.filter { $0.name == "skills/list" }.count, sessionSkillReads + 1)
         XCTAssertFalse(opened.contains { $0.name == "app/list" })
     }
 
