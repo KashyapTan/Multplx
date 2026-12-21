@@ -374,3 +374,91 @@ fn cursor_desktop_isolation_only_moves_proven_legacy_files() {
     assert!(!old.exists());
     assert!(new.exists());
 }
+
+#[test]
+fn edit_owned_replaces_only_receipted_targets_and_rotates_approval() {
+    let home = Fixture::new();
+    home.write(Provider::Codex, "# preserve this\nmodel='a'\n");
+    home.write(
+        Provider::Claude,
+        r#"{"unrelated":123456789012345678901234567890}"#,
+    );
+    home.write(
+        Provider::Cursor,
+        r#"{"mcpServers":{"other":{"headers":{"Authorization":"never disclose"}}}}"#,
+    );
+    let original = json!({"name":"docs","targets":["codex","claude"],"transport":"http","url":"https://example.invalid/old"});
+    let snapshot = codex::add_enabled(&original, &home.receipt, &home.paths).unwrap();
+    let id = snapshot["servers"][0]["revision"].as_str().unwrap();
+    let read = |revision: &str| read_owned(&home.receipt, &home.paths, "docs", revision);
+    let edit = |body: &Value| edit_owned(&home.receipt, &home.paths, "docs", id, body);
+    let mut expected = original.clone();
+    expected["revision"] = json!(id);
+    assert_eq!(read(id).unwrap(), expected);
+    let replacement = json!({"name":"docs","targets":["codex","cursor"],"transport":"http","url":"https://example.invalid/new"});
+    let mut invalid = replacement.clone();
+    invalid["enable_codex"] = true.into();
+    assert!(edit(&invalid).is_err());
+    invalid = replacement.clone();
+    invalid["name"] = "renamed".into();
+    assert!(edit(&invalid).is_err());
+    assert_eq!(home.list(), snapshot);
+    edit(&replacement).unwrap();
+    let second = home.list();
+    let row = &second["servers"][0];
+    let next = row["revision"].as_str().unwrap();
+    assert_ne!(id, next);
+    assert_eq!(row["codexEnabled"], false);
+    assert!(
+        codex::enabled(&home.receipt, &home.paths[&Provider::Codex])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(read(id).is_err());
+    assert!(edit(&original).is_err());
+    assert!(home.call("remove", removal(&snapshot)).is_err());
+    assert!(home.read(Provider::Codex).starts_with("# preserve this"));
+    assert!(
+        home.read(Provider::Claude)
+            .contains("123456789012345678901234567890")
+    );
+    assert!(!home.read(Provider::Claude).contains("docs"));
+    assert!(home.read(Provider::Cursor).contains("never disclose"));
+    expected = replacement;
+    expected["revision"] = json!(next);
+    assert_eq!(read(next).unwrap(), expected);
+    assert!(!second.to_string().contains("/new"));
+    assert!(!second.to_string().contains("never disclose"));
+}
+
+#[test]
+fn edit_owned_detects_lost_ownership_and_conflicting_new_destinations_before_any_write() {
+    let home = Fixture::new();
+    let mut add = request();
+    add["targets"] = json!(["claude", "cursor"]);
+    let snapshot = home.call("add", add).unwrap();
+    let id = snapshot["servers"][0]["revision"].as_str().unwrap();
+    let original = home.read(Provider::Claude);
+    let receipt = fs::read(&home.receipt).unwrap();
+    let edit = || edit_owned(&home.receipt, &home.paths, "my-server", id, &request());
+    home.write(
+        Provider::Pi,
+        r#"{"mcpServers":{"MY_SERVER":{"command":"keep"}}}"#,
+    );
+    assert!(edit().is_err());
+    assert!(!home.paths[&Provider::Codex].exists());
+    assert!(home.read(Provider::Pi).contains("keep"));
+    home.write(Provider::Pi, "{}");
+    for changed in [
+        r#"{"mcpServers":{"my-server":{"command":"external"}}}"#,
+        "{}",
+    ] {
+        home.write(Provider::Cursor, changed);
+        assert!(read_owned(&home.receipt, &home.paths, "my-server", id).is_err());
+        assert!(edit().is_err());
+        assert_eq!(home.read(Provider::Claude), original);
+        assert_eq!(home.read(Provider::Cursor), changed);
+        assert_eq!(fs::read(&home.receipt).unwrap(), receipt);
+        assert!(!home.paths[&Provider::Codex].exists());
+    }
+}

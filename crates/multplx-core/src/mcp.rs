@@ -3,6 +3,8 @@
 
 pub mod codex;
 mod config;
+mod edit;
+pub use edit::{edit_owned, read_owned};
 pub mod cursor;
 mod storage;
 
