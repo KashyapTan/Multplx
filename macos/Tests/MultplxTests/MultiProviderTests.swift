@@ -13,6 +13,8 @@ private actor MultiPeer: NativeHostTransport {
     private let authenticated: Bool
     private var nextCLIFailure: String?
     func refuseNextCLI(_ message: String) { nextCLIFailure = message }
+    private var workspaceChanged = false
+    func replaceWorkspace() { workspaceChanged = true }
     var hold = false
     func holdConnection() { hold = true }
     var provider = "codex"
@@ -75,6 +77,12 @@ private actor MultiPeer: NativeHostTransport {
                 } else {
                     #expect(action["token"] == token)
                     #expect(action["path"] == nil && action["profile"] == nil)
+                    if workspaceChanged {
+                        reply["type"] = "error"
+                        reply["code"] = "invalid_state"
+                        reply["message"] = "The reviewed folder changed."
+                        return try JSONSerialization.data(withJSONObject: reply)
+                    }
                     changes.append("trust_workspace")
                     reply["type"] = "receipt"
                     reply["cursor"] = revision
@@ -639,6 +647,47 @@ struct MultiProviderTests {
             connections.connectSelected([first, second])
             #expect(await peer.changes == ["connect", "connect"])
         }
+    }
+
+    @Test func multiProviderMountedTrustDiscardsCancelledAndStaleReviews() async throws {
+        let peer = MultiPeer([cursor], main: "cursor")
+        let host = await start(peer)
+        let chat = try #require(host.snapshot?.main?.target)
+        let view = HostedView(CursorTrustView(host: host, selected: chat)
+            .environment(\.accessibilityEnabled, true), width: 480, height: 720)
+        defer { view.close() }
+        func shows(_ text: String) -> Bool {
+            view.widgetElements().contains { $0.label == text || $0.value == text }
+                || view.displayedText(text) != nil
+        }
+        func review() async throws {
+            try await view.pressWidget("Review folder…")
+            try await view.wait(for: "exact folder and choice") {
+                shows("/fixture/scratch") && shows("Trust this folder")
+            }
+        }
+        func waitForReset() async throws {
+            try await view.wait(for: "fresh review required") {
+                shows("Review folder…") && !shows("Trust this folder") && !shows("/fixture/scratch")
+            }
+            #expect(await peer.changes.isEmpty)
+        }
+
+        try await view.pressWidget("Workspace trust")
+        try await review()
+        try await view.pressWidget("Cancel")
+        try await waitForReset()
+
+        try await review()
+        await peer.revise([cursor], pinned: true)
+        await host.refresh()
+        try await waitForReset()
+
+        try await review()
+        await peer.replaceWorkspace()
+        try await view.pressWidget("Trust this folder")
+        try await view.wait(for: "rejected stale directory") { shows("The reviewed folder changed.") }
+        try await waitForReset()
     }
 
     @Test func multiProviderWorkspaceTrustRequiresExactReviewedAccountAndConversation() async throws {

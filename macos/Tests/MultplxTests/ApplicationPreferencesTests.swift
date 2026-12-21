@@ -11,6 +11,16 @@ private actor ApplicationPeer: NativeHostTransport {
     private var values: [String: Any] = [:]
     private var signal: (@Sendable (NativeHostChange) -> Void)?
     private var proposal = true
+    private(set) var decisions = [Bool]()
+    private var pendingRequest: [String: Any] = [
+        "operation": "set", "summary": "Change indicator", "arguments": ["menu_bar.attention": false]
+    ]
+
+    func prepare(_ operation: String, arguments: ApplicationValues) throws {
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(arguments))
+        pendingRequest = ["operation": operation, "arguments": fields]
+    }
+
     private var approved = false
     private(set) var actions: [String] = []
     private(set) var edits: [Set<String>] = []
@@ -67,8 +77,7 @@ private actor ApplicationPeer: NativeHostTransport {
         case "read":
             if holdRead { await withCheckedContinuation { resumeRead = $0 } }
             let pending: [[String: Any]] = proposal ? [
-                ["id": "proposal", "actor": "Agent main", "operation": "set", "summary": "Change indicator",
-                 "arguments": ["menu_bar.attention": false]]
+                pendingRequest.merging(["id": "proposal", "actor": "Agent main"]) { _, value in value }
             ] : []
             let history: [[String: Any]] = approved ? [
                 ["id": "proposal", "actor": "Agent main", "operation": "set", "time_ms": 123,
@@ -85,7 +94,8 @@ private actor ApplicationPeer: NativeHostTransport {
         case "decide":
             try #require(proposal && request["id"] as? String == "proposal")
             proposal = false
-            approved = request["allow"] as? Bool == true
+            approved = try #require(request["allow"] as? Bool)
+            decisions.append(approved)
             values["menu_bar.attention"] = !approved
         case "undo":
             try #require(approved && request["id"] as? String == "proposal")
@@ -386,5 +396,83 @@ extension ApplicationPreferencesTests {
         }
         try await view.wait(for: "server review") { visible("Copy executable path") }
         #expect(visible("Enable server.") && visible("Codex") && !visible("/fixture/private"))
+    }
+}
+
+extension NativeSessionTests {
+    @Test(arguments: ["set", "locate_project", "set_skill", "review_session"]) @MainActor
+    func applicationReviewRequiresExplicitDecision(operation: String) async throws {
+        let name = "ApplicationReviewTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        switch operation {
+        case "locate_project":
+            try await peer.prepare(operation, arguments: ["project_id": .string("demo"), "path": .string("/fixture/private")])
+        case "set_skill":
+            try await peer.prepare(operation, arguments: ["skill_id": .string("opaque"), "enabled": .boolean(true)])
+        case "review_session":
+            try await peer.prepare(operation, arguments: ["conversation_id": .string("gone")])
+        default: break
+        }
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: peer)
+        let workspace = Workspace(demo: true, host: host, welcomeDefaults: defaults)
+        defer { withExtendedLifetime(workspace) {} }
+        let model = workspace.application
+        model.bind(workspace)
+        await host.refresh()
+        try await waitForSettings { model.current }
+        let view = HostedView(ApplicationReview(model: model) { _ in Issue.record("Unexpected handoff") }
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        func visible(_ text: String) -> Bool {
+            view.widgetElements().contains { $0.label.contains(text) || $0.value.contains(text) }
+                || view.displayedText(text) != nil
+        }
+        func control(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        try await view.wait(for: "proposal") { visible("Requested by Agent main") }
+        #expect(control("settings-allow-change") == nil)
+        try await view.pressWidget("Review")
+        try await view.pressWidget("Close")
+        try await view.pressWidget("Review")
+        try await view.wait(for: "decision buttons") { control("settings-deny-change")?.isEnabled == true }
+        #expect(await peer.decisions.isEmpty)
+        let allow = try #require(control("settings-allow-change"))
+        switch operation {
+        case "set":
+            #expect(visible("Show an attention dot in the menu bar."))
+            #expect(visible("true → false"))
+            try #require(allow.isEnabled)
+            try allow.press()
+        case "locate_project":
+            #expect(allow.isEnabled && visible("Copy path") && !visible("/fixture/private"))
+        case "set_skill":
+            #expect(!allow.isEnabled && visible("Tool details are missing"))
+        default:
+            #expect(!allow.isEnabled && visible("This request is unavailable"))
+        }
+        if operation != "set" { try await view.pressWidget("Decline") }
+        try await view.wait(for: "proposal removed") { model.current && model.pendingCount == 0 }
+        #expect(await peer.decisions == [operation == "set"])
+        if operation == "set" {
+            #expect(!model.menuBarAttention)
+            try await view.pressWidget("Change history")
+            try await view.wait(for: "applied change") { visible("true → false") && visible("applied") }
+            try await view.pressWidget("Undo")
+            try await view.wait(for: "restored preference") { model.current && model.menuBarAttention }
+            try await view.wait(for: "worker switch") { control("settings-worker-access")?.isEnabled == true }
+            try #require(control("settings-worker-access")).press()
+            try await view.wait(for: "worker access") {
+                model.current && model.state?.values["application.worker_access"] == .boolean(true)
+            }
+            #expect(await peer.edits == [["application.worker_access"]])
+            #expect(model.state?.values["application.cli_access"] == .boolean(false))
+        } else {
+            #expect(model.menuBarAttention && model.state?.history.isEmpty == true)
+            #expect(await peer.edits.isEmpty)
+        }
     }
 }
