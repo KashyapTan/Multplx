@@ -159,7 +159,14 @@ struct ModelRequestPicker: View {
                 Text(verbatim: "From \(review.sender)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             tasks
-            if !request.options.contains(where: review.available) {
+            if let reason = review.startBlocker {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(request.items.count == 1 ? "Can’t start this task" : "Can’t start these tasks").font(.headline)
+                    Text(verbatim: reason).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .accessibilityIdentifier("model-start-blocker")
+            } else if !request.options.contains(where: review.available) {
                 ContentUnavailableView {
                     AstraIcon("credentials", size: 32)
                     Text("No verified models")
@@ -183,7 +190,7 @@ struct ModelRequestPicker: View {
                         }
                     }.disabled(checking)
                 }
-            } else if needsReview && !sending {
+            } else if needsReview && !sending && review.startBlocker == nil {
                 Text("The request changed. Review the latest choices and try again.")
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -203,7 +210,7 @@ struct ModelRequestPicker: View {
                 }
                 .buttonStyle(AstraButtonStyle(primary: true))
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!ready || drafts.choices.count != request.items.count)
+                .disabled(!ready || review.startBlocker != nil || drafts.choices.count != request.items.count)
                 .accessibilityIdentifier("model-start")
             }
             .buttonStyle(AstraButtonStyle())

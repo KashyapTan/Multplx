@@ -38,7 +38,17 @@ extension MultplxUITests {
         }
         expect(start, NSPredicate(format: "enabled == true"))
         XCTAssertEqual(picker.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture · Codex")).count, 3)
+        // The picker can replace its controls with a terminal outcome. Check
+        // the complete child sheet, including that state, above the same list.
+        let modelSheet = list.sheets.containing(.any, identifier: "model-picker").element
+        try requireSetup(modelSheet.exists && modelSheet.buttons["model-start"].isHittable,
+                         "Expected the selected batch in the nested model sheet")
         start.click()
+        guard modelSheet.waitForNonExistence(timeout: 8) else {
+            let outcome = modelSheet.staticTexts["model-outcome"].exists
+            XCTFail("The submitted model sheet stayed open. Outcome shown: \(outcome)")
+            return
+        }
         returnedToInbox(app, category: "All")
         XCTAssertTrue(request.waitForNonExistence(timeout: 8))
         closeSheet(app, "orbit-inbox-close")

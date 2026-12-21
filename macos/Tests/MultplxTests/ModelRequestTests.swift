@@ -9,12 +9,20 @@ private actor ModelPeer: NativeHostTransport {
     private var offline = false
     private var reject = false
     private var pending: AsyncStream<Void>?
+    private var projectionGate: AsyncStream<Void>?
+    private var nextCursor: UInt64?
 
     init(_ snapshot: NativeHostSnapshot) { self.snapshot = snapshot }
     func publish(_ state: NativeHostSnapshot) { snapshot = state }
     func dropReceipt() { loseReceipt = true }
     func rejectNextWrite() { reject = true }
     func setOffline(_ offline: Bool) { self.offline = offline }
+    func overtakeNextProjection() -> AsyncStream<Void>.Continuation {
+        let (stream, finish) = AsyncStream<Void>.makeStream()
+        projectionGate = stream
+        return finish
+    }
+
     func holdNextReply() -> AsyncStream<Void>.Continuation {
         let (stream, finish) = AsyncStream<Void>.makeStream()
         pending = stream
@@ -27,6 +35,15 @@ private actor ModelPeer: NativeHostTransport {
         case "hello", "snapshot":
             if offline { throw NativeHostError.disconnected }
             var state = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
+            if let gate = projectionGate {
+                projectionGate = nil
+                let cursor = snapshot.cursor + 1
+                nextCursor = cursor
+                observe(.changed(owner: snapshot.ownerID, cursor: cursor))
+                for await _ in gate { break }
+            } else if let nextCursor {
+                state["cursor"] = nextCursor
+            }
             // Masked labels are intentionally omitted from cached Swift snapshots.
             if var providers = state["providers"] as? [[String: Any]], !providers.isEmpty {
                 providers[0]["account_display"] = "ka…@ex…"
@@ -195,6 +212,105 @@ struct ModelRequestTests {
         state.modelRequests = [request()]
         let (_, review) = try await open(ModelPeer(state))
         #expect(review.request.items == [first, second])
+    }
+
+    @Test(arguments: [false, true])
+    func savedBatchDismissesAtReceiptCursorWhenAWorkerEventOvertakesItsProjection(_ cancel: Bool) async throws {
+        let peer = ModelPeer(fixture())
+        let (chat, review) = try await open(peer)
+        let gate = await peer.overtakeNextProjection()
+        defer { gate.finish() }
+        let send = Task { await chat.modelDecisions.send(review, choices: cancel ? [] : choices, cancel: cancel) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        // The fixture receipt is at the original cursor, so only the newer
+        // worker event can raise the write fence while the page is held.
+        while chat.isReady {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(chat.hasLiveSnapshot && chat.modelDecisions.sending.contains(review.request))
+        gate.finish()
+        #expect(await send.value)
+        #expect(chat.snapshot?.modelRequests.isEmpty == true)
+        #expect(chat.modelDecisions.unconfirmed.isEmpty)
+        #expect(!(await chat.modelDecisions.send(review, choices: choices, cancel: false)))
+        #expect(await peer.writes.count == 1)
+    }
+
+    @Test func receiptRequiresMatchingOwnerTargetCursorAndFullBatchRemoval() throws {
+        var state = fixture()
+        let review = try current(state)
+        let request = review.request
+        let saved = NativeReceipt(id: "response", cursor: state.cursor, status: "saved", message: "")
+        #expect(!review.confirms(saved, in: state))
+        state.modelRequests = [.init(id: "replacement", revision: "next", target: request.target,
+                                     items: [request.items[1]], options: request.options)]
+        #expect(!review.confirms(saved, in: state))
+        let other = NativeModelRequest.Item(id: "other", name: "Other", role: "reviewer", reason: "Choose")
+        state.modelRequests = [.init(id: "unrelated", revision: "next", target: request.target,
+                                     items: [other], options: request.options)]
+        #expect(review.confirms(saved, in: state))
+        let ahead = NativeReceipt(id: "response", cursor: state.cursor + 1, status: "saved", message: "")
+        let unknown = NativeReceipt(id: "response", cursor: state.cursor, status: "uncertain", message: "")
+        #expect(!review.confirms(ahead, in: state))
+        #expect(!review.confirms(unknown, in: state))
+        var changed = fixture(generation: 2)
+        changed.modelRequests = []
+        #expect(!review.confirms(saved, in: changed))
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any])
+        fields["owner_id"] = "new-owner"
+        let replaced = try JSONDecoder().decode(NativeHostSnapshot.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(!review.confirms(saved, in: replaced))
+        var epoch = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request.target)) as? [String: Any])
+        epoch["epoch"] = request.target.epoch + 1
+        let target = try JSONDecoder().decode(NativeTarget.self, from: JSONSerialization.data(withJSONObject: epoch))
+        state.agents[1] = .init(target: target, name: "Checkout", role: "coordinator", provider: "codex", state: "busy")
+        #expect(!review.confirms(saved, in: state))
+    }
+
+    @Test(arguments: [false, true])
+    func blockedReportingRouteKeepsCancelAndRestoresCompatibleModelDraft(_ cancel: Bool) async throws {
+        var state = fixture()
+        let target = state.agents[2].target
+        let batch = state.modelRequests[0]
+        let item = NativeModelRequest.Item(id: target.taskID, name: "Inspect", role: "reviewer", reason: "Choose")
+        state.modelRequests = [.init(id: batch.id, revision: batch.revision, target: batch.target,
+                                     items: [item], options: batch.options)]
+        state.agents[2] = .init(target: target, name: item.name, role: item.role, provider: "pending",
+                                state: "blocked", parentID: batch.target.conversationID)
+        let peer = ModelPeer(state)
+        let (chat, initial) = try await open(peer)
+        let decisions = chat.modelDecisions
+        var draft = ModelPickerDraft(initial)
+        let choice = item.initialChoice(for: batch.options[1])
+        draft[item.id] = choice
+        let reason = cancel ? "A coordinator has closed. Cancel outstanding work in Tasks."
+            : "Restore the archived coordinator in Tasks before sending more work."
+        var blocked = state
+        if cancel {
+            blocked.agents[1] = .init(target: batch.target, name: "Checkout", role: "coordinator",
+                                      provider: "codex", state: "failed", parentID: "main")
+        }
+        blocked.agents[2].reportingBlocker = reason
+        await peer.publish(blocked)
+        await chat.refresh()
+        draft.reconcile(try current(#require(chat.snapshot)))
+        #expect(draft.review.startBlocker == reason)
+        #expect(!draft.review.permits([choice]))
+        #expect(!(await decisions.send(initial, choices: [choice], cancel: false)))
+        #expect(!(await decisions.send(draft.review, choices: [choice], cancel: false)))
+        #expect(await peer.writes.isEmpty)
+        if cancel {
+            #expect(await decisions.send(draft.review, choices: [], cancel: true))
+        } else {
+            await peer.publish(state)
+            await chat.refresh()
+            draft.reconcile(try current(#require(chat.snapshot)))
+            #expect(draft.review.startBlocker == nil)
+            #expect(draft.choices == [choice])
+            #expect(await decisions.send(draft.review, choices: draft.choices, cancel: false))
+        }
+        #expect(await peer.writes.count == 1)
     }
 
     @Test func exactNestedRecipientAndAtomicWirePayload() async throws {

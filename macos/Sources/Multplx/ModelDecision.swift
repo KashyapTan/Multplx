@@ -73,6 +73,7 @@ struct ModelReview: Identifiable, Equatable {
 
     let request: NativeModelRequest
     let sender: String
+    let startBlocker: String?
     fileprivate let accounts: [String: Account]
     fileprivate let workers: [String: NativeTarget]
     var id: String { request.id }
@@ -84,11 +85,13 @@ struct ModelReview: Identifiable, Equatable {
         self.request = request
         sender = agent.name
         let tasks = Set(request.items.map(\.id))
-        workers = snapshot.agents.reduce(into: [:]) { targets, worker in
-            if tasks.contains(worker.target.taskID), worker.parentID == request.target.conversationID {
-                targets[worker.target.taskID] = worker.target
-            }
+        let children = snapshot.agents.filter {
+            tasks.contains($0.target.taskID) && $0.parentID == request.target.conversationID
         }
+        workers = children.reduce(into: [:]) { $0[$1.target.taskID] = $1.target }
+        // A child's reporting route includes the requesting coordinator itself.
+        // Its projected blocker also covers archived or closed ancestors.
+        startBlocker = agent.reportingBlocker ?? children.compactMap(\.reportingBlocker).first
         accounts = snapshot.providers.reduce(into: [:]) { labels, info in
             labels[info.id] = Account(binding: info.account, source: info.authSource,
                                       label: ProviderAccount.maskedLabel(info.accountDisplay, provider: info.id),
@@ -102,17 +105,32 @@ struct ModelReview: Identifiable, Equatable {
     }
 
     func permits(_ choices: [ModelResponse.Choice]) -> Bool {
-        choices.allSatisfy { choice in
+        (choices.isEmpty || startBlocker == nil) && choices.allSatisfy { choice in
             request.options.contains { $0.id == choice.optionID && available($0) }
         }
     }
 
     func sameAuthority(as other: ModelReview) -> Bool {
-        request == other.request && workers == other.workers && request.options.allSatisfy { option in
+        request == other.request && workers == other.workers && startBlocker == other.startBlocker &&
+        request.options.allSatisfy { option in
             let account = accounts[option.provider]
             let previous = other.accounts[option.provider]
             return account?.binding == previous?.binding && account?.source == previous?.source &&
                 available(option) == other.available(option)
+        }
+    }
+
+    // A worker can advance the expected cursor before the response snapshot
+    // arrives. Confirm this receipt against the full host batch collection,
+    // never a filtered Inbox page. New writes still require isReady.
+    func confirms(_ receipt: NativeReceipt, in snapshot: NativeHostSnapshot) -> Bool {
+        guard receipt.status == "saved", snapshot.cursor >= receipt.cursor,
+              snapshot.ownerID == request.target.ownerID,
+              snapshot.agents.contains(where: { $0.target == request.target && !$0.archived }) else { return false }
+        let tasks = Set(request.items.map(\.id))
+        return !snapshot.modelRequests.contains { batch in
+            batch.id == id || (batch.target.conversationID == request.target.conversationID &&
+                batch.items.contains { tasks.contains($0.id) })
         }
     }
 
@@ -272,6 +290,7 @@ struct ModelPickerDraft {
             if old.state != now.state { fields.append("state") }
             if old.blocked != now.blocked { fields.append("executionBlocked") }
         }
+        if review.startBlocker != current.startBlocker { fields.append("reportingBlocker") }
         if review.sender != current.sender { fields.append("sender") }
         if review.workers != current.workers { fields.append("workers") }
         let changed = fields.joined(separator: ",")
@@ -396,8 +415,8 @@ struct ModelRequestIDs {
         defer { sending.remove(request) }
         do {
             let receipt: NativeReceipt = try await host.request("choose_models", response)
-            if receipt.status == "saved", host.isReady,
-               host.snapshot?.modelRequests.contains(where: { $0.id == request.id }) == false { return true }
+            if host.hasLiveSnapshot, let snapshot = host.snapshot,
+               review.confirms(receipt, in: snapshot) { return true }
         } catch let error as NativeHostError where ["stale_target", "blocked"].contains(error.code) {
             // These are explicit rejections. The store already refreshes stale targets.
             if error.code == "blocked" { await host.refresh() }
