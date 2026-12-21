@@ -5,6 +5,12 @@ use std::os::unix::fs::PermissionsExt;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
 
+impl Channel {
+    fn receive(&mut self, max: usize) -> Result<Vec<u8>, &'static str> {
+        self.receive_before(max, Instant::now() + Duration::from_secs(5))
+    }
+}
+
 fn peer(stream: UnixStream, code: &str) -> Channel {
     Channel {
         stream,
@@ -38,7 +44,12 @@ fn mutual_handshake_binds_both_peers_and_ordered_replies() {
         let mut client = Channel::open(a, CODE).unwrap();
         assert!(!client.closed());
         assert_eq!(
-            client.exchange(br#"{"action":"read"}"#).unwrap()["revision"],
+            client
+                .exchange(
+                    br#"{"action":"read"}"#,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .unwrap()["revision"],
             2
         );
     });
@@ -231,6 +242,114 @@ fn session_reports_rejections_then_continues_in_order_until_eof() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn inspection_budgets_include_time_for_the_app_to_reply() {
+    for (operation, seconds) in [
+        ("mcp", 90),
+        ("mcp_page", 90),
+        ("library_list", 90),
+        ("library_scan", 90),
+        ("native_page", 90),
+        ("library_preview_local", 90),
+        ("library_preview_edit_local", 90),
+        ("detect_provider", 120),
+        ("models", 20),
+        ("skills", 20),
+    ] {
+        let request = json!({"action":"inspect","operation":operation});
+        assert_eq!(
+            reply_budget(request.to_string().as_bytes()),
+            Duration::from_secs(seconds) + IO_TIMEOUT
+        );
+    }
+    for body in [
+        r#"{"action":"invoke","operation":"mcp"}"#,
+        r#"{"action":"inspect","operation":"edit_mcp"}"#,
+        r#"{"action":"set","values":{"operation":"detect_provider"}}"#,
+        r#"{"action":"read"}"#,
+    ] {
+        assert_eq!(reply_budget(body.as_bytes()), IO_TIMEOUT);
+    }
+}
+
+#[test]
+fn slow_inspection_completes_once_then_the_paired_session_reads_again() {
+    for failed in [false, true] {
+        let (cli, mut app) = paired();
+        // A manual soak keeps the real handshake timeout. Normal runs model
+        // the same ordering with a shortened inherited socket timeout.
+        let delay = if !failed && std::env::var("MX_TEST_PAIRED_STALL_60S").as_deref() == Ok("1") {
+            Duration::from_secs(60)
+        } else {
+            cli.stream
+                .set_read_timeout(Some(Duration::from_millis(10)))
+                .unwrap();
+            Duration::from_millis(60)
+        };
+        let inspect = r#"{"action":"inspect","operation":"mcp"}"#;
+        let read = r#"{"action":"read"}"#;
+        let input = format!("{inspect}\n{read}\n");
+        let task = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let result = session(
+                Action::Session,
+                cli,
+                || io::Cursor::new(input),
+                &mut output,
+                Instant::now() + delay + Duration::from_secs(5),
+            );
+            (result, String::from_utf8(output).unwrap())
+        });
+        assert_eq!(app.receive(MAX_REQUEST).unwrap(), inspect.as_bytes());
+        std::thread::sleep(delay);
+        let first = if failed {
+            r#"{"error":"Inspection timed out."}"#
+        } else {
+            r#"{"servers":[]}"#
+        };
+        app.send(first.as_bytes()).unwrap();
+        assert_eq!(app.receive(MAX_REQUEST).unwrap(), read.as_bytes());
+        app.send(br#"{"revision":3}"#).unwrap();
+        let (result, output) = task.join().unwrap();
+        assert_eq!(
+            result,
+            if failed {
+                Err("One or more actions failed.")
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(output, format!("{first}\n{{\"revision\":3}}\n"));
+        assert_eq!(app.stream.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
+fn partial_inspection_at_session_expiry_never_forwards_the_next_action() {
+    let (cli, mut app) = paired();
+    let input = b"{\"action\":\"inspect\",\"operation\":\"library_scan\"}\n{\"action\":\"set\"}\n";
+    let task = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = session(
+            Action::Session,
+            cli,
+            move || io::Cursor::new(input),
+            &mut output,
+            Instant::now() + Duration::from_millis(300),
+        );
+        assert!(result.unwrap_err().starts_with("Connection lost."));
+        assert!(output.is_empty());
+    });
+    assert_eq!(
+        app.receive(MAX_REQUEST).unwrap(),
+        br#"{"action":"inspect","operation":"library_scan"}"#
+    );
+    app.stream.write_all(&40_u32.to_be_bytes()).unwrap();
+    // No body arrives. The session ends without another request or retry.
+    assert_eq!(app.stream.read(&mut [0]).unwrap(), 0);
+    task.join().unwrap();
 }
 
 #[test]

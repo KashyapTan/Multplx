@@ -18,6 +18,33 @@ use std::time::{Duration, Instant};
 
 const ERROR: &str = "Unable to pair. Start a fresh command and connect in Multplx Settings.";
 const ACK: &[u8] = b"mx.app.v1";
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Let the app's HostOperation deadline fire and return a sealed error before
+// abandoning the stream. An external operation name alone never selects this.
+fn reply_budget(body: &[u8]) -> Duration {
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return IO_TIMEOUT;
+    };
+    if input["action"] != "inspect" {
+        return IO_TIMEOUT;
+    }
+    let seconds = match input["operation"].as_str() {
+        Some("detect_provider") => 120,
+        Some(
+            "mcp"
+            | "mcp_page"
+            | "library_scan"
+            | "library_list"
+            | "native_page"
+            | "library_preview_local"
+            | "library_preview_edit_local",
+        ) => 90,
+        Some("models" | "skills") => 20, // ordinary background viewer
+        _ => return IO_TIMEOUT,
+    };
+    Duration::from_secs(seconds) + IO_TIMEOUT
+}
 
 struct Endpoint(PathBuf);
 
@@ -110,17 +137,13 @@ impl Channel {
         };
         channel
             .stream
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .map_err(|_| ERROR)?;
-        channel
-            .stream
-            .set_write_timeout(Some(Duration::from_secs(15)))
+            .set_write_timeout(Some(IO_TIMEOUT))
             .map_err(|_| ERROR)?;
         channel
             .stream
             .write_all(&channel.binding)
             .map_err(|_| ERROR)?;
-        let challenge = channel.receive(16)?;
+        let challenge = channel.receive_before(16, Instant::now() + IO_TIMEOUT)?;
         if challenge.len() != 16 {
             return Err(ERROR);
         }
@@ -151,19 +174,35 @@ impl Channel {
             .map_err(|_| ERROR)
     }
 
-    fn receive(&mut self, max: usize) -> Result<Vec<u8>, &'static str> {
+    // A socket timeout alone restarts on each partial read. Bound the entire
+    // frame, including its length and nonce, by the same absolute deadline.
+    fn read_before(&mut self, mut bytes: &mut [u8], end: Instant) -> Result<(), &'static str> {
+        while !bytes.is_empty() {
+            let remaining = end.checked_duration_since(Instant::now()).ok_or(ERROR)?;
+            self.stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|_| ERROR)?;
+            match self.stream.read(bytes) {
+                Ok(0) => return Err(ERROR),
+                Ok(n) => bytes = &mut bytes[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ERROR),
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_before(&mut self, max: usize, end: Instant) -> Result<Vec<u8>, &'static str> {
         let mut len = [0u8; 4];
-        self.stream.read_exact(&mut len).map_err(|_| ERROR)?;
+        self.read_before(&mut len, end)?;
         let size = u32::from_be_bytes(len) as usize;
         if !(28..=max + 28).contains(&size) {
             return Err(ERROR);
         }
         let mut nonce = [0u8; 12];
         let mut body = vec![0u8; size - 12];
-        self.stream
-            .read_exact(&mut nonce)
-            .and_then(|_| self.stream.read_exact(&mut body))
-            .map_err(|_| ERROR)?;
+        self.read_before(&mut nonce, end)?;
+        self.read_before(&mut body, end)?;
         let aad = self.aad();
         let plain = self
             .key
@@ -172,10 +211,22 @@ impl Channel {
         Ok(plain.to_vec())
     }
 
-    pub(super) fn exchange(&mut self, body: &[u8]) -> Result<serde_json::Value, &'static str> {
+    pub(super) fn exchange(
+        &mut self,
+        body: &[u8],
+        end: Instant,
+    ) -> Result<serde_json::Value, &'static str> {
+        let remaining = end.checked_duration_since(Instant::now()).ok_or(ERROR)?;
+        self.stream
+            .set_write_timeout(Some(remaining.min(IO_TIMEOUT)))
+            .map_err(|_| ERROR)?;
         self.send(body)?;
+        let deadline = end.min(Instant::now() + reply_budget(body));
+        // Only a whole authenticated reply (including an error object) allows
+        // another turn. The caller drops this channel on any framing failure.
         let value: serde_json::Value =
-            serde_json::from_slice(&self.receive(1_048_576)?).map_err(|_| ERROR)?;
+            serde_json::from_slice(&self.receive_before(1_048_576, deadline)?)
+                .map_err(|_| ERROR)?;
         value.is_object().then_some(value).ok_or(ERROR)
     }
 

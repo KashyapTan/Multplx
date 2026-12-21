@@ -133,7 +133,7 @@ fn session<R: BufRead>(
             },
         };
         let reply = channel
-            .exchange(&body)
+            .exchange(&body, end)
             .map_err(|_| "Connection lost. Check the app before trying again.")?;
         writeln!(stdout, "{reply}")
             .and_then(|_| stdout.flush())
