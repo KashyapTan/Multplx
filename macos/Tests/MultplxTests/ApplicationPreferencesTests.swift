@@ -18,6 +18,23 @@ private actor ApplicationPeer: NativeHostTransport {
         self.validation = validation
         cursor += 1
     }
+    private var overtakeDecision = false
+    private var continuousEvents = false
+    private(set) var overtakenSnapshots = 0
+    func streamEvents(_ enabled: Bool) { continuousEvents = enabled }
+    private var holdNewerSnapshot = false
+    private var newerSnapshot: CheckedContinuation<Void, Never>?
+    private var auditOverride: String?
+    var awaitingProjection: Bool { newerSnapshot != nil }
+
+    func interruptConfirmation() { overtakeDecision = true }
+    func reportOutcome(_ status: String) { auditOverride = status }
+    func releaseProjection() {
+        holdNewerSnapshot = false
+        newerSnapshot?.resume()
+        newerSnapshot = nil
+    }
+
     private var denyNext = false
     func failNextDecision() { denyNext = true }
     private(set) var decisions = [Bool]()
@@ -70,6 +87,18 @@ private actor ApplicationPeer: NativeHostTransport {
             snapshot["cursor"] = cursor
             snapshot["application_revision"] = revision
             snapshot["inbox_counts"] = ["questions": 0, "approvals": proposal ? 1 : 0, "unread_results": 0]
+            if !proposal && (overtakeDecision || continuousEvents) {
+                // Capture the saved receipt's projection, then signal a newer
+                // unrelated event before returning it to NativeHostStore.
+                holdNewerSnapshot = overtakeDecision
+                overtakeDecision = false
+                overtakenSnapshots += 1
+                cursor += 1
+                observe(.changed(owner: "owner", cursor: UInt64(cursor)))
+                await MainActor.run {}
+            } else if holdNewerSnapshot {
+                await withCheckedContinuation { newerSnapshot = $0 }
+            }
             return try reply("snapshot", ["snapshot": snapshot])
         }
         if op == "read_events" {
@@ -106,11 +135,22 @@ private actor ApplicationPeer: NativeHostTransport {
             let pending: [[String: Any]] = proposal ? [
                 pendingRequest.merging(["id": "proposal", "actor": "Agent main", "conversation_id": "leaf", "requester_id": "main"]) { _, value in value }
             ] : []
-            let history: [[String: Any]] = approved ? [
-                ["id": "proposal", "actor": "Agent main", "operation": "set", "time_ms": 123,
-                 "status": "applied", "undoable": true, "before": ["menu_bar.attention": true],
-                 "after": ["menu_bar.attention": false]]
-            ] : []
+            var history = [[String: Any]]()
+            if !proposal, approved || decisions.last == false, auditOverride != "missing" {
+                var entry: [String: Any] = [
+                    "id": "proposal", "actor": "Agent main", "operation": pendingRequest["operation"] as? String ?? "",
+                    "time_ms": 123, "status": auditOverride ?? (approved ? "applied" : "denied"), "undoable": approved
+                ]
+                if approved {
+                    entry["before"] = ["menu_bar.attention": true]
+                    entry["after"] = ["menu_bar.attention": false]
+                }
+                if auditOverride == "replaced" || auditOverride == "differentOperation" {
+                    entry["status"] = "applied"
+                    if auditOverride == "differentOperation" { entry["operation"] = "add_mcp" }
+                }
+                history.append(entry)
+            }
             let state: [String: Any] = ["revision": revision, "values": values, "pending": pending, "history": history]
             return try reply("settings", ["value": state])
         case "set":
@@ -128,6 +168,7 @@ private actor ApplicationPeer: NativeHostTransport {
                 return try reply("error", ["code": "invalid_state", "message": "Finish the active work first."])
             }
             proposal = false
+            if auditOverride == "replaced" { main = AgentFixture.target("main", execution: "replacement") }
             approved = try #require(request["allow"] as? Bool)
             decisions.append(approved)
             values["menu_bar.attention"] = !approved
@@ -547,7 +588,7 @@ extension NativeSessionTests {
             }
             #expect(await peer.edits == [["application.worker_access"], ["application.worker_mcp_proposals"]])
         } else {
-            #expect(model.menuBarAttention && model.state?.history.isEmpty == true)
+            #expect(model.menuBarAttention && model.state?.history.first?.status == "denied")
             #expect(await peer.edits.isEmpty)
         }
     }
@@ -555,6 +596,66 @@ extension NativeSessionTests {
 
 @MainActor
 struct InboxApplicationReviewTests {
+    @Test func continuousWorkerUpdatesCannotHoldDecisionConfirmationOrResend() async throws {
+        let domain = "InboxReview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        defer { withExtendedLifetime(workspace) {} }
+        let model = workspace.application
+        await host.refresh()
+        try await waitForSettings { model.current }
+        let proposal = try #require(model.state?.pending.first)
+        await peer.streamEvents(true)
+        var replies = [String?]()
+        model.decide(proposal, allow: true) { replies.append($0) }
+        // Every projection announces a newer cursor before it returns.
+        // Stop the stream even if a regression blocks confirmation forever.
+        for _ in 0..<100 {
+            if !replies.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!model.busy && host.hasLiveSnapshot && !host.isReady)
+        #expect(model.unconfirmed == proposal.id)
+        #expect(replies.count == 1 && replies[0]?.contains("unconfirmed") == true)
+        #expect(await peer.overtakenSnapshots >= 2)
+        model.decide(proposal, allow: true)
+        await peer.streamEvents(false)
+        await host.refresh()
+        try await waitForSettings { model.current && model.unconfirmed == nil && model.pendingCount == 0 }
+        #expect(model.state?.history.first?.status == "applied")
+        #expect(replies.count == 1)
+        #expect(await peer.decisions == [true])
+    }
+
+    @Test(arguments: ["missing", "failed", "denied", "revoked", "submitted", "handoff", "replaced", "differentOperation"])
+    func savedReceiptAloneDoesNotConfirmApplicationChange(status: String) async throws {
+        let domain = "InboxReview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        await peer.reportOutcome(status)
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        defer { withExtendedLifetime(workspace) {} }
+        let model = workspace.application
+        await host.refresh()
+        try await waitForSettings { model.current }
+        let proposal = try #require(model.state?.pending.first)
+        var replies = [String?]()
+        model.decide(proposal, allow: true) { replies.append($0) }
+        try await waitForSettings { model.current && !replies.isEmpty }
+        try #require(replies.count == 1)
+        #expect(replies[0] != nil)
+        #expect(await peer.decisions == [true])
+        let audit = ["replaced", "differentOperation"].contains(status) ? "applied" : status
+        #expect(model.state?.history.first?.status == (audit == "missing" ? nil : audit))
+    }
+
     @Test(arguments: [true, false])
     func existingProposalRoutesToChildAndResolvesOnlyAfterExplicitAction(allow: Bool) async throws {
         let domain = "InboxReview." + UUID().uuidString
@@ -614,7 +715,17 @@ struct InboxApplicationReviewTests {
             #expect(await peer.decisions.isEmpty)
             #expect(workspace.activityCounts.approvals == 1)
         }
+        await peer.interruptConfirmation()
         try await view.pressInboxButton(allow ? "orbit-inbox-allow-change" : "orbit-inbox-deny-change")
+        for _ in 0..<100 {
+            if await peer.awaitingProjection { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let stalled = await peer.awaitingProjection
+        #expect(stalled && !host.isReady && host.hasLiveSnapshot)
+        #expect(workspace.application.busy && view.window.attachedSheet === sheet)
+        #expect(await peer.decisions == [allow])
+        await peer.releaseProjection()
         try await view.wait(for: "confirmed decision closes the child") {
             view.window.attachedSheet == nil && workspace.activityCounts.approvals == 0 && host.events.isCurrent
         }
