@@ -480,10 +480,13 @@ impl Adapter {
         let binding = identity.binding.clone();
         let mut models = Vec::new();
         let mut levels = Vec::new();
+        let mut labels = ModelLabels::default();
         for m in r["models"].as_array().into_iter().flatten() {
-            if let Some(id) = m["resolvedModel"].as_str().filter(|s| option(s))
-                && !models.iter().any(|s| s == id)
-            {
+            if let Some(id) = m["resolvedModel"].as_str().filter(|s| option(s)) {
+                labels.record(&self.config, id, &m["displayName"]);
+                if models.iter().any(|s| s == id) {
+                    continue;
+                }
                 models.push(id.to_owned());
                 let efforts: Vec<_> = m["supportedEffortLevels"]
                     .as_array()
@@ -523,7 +526,10 @@ impl Adapter {
         self.native.initialize(r);
         self.native.select_skills(&self.config.native_capabilities);
         self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
-        self.discovery.extend(levels);
+        labels.emit(&mut self.discovery);
+        if !self.config.model_labels_only {
+            self.discovery.extend(levels);
+        }
         if self.config.probe && !self.config.usage_only {
             for legacy in [&identity.legacy, &identity.prior_cli]
                 .into_iter()
@@ -563,6 +569,9 @@ impl Adapter {
         // A provider hook can independently require a human decision.
         self.local_mcp_check &= r["hooks"] == json!([]) && r["policy"]["policyHookCount"] == 0;
         self.native.hooks(r);
+        if self.config.model_labels_only {
+            return Ok(self.probed());
+        }
         if !self.usage_available || self.config.discovery {
             return self.usage(&Value::Null);
         }

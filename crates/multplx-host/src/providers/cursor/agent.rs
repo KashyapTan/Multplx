@@ -449,6 +449,7 @@ impl Adapter {
             }
         }
         let mut details = vec![];
+        let mut labels = ModelLabels::default();
         for entry in models {
             let Ok(name) = field(entry, "value") else {
                 continue;
@@ -457,6 +458,9 @@ impl Adapter {
                 continue;
             }
             names.push(name.to_owned());
+            for key in ["name", "displayName", "label"] {
+                labels.record(&self.config, name, &entry[key]);
+            }
             let effort = controls::selector(entry, "effort")
                 .ok()
                 .flatten()
@@ -493,7 +497,10 @@ impl Adapter {
         }
         if self.config.probe {
             out.push(Output::Event(Event::Models(names)));
-            out.extend(details);
+            labels.emit(&mut out);
+            if !self.config.model_labels_only {
+                out.extend(details);
+            }
             out.push(Output::Event(Event::Probed));
             self.phase = Phase::Done;
         } else {

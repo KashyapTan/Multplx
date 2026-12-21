@@ -490,6 +490,7 @@ impl Host {
                 }
                 Observation::Event(
                     Event::Models(_)
+                    | Event::ModelLabels(_)
                     | Event::Controls { .. }
                     | Event::LegacyAccount(_)
                     | Event::McpStatus(_)
@@ -591,7 +592,11 @@ impl Host {
                                 .upgrades
                                 .prior_installation(&provider)
                                 .ok_or(UNSAFE.to_owned())?;
-                            account.digest.clone_from(&active.sha256);
+                            if account.digest != active.sha256 {
+                                account.model_labels.clear();
+                                account.model_labels_checked = false;
+                                account.digest.clone_from(&active.sha256);
+                            }
                             account.verified_at_ms = Some(now());
                         } else {
                             return self.fail_upgrade(PROFILE.into());

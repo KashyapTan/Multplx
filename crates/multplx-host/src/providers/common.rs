@@ -1,5 +1,7 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 mod activity;
+mod labels;
+pub(crate) use labels::{ModelLabels, spelling as model_spelling};
 pub(crate) mod projection;
 pub(crate) use activity::Integration;
 pub use activity::ToolActivity;
@@ -88,6 +90,8 @@ pub struct Config {
     pub apply_preferences: bool,
     pub resume: Option<String>, // verified session ID or None
     pub probe: bool,
+    /// Pinned, non-interactive model catalog only. Never opens a session.
+    pub model_labels_only: bool,
     pub usage_only: bool,  // read the pinned account without sign-in or a turn
     pub logout: bool,      // explicit Codex-only probe of the pinned account
     pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
@@ -174,6 +178,8 @@ pub enum Event {
     AccountDisplay(String), // masked display only, never an identity key
     LoggedOut,         // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
+    /// Optional verified display labels, keyed by Models IDs. Never used as launch IDs.
+    ModelLabels(std::collections::BTreeMap<String, String>),
     /// Display-only changes from an account-bound discovery in progress.
     NativePreview(Vec<crate::protocol::NativeCapability>),
     NativeInventory(Vec<crate::protocol::NativeCapability>),

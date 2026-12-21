@@ -98,6 +98,7 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
         let _ = done.send(written);
     });
     let mut cursor = host.store.cursor();
+    let mut label_reads = setup::model_labels::Pending::default();
     let mut quit = None;
     let mut pending = Outbox::default();
     let mut outcome = Ok(());
@@ -136,6 +137,9 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if idle && host.connected => {
+                    label_reads.refresh_one(&mut host)?;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }

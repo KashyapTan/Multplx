@@ -638,6 +638,59 @@ fn explicit_service_tier_cannot_be_substituted() {
 }
 
 #[test]
+fn model_labels_only_finishes_before_quota_tools_or_any_conversation() {
+    let mut cfg = existing();
+    cfg.account = Some(binding(existing()));
+    cfg.model_labels_only = true;
+    cfg.writable = false;
+    let mut p = authenticated(cfg);
+    assert_eq!(p.method(), "model/list");
+    p.result(json!({"data":[{"model":"native","displayName":"Astra"}]}))
+        .unwrap();
+    assert!(p.events.contains(&Event::ModelLabels(
+        [("native".into(), "Astra".into())].into()
+    )));
+    assert_eq!(p.events.last(), Some(&Event::Probed));
+    assert_eq!(p.sent.last().unwrap()["method"], "model/list");
+}
+
+#[test]
+fn model_labels_use_visible_canonical_ids_across_all_pages() {
+    let mut p = authenticated(existing());
+    assert_eq!(p.method(), "model/list");
+    p.result(json!({"data":[
+        {"id":"opaque","model":"gpt-6.3","displayName":"GPT-6.3 Astra","isDefault":true},
+        {"model":"hidden","displayName":"Hidden","hidden":true},
+        {"model":"conflict","displayName":"First"},
+        {"model":"one","displayName":"Shared"}
+    ],"nextCursor":"second"}))
+        .unwrap();
+    assert_eq!(p.method(), "model/list");
+    assert!(!p.events.iter().any(|e| matches!(e, Event::ModelLabels(_))));
+    p.result(json!({"data":[
+        {"model":"conflict","displayName":"Second"},
+        {"model":"conflict","displayName":"First"},
+        {"model":"two","displayName":"Shared"},
+        {"model":"missing","description":"No alias"},
+        {"model":"shadow","displayName":"FIRST"},
+        {"model":"other-shadow","displayName":"Second"},
+        {"model":"invalid","displayName":"sk-fake-credential"}
+    ]}))
+    .unwrap();
+    assert!(
+        p.events.contains(&Event::ModelLabels(
+            [
+                ("gpt-6.3".into(), "GPT-6.3 Astra".into()),
+                ("one".into(), "Shared".into()),
+                ("two".into(), "Shared".into()),
+            ]
+            .into()
+        ))
+    );
+    assert_eq!(p.method(), "account/rateLimits/read");
+}
+
+#[test]
 fn stale_profile_model_does_not_hide_catalog_or_silently_reroute_a_turn() {
     for c in [existing(), native()] {
         let mut p = init(c.clone());

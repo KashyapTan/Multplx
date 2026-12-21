@@ -775,6 +775,39 @@ fn dynamic_session(thinking: &str, effort: &str, fast: bool) -> Value {
 }
 
 #[test]
+fn model_labels_only_finishes_without_opening_a_cursor_session() {
+    let c = Config {
+        probe: true,
+        model_labels_only: true,
+        ..config()
+    };
+    let (_, out) = session(&c);
+    assert_eq!(out.last(), Some(&Output::Event(Event::Probed)));
+    assert!(!out.iter().any(|o| matches!(o, Output::Send(_))));
+}
+
+#[test]
+fn model_labels_are_limited_to_unique_usable_cursor_values() {
+    let c = Config {
+        probe: true,
+        ..config()
+    };
+    let (mut adapter, _) = init(&c, status());
+    let models = json!({"models":[
+        {"value":"invalid id","name":"Bad ID"},
+        {"value":"duplicate","name":"Duplicate"},{"value":"duplicate","name":"Duplicate"},
+        {"value":"missing","description":"No alias"},
+        {"value":"unsafe","name":"Bad\nName"},
+        {"value":"ambiguous","name":"One","displayName":"Two"},
+        {"value":"composer","name":"Composer 2"}
+    ]});
+    let out = adapter.handle(reply(2, models)).unwrap();
+    assert!(out.contains(&Output::Event(Event::ModelLabels(
+        [("composer".into(), "Composer 2".into())].into()
+    ))));
+}
+
+#[test]
 fn catalog_keeps_independent_controls_and_degrades_only_an_incompatible_entry() {
     let c = Config {
         probe: true,

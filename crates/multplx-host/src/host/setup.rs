@@ -6,6 +6,8 @@ use crate::{
 };
 use std::thread;
 
+pub(super) mod model_labels;
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
@@ -48,6 +50,12 @@ pub(super) struct Account {
     pub usage: Option<AccountUsage>,
     pub digest: String,
     pub models: Vec<String>,
+    /// Same discovery and lifetime as models. Missing on older snapshots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_labels: BTreeMap<String, String>,
+    /// A verified catalog may legitimately provide no labels.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_labels_checked: bool,
     pub efforts: BTreeMap<String, Vec<String>>,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -64,6 +72,8 @@ pub(super) struct Operation {
     discovery: bool,
     #[serde(skip)]
     usage: bool,
+    #[serde(skip)]
+    labels_only: bool,
     #[serde(skip)]
     inventory_change: bool,
     pub(super) completed: bool,
@@ -88,6 +98,7 @@ pub(super) struct Probe {
     pub(super) catalog: Option<Arc<native::Discovery>>,
     catalog_error: Option<crate::providers::Error>,
     usage_only: bool,
+    pub(super) labels_only: bool,
     verify: bool,
 }
 
@@ -132,6 +143,10 @@ impl Probe {
         }
     }
 
+    fn can_publish(&self, verified: bool, quitting: bool) -> bool {
+        verified && self.completed && self.cancel_id.is_none() && !quitting
+    }
+
     pub(super) fn migration(&self, provider: &str) -> bool {
         self.preview || self.migrate_from.is_some() || self.verify && provider == "claude"
     }
@@ -144,6 +159,9 @@ impl Probe {
         provider: &str,
         previews: &mut BTreeMap<String, Account>,
     ) -> Result<(), String> {
+        if self.labels_only {
+            return self.publish_model_labels(state, provider);
+        }
         let candidate = &mut self.account;
         // The adapter derives this alias only when the authenticated Claude
         // user ID, prior email, organization and original profile agree.
@@ -161,6 +179,7 @@ impl Probe {
             return Err(accounts::VERIFY.into());
         }
         candidate.verified_at_ms = Some(now());
+        candidate.model_labels_checked = !self.usage_only && !candidate.models.is_empty();
         if self.preview {
             previews.insert(provider.into(), candidate.clone());
             return Ok(());
@@ -248,10 +267,9 @@ impl Probe {
 impl Run {
     fn pending_connect(&self, provider: &str, id: &str) -> bool {
         self.provider == provider
-            && self
-                .probe
-                .as_ref()
-                .is_some_and(|p| !p.usage_only && p.id == id && p.cancel_id.is_none())
+            && self.probe.as_ref().is_some_and(|p| {
+                !p.usage_only && !p.labels_only && p.id == id && p.cancel_id.is_none()
+            })
     }
 }
 
@@ -289,9 +307,11 @@ impl State {
     }
 
     pub(super) fn setup_pending(&self, provider: &str, for_turn: bool) -> bool {
-        self.operations
-            .values()
-            .any(|op| op.provider == provider && !op.completed && !(for_turn && op.discovery))
+        self.operations.values().any(|op| {
+            op.provider == provider
+                && !op.completed
+                && !(for_turn && (op.discovery || op.labels_only))
+        })
     }
 
     // Exactly one live read of each kind per provider. A restart
@@ -300,7 +320,8 @@ impl State {
         self.operations.values().any(|op| {
             op.provider == provider
                 && !op.completed
-                && (op.failed.is_some() || !(if discovery { op.usage } else { op.discovery }))
+                && (op.failed.is_some()
+                    || !op.labels_only && !(if discovery { op.usage } else { op.discovery }))
         })
     }
 
@@ -420,7 +441,7 @@ impl Host {
                 .runs
                 .values()
                 .filter(|r| r.provider == p.id)
-                .find_map(|r| r.probe.as_ref().filter(|p| !p.usage_only))
+                .find_map(|r| r.probe.as_ref().filter(|p| !p.usage_only && !p.labels_only))
             {
                 p.execution_block_reason = Some("connecting".into());
                 p.state = "connecting".into();
@@ -1425,9 +1446,17 @@ impl Host {
             Observation::Event(Event::Controls { model, controls }) => {
                 probe.account.controls.insert(model, controls);
             }
-            Observation::Event(Event::Models(models)) => probe.account.models = models,
+            Observation::Event(Event::Models(models)) => {
+                probe.account.models = models;
+                probe.account.model_labels.clear();
+            }
+            Observation::Event(Event::ModelLabels(labels)) => probe.account.model_labels = labels,
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
+            }
+            Observation::Event(Event::SignedOut) if probe.labels_only => {
+                op.failed = Some(accounts::VERIFY.into());
+                control = Some(Control::Shutdown);
             }
             Observation::Event(Event::SignedOut) if probe.cancel_id.is_some() || self.quitting => {
                 control = Some(Control::Shutdown);
@@ -1467,10 +1496,12 @@ impl Host {
             Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
                 probe.catalog_error = Some(e);
                 uncertain = e == crate::providers::Error::Uncertain;
-                self.last_failure.insert(
-                    provider.clone(),
-                    probe.failure(&e).measured("provider", run.started),
-                );
+                if !probe.labels_only {
+                    self.last_failure.insert(
+                        provider.clone(),
+                        probe.failure(&e).measured("provider", run.started),
+                    );
+                }
                 if probe.preview
                     && matches!(
                         e,
@@ -1491,11 +1522,10 @@ impl Host {
                 }
                 cancel_verified = verified && (!probe.login_requested || probe.cancel_confirmed);
                 let active = probe.cancel_id.is_none() && !self.quitting;
-                let installation_changed = verified
-                    && probe.completed
-                    && active
+                let publishable = probe.can_publish(verified, self.quitting);
+                let installation_changed = publishable
                     && self.registry.digest(&provider).ok().as_ref() != Some(&probe.account.digest);
-                if verified && probe.completed && active {
+                if publishable {
                     op.failed = if installation_changed {
                         Some("The CLI changed during verification. Review the installation and retry.".into())
                     } else {
@@ -1550,12 +1580,18 @@ impl Host {
             }
             if let Some(error) = &op.failed
                 && !probe.usage_only
+                && !probe.labels_only
                 && probe.cancel_id.is_none()
             {
                 self.diagnostics.insert(provider.clone(), error.clone());
             }
         }
-        next.operations.insert(probe.id.clone(), op);
+        // Internal metadata reads have no client receipt. Keep a pending
+        // process proof durable until it has actually been reconciled.
+        let background = probe.labels_only;
+        if !background || !remove {
+            next.operations.insert(probe.id.clone(), op);
+        }
         if let Some(id) = &probe.cancel_id
             && (remove || uncertain)
         {
@@ -1581,7 +1617,9 @@ impl Host {
         }
         if remove {
             self.runs.remove(key);
-            self.schedule = true;
+            if !background {
+                self.schedule = true;
+            }
         }
         Ok(())
     }
@@ -1860,6 +1898,72 @@ mod tests {
         probe.publish(&mut state, "codex", &mut previews).unwrap();
         assert_eq!(state.chats[MAIN].account.as_deref(), Some("cli:other"));
         assert!(state.chats[MAIN].launch_account(&state).is_err());
+    }
+
+    #[test]
+    fn model_labels_follow_the_verified_catalog_across_refresh_and_snapshot() {
+        let mut state = legacy_state();
+        state.providers.clear();
+        let mut previews = BTreeMap::new();
+        let mut probe = native_probe();
+        let old = serde_json::to_value(&probe.account).unwrap();
+        assert!(old.get("model_labels").is_none());
+        assert!(old.get("model_labels_checked").is_none());
+        assert!(
+            serde_json::from_value::<Account>(old)
+                .unwrap()
+                .model_labels
+                .is_empty()
+        );
+
+        probe
+            .account
+            .model_labels
+            .insert("native".into(), "Astra".into());
+        probe.publish(&mut state, "codex", &mut previews).unwrap();
+        let snapshot = serde_json::to_value(state.verified_account("codex").unwrap()).unwrap();
+        let stored: Account = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(stored.model_labels["native"], "Astra");
+        assert!(stored.model_labels_checked);
+
+        let mut refresh = native_probe();
+        refresh.usage_only = true;
+        refresh.publish(&mut state, "codex", &mut previews).unwrap();
+        assert_eq!(
+            state.verified_account("codex").unwrap().model_labels,
+            stored.model_labels
+        );
+        refresh.usage_only = false;
+        refresh.verify = true;
+        refresh.account.identity = "cli:different".into();
+        assert!(refresh.publish(&mut state, "codex", &mut previews).is_err());
+        assert_eq!(
+            state.verified_account("codex").unwrap().model_labels,
+            stored.model_labels
+        );
+        state
+            .providers
+            .get_mut("codex")
+            .unwrap()
+            .hold_login(&Observation::Failure(
+                crate::providers::Error::AccountChanged,
+            ));
+        assert!(state.verified_account("codex").is_none());
+        refresh.account.identity = stored.identity;
+        refresh.publish(&mut state, "codex", &mut previews).unwrap();
+        assert!(
+            state
+                .verified_account("codex")
+                .unwrap()
+                .model_labels_checked
+        );
+        assert!(
+            state
+                .verified_account("codex")
+                .unwrap()
+                .model_labels
+                .is_empty()
+        );
     }
 
     #[test]

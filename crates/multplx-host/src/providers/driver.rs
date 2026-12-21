@@ -12,6 +12,22 @@ const MAX_MODELS: usize = 4096;
 pub(super) const MAX_BATCH: usize = 128;
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
+    if config.model_labels_only
+        && (!config.probe
+            || config.account.is_none()
+            || config.native_login
+            || config.private_login
+            || config.retry_private_login
+            || config.logout
+            || config.usage_only
+            || config.discovery
+            || config.resume.is_some()
+            || config.writable
+            || config.full_access
+            || config.existing_codex.is_none() && config.existing_native.is_none())
+    {
+        return Err(Error::Policy);
+    }
     if config.discovery && !(config.probe && config.usage_only && config.account.is_some()) {
         return Err(Error::Policy);
     }
@@ -209,6 +225,7 @@ struct Session {
     session: Option<String>,
     turn: Option<String>,
     models: Option<Vec<String>>,
+    model_labels_seen: bool,
     permissions: HashSet<String>,
     calls: HashSet<String>,
     tools: HashSet<String>,
@@ -224,6 +241,7 @@ impl Session {
             session: None,
             turn: None,
             models: None,
+            model_labels_seen: false,
             permissions: HashSet::new(),
             calls: HashSet::new(),
             tools: HashSet::new(),
@@ -447,6 +465,27 @@ impl Session {
                     return Err(Error::Model);
                 }
                 self.models = Some(models.clone());
+                self.model_labels_seen = false;
+            }
+            Event::ModelLabels(labels)
+                if opening
+                    && self.config.probe
+                    && !self.config.usage_only
+                    && !self.config.logout
+                    && self.account.is_some()
+                    && !self.model_labels_seen =>
+            {
+                let models = self.models.as_ref().ok_or(Error::Model)?;
+                let ids: HashSet<_> = models.iter().collect();
+                if labels.is_empty()
+                    || labels.len() > ids.len()
+                    || labels
+                        .iter()
+                        .any(|(id, label)| !ids.contains(id) || !ModelLabels::valid(label))
+                {
+                    return Err(Error::Model);
+                }
+                self.model_labels_seen = true;
             }
             Event::Probed
                 if opening
@@ -896,6 +935,32 @@ mod tests {
         probe.observe(&Event::Models(vec![])).unwrap();
         probe.observe(&Event::Probed).unwrap();
         assert_eq!(probe.phase, Phase::Terminal);
+    }
+
+    #[test]
+    fn model_labels_require_a_verified_probe_and_known_catalog_ids() {
+        let labels = |id: &str, label: &str| Event::ModelLabels([(id.into(), label.into())].into());
+        let valid = labels("m", "Astra");
+        let mut probe = opening();
+        probe.config.probe = true;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.observe(&Event::Account("a".into())).unwrap();
+        assert_eq!(probe.observe(&valid), Err(Error::Model));
+        probe.observe(&Event::Models(vec!["m".into()])).unwrap();
+        probe.config.usage_only = true;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.config.usage_only = false;
+        probe.config.probe = false;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.config.probe = true;
+        assert_eq!(
+            probe.observe(&labels("unknown", "Astra")),
+            Err(Error::Model)
+        );
+        assert_eq!(probe.observe(&labels("m", "bad\nname")), Err(Error::Model));
+        probe.observe(&valid).unwrap();
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.observe(&Event::Probed).unwrap();
     }
 
     fn catalog(count: usize, controls: bool) -> Vec<Output> {

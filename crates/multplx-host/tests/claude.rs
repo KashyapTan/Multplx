@@ -115,6 +115,42 @@ fn qualified_probe() -> Vec<Output> {
     assert!(matches!(&init[..],[Output::Send(r)] if r["request"]["subtype"]=="get_settings"));
     qualify(&mut a, true)
 }
+#[test]
+fn model_labels_only_finishes_after_account_and_policy_checks_without_usage_or_turn() {
+    let mut cfg = config();
+    cfg.resume = None;
+    cfg.probe = true;
+    cfg.model_labels_only = true;
+    let mut a = signed(&cfg);
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", init())).unwrap();
+    frame(&mut a, reply("settings", settings(true))).unwrap();
+    let out = frame(&mut a, reply("hooks", hooks())).unwrap();
+    assert_eq!(out.last(), Some(&Output::Event(Event::Probed)));
+    assert!(!out.iter().any(|o| matches!(o, Output::Send(_))));
+}
+
+#[test]
+fn model_labels_use_resolved_ids_and_explicit_names_only() {
+    let mut a = probe();
+    let mut info = init();
+    info["models"][0]["displayName"] = json!("Sonnet 4.6");
+    info["models"].as_array_mut().unwrap().extend([
+        json!({"value":"alias","displayName":"Missing ID"}),
+        json!({"value":"other","resolvedModel":"claude-other","description":"No alias"}),
+    ]);
+    frame(&mut a, reply("init", info)).unwrap();
+    let out = qualify(&mut a, true);
+    assert!(out.contains(&Output::Event(Event::ModelLabels(
+        [(MODEL.into(), "Sonnet 4.6".into())].into()
+    ))));
+    assert!(
+        !qualified_probe()
+            .iter()
+            .any(|o| matches!(o, Output::Event(Event::ModelLabels(_))))
+    );
+}
+
 fn ready() -> Adapter {
     let mut a = opened(config());
     let out = qualify(&mut a, false);

@@ -565,6 +565,8 @@ impl Adapter {
             let Ok(name) = key(&m["model"]) else {
                 continue;
             };
+            self.model_labels
+                .record(&self.config, &name, &m["displayName"]);
             if m["isDefault"] == true {
                 if let Some(previous) = &self.catalog_default {
                     self.ambiguous_default |= previous != &name;
@@ -669,6 +671,12 @@ impl Adapter {
             return Err(Error::Model);
         }
         let mut out = vec![event(Event::Models(order))];
+        self.model_labels.emit(&mut out);
+        if self.config.model_labels_only {
+            self.phase = Phase::Done;
+            out.push(event(Event::Probed));
+            return Ok(out);
+        }
         for (model, efforts) in &self.models {
             out.push(event(Event::Efforts {
                 model: model.clone(),

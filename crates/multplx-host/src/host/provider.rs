@@ -501,8 +501,10 @@ impl Host {
             } else {
                 diagnostics::Failure::execution(&error)
             };
-            self.last_failure
-                .insert(provider.clone(), failure.measured("launch", started));
+            if !probe.as_ref().is_some_and(|p| p.labels_only) {
+                self.last_failure
+                    .insert(provider.clone(), failure.measured("launch", started));
+            }
             error.to_string()
         })?;
         self.runs.insert(
