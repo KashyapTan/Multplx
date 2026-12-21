@@ -1182,10 +1182,18 @@ mod tests {
     }
 
     fn executable_script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("script");
-        let mut permissions = fs::metadata(path).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions).expect("mode");
+        // Only cp opens the executable for writing. A concurrent test's fork
+        // could otherwise inherit the writable descriptor and cause ETXTBSY
+        // on Linux even after fs::write returns.
+        let source = path.with_extension("source");
+        fs::write(&source, format!("#!/bin/sh\n{body}\n")).expect("script");
+        let copy = Command::new("cp")
+            .arg(source)
+            .arg(path)
+            .output()
+            .expect("cp");
+        assert!(copy.status.success(), "copy bootstrap fixture: {copy:?}");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
     }
 
     #[test]
@@ -2041,15 +2049,10 @@ mod tests {
         let fixture = paths(temp.path());
         fs::create_dir_all(fixture.root.join("bin")).expect("bin");
         fs::create_dir_all(&fixture.projects).expect("projects");
-        let script = fixture.root.join("bin/mx-system-sync.sh");
-        fs::write(
-            &script,
-            "#!/bin/sh\nprintf 'alpha: synced\\nbeta: skipped: no origin remote\\n'\nwhile :; do :; done\n",
-        )
-        .expect("system sync");
-        let mut permissions = fs::metadata(&script).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).expect("mode");
+        executable_script(
+            &fixture.root.join("bin/mx-system-sync.sh"),
+            "printf 'alpha: synced\\nbeta: skipped: no origin remote\\n'\nwhile :; do :; done",
+        );
 
         let mut output = String::new();
         system_sync_with(&fixture, &mut output, Some("100".into()), Some("20".into()));
