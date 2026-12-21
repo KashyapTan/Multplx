@@ -1,6 +1,5 @@
-//! Index literal catalog mentions, never natural-language intent. The
-//! orchestrator links a user instruction to an assignment explicitly.
-//! A mention on its own (e.g. a quote or comparison) authorizes nothing.
+//! Bind catalog mentions to the current input. General prose requires
+//! explicit task references. A compact directive may supply a missing link.
 use super::*;
 
 fn words(text: &str) -> Vec<String> {
@@ -55,17 +54,270 @@ fn aliases(name: &str) -> Vec<Vec<String>> {
     result
 }
 
+// Provider names can qualify a model on either side, including a harness
+// label or an explicit reasoning suffix. Do not search arbitrary prose.
+fn provider(token: &str) -> bool {
+    matches!(token, "codex" | "claude" | "cursor")
+}
+
+fn link(token: &str) -> bool {
+    matches!(
+        token,
+        "via"
+            | "on"
+            | "using"
+            | "with"
+            | "in"
+            | "the"
+            | "model"
+            | "cli"
+            | "agent"
+            | "sub"
+            | "worker"
+            | "harness"
+            | "provider"
+            | "code"
+    )
+}
+
+fn prefix(before: &[String]) -> usize {
+    before
+        .iter()
+        .rev()
+        .take(6)
+        .take_while(|s| provider(s) || link(s))
+        .enumerate()
+        .filter_map(|(i, s)| provider(s).then_some(i + 1))
+        .last()
+        .unwrap_or_default()
+}
+
+pub(super) fn matches_provider(supplied: &str, expected: &str) -> bool {
+    if supplied.is_empty() {
+        return true;
+    }
+    let value = words(supplied).join(" ");
+    value == expected
+        || matches!(
+            (value.as_str(), expected),
+            ("openai codex" | "codex cli", "codex")
+                | ("claude code" | "claude cli", "claude")
+                | ("cursor agent" | "cursor cli", "cursor")
+        )
+}
+
+pub(super) fn matches_model(supplied: &str, grant: &Grant, option: &ModelOption) -> bool {
+    if supplied.is_empty() {
+        return true;
+    }
+    let value = words(supplied);
+    [words(&option.model), words(&grant.label)]
+        .iter()
+        .any(|base| {
+            value == *base
+                || value.strip_prefix(base.as_slice()).is_some_and(|suffix| {
+                    grant
+                        .inline_effort
+                        .as_ref()
+                        .is_some_and(|e| effort_label(&suffix.join(" ")) == effort_label(e))
+                })
+        })
+}
+
+fn effort_label(value: &str) -> String {
+    let label = words(value).join(" ");
+    if label == "extra high" {
+        "xhigh".into()
+    } else {
+        label
+    }
+}
+
+// Only an exact, unique spelling from this model's supported efforts may
+// cross the provider boundary. Never forward a display string to the CLI.
+pub(super) fn effort<'a>(
+    grant: &Grant,
+    option: &'a ModelOption,
+    supplied: &str,
+) -> Option<&'a str> {
+    let label = effort_label(supplied);
+    let mut matches = option.efforts.iter().filter(|e| effort_label(e) == label);
+    let value = matches.next()?;
+    (matches.next().is_none()
+        && grant.efforts.contains(value)
+        && grant.inline_effort.as_ref().is_none_or(|e| e == value))
+    .then_some(value.as_str())
+}
+
+// A level elsewhere in the clause must have an explicit effort marker.
+// The marker also supports one shared model with per-task effort settings.
+fn marked(tokens: &[String], effort: &str) -> bool {
+    let label = effort_label(effort);
+    tokens.iter().enumerate().any(|(i, t)| {
+        if t != "effort" {
+            return false;
+        }
+        let before = if i >= 2 && tokens[i - 2..i] == ["extra", "high"] {
+            Some("xhigh")
+        } else {
+            i.checked_sub(1).map(|i| tokens[i].as_str())
+        };
+        let after = if tokens
+            .get(i + 1..i + 3)
+            .is_some_and(|w| w == ["extra", "high"])
+        {
+            Some("xhigh")
+        } else {
+            tokens.get(i + 1).map(String::as_str)
+        };
+        before == Some(label.as_str()) || after == Some(label.as_str())
+    })
+}
+
+// Distinguish a compact model/effort expression from ordinary prose such
+// as "high priority". Multi-task lists may still specify efforts per ref.
+fn attached(after: &[String], efforts: &[String]) -> (Option<String>, usize) {
+    let mut i = usize::from(
+        after
+            .first()
+            .is_some_and(|w| matches!(w.as_str(), "at" | "with")),
+    );
+    if after.get(i).is_some_and(|s| s == "reasoning") {
+        i += 1;
+    }
+    let marker = after.get(i).is_some_and(|s| s == "effort");
+    if marker {
+        i += 1;
+    }
+    let width = if after.get(i..i + 2).is_some_and(|w| w == ["extra", "high"]) {
+        2
+    } else {
+        1
+    };
+    let Some(value) = after.get(i..i + width) else {
+        return (None, 0);
+    };
+    let key = effort_label(&value.join(" "));
+    let mut end = i + width;
+    let suffix = after.get(end).is_some_and(|s| s == "effort");
+    if suffix {
+        end += 1;
+    }
+    if !marker && !suffix && (i != 0 || after.get(end).is_some_and(|s| s == "priority")) {
+        return (None, 0);
+    }
+    if let Some(matched) = efforts.iter().find(|e| effort_label(e) == key) {
+        (Some(matched.clone()), end)
+    } else if marker
+        || suffix
+        || matches!(
+            key.as_str(),
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" | "max"
+        )
+    {
+        // An explicitly named unsupported level must not silently become a default.
+        (Some(key), end)
+    } else {
+        (None, 0)
+    }
+}
+
+// Recover only a complete, positive, single-model directive from this
+// exact human turn. Quoted instructions, alternatives, requests to choose,
+// additional controls and unrelated prose do not have this shape.
+fn directive(text: &str, before: &[String], after: &[String]) -> Option<Directive> {
+    if text
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !c.is_whitespace() && !"-_/.:,@+".contains(c))
+    {
+        return None;
+    }
+    let mut head = before.iter().map(String::as_str).peekable();
+    let _ = head.next_if_eq(&"please");
+    let _ = head.next_if(|s| {
+        matches!(
+            *s,
+            "use" | "spawn" | "delegate" | "start" | "run" | "launch"
+        )
+    });
+    if !head.all(|s| provider(s) || link(s) || matches!(s, "a" | "an" | "one" | "openai")) {
+        return None;
+    }
+    let tail = after.strip_suffix(&[String::new()]).unwrap_or(after);
+    let mut tail = tail.iter().map(String::as_str).peekable();
+    if tail.peek().is_some_and(|s| link(s) || provider(s)) {
+        let mut seen = false;
+        while let Some(word) = tail.next_if(|s| link(s) || provider(s)) {
+            seen |= provider(word);
+        }
+        if !seen {
+            return None;
+        }
+    }
+    match (tail.next(), tail.next(), tail.next(), tail.next()) {
+        (None, None, None, None) => Some(Directive::Single),
+        (Some("for"), Some("task"), Some(id), None) if !id.is_empty() => {
+            Some(Directive::Task(id.into()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub(super) fn parse(source: &str, text: &str, catalog: &[ModelOption]) -> Vec<Grant> {
-    let tokens = words(text);
+    index(source, text, catalog, |_| None)
+}
+
+type Names<'a> = BTreeMap<Vec<String>, Vec<&'a ModelOption>>;
+
+pub(super) fn names<'a, 'b>(
+    catalog: &'a [ModelOption],
+    display: impl Fn(&ModelOption) -> Option<&'b str>,
+) -> Names<'a> {
     let mut names: BTreeMap<Vec<String>, Vec<&ModelOption>> = BTreeMap::new();
     for option in catalog {
-        for name in aliases(&option.model) {
+        for name in aliases(&option.model)
+            .into_iter()
+            .chain(display(option).map(words))
+        {
+            if name.is_empty() || name.iter().any(String::is_empty) {
+                continue;
+            }
             let list = names.entry(name).or_default();
             if !list.contains(&option) {
                 list.push(option);
             }
         }
     }
+    names
+}
+
+// Recheck both the original identity and the live alias set. A renamed
+// or newly overlapping display label cannot authorize another account.
+pub(super) fn current<'a>(grant: &Grant, names: &Names<'a>) -> Vec<&'a ModelOption> {
+    let Some(options) = names.get(&words(&grant.label)) else {
+        return vec![];
+    };
+    let matches: Vec<_> = options
+        .iter()
+        .copied()
+        .filter(|o| grant.provider.as_ref().is_none_or(|v| v == &o.provider))
+        .collect();
+    if matches.iter().all(|o| grant.options.contains(&o.id)) {
+        matches
+    } else {
+        vec![]
+    }
+}
+
+pub(super) fn index<'a>(
+    source: &str,
+    text: &str,
+    catalog: &[ModelOption],
+    display: impl Fn(&ModelOption) -> Option<&'a str>,
+) -> Vec<Grant> {
+    let tokens = words(text);
+    let names = names(catalog, &display);
     let limit = names.keys().map(Vec::len).max().unwrap_or_default().min(32);
     let mut spans = Vec::new();
     let mut i = 0;
@@ -82,14 +334,6 @@ pub(super) fn parse(source: &str, text: &str, catalog: &[ModelOption]) -> Vec<Gr
             i += 1;
         }
     }
-    // Effort is a typed per-task choice. Index only vocabulary actually
-    // present in this input. Never infer effort from surrounding prose.
-    let efforts: std::collections::BTreeSet<_> = catalog
-        .iter()
-        .flat_map(|o| &o.efforts)
-        .filter(|e| tokens.contains(&e.to_lowercase()))
-        .cloned()
-        .collect();
     let mut grants = Vec::new();
     let mut boundary = 0;
     for (index, &(start, end, options)) in spans.iter().enumerate() {
@@ -106,18 +350,38 @@ pub(super) fn parse(source: &str, text: &str, catalog: &[ModelOption]) -> Vec<Gr
         let around = &tokens[left.max(start.saturating_sub(12))..right.min(end + 12)];
         let span = around.join(" ");
         let label = tokens[start..end].join(" ");
-        let provider = |s: &String| matches!(s.as_str(), "codex" | "claude" | "cursor");
-        // A qualifier immediately before the next model belongs to its
-        // prefix. Never select that account for this model as a suffix.
-        let suffix = if next < tokens.len() && right == next && right > end {
-            right - 1
-        } else {
-            right
-        };
-        let qualifiers: std::collections::BTreeSet<_> = tokens
-            [left.max(start.saturating_sub(1))..start]
+        let before = &tokens[left..start];
+        let mut after = &tokens[end..right];
+        if next < tokens.len() && right == next {
+            after = &after[..after.len() - prefix(after)];
+        }
+        let mut efforts: Vec<_> = options
             .iter()
-            .chain(&tokens[end..suffix.min(end + 2)])
+            .flat_map(|o| &o.efforts)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (inline_effort, width) = attached(after, &efforts);
+        let competing = inline_effort.is_some()
+            && (after[width..].iter().any(|s| s == "effort")
+                || after
+                    .get(width)
+                    .is_some_and(|s| matches!(s.as_str(), "and" | "or"))
+                    && attached(&after[width + 1..], &efforts).0.is_some());
+        efforts.retain(|e| {
+            inline_effort.as_ref() == Some(e)
+                || marked(after, e)
+                || (previous <= boundary && marked(before, e))
+        });
+        let qualifiers: BTreeSet<_> = before[before.len() - prefix(before)..]
+            .iter()
+            .chain(
+                after[width..]
+                    .iter()
+                    .take(6)
+                    .take_while(|s| link(s) || provider(s)),
+            )
             .filter(|s| provider(s))
             .collect();
         // A family alias followed by an unknown version is not an
@@ -131,22 +395,39 @@ pub(super) fn parse(source: &str, text: &str, catalog: &[ModelOption]) -> Vec<Gr
                         "mini" | "nano" | "lite" | "pro" | "turbo" | "preview" | "flash" | "plus"
                     )
             });
-        let ids = options
+        let ids: Vec<_> = options
             .iter()
             .filter(|o| {
                 !truncated
+                    && !competing
                     && (qualifiers.is_empty()
                         || qualifiers.len() == 1 && qualifiers.contains(&o.provider))
             })
             .map(|o| o.id.clone())
             .collect();
+        let exact = options.iter().any(|o| {
+            ids.contains(&o.id)
+                && (words(&o.model) == tokens[start..end]
+                    || display(o).is_some_and(|name| words(name) == tokens[start..end]))
+        });
+        // Some providers publish "auto" as a real ID. A generic request
+        // for automatic selection does not choose that provider by itself.
+        let generic = qualifiers.is_empty() && matches!(label.as_str(), "auto" | "default");
+        let direction = if spans.len() == 1 && exact && !generic {
+            directive(text, &tokens[..start], &tokens[end + width..])
+        } else {
+            None
+        };
         grants.push(Grant {
             token: key("route", &[source, &index.to_string(), &label]),
             label,
             boundary,
             span: span.chars().take(512).collect(),
             options: ids,
-            efforts: efforts.iter().cloned().collect(),
+            efforts,
+            inline_effort,
+            direction,
+            provider: qualifiers.first().map(|p| p.to_string()),
             used: false,
         });
     }

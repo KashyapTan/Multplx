@@ -8,6 +8,10 @@ const SECOND: &str = "gpt-6-luna";
 const SONNET: &str = "claude-sonnet-4-6";
 
 fn setup(lab: &Lab) -> Host {
+    setup_with_models(lab, &[])
+}
+
+fn setup_with_models(lab: &Lab, extras: &[Value]) -> Host {
     let catalog = [
         ("fixture", "medium"),
         ("compact", "low"),
@@ -20,6 +24,10 @@ fn setup(lab: &Lab) -> Host {
             "supportedReasoningEfforts":[{"reasoningEffort":effort}]
         })
     });
+    let catalog = catalog
+        .into_iter()
+        .chain(extras.iter().cloned())
+        .collect::<Vec<_>>();
     fs::write(lab.controls.join("catalog"), json!(catalog).to_string()).unwrap();
     let mut h = lab.adopt();
     h.main(json!({"op":"connect","provider":"codex"}));
@@ -110,11 +118,7 @@ fn ask(id: &str) -> Value {
     task
 }
 
-#[test]
-#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn cross_provider_choice_leaves_other_work_on_its_saved_route() {
-    let lab = Lab::new();
-    let mut h = setup(&lab);
+fn connect_claude(h: &mut Host) {
     let peer = std::env::var("MULTPLX_TEST_CLAUDE_PEER").unwrap();
     h.main(json!({"op":"adopt_provider","provider":"claude","path":peer}));
     h.main(json!({"op":"connect","provider":"claude","auth_source":"cli"}));
@@ -125,6 +129,14 @@ fn cross_provider_choice_leaves_other_work_on_its_saved_route() {
             .iter()
             .any(|p| p["id"] == "claude" && p["state"] == "connected")
     });
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cross_provider_choice_leaves_other_work_on_its_saved_route() {
+    let lab = Lab::new();
+    let mut h = setup(&lab);
+    connect_claude(&mut h);
     let text = "Use Claude Sonnet 4.6 with high effort for task B. Research task A too.";
     let mut b = requested("b", SONNET);
     b["effort"] = json!("high");
@@ -255,4 +267,194 @@ fn paraphrased_assignments_keep_their_requested_models() {
     verify(&lab, &mut h, "ci", "codex", FIRST, None);
     h.quit();
     assert_eq!(lab.inputs().len(), 3);
+}
+
+// Script only the orchestrator's tool choices. The host derives the public
+// refs from the actual queued text and the two peers' discovered catalogs.
+const ASTRA: &str = "gpt-6.3-astra";
+
+fn catalog_entry(model: &str, display: &str) -> Value {
+    json!({"model":model,"displayName":display,"isDefault":false,
+        "defaultReasoningEffort":"medium",
+        "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]})
+}
+
+fn parent_results(lab: &Lab, s: &Value) -> Vec<Value> {
+    lab.events()
+        .into_iter()
+        .filter(|e| e["event"] == "tool-result" && e["session"] == main_target(s)["session_id"])
+        .map(|e| {
+            let result = &e["data"];
+            assert_eq!(result["success"], true, "{result}");
+            serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap()
+        })
+        .collect()
+}
+
+fn no_picker(snapshot: &Value) {
+    assert!(
+        snapshot["model_requests"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{}",
+        snapshot["model_requests"]
+    );
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn directed_effort_uses_the_current_route_without_opening_a_picker() {
+    for effort in ["high", "High"] {
+        let lab = Lab::new();
+        let mut h = setup_with_models(&lab, &[catalog_entry(ASTRA, "GPT 6.3 Astra")]);
+        let text = "Have a Codex sub-agent using GPT 6.3 Astra High check the release notes.";
+        let mut review = requested("notes", ASTRA);
+        review["effort"] = json!(effort);
+        review["text"] = json!("Check the release notes");
+        let s = delegate(&lab, &mut h, text, json!([review]));
+        let results = parent_results(&lab, &s);
+        let [inspect, receipt] = results.as_slice() else {
+            panic!("expected one inspect and one delegation")
+        };
+        let route = &inspect["task_routes"][0];
+        assert!(route["ref"].is_string());
+        assert_eq!(route["provider"], "codex");
+        assert_eq!(route["model"], ASTRA);
+        assert_eq!(route["effort"], "high");
+        assert_eq!(receipt["awaiting_model"], json!([]));
+        assert_eq!(receipt["assigned"].as_array().unwrap().len(), 1);
+        let selection = &receipt["assigned"][0];
+        assert_eq!(selection["task"], "notes");
+        assert_eq!(selection["provider"], "codex");
+        assert_eq!(selection["model"], ASTRA);
+        assert_eq!(selection["effort"], "high");
+        no_picker(&s);
+        verify(&lab, &mut h, "notes", "codex", ASTRA, Some("high"));
+        no_picker(&h.read("snapshot"));
+        h.quit();
+        assert_eq!(lab.inputs(), [text, "Check the release notes"]);
+        lab.no_children();
+    }
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn a_single_directive_survives_an_omitted_route_legacy_fields_or_redundant_ask() {
+    let text = "Use Codex with GPT 6.3 Astra High for task A.";
+    let mut legacy = item("a");
+    legacy["provider"] = json!("codex");
+    legacy["model"] = json!(ASTRA);
+    legacy["effort"] = json!("high");
+    for task in [item("a"), ask("a"), legacy] {
+        let lab = Lab::new();
+        let mut h = setup_with_models(&lab, &[catalog_entry(ASTRA, "GPT 6.3 Astra")]);
+        let s = delegate(&lab, &mut h, text, json!([task]));
+        let results = parent_results(&lab, &s);
+        let [receipt] = results.as_slice() else {
+            panic!("unexpected extra tool call")
+        };
+        assert_eq!(receipt["awaiting_model"], json!([]));
+        no_picker(&s);
+        verify(&lab, &mut h, "a", "codex", ASTRA, Some("high"));
+        h.quit();
+        assert_eq!(lab.inputs(), [text, "Investigate a"]);
+        lab.no_children();
+    }
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn explicit_human_choice_wins_even_with_a_specific_model_example() {
+    let lab = Lab::new();
+    let mut h = setup_with_models(&lab, &[catalog_entry(ASTRA, "GPT 6.3 Astra")]);
+    let text =
+        "I want to pick the model myself for task A. GPT 6.3 Astra High on Codex is one option.";
+    let s = delegate(&lab, &mut h, text, json!([ask("a")]));
+    let r = only_picker(&s, "a");
+    assert_eq!(lab.inputs(), [text]);
+    h.accept(select(r, "a", FIRST));
+    verify(&lab, &mut h, "a", "codex", FIRST, Some("high"));
+    no_picker(&h.read("snapshot"));
+    h.quit();
+    assert_eq!(lab.inputs(), [text, "Investigate a"]);
+    lab.no_children();
+}
+
+fn only_picker<'a>(snapshot: &'a Value, task: &str) -> &'a Value {
+    let requests = snapshot["model_requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(&request["target"], main_target(snapshot));
+    assert_eq!(request["items"].as_array().unwrap().len(), 1);
+    assert_eq!(request["items"][0]["task_id"], task);
+    let child = agent(snapshot, task);
+    assert_eq!(child["provider"], "pending");
+    assert!(child["target"]["session_id"].is_null());
+    request
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn mixed_display_names_and_provider_overlap_leave_only_the_ambiguous_task_pending() {
+    let lab = Lab::new();
+    // Codex exposes IDs unrelated to the two visible names, and the same
+    // Sonnet ID as the second peer. No order-based match can resolve both.
+    let mut h = setup_with_models(
+        &lab,
+        &[
+            catalog_entry("opaque-63", "GPT 6.3 Astra"),
+            catalog_entry("opaque-62", "GPT 6.2 Astra"),
+            catalog_entry(SONNET, "Claude Sonnet 4.6"),
+        ],
+    );
+    connect_claude(&mut h);
+    let text = "Use Codex with GPT 6.3 Astra High for task A. Use GPT Astra for task B. Research task C too. Use a Claude sub-agent with Claude Sonnet 4.6 High for task D.";
+    let mut a = requested("a", "opaque-63");
+    let mut d = requested("d", SONNET);
+    for task in [&mut a, &mut d] {
+        task["effort"] = json!("high");
+    }
+    let s = delegate(&lab, &mut h, text, json!([d, item("c"), ask("b"), a]));
+    let results = parent_results(&lab, &s);
+    let [inspect, receipt] = results.as_slice() else {
+        panic!("expected one inspect and one delegation")
+    };
+    let routes = inspect["task_routes"].as_array().unwrap();
+    for (provider, model) in [("codex", "opaque-63"), ("claude", SONNET)] {
+        assert!(
+            routes
+                .iter()
+                .any(|r| r["provider"] == provider && r["model"] == model && r["ref"].is_string()),
+            "{routes:?}"
+        );
+    }
+    assert_eq!(receipt["awaiting_model"], json!(["b"]));
+    assert_eq!(receipt["assigned"].as_array().unwrap().len(), 3);
+    let request = only_picker(&s, "b");
+    verify(&lab, &mut h, "a", "codex", "opaque-63", Some("high"));
+    verify(&lab, &mut h, "c", "codex", "compact", Some("low"));
+    verify(&lab, &mut h, "d", "claude", SONNET, Some("high"));
+    assert_eq!(only_picker(&h.read("snapshot"), "b"), request);
+    assert!(!lab.inputs().iter().any(|input| input == "Investigate b"));
+    let mut choose = select(request, "b", "opaque-62");
+    choose["id"] = json!("resolve-only-b");
+    assert_eq!(h.accept(choose.clone()), h.accept(choose));
+    h.reject(select(request, "b", "opaque-63"));
+    verify(&lab, &mut h, "b", "codex", "opaque-62", Some("high"));
+    let done = h.read("snapshot");
+    no_picker(&done);
+    assert_eq!(done["agents"].as_array().unwrap().len(), 5);
+    h.quit();
+    let mut actual = lab.inputs();
+    actual.sort();
+    let mut expected = [
+        text,
+        "Investigate a",
+        "Investigate b",
+        "Investigate c",
+        "Investigate d",
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+    lab.no_children();
 }

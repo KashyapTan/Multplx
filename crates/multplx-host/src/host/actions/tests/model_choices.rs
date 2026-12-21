@@ -235,3 +235,152 @@ fn picker_binds_control_values_and_rejects_stale_catalogs() {
     assert_eq!(saved.options, choice.options);
     assert_eq!(saved.effort, choice.effort);
 }
+
+#[test]
+fn explicit_route_repairs_redundant_ask_missing_and_display_arguments_once() {
+    for extra in [
+        json!({}),
+        json!({"task_route":"ask"}),
+        json!({"model":"route-ask"}),
+        json!({"provider":"Codex","model":"GPT 6 Luna","effort":"High"}),
+        json!({"provider":"codex","model":"gpt-6-luna","effort":"high"}),
+    ] {
+        let (_tmp, mut host, actor, r) = user("Use Codex with GPT 6 Luna High for task A.");
+        assert_eq!(r[0]["effort"], "high");
+        assert_eq!(r[0]["efforts"], json!(["high"]));
+        let mut item =
+            json!({"id":"a","name":"Task A","role":"researcher","text":"Inspect the output."});
+        item.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let receipt = replay(
+            &mut host,
+            &actor,
+            "submit",
+            "mx_delegate",
+            json!({"items":[item]}),
+        );
+        assert_eq!(receipt["assigned"][0]["model"], "gpt-6-luna", "{extra}");
+        assert_eq!(receipt["assigned"][0]["effort"], "high");
+        assert!(host.snapshot().model_requests.is_empty());
+        assert!(host.store.state().task_routes(&actor).is_none());
+        assert!(
+            host.call(
+                &actor,
+                "again",
+                "mx_delegate",
+                json!({"items":[task("other",&r[0]["ref"])]})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn natural_mixed_batch_uses_verified_label_and_effort_only_for_the_linked_sibling() {
+    let (_tmp, mut host, actor) = fixture_with_message(
+        "Can you get someone on Codex with Atlas 2.8 High to look through the release notes? Let me pick the model for a separate check.",
+    );
+    let mut state = host.store.state().clone();
+    let account = state.providers.get_mut("codex").unwrap();
+    for (model, label) in [("alpha", "Atlas 2.7"), ("beta", "Atlas 2.8")] {
+        account.models.push(model.into());
+        account.model_labels.insert(model.into(), label.into());
+        account
+            .efforts
+            .insert(model.into(), vec!["high".into(), "low".into()]);
+    }
+    let mut upgrades = serde_json::to_value(&state.upgrades).unwrap();
+    upgrades["components"]["codex"] =
+        json!({"phase":"current","generation":1,"binding":"synthetic"});
+    state.upgrades = serde_json::from_value(upgrades).unwrap();
+    state.capture_routes(&actor);
+    let r = state.task_routes(&actor).unwrap();
+    assert_eq!(r[0]["model"], "beta");
+    assert_eq!(r[0]["effort"], "high");
+    host.store.commit(state).unwrap();
+    let item = json!({"id":"release","name":"Changelog audit","role":"researcher",
+        "text":"Audit changelog","task_route":r[0]["ref"],"model":"Atlas 2.8","effort":"High"});
+    let receipt = replay(
+        &mut host,
+        &actor,
+        "submit",
+        "mx_delegate",
+        json!({"items":[task("separate",&json!("ask")),item]}),
+    );
+    assert_eq!(
+        receipt["assigned"],
+        json!([{"task":"release","provider":"codex","model":"beta","effort":"high"}])
+    );
+    assert_eq!(receipt["awaiting_model"], json!(["separate"]));
+    assert_eq!(host.snapshot().model_requests[0].items.len(), 1);
+}
+
+#[test]
+fn user_choice_bad_effort_and_conflicts_stay_pending() {
+    for (text, extra) in [
+        (
+            "Let me pick for task A. GPT 6 Luna is an example.",
+            json!({"task_route":"ask"}),
+        ),
+        (
+            "Use GPT 6 Luna with fast service tier for task A.",
+            json!({"task_route":"ask"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task A.",
+            json!({"task_route":"ask","name":"Task B"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task B.",
+            json!({"task_route":"ask"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task A.",
+            json!({"provider":"cursor"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task A.",
+            json!({"model":"gpt-5.6-luna"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task A.",
+            json!({"model":"route-ask:medium", "effort":"High"}),
+        ),
+        (
+            "Use GPT 6 Luna High for task A.",
+            json!({"effort":"medium"}),
+        ),
+        ("Use GPT 6 Luna with low effort for task A.", json!({})),
+    ] {
+        let (_tmp, mut host, actor, _) = user(text);
+        let mut item =
+            json!({"id":"a","name":"Task A","role":"researcher","text":"Inspect the output."});
+        item.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let result = replay(
+            &mut host,
+            &actor,
+            "submit",
+            "mx_delegate",
+            json!({"items":[item]}),
+        );
+        assert_eq!(result["awaiting_model"], json!(["a"]), "{text} / {extra}");
+        let request = host.store.state().model_requests().remove(0);
+        assert_eq!(request.items[0].task_id, "a");
+    }
+}
+
+#[test]
+fn compact_model_instruction_is_used_once_and_does_not_rebind_later_work() {
+    let (_tmp, mut host, actor, _) = user("GPT 6 Luna High");
+    let plain =
+        |id: &str| json!({"items":[{"id":id,"name":id,"role":"researcher","text":"Investigate"}]});
+    let assigned = call(&mut host, &actor, "first", "mx_delegate", plain("first"));
+    assert_eq!(assigned["assigned"][0]["model"], "gpt-6-luna");
+    assert_eq!(assigned["assigned"][0]["effort"], "high");
+    let later = call(&mut host, &actor, "later", "mx_delegate", plain("later"));
+    assert_eq!(later["assigned"][0]["model"], "test");
+    assert!(later["assigned"][0]["effort"].is_null());
+}
