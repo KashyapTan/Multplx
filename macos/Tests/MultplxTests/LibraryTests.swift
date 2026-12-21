@@ -109,6 +109,42 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
     }
 
+    @Test func librarySearchKeepsItsEditorWhileTypingAndNarrowingTheWindow() async throws {
+        let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("project-api")])])
+        let host = await peer.connect()
+        let domain = "LibrarySearch." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .padding(16).font(.system(size: 14)).astraPanel().defaultAppStorage(defaults),
+            width: 720, height: 640)
+        defer { view.close() }
+        func field() -> NSTextField? { view.views(NSTextField.self).first(where: \.isEditable) }
+        try await view.wait(for: "Library search") { field() != nil }
+        let search = try #require(field())
+        try #require(view.window.makeFirstResponder(search))
+        let editor = try #require(search.currentEditor() as? NSTextView)
+        editor.insertText("project-ap", replacementRange: editor.selectedRange())
+        try await view.wait(for: "search prefix") { model.query == "project-ap" }
+        view.window.setContentSize(CGSize(width: 340, height: 640))
+        try await view.wait(for: "narrow search bar") { (field()?.bounds.width ?? 720) < 340 }
+        try #require(field() === search && view.window.firstResponder === editor)
+        editor.insertText("i", replacementRange: editor.selectedRange())
+        try await view.wait(for: "complete search") { model.query == "project-api" }
+        #expect(model.visible.map(\.name) == ["project-api"])
+        let suffix = String(repeating: "-additional", count: 10)
+        editor.insertText(suffix, replacementRange: editor.selectedRange())
+        try await view.wait(for: "long search") { model.query == "project-api" + suffix }
+        #expect(model.visible.isEmpty)
+        #expect(field() === search && view.window.firstResponder === editor)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
     @Test func libraryCommandReviewLayout() async throws {
         let path = "/private/var/folders/demo/T/multplx-ui.sample/Local Tools/commands/inert-server"
         var server = libraryRow("archive", source: "cursor", kind: "mcp")

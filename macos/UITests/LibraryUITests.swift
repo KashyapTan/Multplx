@@ -39,12 +39,13 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func librarySearch(_ text: String, in app: XCUIApplication) throws {
-        try libraryClick("library-search", in: app)
+    private func librarySearch(_ text: String, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) throws {
+        try libraryClick("library-search", in: app, file: file, line: line)
         let search = app.textFields["library-search"]
         search.typeKey("a", modifierFlags: .command)
         search.typeText(text)
-        try requireSetup(search.value as? String == text, "Unexpected search query")
+        try requireSetup(search.value as? String == text, "Unexpected search query", file: file, line: line)
     }
 
     @MainActor
@@ -587,7 +588,9 @@ extension MultplxUITests {
     @MainActor @objc
     func testProjectToolsStayWithTheRegisteredCheckout() async throws {
         let app = try await launchLibrary()
-        let sheet = app.windows["Multplx"].sheets.firstMatch
+        let window = app.windows["Multplx"]
+        if window.frame.width > 865 { resizeWorkspace(window: window, toWidth: 860) }
+        let sheet = window.sheets.firstMatch
         app.typeKey(",", modifierFlags: .command)
         try libraryClick("settings-folders", in: app)
         try requireSetup(sheet.staticTexts["Add a local Git repository to get started."].existsOrWait(timeout: 10),
@@ -604,6 +607,17 @@ extension MultplxUITests {
         try librarySearch("project-api", in: app)
         XCTAssertTrue(sheet.staticTexts["No matching tools"].existsOrWait(timeout: 5))
         try libraryOption("store-api", from: "library-project", in: app)
+        let scope = sheet.popUpButtons["library-project"]
+        expect(scope, NSPredicate(format: "value == %@", "store-api"))
+        // A longer query used to move these controls to a second row and
+        // replace the field while typing. Send the last key without refocusing.
+        let query = "project-api-missing-from-store-api"
+        try librarySearch(query, in: app)
+        try requireSetup(ownsForeground(app), "Lost foreground before continuing the search")
+        app.typeKey("x", modifierFlags: [])
+        try requireSetup(sheet.textFields["library-search"].value as? String == query + "x",
+                         "Project search lost keyboard focus")
+        XCTAssertTrue(sheet.staticTexts["No matching tools"].existsOrWait(timeout: 5))
         try librarySearch("project-api", in: app)
         try libraryStatus("project-api", "Available", in: app)
         try libraryClick("library-select-project-api", in: app)

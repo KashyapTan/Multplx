@@ -43,7 +43,7 @@ struct LibrarySettings: View {
                 } else if model.reviewing {
                     review
                 } else {
-                    browse
+                    GeometryReader { bounds in browse(width: bounds.size.width) }
                 }
             }
             .frame(maxWidth: RuntimeSetup.optionsWidth, maxHeight: .infinity, alignment: .topLeading)
@@ -115,7 +115,7 @@ struct LibrarySettings: View {
         }
     }
 
-    private var browse: some View {
+    private func browse(width: CGFloat) -> some View {
         let items = model.pageItems
         return VStack(alignment: .leading, spacing: 10) {
             if let error = model.error {
@@ -125,7 +125,7 @@ struct LibrarySettings: View {
                 AstraLabel(result, icon: "circle-check").accessibilityIdentifier("library-result")
             }
             if let catalog = model.catalog {
-                filters
+                filters(narrow: width < (projects.isEmpty ? 380 : 620))
                 if host.snapshot?.providers.contains(where: {
                     $0.id == "codex" && $0.state == "connected" && $0.account?.isEmpty == false
                 }) == true {
@@ -196,18 +196,17 @@ struct LibrarySettings: View {
         }.font(.callout).disabled(!editable)
     }
 
-    private var filters: some View {
-        let sources = model.index.sources
-        return ViewThatFits(in: .horizontal) {
+    private func filters(narrow: Bool) -> some View {
+        // A growing query can change the field’s ideal width. Keep one field
+        // and its AppKit editor mounted when the controls wrap.
+        let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             HStack {
-                search.frame(minWidth: 130)
+                search.frame(minWidth: 130, maxWidth: .infinity)
                 LibraryFilterMenu(model: model)
-                sourceControls(sources).fixedSize()
             }
-            VStack(alignment: .leading) {
-                HStack { search; LibraryFilterMenu(model: model) }
-                sourceControls(sources)
-            }
+            sourceControls(model.index.sources).fixedSize(horizontal: !narrow, vertical: true)
         }
     }
 
