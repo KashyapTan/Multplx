@@ -416,11 +416,15 @@ extension MultplxUITests {
         func showLocalSkills() throws {
             for (category, value) in [("Source", "Local files"), ("Type", "Skill")] {
                 try libraryClick("library-filters", in: app)
-                let submenu = app.menuItems[category]
-                try requireSetup(submenu.existsOrWait(timeout: 5), "Missing library filter " + category)
+                // Each inline picker repeats its title inside the submenu.
+                // Hover the direct child, then choose from that submenu only.
+                let filters = app.menuButtons["library-filters"].children(matching: .menu).element
+                let submenu = filters.children(matching: .menuItem)[category]
+                try requireSetup(submenu.existsOrWait(timeout: 5) && submenu.isHittable, "Missing library filter " + category)
                 submenu.hover()
-                let item = app.menuItems[value]
-                try requireSetup(item.existsOrWait(timeout: 5), "Missing filter option " + value)
+                let item = submenu.children(matching: .menu).element.children(matching: .menuItem)[value]
+                try requireSetup(item.wait(for: \.isHittable, toEqual: true, timeout: 5) && item.isEnabled,
+                                 "Missing filter option " + value)
                 item.click()
             }
         }

@@ -11,7 +11,6 @@ struct ProviderDiagnosticsView: View {
                 .id([connections.host?.snapshot?.ownerID, connections.info(provider)?.account,
                      connections.info(provider)?.version, connections.info(provider)?.authSource])
         }
-        .accessibilityIdentifier("provider-diagnostics-" + provider.rawValue)
     }
 }
 

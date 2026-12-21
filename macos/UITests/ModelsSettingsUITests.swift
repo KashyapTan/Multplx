@@ -231,16 +231,21 @@ extension MultplxUITests {
         XCTAssertFalse(events.contains { ["app/installed", "app/list"].contains($0.name) })
 
         draft("Keep @oncall", in: app)
-        let discover = app.buttons["composer-tool-discover"]
+        let discover = app.links["composer-tool-discover"]
         try requireSetup(discover.existsOrWait(timeout: 8), "Missing opt-in provider lookup")
+        XCTAssertEqual(discover.label, "Discover provider tools…")
         let typed = try await observed(["First reply", "Resume here"])
         XCTAssertEqual(typed.filter { $0.name == "skills/list" }.count, sessionSkillReads)
         XCTAssertFalse(typed.contains { ["app/installed", "app/list"].contains($0.name) })
         try requireSetup(ownsForeground(app) && discover.isHittable, "Cannot open provider lookup")
         discover.click()
         try await waitForEvent("app/installed")
+        let search = app.textFields["composer-tool-search"]
+        try requireSetup(search.existsOrWait(timeout: 8) && search.value as? String == "oncall",
+                         "The picker did not keep the requested tool name")
         try requireSetup(app.buttons["composer-tool-oncall"].existsOrWait(timeout: 8), "Missing installed skill")
         button("Close skills and tools", app).click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep @oncall")
         let opened = try await observed(["First reply", "Resume here"])
         XCTAssertEqual(opened.filter { $0.name == "skills/list" }.count, sessionSkillReads + 1)
@@ -256,11 +261,15 @@ extension MultplxUITests {
         let disclosure = button("Provider diagnostics", app)
         revealSettingsControl(disclosure, in: sheet, paneAnchor: "models-details-codex")
         disclosure.click()
-        let refresh = button("diagnostics-refresh-codex", app)
+        let refresh = sheet.buttons["diagnostics-refresh-codex"]
+        try requireSetup(refresh.existsOrWait(timeout: 8) && refresh.label == "Refresh diagnostics",
+                         "Missing named Codex diagnostics refresh")
         try requireSetup(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Initial diagnostics still running")
         revealSettingsControl(refresh, in: sheet, paneAnchor: "models-details-codex")
         refresh.click()
-        let check = element("diagnostics-check-codex", app)
+        let check = sheet.menuButtons["diagnostics-check-codex"]
+        try requireSetup(check.existsOrWait(timeout: 8) && (check.label == "Run a check" || check.title == "Run a check"),
+                         "Missing Codex diagnostic menu")
         try requireSetup(check.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Missing diagnostic checks")
         check.click()
         let auth = app.menuItems["Verify authentication"]
@@ -270,10 +279,12 @@ extension MultplxUITests {
         try await waitForEvent("account/read", count: previous + 1)
         let success = sheet.staticTexts["The CLI confirmed sign-in."]
         try requireSetup(success.existsOrWait(timeout: 8), "Missing sign-in check result")
-        let status = element("diagnostics-readiness-codex", app)
+        let status = sheet.staticTexts["diagnostics-readiness-codex"]
         XCTAssertTrue(status.existsOrWait(timeout: 8))
         expect(status, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Ready", "Ready"))
-        XCTAssertTrue(button("diagnostics-copy-codex", app).isEnabled)
+        let copy = sheet.buttons["diagnostics-copy-codex"]
+        try requireSetup(copy.existsOrWait(timeout: 8) && copy.isEnabled, "Missing sanitized report action")
+        XCTAssertEqual(copy.label.isEmpty ? copy.title : copy.label, "Copy sanitized report")
         assertDetailsHidden(["fixture-only", "user@example.invalid"], in: sheet)
         let events = try await observed([])
         XCTAssertFalse(events.contains { ["thread/start", "turn/start", "account/login/start"].contains($0.name) })
