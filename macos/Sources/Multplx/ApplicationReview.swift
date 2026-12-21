@@ -163,6 +163,7 @@ struct ApplicationFields: View {
     struct Row: Equatable {
         let name, text: String
         let path: Bool
+        var inspect = false
     }
 
     static func rows(_ value: ApplicationValue, name: String = "", previous: ApplicationValues = [:]) -> [Row] {
@@ -173,8 +174,27 @@ struct ApplicationFields: View {
                 return rows(field, name: name.isEmpty || name == "values" ? key : name + "." + key, previous: previous)
             }
         case .list(let items) where !items.isEmpty:
-            return items.enumerated().flatMap { index, item in rows(item, name: name + "[\(index)]") }
-        case .string(let text) where text.hasPrefix("/") || text.hasPrefix("~/") || text.hasPrefix("file://"):
+            return items.enumerated().flatMap { index, item -> [Row] in
+                let field = name + "[\(index)]"
+                if name == "server.args", case .string(let argument) = item {
+                    let prior = index > 0 ? items[index - 1].scalar as? String : nil
+                    switch ToolArgument(argument, previous: prior) {
+                    case .path(let option, let path):
+                        let label = option.isEmpty ? field : field + " " + option + "="
+                        return [Row(name: label, text: path, path: true)]
+                    case .hidden:
+                        return [Row(name: field, text: "Private value · Check the source", path: false)]
+                    case .literal:
+                        // A fragment, URL or package name is not a single copyable path.
+                        if argument.contains("/"), !argument.hasPrefix("file://"), !argument.hasPrefix("projects/") {
+                            return [Row(name: field, text: argument, path: false, inspect: true)]
+                        }
+                    }
+                }
+                return rows(item, name: field)
+            }
+        case .string(let text) where name == "path" || name == "server.cwd" || name == "server.command"
+            || WorkspaceLocation.label(text) != text:
             return [Row(name: name, text: text, path: true)]
         default:
             func render(_ item: ApplicationValue) -> String {
@@ -192,7 +212,11 @@ struct ApplicationFields: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: row.name).foregroundStyle(AstraStyle.muted)
                     if row.path {
-                        WorkspacePathButton(path: row.text)
+                        WorkspacePathButton(path: row.text, showsReviewButton: true)
+                    } else if row.inspect {
+                        AstraDisclosure("Inspect argument") {
+                            Text(verbatim: row.text).textSelection(.enabled)
+                        }
                     } else {
                         Text(verbatim: row.text).textSelection(.enabled)
                     }
