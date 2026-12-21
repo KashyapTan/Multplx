@@ -156,7 +156,9 @@ impl Adapter {
                 return Err(Error::Policy);
             }
             "account/login/completed" => return self.login_completed(p),
-            "app/list/updated" if self.config.discovery => self.discovery.apps(&p["data"], false),
+            "app/list/updated" if self.config.discovery && !self.config.installed_only => {
+                self.discovery.apps(&p["data"], false)
+            }
             "account/updated"
                 if self.phase == Phase::LoggingOut
                     || (self.phase == Phase::Login && self.config.native_login) => {}

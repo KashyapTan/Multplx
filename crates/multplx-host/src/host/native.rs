@@ -28,6 +28,10 @@ struct Scan {
     owner: String,
     binding: String,
     observed: u64,
+    installed_only: bool,
+    catalog_observed: Option<u64>,
+    // Kept apart from fresh observations and never consulted for access.
+    offers: BTreeMap<String, NativeCapability>,
     partial: bool,
     omitted: usize,
     items: BTreeMap<String, NativeCapability>,
@@ -210,18 +214,30 @@ pub(super) fn accumulate(
     }
 }
 
-/// Called after the pinned account probe and its exit are verified.
+#[cfg(test)]
 pub(super) fn record(
     inventory: &mut Inventory,
     provider: &str,
     account: &setup::Account,
     entries: Vec<NativeCapability>,
 ) {
+    record_probe(inventory, provider, account, entries, false);
+}
+
+/// Called after the pinned account probe and its exit are verified.
+pub(super) fn record_probe(
+    inventory: &mut Inventory,
+    provider: &str,
+    account: &setup::Account,
+    entries: Vec<NativeCapability>,
+    installed_only: bool,
+) {
     record_bounded(
         inventory,
         provider,
         account,
         entries,
+        installed_only,
         NativeCapability::MAX_ITEMS,
         MAX_METADATA_BYTES,
     );
@@ -232,13 +248,17 @@ fn record_bounded(
     provider: &str,
     account: &setup::Account,
     mut entries: Vec<NativeCapability>,
+    installed_only: bool,
     item_limit: usize,
     mut remaining: usize,
 ) {
+    let observed = now();
     let mut scan = Scan {
         owner: owner(provider, account),
         binding: binding(account),
-        observed: now(),
+        observed,
+        installed_only,
+        catalog_observed: (!installed_only).then_some(observed),
         ..Default::default()
     };
     let assigned = inventory
@@ -299,8 +319,8 @@ fn record_bounded(
         remaining -= size;
         scan.items.insert(id, item);
     }
-    for id in ambiguous {
-        scan.items.remove(&id);
+    for id in &ambiguous {
+        scan.items.remove(id);
     }
     for saved in inventory
         .assignments
@@ -319,6 +339,49 @@ fn record_bounded(
             saved.item.description.clear();
             saved.binding.clone_from(&scan.binding);
             saved.suspended = item.blocked().is_some();
+        }
+    }
+    // A cheap refresh can omit the wider directory. Only retain historical
+    // listings from a full scan. Fresh observations, including denials,
+    // always win. Never revive an access decision or a provider locator.
+    if installed_only
+        && let Some(previous) = inventory.scans.get(provider)
+        && previous.owner == scan.owner
+        && previous.binding == scan.binding
+        && previous.catalog_observed.is_some()
+    {
+        scan.catalog_observed = previous.catalog_observed;
+        let directory = if previous.installed_only {
+            &previous.offers
+        } else {
+            &previous.items
+        };
+        for (id, old) in directory {
+            if !matches!(old.kind.as_str(), "app" | "plugin")
+                || old.installed != Some(false)
+                || old.accessible == Some(true)
+                || old.authenticated == Some(true)
+                || old.restricted
+                || scan.items.contains_key(id)
+                || ambiguous.contains(id)
+            {
+                continue;
+            }
+            let listing = NativeCapability {
+                name: old.name.clone(),
+                description: old.description.clone(),
+                kind: old.kind.clone(),
+                installed: Some(false),
+                partial: true,
+                ..Default::default()
+            };
+            let size = listing.metadata_bytes();
+            if size > remaining || scan.items.len() + scan.offers.len() >= item_limit {
+                scan.omitted += 1;
+                continue;
+            }
+            remaining -= size;
+            scan.offers.insert(id.clone(), listing);
         }
     }
     inventory.generation = inventory.generation.wrapping_add(1);

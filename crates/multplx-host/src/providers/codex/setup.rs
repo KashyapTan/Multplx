@@ -485,7 +485,14 @@ impl Adapter {
                 let mut out = vec![event(snapshot)];
                 if self.config.probe {
                     if self.config.discovery {
-                        out.push(self.discover(Rpc::Apps, None));
+                        // Routine discovery reads the signed-in inventory. Only
+                        // a full directory refresh needs the remote app catalog.
+                        let first = if self.config.installed_only {
+                            Rpc::Installed
+                        } else {
+                            Rpc::Apps
+                        };
+                        out.push(self.discover(first, None));
                         return Ok(out);
                     }
                     self.phase = Phase::Done;

@@ -323,7 +323,10 @@ impl Adapter {
         }
         let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
-        if rpc == Rpc::InstalledPlugins && frame["error"]["code"] == -32601 {
+        if rpc == Rpc::InstalledPlugins
+            && !self.config.installed_only
+            && frame["error"]["code"] == -32601
+        {
             return Ok(vec![self.discover(Rpc::Plugins, None)]);
         }
         if matches!(

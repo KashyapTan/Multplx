@@ -52,6 +52,10 @@ pub(super) struct Operation {
     // a separate recovery action. Never infer consent after an interruption.
     #[serde(skip)]
     unused_adoption: bool,
+    // Only a live, read-only catalog scan can overlap a turn. A restart
+    // must reconcile outstanding probes before accepting more work.
+    #[serde(skip)]
+    discovery: bool,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -71,6 +75,7 @@ pub(super) struct Probe {
     previous_cli: Option<String>,
     reviewed: bool,
     discovery: bool,
+    installed_only: bool,
     inventory: Option<Vec<NativeCapability>>,
     usage_only: bool,
     verify: bool,
@@ -135,6 +140,7 @@ impl Probe {
                             && Some(&a.identity) == prior
                             && self.expected.as_ref() == Some(&a.identity))
                         && a.cli_profile == candidate.cli_profile
+                        && (!self.discovery || a.connection_id == candidate.connection_id)
                         && (self.verify || !a.verification_required && a.digest == candidate.digest)
                 })
                 .ok_or(accounts::VERIFY)?;
@@ -153,7 +159,13 @@ impl Probe {
             }
             if self.usage_only {
                 if let Some(entries) = self.inventory.take().filter(|_| self.discovery) {
-                    super::native::record(&mut state.native, provider, active, entries);
+                    super::native::record_probe(
+                        &mut state.native,
+                        provider,
+                        active,
+                        entries,
+                        self.installed_only,
+                    );
                 }
                 return Ok(());
             }
@@ -233,10 +245,10 @@ impl State {
         })
     }
 
-    pub(super) fn setup_pending(&self, provider: &str) -> bool {
+    pub(super) fn setup_pending(&self, provider: &str, for_turn: bool) -> bool {
         self.operations
             .values()
-            .any(|op| op.provider == provider && !op.completed)
+            .any(|op| op.provider == provider && !op.completed && !(for_turn && op.discovery))
     }
 
     fn provider_unused(&self, provider: &str) -> bool {
@@ -469,7 +481,7 @@ impl Host {
         provider: &str,
         refresh: bool,
     ) -> Result<(), Fault> {
-        if state.setup_pending(provider)
+        if state.setup_pending(provider, false)
             || !refresh
                 && (self.runs.values().any(|r| r.provider == provider)
                     || state
@@ -585,6 +597,13 @@ impl Host {
                 provider, account, ..
             } => {
                 let refresh = matches!(req.command, Command::RefreshUsage { .. });
+                operation.discovery = matches!(
+                    req.command,
+                    Command::RefreshUsage {
+                        discovery: true,
+                        ..
+                    }
+                );
                 self.require_idle(state, provider, refresh)?;
                 if !state.providers.get(provider).is_some_and(|a| {
                     a.identity == *account
@@ -979,6 +998,13 @@ impl Host {
         config.probe = true;
         config.usage_only = usage_only;
         config.discovery = discovery;
+        config.installed_only = matches!(
+            req.command,
+            Command::RefreshUsage {
+                installed_only: true,
+                ..
+            }
+        );
         let verify = matches!(req.command, Command::VerifyAccount { .. });
         let preview = matches!(req.command, Command::Connect { preview: true, .. });
         if provider == "codex" {
@@ -1047,6 +1073,7 @@ impl Host {
             migrate_from: migration,
             usage_only: config.usage_only,
             discovery: config.discovery,
+            installed_only: config.installed_only,
             verify,
             id: req.id.clone(),
             account: Account {
@@ -1444,6 +1471,29 @@ mod tests {
     }
 
     #[test]
+    fn only_live_catalog_discovery_can_overlap_a_turn() {
+        let mut state = legacy_state();
+        state.operations.insert(
+            "scan".into(),
+            Operation {
+                provider: "codex".into(),
+                discovery: true,
+                ..Default::default()
+            },
+        );
+        assert!(!state.setup_pending("codex", true));
+        assert!(state.setup_pending("codex", false));
+        let restored: Operation =
+            serde_json::from_value(serde_json::to_value(&state.operations["scan"]).unwrap())
+                .unwrap();
+        state.operations.insert("interrupted".into(), restored);
+        assert!(state.setup_pending("codex", true));
+        assert!(!state.setup_pending("claude", true));
+        state.operations.get_mut("interrupted").unwrap().completed = true;
+        assert!(!state.setup_pending("codex", true));
+    }
+
+    #[test]
     fn claude_verified_id_promotes_only_the_exact_prior_cli_pin() {
         for detached in [false, true] {
             let mut state = legacy_state();
@@ -1575,6 +1625,13 @@ mod tests {
                 .is_ok()
         );
         let before = state.native.stamp();
+        probe.installed_only = true;
+        probe.inventory = Some(Vec::new());
+        state.providers.get_mut("claude").unwrap().connection_id = Some("new".into());
+        assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
+        assert_eq!(state.native.stamp(), before);
+        state.providers.get_mut("claude").unwrap().connection_id =
+            probe.account.connection_id.clone();
         state.providers.get_mut("claude").unwrap().identity = "cli:other".into();
         probe.inventory = Some(Vec::new());
         assert!(probe.publish(&mut state, "claude", &mut previews).is_err());

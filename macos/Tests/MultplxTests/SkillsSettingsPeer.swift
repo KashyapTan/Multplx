@@ -9,6 +9,7 @@ struct ExtensionSettingsTests {}
 actor ExtensionSettingsPeer: NativeHostTransport {
     enum Response: Sendable {
         case catalog(String), saved, uncertain, rejected, lost
+        case heldDiscovery(AsyncStream<Void>.Continuation, AsyncStream<Void>)
     }
 
     private var replies: [Response]
@@ -97,6 +98,15 @@ actor ExtensionSettingsPeer: NativeHostTransport {
                          "history_review", "history_list", "history_read"].contains(kind))
                 response["type"] = "settings"
                 response["value"] = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            case .heldDiscovery(let began, let resume):
+                began.yield()
+                began.finish()
+                for await _ in resume { break }
+                cursor += 1
+                response["type"] = "receipt"
+                response["cursor"] = cursor
+                response["message"] = "Fixture"
+                response["status"] = "saved"
             case .saved, .uncertain:
                 cursor += 1
                 response["type"] = "receipt"

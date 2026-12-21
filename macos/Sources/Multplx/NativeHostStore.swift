@@ -7,6 +7,7 @@ import HostBridge
 @MainActor
 @Observable final class NativeHostStore {
     let home: URL
+    let toolDiscovery = LibraryDiscovery()
     private(set) var snapshot: NativeHostSnapshot?
     private(set) var problem: NativeHostError?
     private(set) var draining = false

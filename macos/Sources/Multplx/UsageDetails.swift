@@ -69,13 +69,14 @@ struct UsageDetails: Codable, Equatable, Sendable {
 
 extension NativeHostStore {
     func refreshUsage(target: NativeTarget, provider: String, account: String,
-                      discovery: Bool, id: String = UUID().uuidString) async throws -> NativeReceipt {
+                      discovery: Bool, installedOnly: Bool = false, id: String = UUID().uuidString) async throws -> NativeReceipt {
         struct Request: Encodable, Sendable {
             let target: NativeTarget
             let provider, account: String
-            let discovery: Bool?
+            let discovery, installedOnly: Bool?
         }
-        let payload = Request(target: target, provider: provider, account: account, discovery: discovery ? true : nil)
+        let payload = Request(target: target, provider: provider, account: account, discovery: discovery ? true : nil,
+                              installedOnly: discovery && installedOnly ? true : nil)
         return try await request("refresh_usage", payload, id: id)
     }
 }

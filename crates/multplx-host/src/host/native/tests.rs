@@ -743,6 +743,7 @@ fn priority_and_explicit_omissions_survive_item_and_allocation_limits() {
             "codex",
             &state.providers["codex"],
             entries.clone(),
+            false,
             count,
             bytes,
         );
@@ -777,4 +778,163 @@ fn repeated_native_events_share_the_pending_catalog_budget() {
     assert!(staged[0].partial);
     assert_eq!(staged[0].name, "Existing");
     assert_eq!(staged.last().unwrap().name, "Last");
+}
+
+fn offer(name: &str) -> NativeCapability {
+    NativeCapability {
+        installed: Some(false),
+        enabled: Some(false),
+        accessible: Some(false),
+        excludable: true,
+        invocation: Some("old".into()),
+        ..capability(name)
+    }
+}
+
+#[test]
+fn installed_only_keeps_inert_offers_and_suspends_unconfirmed_grants() {
+    let chosen = NativeCapability {
+        selectable: true,
+        installed: Some(false),
+        authenticated: Some(true),
+        invocation: Some("old".into()),
+        ..capability("Selected")
+    };
+    let (_temp, mut host) = fixture(vec![
+        chosen.clone(),
+        offer("Catalog"),
+        offer("NowInstalled"),
+        capability("Removed"),
+        NativeCapability {
+            restricted: true,
+            ..offer("Restricted")
+        },
+        NativeCapability {
+            accessible: Some(true),
+            ..offer("Available")
+        },
+    ]);
+    let full = view(&host);
+    assert_eq!(full["native_full_catalog"]["codex"], true);
+    let timestamp = &full["native_catalog_observed_at"]["codex"];
+    assert_eq!(timestamp, &full["native_observed_at"]["codex"]);
+    let initial = full["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Selected")
+        .unwrap();
+    host.native_apply(None, &[choice(initial)]).unwrap();
+    let agent = host.store.state().chats[MAIN].agent.clone();
+    assert_eq!(
+        launch(host.store.state(), &agent).native_capabilities,
+        ["app:Selected"]
+    );
+    for _ in 0..2 {
+        let mut state = host.store.state().clone();
+        record_probe(
+            &mut state.native,
+            "codex",
+            &state.providers["codex"],
+            vec![capability("NowInstalled")],
+            true,
+        );
+        assert!(launch(&state, &agent).native_capabilities.is_empty());
+        assert!(launch(&state, &agent).instructions.is_empty());
+        host.store.commit(state).unwrap();
+        let quick = view(&host);
+        assert_eq!(quick["native_full_catalog"]["codex"], false);
+        assert_eq!(&quick["native_catalog_observed_at"]["codex"], timestamp);
+        let items = quick["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let suspended = &items[0];
+        assert_eq!(suspended["name"], "Selected");
+        assert_eq!(suspended["saved_enabled"], true);
+        assert_eq!(suspended["enabled"], false);
+        assert!(suspended["native"]["authenticated"].is_null());
+        assert!(suspended["native"]["invocation"].is_null());
+        assert!(host.native_apply(None, &[choice(suspended)]).is_err());
+        assert_eq!(items[1]["name"], "NowInstalled");
+        assert_eq!(items[1]["native"]["installed"], true);
+        let cached = &items[2];
+        assert_eq!(cached["name"], "Catalog");
+        assert_eq!(cached["native"]["partial"], true);
+        assert_eq!(cached["native"]["excludable"], false);
+        assert!(cached["native"]["invocation"].is_null());
+        assert!(cached["native"]["accessible"].is_null());
+        assert!(
+            cached["blocked"]
+                .as_str()
+                .unwrap()
+                .contains("previous full")
+        );
+        assert!(host.native_apply(None, &[choice(cached)]).is_err());
+        assert!(
+            host.native_apply(
+                None,
+                &[NativeChoice {
+                    enabled: false,
+                    ..choice(cached)
+                }]
+            )
+            .is_err()
+        );
+    }
+    let mut state = host.store.state().clone();
+    let mut revoked = chosen.clone();
+    revoked.accessible = Some(false);
+    record_probe(
+        &mut state.native,
+        "codex",
+        &state.providers["codex"],
+        vec![revoked],
+        true,
+    );
+    assert!(launch(&state, &agent).native_capabilities.is_empty());
+    record(
+        &mut state.native,
+        "codex",
+        &state.providers["codex"],
+        vec![chosen],
+    );
+    assert_eq!(launch(&state, &agent).native_capabilities, ["app:Selected"]);
+    assert_eq!(state.native.ordered(None).len(), 1);
+}
+
+#[test]
+fn installed_only_requires_the_same_binding_and_respects_budgets() {
+    let (_temp, host) = fixture(vec![offer("Catalog")]);
+    let state = host.store.state();
+    let base = &state.providers["codex"];
+    for change in 0..4 {
+        let mut inventory = state.native.clone();
+        let mut account = base.clone();
+        match change {
+            0 => account.digest = "upgrade".into(),
+            1 => account.cli_profile = Some("different".into()),
+            2 => account.identity = "cli:new".into(),
+            _ => account.connection_id = Some("replaced".into()),
+        }
+        record_probe(&mut inventory, "codex", &account, vec![], true);
+        assert!(!inventory.has_items());
+        assert!(inventory.scans["codex"].catalog_observed.is_none());
+    }
+    for (items, bytes) in [
+        (1, MAX_METADATA_BYTES),
+        (10, capability("Current").metadata_bytes()),
+    ] {
+        let mut inventory = state.native.clone();
+        record_bounded(
+            &mut inventory,
+            "codex",
+            base,
+            vec![capability("Current")],
+            true,
+            items,
+            bytes,
+        );
+        assert_eq!(inventory.scans["codex"].omitted, 1);
+        assert_eq!(inventory.ordered(None).len(), 1);
+        assert!(inventory.scans["codex"].offers.is_empty());
+    }
 }

@@ -534,7 +534,7 @@ impl Host {
             .filter(|chat| {
                 let a = &chat.agent;
                 chat.queue.ready()
-                    && !state.setup_pending(&a.provider)
+                    && !state.setup_pending(&a.provider, true)
                     && state.upgrades.blocked(&a.provider).is_none()
                     && chat.execution.is_none()
                     && !state.timing.active(&a.target)

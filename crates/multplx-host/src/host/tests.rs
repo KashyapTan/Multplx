@@ -641,6 +641,7 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
         "quota",
         Command::RefreshUsage {
             discovery: false,
+            installed_only: false,
             target: target.clone(),
             provider: "codex".into(),
             account: "cli:previous".into(),

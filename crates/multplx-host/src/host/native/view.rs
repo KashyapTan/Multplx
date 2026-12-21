@@ -12,6 +12,7 @@ pub(super) struct Row<'a> {
     saved: Option<&'a Assignment>,
     exclusions: Vec<NativeExclusion>,
     pub(super) missing: bool,
+    historical: bool,
 }
 
 impl Row<'_> {
@@ -22,20 +23,25 @@ impl Row<'_> {
             self.item,
             project,
             self.missing,
+            self.historical,
             &self.exclusions,
             self.saved.map(|s| &s.revision),
         ))
     }
 
     pub(super) fn blocked(&self) -> Option<&'static str> {
-        self.missing
-            .then_some(MISSING)
+        self.historical
+            .then_some(
+                "From a previous full refresh. Refresh the full directory to check current access.",
+            )
+            .or(self.missing.then_some(MISSING))
             .or_else(|| self.item.blocked())
     }
 
     pub(super) fn check(&self, project: Option<&str>, choice: &NativeChoice) -> Result<(), String> {
         if choice.providers.first().map(String::as_str) != Some(self.provider)
             || self.revision(project) != choice.revision
+            || self.historical && !choice.remove
             || choice.enabled && self.blocked().is_some()
             || choice.remove
                 && !self.saved.is_some_and(|s| {
@@ -78,7 +84,9 @@ impl Row<'_> {
                 );
             }
         }
-        let detail = if item.selectable {
+        let detail = if self.historical {
+            "This directory listing is for reference only."
+        } else if item.selectable {
             "Assignment permits requests on future turns. Provider policy and tool approvals still apply."
         } else if item.excludable {
             "Provider-managed integration. Disable to exclude it from future turns. Remove to restore provider defaults."
@@ -96,15 +104,27 @@ impl Row<'_> {
             native: Some(NativeItem {
                 provider: self.provider.into(),
                 exclusions: self.exclusions.clone(),
-                installed: item.installed,
-                requires_installation: item.requires_installation(),
-                enabled: item.enabled,
-                authenticated: item.authenticated,
+                installed: if self.missing { None } else { item.installed },
+                requires_installation: if self.missing {
+                    None
+                } else {
+                    item.requires_installation()
+                },
+                enabled: if self.missing { None } else { item.enabled },
+                authenticated: if self.missing {
+                    None
+                } else {
+                    item.authenticated
+                },
                 accessible: if self.missing { None } else { item.accessible },
                 restricted: item.restricted,
                 selectable: item.selectable,
                 excludable: item.excludable,
-                invocation: item.invocation.clone(),
+                invocation: if self.missing {
+                    None
+                } else {
+                    item.invocation.clone()
+                },
                 partial: self.missing || item.partial,
             }),
             source_path: None,
@@ -118,10 +138,10 @@ impl Row<'_> {
             blocked: self.blocked().map(str::to_owned),
             conflicts: vec![],
             incompatible,
-            disabled: item.enabled == Some(false),
+            disabled: !self.missing && item.enabled == Some(false),
             manual: false,
             environment: vec![],
-            authentication: (item.authenticated == Some(false))
+            authentication: (!self.missing && item.authenticated == Some(false))
                 .then(|| "Sign in with the original provider, then refresh.".into()),
             service_auth: None,
             env_file: None,
@@ -153,7 +173,7 @@ impl Inventory {
         let mut ids: Vec<_> = assigned.iter().copied().collect();
         let mut tiers = [vec![], vec![], vec![]];
         for scan in self.scans.values() {
-            for (id, item) in &scan.items {
+            for (id, item) in scan.items.iter().chain(&scan.offers) {
                 if !assigned.contains(id.as_str()) {
                     tiers[item.priority()].push(id.as_str());
                 }
@@ -171,11 +191,16 @@ impl Inventory {
                 .and_then(|_| self.assignments.get(&key(id, project)))
                 .or_else(|| self.assignments.get(&key(id, None)))
         };
-        let mut row = if let Some((provider, scan, key, item)) =
+        let mut row = if let Some((provider, scan, key, item, historical)) =
             self.scans.iter().find_map(|(provider, scan)| {
                 scan.items
                     .get_key_value(id)
-                    .map(|(key, item)| (provider, scan, key, item))
+                    .map(|(key, item)| (provider, scan, key, item, false))
+                    .or_else(|| {
+                        scan.offers
+                            .get_key_value(id)
+                            .map(|(key, item)| (provider, scan, key, item, true))
+                    })
             }) {
             Row {
                 id: key,
@@ -186,6 +211,7 @@ impl Inventory {
                 saved,
                 exclusions: vec![],
                 missing: false,
+                historical,
             }
         } else {
             let saved = saved?;
@@ -197,6 +223,7 @@ impl Inventory {
                 item: &saved.item,
                 saved: Some(saved),
                 exclusions: vec![],
+                historical: false,
                 missing: saved.suspended || self.scans.contains_key(&saved.provider),
             }
         };
@@ -228,7 +255,11 @@ impl Inventory {
     }
 
     pub(in crate::host) fn has_items(&self) -> bool {
-        !self.assignments.is_empty() || self.scans.values().any(|scan| !scan.items.is_empty())
+        !self.assignments.is_empty()
+            || self
+                .scans
+                .values()
+                .any(|scan| !scan.items.is_empty() || !scan.offers.is_empty())
     }
 
     pub(in crate::host) fn stamp(&self) -> String {
@@ -271,6 +302,18 @@ impl Inventory {
             self.scans
                 .iter()
                 .map(|(p, s)| (p, s.observed))
+                .collect::<BTreeMap<_, _>>()
+        );
+        view["native_full_catalog"] = json!(
+            self.scans
+                .iter()
+                .map(|(p, s)| (p, !s.installed_only))
+                .collect::<BTreeMap<_, _>>()
+        );
+        view["native_catalog_observed_at"] = json!(
+            self.scans
+                .iter()
+                .filter_map(|(p, s)| s.catalog_observed.map(|t| (p, t)))
                 .collect::<BTreeMap<_, _>>()
         );
         if cursor.is_none() {

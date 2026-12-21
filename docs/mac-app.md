@@ -418,6 +418,9 @@ A Model Context Protocol (MCP) server supplies tools through a program or servic
 1. Search or filter by provider, source, type, access, authentication or compatibility.
    Use **Include project** to see project items.
    Refresh to check connected providers and local files.
+   Codex checks installed tools first so you can send messages without waiting for its full app directory.
+   Choose **Load full directory** to include the other Codex listings.
+   A cached listing is for reference until you choose **Refresh full directory** to check current access.
    Provider discovery can contact services and start configured servers.
 2. Expand a result to check its source, status and permissions.
    For a native item, choose **Assign…** or **Review…** where offered.
@@ -495,7 +498,7 @@ Open **Skills and tools** or refresh it to check the current provider, which can
 Check the agent and source, then choose a result to update your draft.
 Use one native command at the start of a direct message.
 
-- For Codex, start with `$name`.
+- For Codex, start with `$name` or the plugin skill name shown in the picker, such as `$plugin:skill`.
   Multplx sends a skill by name and path only when the CLI reports one matching enabled skill.
 - For Claude, start with `/name` for a currently assigned skill and send a text-only message.
   Claude treats forwarded requests and slash commands with attachments as text.

@@ -225,6 +225,22 @@ extension MultplxUITests {
         XCTAssertEqual(events.filter { $0.name == "input" }.map(\.session), [session, session])
         XCTAssertTrue(events.contains { $0.name == "thread/resume" })
         XCTAssertFalse(events.contains { $0.name == "account/login/start" || $0.name == "account/logout" })
+        XCTAssertFalse(events.contains { ["app/installed", "app/list", "skills/list"].contains($0.name) })
+
+        draft("Keep @oncall", in: app)
+        let discover = app.buttons["composer-tool-discover"]
+        try requireSetup(discover.existsOrWait(timeout: 8), "Missing opt-in provider lookup")
+        let typed = try await observed(["First reply", "Resume here"])
+        XCTAssertFalse(typed.contains { ["app/installed", "app/list", "skills/list"].contains($0.name) })
+        try requireSetup(ownsForeground(app) && discover.isHittable, "Cannot open provider lookup")
+        discover.click()
+        try await waitForEvent("app/installed")
+        try requireSetup(app.buttons["composer-tool-oncall"].existsOrWait(timeout: 8), "Missing installed skill")
+        button("Close skills and tools", app).click()
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep @oncall")
+        let opened = try await observed(["First reply", "Resume here"])
+        XCTAssertTrue(opened.contains { $0.name == "skills/list" })
+        XCTAssertFalse(opened.contains { $0.name == "app/list" })
     }
 
     @MainActor @objc

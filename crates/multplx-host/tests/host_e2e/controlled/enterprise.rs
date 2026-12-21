@@ -302,6 +302,47 @@ fn timeout_before_submission_retries_the_saved_input_once() {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the Codex peer"]
+fn first_message_finishes_while_installed_discovery_is_pending() {
+    let lab = Lab::new();
+    let mut h = setup(&lab);
+    h.select_model();
+    let s = h.read("snapshot");
+    lab.mark("hold-catalog");
+    let scan = json!({"op":"refresh_usage","id":"catalog","v":VERSION,"target":main_target(&s),
+        "provider":"codex","account":codex(&s)["account"],"discovery":true,"installed_only":true});
+    writeln!(h.child.stdin.as_mut().unwrap(), "{scan}").unwrap();
+    let start = Instant::now();
+    while !lab.events().iter().any(|v| v["event"] == "catalog-held") {
+        assert!(
+            start.elapsed() < LIMIT,
+            "catalog probe did not reach app/installed"
+        );
+        thread::sleep(STEP);
+    }
+    h.queue("hello while scanning");
+    let done = h.idle();
+    assert!(replied(&done, "main", "hello while scanning"));
+    assert_eq!(lab.inputs(), ["hello while scanning"]);
+    lab.mark("release-catalog");
+    let start = Instant::now();
+    loop {
+        let line =
+            h.rx.recv_timeout(LIMIT.saturating_sub(start.elapsed()))
+                .unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        if reply["type"] == "event" {
+            continue;
+        }
+        assert_eq!(reply["id"], "catalog", "{reply}");
+        assert_eq!(reply["type"], "receipt", "{reply}");
+        break;
+    }
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the Codex peer"]
 fn native_apps_are_discovered_then_assigned_only_to_their_owner() {
     let lab = Lab::new();
     let mut h = setup(&lab);

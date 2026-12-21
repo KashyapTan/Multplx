@@ -712,7 +712,10 @@ extension ExtensionSettingsTests {
         await model.discover(host: host, force: true)
         #expect(model.visible.count == 1 && model.selected.isEmpty)
         #expect(model.discoveryNotice == nil && !model.refreshing)
-        #expect(await peer.kinds == ["library_scan", "discovery", "library_scan"])
+        #expect(await peer.kinds == ["library_scan", "discovery", "library_list"])
+        let calls = await peer.calls
+        let quick = try #require(JSONSerialization.jsonObject(with: calls[1]) as? [String: Any])
+        #expect(quick["installed_only"] as? Bool == true)
     }
 
     @Test func libraryExplicitProviderExclusionIsScopedAndReversible() async throws {
@@ -863,6 +866,11 @@ extension ExtensionSettingsTests {
         _ = try await refreshed.discoverIfMissing(host: host, target: target, projectID: "project",
                                                    provider: "codex", force: true)
         #expect(await peer.kinds == ["library_list", "discovery", "library_list", "discovery", "library_list"])
+        let calls = await peer.calls
+        for index in [1, 3] {
+            let action = try #require(JSONSerialization.jsonObject(with: calls[index]) as? [String: Any])
+            #expect(action["installed_only"] as? Bool == true)
+        }
     }
 }
 
@@ -1003,5 +1011,69 @@ extension ExtensionSettingsTests {
         #expect(model.selected.count == LibraryResults.pageSize * 2)
         model.beginReview()
         #expect(model.canApply)
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryExplicitDirectoryUsesFullProbeOnceAndRechecksChangesWithoutScanningFilesAgain() async throws {
+        func response(_ rows: [[String: Any]], full: Bool, directoryAt: Int?) throws -> ExtensionSettingsPeer.Response {
+            var body: [String: Any] = [
+                "items": rows, "warnings": [], "native_full_catalog": ["codex": full],
+                "native_observed_at": ["codex": 2000]
+            ]
+            if let directoryAt { body["native_catalog_observed_at"] = ["codex": directoryAt] }
+            return .catalog(String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+        }
+
+        let initial = try response([libraryRow("local-file"), nativeLibraryRow("existing")],
+                                   full: false, directoryAt: nil)
+        let complete = try response([nativeLibraryRow("existing"), nativeLibraryRow("authorized")],
+                                    full: true, directoryAt: 1000)
+        var cached = nativeLibraryRow("authorized")
+        cached["revision"] = "revoked"
+        cached["blocked"] = "Refresh the full directory to verify this integration."
+        let partial = try response([cached], full: false, directoryAt: 1000)
+        let peer = ExtensionSettingsPeer([initial, .saved, complete, .saved, partial], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host, project: "fixture")
+        #expect(model.catalog?.directoryStatus(provider: "codex") == "Installed and authorized tools")
+        model.selectAll()
+        await model.discover(host: host, force: true, provider: "codex", full: true)
+        #expect(model.visible.map(\.name) == ["local-file", "existing", "authorized"])
+        #expect(model.catalog?.directoryStatus(provider: "codex").hasPrefix("Full directory") == true)
+        #expect(model.selected.count == 2)
+        model.selectAll()
+        await model.discover(host: host, force: true)
+        #expect(model.catalog?.directoryStatus(provider: "codex").hasPrefix("Cached directory") == true)
+        #expect(model.visible.map(\.name) == ["local-file", "authorized"])
+        #expect(model.visible.last?.compatible.isEmpty == true)
+        #expect(model.visible.last?.status == "Needs verification")
+        #expect(model.review.map(\.item.name) == ["local-file"])
+        #expect(model.discoveryNotice?.contains("access changed") == true)
+        #expect(await peer.kinds == ["library_scan", "discovery", "library_list", "discovery", "library_list"])
+        let calls = await peer.calls
+        let full = try #require(JSONSerialization.jsonObject(with: calls[1]) as? [String: Any])
+        let quick = try #require(JSONSerialization.jsonObject(with: calls[3]) as? [String: Any])
+        #expect(full["installed_only"] == nil)
+        #expect(quick["installed_only"] as? Bool == true)
+        #expect(try extensionAction(calls[2])["project_id"] as? String == "fixture")
+    }
+
+    @Test func libraryAndComposerShareOneInFlightInstalledDiscovery() async throws {
+        let began = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let peer = ExtensionSettingsPeer([.heldDiscovery(began.continuation, resume.stream)], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let target = try #require(ExtensionSettings.current(host))
+        let library = Task {
+            try await host.toolDiscovery.refresh(host: host, target: target, provider: "codex", account: "fixture")
+        }
+        for await _ in began.stream { break }
+        Task { @MainActor in resume.continuation.finish() }
+        let composer = try await host.toolDiscovery.refresh(host: host, target: target, provider: "codex", account: "fixture")
+        let receipt = try await library.value
+        #expect(receipt.id == composer.id)
+        #expect(await peer.kinds == ["discovery"])
     }
 }

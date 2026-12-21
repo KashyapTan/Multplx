@@ -220,6 +220,8 @@ pub enum Command {
     RefreshUsage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         discovery: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        installed_only: bool,
         target: Target,
         provider: String,
         account: String,
@@ -1381,6 +1383,11 @@ impl Request {
                     return Err("Verify the CLI account before migrating.".into());
                 }
             }
+            Command::RefreshUsage {
+                installed_only: true,
+                discovery: false,
+                ..
+            } => return Err("Installed tools require a discovery request.".into()),
             Command::VerifyAccount {
                 provider, account, ..
             }

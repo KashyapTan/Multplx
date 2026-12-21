@@ -345,6 +345,139 @@ fn saturated_app_directory_yields_to_installations_and_authorized_integrations()
 }
 
 #[test]
+fn plugin_skill_names_follow_native_mentions_and_preserve_display_metadata() {
+    let names = [
+        "docs:search",
+        "future-tools:suite:get_2",
+        "Review notes",
+        "foo.v2",
+        "HOME",
+        "bad\nname",
+        "bad/secret",
+        "duplicate",
+        "duplicate",
+    ];
+    let skills: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            json!({
+                "name":name,"scope":"user","enabled":true,"pluginId":"docs@team",
+                "path":format!("/private/{i}/SKILL.md")
+            })
+        })
+        .collect();
+    let catalog = json!({"data":[{"cwd":"/checkout","errors":[],"skills":skills}]});
+    let mut p = discovery();
+    p.result(empty()).unwrap();
+    p.result(json!({"apps":[]})).unwrap();
+    p.result(json!({"marketplaces":[]})).unwrap();
+    p.result(empty()).unwrap();
+    p.result(catalog.clone()).unwrap();
+    let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
+        panic!()
+    };
+    assert_eq!(items.len(), 7);
+    for name in &names[..5] {
+        let item = items.iter().find(|r| &r.name == name).unwrap();
+        assert_eq!(item.parents, ["plugin:docs@team"]);
+        assert_eq!(
+            item.invocation,
+            name.contains(':').then(|| format!("${name}"))
+        );
+    }
+    assert!(!serde_json::to_string(items).unwrap().contains("/private"));
+    for (text, valid) in [
+        ("$docs:search notes", true),
+        ("$future-tools:suite:get_2", true),
+        ("$foo.v2", false),
+        ("$HOME", false),
+        ("$duplicate", false),
+    ] {
+        let mut p = authenticated(Config {
+            native_command_message: Some("one".into()),
+            ..native()
+        });
+        p.until("skills/list");
+        p.result(catalog.clone()).unwrap();
+        p.result(defaults("thread/start", true)).unwrap();
+        p.result(auth()).unwrap();
+        p.result(session()).unwrap();
+        p.apply(Input::Start {
+            id: "one".into(),
+            text: text.into(),
+        })
+        .unwrap();
+        let input = &p.current()["params"]["input"];
+        assert_eq!(input[1]["type"] == "skill", valid);
+        if valid {
+            assert_eq!(
+                input[1]["name"],
+                &text.split_whitespace().next().unwrap()[1..]
+            );
+        }
+    }
+}
+
+#[test]
+fn quick_discovery_skips_remote_directories_including_unsupported_plugin_fallback() {
+    for supported in [true, false] {
+        let mut p = authenticated(Config {
+            probe: true,
+            usage_only: true,
+            discovery: true,
+            installed_only: true,
+            ..native()
+        });
+        p.result(defaults("account/rateLimits/read", false))
+            .unwrap();
+        assert_eq!(p.method(), "app/installed");
+        p.notify(
+            "app/list/updated",
+            json!({"data":[{"id":"passive","name":"Not installed"}]}),
+        )
+        .unwrap();
+        p.result(
+            json!({"apps":[{"id":"docs","runtimeName":"Docs","enabled":true,"callable":true}]}),
+        )
+        .unwrap();
+        assert_eq!(p.method(), "plugin/installed");
+        if supported {
+            p.result(json!({"marketplaces":[{"plugins":[{"id":"guide@org","name":"Guide","installed":true,"enabled":true}]}]})).unwrap();
+        } else {
+            fail(&mut p, -32601, "unsupported").unwrap();
+        }
+        assert_eq!(p.method(), "mcpServerStatus/list");
+        p.result(json!({"data":[{"name":"docs","tools":{"query":{"name":"query"}}}]}))
+            .unwrap();
+        assert_eq!(p.method(), "skills/list");
+        p.result(json!({"data":[{"cwd":"/checkout","errors":[],"skills":[{"name":"guide:read","pluginId":"guide@org","enabled":true}]}]})).unwrap();
+        let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
+            panic!()
+        };
+        assert!(
+            items
+                .iter()
+                .any(|i| i.id == "app:docs" && i.accessible == Some(true))
+        );
+        assert!(!items.iter().any(|i| i.id == "app:passive"));
+        assert_eq!(items.iter().any(|i| i.id == "plugin:guide@org"), supported);
+        assert_eq!(items.iter().any(|i| i.partial), !supported);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.invocation.as_deref() == Some("$guide:read"))
+        );
+        assert!(items.iter().any(|i| i.kind == "tool"));
+        assert!(
+            !p.sent
+                .iter()
+                .any(|v| v["method"] == "plugin/list" || v["method"] == "app/list")
+        );
+    }
+}
+
+#[test]
 fn only_an_unsupported_installed_plugins_method_uses_the_marketplace_fallback() {
     for code in [-32601, -32000] {
         let mut p = discovery();

@@ -172,6 +172,15 @@ impl Peer {
                 json!({"data":[{"id":"drive","name":"Google Drive","isEnabled":true,"isAccessible":true,"isAuthenticated":true}],"nextCursor":null})
             }
             "app/installed" => {
+                if self.controls.join("hold-catalog").exists() {
+                    self.record("catalog-held", Value::Null);
+                    let start = std::time::Instant::now();
+                    while !self.controls.join("release-catalog").exists() {
+                        assert!(start.elapsed() < Duration::from_secs(30));
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+
                 json!({"apps":[{"id":"slack","name":"Slack"},{"id":"drive","name":"Google Drive"}]})
             }
             "plugin/installed" | "plugin/list" => {

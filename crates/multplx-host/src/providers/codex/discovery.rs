@@ -49,6 +49,40 @@ fn name(v: &Value) -> Option<&str> {
     })
 }
 
+// Names in the catalog are display metadata. Plain $mentions have a
+// narrower grammar in Codex skills/src/mentions.rs, including plugin:skill.
+// Never synthesize a command from just the prefix of a display name.
+fn skill_name(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| {
+        !s.trim().is_empty()
+            && s.len() <= 256
+            && !s.contains(['/', '\\'])
+            && !s.contains(char::is_control)
+            && !crate::settings::sensitive(s)
+    })
+}
+
+pub(super) fn skill_mention(v: &Value) -> Option<&str> {
+    skill_name(v).filter(|s| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+            && !matches!(
+                s.to_ascii_uppercase().as_str(),
+                "PATH"
+                    | "HOME"
+                    | "USER"
+                    | "SHELL"
+                    | "PWD"
+                    | "TMPDIR"
+                    | "TEMP"
+                    | "TMP"
+                    | "LANG"
+                    | "TERM"
+                    | "XDG_CONFIG_HOME"
+            )
+    })
+}
+
 fn parent(kind: &str, id: &Value) -> Option<String> {
     let candidate = format!("{kind}:{}", id.as_str()?);
     exclusion(&candidate)?;
@@ -268,7 +302,7 @@ impl Inventory {
             }
             self.partial |= entry["errors"].as_array().is_some_and(|a| !a.is_empty());
             for skill in rows(&entry["skills"])? {
-                let Some(title) = name(&skill["name"]) else {
+                let Some(title) = skill_name(&skill["name"]) else {
                     self.partial = true;
                     continue;
                 };
@@ -294,11 +328,7 @@ impl Inventory {
                 row.installed = Some(true);
                 row.enabled = skill["enabled"].as_bool();
                 row.accessible = row.enabled;
-                if row.enabled == Some(true)
-                    && title
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                {
+                if row.enabled == Some(true) && skill_mention(&skill["name"]).is_some() {
                     row.invocation = Some(format!("${title}"));
                 }
             }

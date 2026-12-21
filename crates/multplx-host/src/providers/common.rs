@@ -38,6 +38,8 @@ pub struct Config {
     pub native_login: bool,
     /// Ask the CLI for account-scoped integrations during this probe.
     pub discovery: bool,
+    /// Prefer an installed-only catalog for a first-open discovery probe.
+    pub installed_only: bool,
     /// Reviewed provider-local IDs, never credentials or server definitions.
     pub native_capabilities: Vec<String>,
     /// Provider-local IDs explicitly disabled for this assignment.

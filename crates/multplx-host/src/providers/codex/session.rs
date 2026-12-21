@@ -112,13 +112,7 @@ impl Adapter {
             return;
         }
         for skill in entry["skills"].as_array().into_iter().flatten() {
-            let Some(name) = skill["name"].as_str().filter(|name| {
-                !name.is_empty()
-                    && name.len() <= 160
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            }) else {
+            let Some(name) = discovery::skill_mention(&skill["name"]) else {
                 continue;
             };
             if skill["enabled"] != true {

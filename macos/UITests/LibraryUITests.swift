@@ -423,9 +423,22 @@ extension MultplxUITests {
                 item.click()
             }
         }
-        try await waitForEvent("app/list")
+        try await waitForEvent("app/installed")
+        let mode = element("library-catalog-mode", app)
+        expect(mode, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@",
+                                 "Installed and authorized tools", "Installed and authorized tools"))
         try librarySearch("Slack", in: app)
         XCTAssertTrue(element("library-status-Slack", app).existsOrWait(timeout: 10))
+        let installed = try await observed([])
+        XCTAssertFalse(installed.contains { $0.name == "app/list" })
+        try libraryClick("library-full-catalog", in: app)
+        // The controlled directory has two pages. Only the explicit action
+        // should request either page, even when searching the installed list.
+        try await waitForEvent("app/list", count: 2)
+        try await waitForEvent("app/installed", count: 2)
+        expect(mode, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Full directory", "Full directory"))
+        let complete = try await observed([])
+        XCTAssertEqual(complete.filter { $0.name == "app/list" }.count, 2)
         let query = app.textFields["library-search"]
         try requireSetup(ownsForeground(app), "Lost foreground before clearing library search")
         query.click()

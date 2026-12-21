@@ -135,8 +135,9 @@ struct LibraryRow: View {
                 Button("Models & accounts…") { navigate(.models) }
             }
             if native.recovery != nil || item.blocked != nil || expanded {
-                Button("Retry verification") {
-                    Task { await model.discover(host: workspace.host, force: true, provider: native.provider) }
+                let full = native.provider == "codex" && item.isMarketplace
+                Button(full ? "Refresh full directory" : "Retry verification") {
+                    Task { await model.discover(host: workspace.host, force: true, provider: native.provider, full: full) }
                 }
                 .disabled(model.refreshing)
                 .accessibilityIdentifier("library-recheck-" + item.name)

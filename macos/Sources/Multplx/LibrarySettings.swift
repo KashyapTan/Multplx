@@ -53,7 +53,7 @@ struct LibrarySettings: View {
                 rescan(force: false)
             }
             .onChange(of: host.snapshot?.applicationRevision) { _, _ in
-                guard !model.busy, !model.reviewing, model.removals.isEmpty else { return }
+                guard !model.busy, !model.refreshing, !model.reviewing, model.removals.isEmpty else { return }
                 Task { await model.scan(host: host, project: model.projectID) }
             }
         } else {
@@ -126,6 +126,11 @@ struct LibrarySettings: View {
             }
             if let catalog = model.catalog {
                 filters
+                if host.snapshot?.providers.contains(where: {
+                    $0.id == "codex" && $0.state == "connected" && $0.account?.isEmpty == false
+                }) == true {
+                    directoryControls(catalog)
+                }
                 if model.matches.pages > 1 { pageControls }
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -153,6 +158,24 @@ struct LibrarySettings: View {
             }
             footer
         }
+    }
+
+    private func directoryControls(_ catalog: LibraryCatalog) -> some View {
+        let status = model.refreshingDirectory ? "Loading full directory…" :
+            model.refreshing ? "Checking installed tools…" : catalog.directoryStatus(provider: "codex")
+        let title = catalog.nativeCatalogObservedAt?["codex"] == nil ? "Load full directory" : "Refresh full directory"
+        let label = Text("Codex · \(status)").foregroundStyle(AstraStyle.muted)
+            .accessibilityIdentifier("library-catalog-mode")
+        let action = Button(title) {
+            Task { await model.discover(host: host, force: true, provider: "codex", full: true) }
+        }
+        .disabled(!editable || model.refreshing)
+        .accessibilityIdentifier("library-full-catalog")
+        .help("Ask Codex for its complete app directory. This can take longer. You can keep browsing.")
+        return ViewThatFits(in: .horizontal) {
+            HStack { label.fixedSize(); Spacer(minLength: 0); action.fixedSize() }
+            VStack(alignment: .leading, spacing: 4) { label; action }
+        }.font(.callout)
     }
 
     private var pageControls: some View {
