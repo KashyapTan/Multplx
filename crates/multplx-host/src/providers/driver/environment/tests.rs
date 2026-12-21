@@ -196,6 +196,14 @@ fn errors_are_distinct_and_do_not_echo_upstream_details() {
         ("HTTP 503", Error::Outage),
         ("blocked by policy", Error::OrganizationPolicy),
         ("invalid_grant", Error::InvalidAuth),
+        ("token revoked", Error::InvalidAuth),
+        ("access token has been revoked", Error::InvalidAuth),
+        ("refresh token was revoked", Error::InvalidAuth),
+        ("token_revoked", Error::InvalidAuth),
+        (
+            "authentication service temporarily unavailable",
+            Error::Outage,
+        ),
         ("missing environment variable", Error::Environment),
     ] {
         let parsed = failure(&format!("{message} sensitive")).unwrap();
@@ -241,4 +249,39 @@ fn a_changed_public_certificate_requires_renewed_selection() {
     assert!(!matches_certificate(&path, &pin));
     std::fs::remove_file(&path).unwrap();
     assert!(!matches_certificate(&path, &pin));
+}
+
+#[test]
+fn cursor_trust_directory_is_independent_of_settings_and_other_providers() {
+    let data = [
+        ("XDG_CONFIG_HOME", "/xdg"),
+        ("CURSOR_CONFIG_DIR", "/custom"),
+        ("CURSOR_DATA_DIR", "/custom data"),
+    ];
+    let env = received(child("cursor", &data).unwrap());
+    assert_eq!(env["CURSOR_CONFIG_DIR"], "/custom");
+    assert_eq!(env["CURSOR_DATA_DIR"], "/custom data");
+    assert_eq!(
+        data_directory(Path::new("/test"), None).unwrap(),
+        Path::new("/test/.cursor")
+    );
+    assert!(!received(child("claude", &data).unwrap()).contains_key("CURSOR_DATA_DIR"));
+    assert_eq!(
+        child("cursor", &[("CURSOR_DATA_DIR", "../trust")]).unwrap_err(),
+        Error::Environment
+    );
+}
+
+#[test]
+fn unresolved_os_identity_is_a_setup_error_not_a_signed_out_account() {
+    let uid = Uid::effective();
+    for result in [Ok(None), Err(nix::errno::Errno::EIO)] {
+        assert!(matches!(resolve_user(uid, result), Err(Error::Environment)));
+    }
+    let mut record = User::from_uid(uid).unwrap().unwrap();
+    record.name.clear();
+    assert!(matches!(
+        resolve_user(uid, Ok(Some(record))),
+        Err(Error::Environment)
+    ));
 }

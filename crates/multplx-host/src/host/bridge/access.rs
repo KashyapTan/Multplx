@@ -161,30 +161,6 @@ impl Scope {
     }
 }
 
-fn sensitive_arguments(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => fields.iter().any(|(key, value)| {
-            let key = key.to_ascii_lowercase().replace(['_', '-'], "");
-            matches!(
-                key.as_str(),
-                "apikey"
-                    | "password"
-                    | "secret"
-                    | "clientsecret"
-                    | "authorization"
-                    | "token"
-                    | "accesstoken"
-                    | "refreshtoken"
-                    | "cookie"
-                    | "privatekey"
-            ) || sensitive_arguments(value)
-        }),
-        Value::Array(items) => items.iter().any(sensitive_arguments),
-        Value::String(text) => settings::sensitive(text) || text.contains("PRIVATE KEY-----"),
-        _ => false,
-    }
-}
-
 impl Access {
     pub(in crate::host) fn has_mcp(&self) -> bool {
         self.entries.values().any(|e| e.endpoint.is_some())
@@ -219,7 +195,7 @@ impl Access {
     ) -> Result<String, String> {
         let entry = self.entries.get(id).ok_or(CHANGED)?;
         let endpoint = entry.endpoint.as_deref().ok_or(CHANGED)?;
-        if sensitive_arguments(args) {
+        if library::skills::sensitive_arguments(args) {
             return Err(
                 "Keep credentials out of MCP arguments. Use the service sign-in in Settings."
                     .into(),

@@ -158,7 +158,7 @@ fn discovery_pages_and_partial_results_stay_bound_and_sanitized() {
     assert_eq!(p.method(), "app/installed");
     p.result(json!({"apps":[{"id":"chat","enabled":true,"callable":true}]}))
         .unwrap();
-    assert_eq!(p.method(), "plugin/list");
+    assert_eq!(p.method(), "plugin/installed");
     p.result(json!({"marketplaces":[{"plugins":[{"id":"example@local","name":"example","installed":true,"enabled":false,"availability":"DISABLED_BY_ADMIN"}]}]})).unwrap();
     assert_eq!(p.method(), "mcpServerStatus/list");
     p.result(json!({"data":[{"name":"codex_apps","runtimeStatus":"connected","authStatus":"oAuth","httpUrl":"https://secret.invalid","tools":{"query":{"name":"query","_meta":{"connector_id":"chat"}}}}],"nextCursor":"next"})).unwrap();
@@ -200,6 +200,173 @@ fn discovery_pages_and_partial_results_stay_bound_and_sanitized() {
     assert!(!serde_json::to_string(items).unwrap().contains("secret"));
     assert_eq!(p.events.last(), Some(&Event::Probed));
     assert!(!p.sent.iter().any(|v| v["method"] == "thread/start"));
+}
+
+fn discovery() -> Peer {
+    let mut p = authenticated(Config {
+        probe: true,
+        usage_only: true,
+        discovery: true,
+        ..native()
+    });
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert_eq!(p.method(), "app/list");
+    p
+}
+
+#[test]
+fn catalog_limits_are_scoped_to_notifications_and_correlated_replies() {
+    let p = discovery();
+    let id = p.current()["id"].as_u64().unwrap();
+    let accepted = |frame| p.adapter.accepts_large_catalog(&frame);
+    assert!(accepted(json!({"id":id,"result":{"data":[]}})));
+    let notification = json!({"method":"app/list/updated","params":{"data":[]}});
+    assert!(accepted(notification.clone()));
+    assert!(
+        !Peer::new(config())
+            .adapter
+            .accepts_large_catalog(&notification)
+    );
+    for bad in [
+        json!({"id":id+1,"result":{"data":[]}}),
+        json!({"id":id,"error":{"message":"invalid"}}),
+        json!({"id":id,"method":"app/list/updated","params":{"data":[]}}),
+        json!({"method":"app/list/updated","params":{"data":{}}}),
+        json!({"method":"app/list/updated","params":{"data":[]},"result":{}}),
+        json!({"method":"turn/started","params":{"data":[]}}),
+    ] {
+        assert!(!accepted(bad));
+    }
+    let normal = authenticated(native());
+    assert!(!normal.adapter.accepts_large_catalog(&json!({
+        "id":normal.current()["id"], "result":{"data":[]}
+    })));
+}
+
+#[test]
+fn real_scale_directory_preserves_late_pages_and_installed_tools() {
+    let mut p = discovery();
+    assert!(p.current()["params"]["limit"].as_u64().unwrap() >= 5055);
+    let apps: Vec<_> = (0..5053)
+        .map(|i| {
+            json!({
+                "id":format!("app{i}"),"name":format!("Connector {i}"),
+                "isEnabled":true,"isAccessible":false,"description":"x".repeat(900)
+            })
+        })
+        .collect();
+    let snapshot = json!({"data":apps});
+    assert!(serde_json::to_vec(&snapshot).unwrap().len() > 4 * 1024 * 1024);
+    p.notify("app/list/updated", snapshot).unwrap();
+    // An apparently complete notification can be missing the last few apps.
+    p.result(json!({"data":[apps[0]],"nextCursor":"late"}))
+        .unwrap();
+    assert_eq!(p.current()["params"]["cursor"], "late");
+    p.result(json!({"data":[{"id":"app5053","name":"Late"},{"id":"app5054","name":"Last"}]}))
+        .unwrap();
+    assert_eq!(p.method(), "app/installed");
+    p.result(json!({"apps":[{"id":"app5054","enabled":true,"callable":true}]}))
+        .unwrap();
+    p.notify(
+        "app/list/updated",
+        json!({"data":[{"id":"app5054","name":"Last","isAccessible":false}]}),
+    )
+    .unwrap();
+    assert_eq!(p.method(), "plugin/installed");
+    assert_eq!(p.current()["params"], json!({"cwds":["/checkout"]}));
+    p.result(json!({"marketplaces":[{"plugins":[{"id":"disabled@company","name":"Disabled","installed":true,"enabled":false}]}]})).unwrap();
+    assert_eq!(p.method(), "mcpServerStatus/list");
+    assert_eq!(p.current()["params"]["limit"], 1);
+    let tools: serde_json::Map<_, _> = (0..259)
+        .map(|i| {
+            let tool = format!("tool_{i}");
+            (
+                tool.clone(),
+                json!({"name":tool,"description":"x".repeat(4300)}),
+            )
+        })
+        .collect();
+    let page = json!({"data":[{"name":"tools","runtimeStatus":"connected","tools":tools}],"nextCursor":"next"});
+    assert!(serde_json::to_vec(&page).unwrap().len() > 1024 * 1024);
+    p.result(page).unwrap();
+    assert_eq!(p.current()["params"]["cursor"], "next");
+    p.result(json!({"data":[{"name":"last","runtimeStatus":"connected","tools":{}}]}))
+        .unwrap();
+    p.result(json!({"data":[{"cwd":"/checkout","skills":[{"name":"guide","scope":"repo","enabled":true}]}]})).unwrap();
+    let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
+        panic!()
+    };
+    assert_eq!(items.iter().filter(|i| i.kind == "app").count(), 5055);
+    assert_eq!(items.iter().filter(|i| i.kind == "tool").count(), 259);
+    assert!(items.iter().any(|i| i.name == "last" && i.kind == "mcp"));
+    assert!(items.iter().any(|i| i.name == "guide" && i.kind == "skill"));
+    assert!(
+        items.iter().any(|i| i.id == "app:app5054"
+            && i.accessible == Some(true)
+            && i.installed == Some(true))
+    );
+    assert!(items.iter().any(|i| i.id == "plugin:disabled@company"
+        && i.enabled == Some(false)
+        && i.installed == Some(true)));
+    assert!(items[0].installed == Some(true));
+    assert!(!items.iter().any(|i| i.partial));
+    assert!(!p.sent.iter().any(|v| v["method"] == "plugin/list"));
+    assert_eq!(p.events.last(), Some(&Event::Probed));
+}
+
+#[test]
+fn saturated_app_directory_yields_to_installations_and_authorized_integrations() {
+    const MAX: usize = multplx_host::protocol::NativeCapability::MAX_ITEMS;
+    let mut p = discovery();
+    let apps: Vec<_> = (0..=MAX)
+        .map(|i| json!({"id":format!("offer_{i}")}))
+        .collect();
+    p.notify("app/list/updated", json!({"data":apps})).unwrap();
+    p.result(json!({"data":[{"id":"approved","isAccessible":true,"isEnabled":true,"isAuthenticated":true}]})).unwrap();
+    p.result(json!({"apps":[{"id":"late","callable":true,"enabled":true}]}))
+        .unwrap();
+    p.result(json!({"marketplaces":[{"plugins":[{"id":"policy@org","name":"Policy","installed":true,"enabled":false}]}]})).unwrap();
+    p.result(json!({"data":[{"name":"service","runtimeStatus":"connected","tools":{"query":{"name":"query"}}}]})).unwrap();
+    p.result(json!({"data":[{"cwd":"/checkout","skills":[{"name":"guide","enabled":true}]}]}))
+        .unwrap();
+    let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
+        panic!()
+    };
+    assert_eq!(items.len(), MAX);
+    assert!(items.iter().any(|i| i.partial));
+    for title in ["approved", "late", "Policy", "service", "query", "guide"] {
+        assert!(items.iter().any(|i| i.name == title), "{title}");
+    }
+}
+
+#[test]
+fn only_an_unsupported_installed_plugins_method_uses_the_marketplace_fallback() {
+    for code in [-32601, -32000] {
+        let mut p = discovery();
+        p.result(empty()).unwrap();
+        p.result(json!({"apps":[{"id":"docs","enabled":true}]}))
+            .unwrap();
+        assert_eq!(p.method(), "plugin/installed");
+        fail(&mut p, code, "unavailable").unwrap();
+        if code == -32601 {
+            assert_eq!(p.method(), "plugin/list");
+            p.result(json!({"marketplaces":[{"plugins":[{"id":"example@local","name":"example","installed":true}]}]})).unwrap();
+        }
+        assert_eq!(p.method(), "mcpServerStatus/list");
+        p.result(empty()).unwrap();
+        p.result(defaults("skills/list", false)).unwrap();
+        let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
+            panic!()
+        };
+        assert!(items.iter().any(|i| i.id == "app:docs"));
+        assert_eq!(
+            items.iter().any(|i| i.id == "plugin:example@local"),
+            code == -32601
+        );
+        assert_eq!(items.iter().any(|i| i.partial), code != -32601);
+        assert_eq!(p.events.last(), Some(&Event::Probed));
+    }
 }
 
 #[test]
@@ -249,6 +416,7 @@ fn native_login_only_on_explicit_connect_and_provider_rules_apply() {
 fn optional_account_session_catalog_requires_the_complete_identity_pair() {
     let mut cfg = existing();
     cfg.codex_workspace_approved = true;
+    cfg.account = Some(binding(existing()));
     let mut p = account(cfg.clone());
     fail(&mut p, -32601, "unsupported").unwrap();
     assert_eq!(p.method(), "model/list");
@@ -327,12 +495,96 @@ fn stale_profile_model_does_not_hide_catalog_or_silently_reroute_a_turn() {
 fn token_budget_and_unlimited_sentinel_are_independent_of_authentication() {
     let mut p = authenticated(native());
     p.until("account/rateLimits/read");
-    p.result(json!({"ordinaryUsageAllowed":null,"rateLimits":{"billingModel":"tokens","individualLimit":{"unit":"tokens","used":"20000","limit":"unlimited","remainingPercent":100}}})).unwrap();
+    p.result(json!({"ordinaryUsageAllowed":null,"rateLimits":{"billingModel":"tokens","credits":{"unlimited":false,"balance":"100"},"individualLimit":{"unit":"tokens","used":"20000","limit":"unlimited","remainingPercent":100}}})).unwrap();
     assert!(
         matches!(p.events.last(),Some(Event::AccountUsage{allowed:None,details,..}) if
         details.billing_model.as_deref()==Some("tokens") && details.currency.is_none()
-        && details.unlimited==Some(true) && details.remaining_percent.is_none()
+        && details.unlimited==Some(false) && details.remaining_percent.is_none()
+        && details.credit_balance.as_deref()==Some("100") && details.spending_limit.as_deref()==Some("Unlimited")
         && details.consumed.as_deref()==Some("20000"))
     );
     assert_eq!(p.method(), "skills/list");
+}
+
+#[test]
+fn explicit_workspace_denial_stops_connection_and_pre_submission_check() {
+    for (field, denial) in [("canAccessWithSession", false), ("isDeactivated", true)] {
+        let mut denied = session();
+        denied["sessions"][0]["workspaces"][0][field] = json!(denial);
+        let mut p = account(existing());
+        assert_eq!(p.result(denied.clone()), Err(Error::OrganizationPolicy));
+        assert!(p.events.is_empty());
+        let mut p = account(native());
+        let mut allowed = session();
+        allowed["sessions"][0]["workspaces"][0][field] = Value::Null;
+        p.result(allowed).unwrap();
+        p.until("thread/start");
+        p.result(defaults("thread/start", true)).unwrap();
+        p.result(auth()).unwrap();
+        assert_eq!(p.result(denied), Err(Error::OrganizationPolicy));
+        assert!(p.apply(start()).is_err());
+        assert!(!p.sent.iter().any(|m| m["method"] == "turn/start"));
+    }
+}
+
+#[test]
+fn missing_kind_cannot_rotate_a_verified_workspace_or_hide_an_identity_change() {
+    let mut c = existing();
+    c.codex_workspace_approved = true;
+    let mut p = account(c.clone());
+    let mut org = session();
+    org["sessions"][0]["workspaces"][0]["kind"] = json!("workspace");
+    p.result(org.clone()).unwrap();
+    let Event::Account(pin) = &p.events[0] else {
+        panic!()
+    };
+    c.account = Some(pin.clone());
+    org["sessions"][0]["workspaces"][0]["kind"] = Value::Null;
+    let mut refreshed = account(c.clone());
+    refreshed.result(org.clone()).unwrap();
+    assert_eq!(refreshed.events.first(), Some(&Event::Account(pin.clone())));
+    let mut changed = open(c);
+    let mut next = auth();
+    next["userId"] = json!("other-user");
+    org["sessions"][0]["userId"] = json!("other-user");
+    changed.result(next).unwrap();
+    assert_eq!(changed.result(org), Err(Error::Auth));
+}
+
+#[test]
+fn implicit_selection_requires_a_unique_provider_default_or_profile_preference() {
+    for defaults in [false, true] {
+        let mut c = native();
+        c.model = Some("alphabetical".into());
+        c.implicit_model = true;
+        let mut p = authenticated(c.clone());
+        assert!(!p.adapter.args().iter().any(|s| s.starts_with("model=")));
+        let models = json!({"data":[{"model":"alphabetical","isDefault":defaults},{"model":"other","isDefault":defaults}]});
+        assert_eq!(p.result(models.clone()), Err(Error::Model));
+        let mut p = init(c);
+        let mut v = policy();
+        v["config"]["model"] = json!("alphabetical");
+        p.result(v).unwrap();
+        p.result(json!({"requirements":null})).unwrap();
+        p.result(auth()).unwrap();
+        p.result(session()).unwrap();
+        p.result(models).unwrap();
+        assert_eq!(p.method(), "account/rateLimits/read");
+    }
+}
+
+#[test]
+fn personal_pro_uses_the_same_identity_and_explicit_provider_allowance() {
+    let mut p = open(native());
+    let mut pro = auth();
+    pro["account"]["planType"] = json!("pro");
+    p.result(pro).unwrap();
+    p.result(session()).unwrap();
+    p.until("account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert!(
+        matches!(p.events.last(),Some(Event::AccountUsage{allowed:Some(true),details,..}) if details.subscription.as_deref()==Some("pro"))
+    );
+    p.until("thread/start");
 }

@@ -142,7 +142,7 @@ fn native_apply_is_account_bound_atomic_and_restores_only_assignments() {
     other.provider = "cursor".into();
     assert!(launch(state, &other).instructions.is_empty());
     let mut reloaded: State = serde_json::from_slice(&serde_json::to_vec(state).unwrap()).unwrap();
-    assert_eq!(Inventory::capture(&reloaded).rows(None).len(), 1);
+    assert_eq!(Inventory::capture(&reloaded).ordered(None).len(), 1);
     assert_eq!(
         launch(&reloaded, &agent).instructions,
         launched.instructions
@@ -151,14 +151,31 @@ fn native_apply_is_account_bound_atomic_and_restores_only_assignments() {
     assert!(launch(&reloaded, &agent).instructions.is_empty());
     let mut switched = state.clone();
     switched.providers.get_mut("codex").unwrap().cli_profile = Some("separate-profile".into());
-    assert!(Inventory::capture(&switched).rows(None).is_empty());
+    assert!(Inventory::capture(&switched).ordered(None).is_empty());
     assert!(launch(&switched, &agent).instructions.is_empty());
     reloaded.providers.get_mut("codex").unwrap().identity = "cli:different".into();
-    assert!(Inventory::capture(&reloaded).rows(None).is_empty());
+    assert!(Inventory::capture(&reloaded).ordered(None).is_empty());
     assert!(launch(&reloaded, &agent).instructions.is_empty());
     let mut remove = choice(&view(&host)["items"][0]);
     remove.enabled = false;
     remove.remove = true;
+    for invalid in [
+        NativeChoice {
+            roles: vec![],
+            ..remove.clone()
+        },
+        NativeChoice {
+            conversation_id: None,
+            ..remove.clone()
+        },
+    ] {
+        assert!(
+            Inventory::capture(host.store.state())
+                .review(None, std::slice::from_ref(&invalid))
+                .is_err()
+        );
+        assert!(host.native_apply(None, &[invalid]).is_err());
+    }
     host.native_apply(None, &[remove]).unwrap();
     assert!(launch(host.store.state(), &agent).instructions.is_empty());
 }
@@ -276,12 +293,48 @@ fn native_permissions_distinguish_provider_defaults_from_explicit_exclusions() {
 
 #[test]
 fn native_pages_fit_the_pipe_and_are_bound_to_provider_project_and_revision() {
-    let entries = (0..LIMIT + 1)
-        .map(|n| capability(&format!("tool-{n}")))
-        .collect();
+    // A large marketplace followed by actual user integrations and a
+    // separate tool listing. Only normalized, synthetic metadata here.
+    let mut entries = (0..5055)
+        .map(|n| NativeCapability {
+            installed: Some(n >= 5040),
+            enabled: Some(n >= 5040),
+            accessible: Some(n >= 5040),
+            ..capability(&format!("marketplace-{n}"))
+        })
+        .collect::<Vec<_>>();
+    entries.extend((0..472).map(|n| NativeCapability {
+        kind: "tool".into(),
+        ..capability(&format!("tool-{n}"))
+    }));
+    entries.extend((0..23).map(|n| NativeCapability {
+        kind: "plugin".into(),
+        enabled: Some(n > 0),
+        ..capability(&format!("installed-{n}"))
+    }));
+    entries.push(entries[5054].clone());
     let (_temp, host) = fixture(entries);
+    let state = host.store.state();
+    assert!(
+        launch(state, &state.chats[MAIN].agent)
+            .instructions
+            .is_empty()
+    );
     let mut page = view(&host);
     assert!(page["native_observed_at"]["codex"].is_number());
+    assert_eq!(page["warnings"], json!([]));
+    let initial = page["items"].as_array().unwrap();
+    assert!(initial.iter().any(|row| row["name"] == "marketplace-5054"));
+    assert!(
+        initial
+            .iter()
+            .any(|row| row["name"] == "installed-0" && row["disabled"] == true)
+    );
+    assert!(
+        initial[..510]
+            .iter()
+            .all(|row| row["native"]["installed"] == true)
+    );
     let mut seen = BTreeSet::new();
     let first = page["native_cursor"].as_str().unwrap().to_owned();
     let settings = inspection::Settings::capture(&host);
@@ -303,7 +356,19 @@ fn native_pages_fit_the_pipe_and_are_bound_to_provider_project_and_revision() {
             )
             .unwrap();
     }
-    assert_eq!(seen.len(), LIMIT);
+    assert_eq!(seen.len(), 5055 + 472 + 23);
+    let tail = &page["items"][0];
+    assert_eq!(tail["native"]["installed"], false);
+    let saved = Inventory::capture(host.store.state())
+        .review(
+            None,
+            &[NativeChoice {
+                enabled: false,
+                ..choice(tail)
+            }],
+        )
+        .unwrap();
+    assert_eq!(saved[0]["name"], tail["name"]);
     let mut inventory = Inventory::capture(host.store.state());
     let empty = json!({"items":[],"warnings":[]});
     assert!(
@@ -501,6 +566,22 @@ fn native_and_file_sources_remain_independent_on_collision_or_file_failure() {
             .contains("native item")
     );
     assert_eq!(combined["items"][1]["warnings"], json!([]));
+    let (_skill_temp, skill_host) = fixture(vec![NativeCapability {
+        kind: "skill".into(),
+        ..capability("guide")
+    }]);
+    let aliases=Inventory::capture(skill_host.store.state()).append(
+        json!({"warnings":[],"items":[{"name":"guide","kind":"skill","source":"shared","alternate_sources":["cursor","codex"],"warnings":[]}]}),
+        None,None
+    ).unwrap();
+    assert_eq!(aliases["items"].as_array().unwrap().len(), 2);
+    assert!(
+        aliases["items"][0]["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("native item")
+    );
+    assert_eq!(aliases["items"][1]["native"]["provider"], "codex");
     let directory = host.home.join("artifacts/settings");
     crate::store::private_directory(&directory).unwrap();
     std::fs::write(directory.join("tools-v1.json"), "corrupt").unwrap();
@@ -520,4 +601,180 @@ fn native_and_file_sources_remain_independent_on_collision_or_file_failure() {
         "attempt",
     );
     assert!(rejected.is_err());
+}
+
+#[test]
+fn native_workspace_exclusion_survives_project_chat_exception_for_siblings() {
+    let parent = NativeCapability {
+        kind: "mcp".into(),
+        id: "mcp:books".into(),
+        excludable: true,
+        ..capability("Books")
+    };
+    let tool = NativeCapability {
+        kind: "tool".into(),
+        id: "tool:search".into(),
+        parents: vec![parent.id.clone()],
+        ..capability("Lookup")
+    };
+    let (_temp, mut host) = fixture(vec![parent, tool]);
+    let before = view(&host);
+    let rows = before["items"].as_array().unwrap();
+    let mut disable = choice(rows.iter().find(|r| r["name"] == "Books").unwrap());
+    disable.enabled = false;
+    disable.roles = vec!["implementer".into(), "reviewer".into()];
+    disable.conversation_id = None;
+    let mut use_tool = choice(rows.iter().find(|r| r["name"] == "Lookup").unwrap());
+    use_tool.roles = disable.roles.clone();
+    use_tool.conversation_id = None;
+    let scope = Inventory::capture(host.store.state());
+    let review = scope
+        .review(None, &[disable.clone(), use_tool.clone()])
+        .unwrap();
+    assert_eq!(review[0]["name"], "Books");
+    assert!(
+        scope
+            .review(Some("elsewhere"), std::slice::from_ref(&disable))
+            .is_err()
+    );
+    host.native_apply(None, &[disable.clone(), use_tool.clone()])
+        .unwrap();
+    let mut state = host.store.state().clone();
+    assert!(
+        Inventory::capture(&state)
+            .review(None, &[use_tool])
+            .is_err()
+    );
+    let mut exception = state.native.assignments[&key(&disable.id, None)].clone();
+    exception.project_id = Some("checkout".into());
+    exception.conversation_id = Some("chosen".into());
+    exception.roles = vec!["implementer".into()];
+    exception.enabled = true;
+    let scoped_key = key(&disable.id, Some("checkout"));
+    state
+        .native
+        .assignments
+        .insert(scoped_key.clone(), exception);
+    let library = Inventory::capture(&state)
+        .append(json!({"items":[],"warnings":[]}), Some("checkout"), None)
+        .unwrap();
+    for row in library["items"].as_array().unwrap() {
+        let rule = &row["native"]["exclusions"][0];
+        assert_eq!(rule["roles"], json!(["implementer", "reviewer"]));
+        assert_eq!(rule["except_roles"], json!(["implementer"]));
+        assert_eq!(rule["except_conversation_id"], "chosen");
+        assert!(!row.to_string().contains("mcp:books"));
+    }
+    let mut agent = state.chats[MAIN].agent.clone();
+    agent.role = "implementer".into();
+    agent.target.conversation_id = "chosen".into();
+    agent.project_id = Some("checkout".into());
+    let allowed = launch(&state, &agent);
+    assert!(allowed.native_disabled.is_empty());
+    assert!(allowed.instructions.contains("Lookup"));
+    for (project, role, cid) in [
+        ("checkout", "implementer", "sibling"),
+        ("checkout", "reviewer", "chosen"),
+        ("elsewhere", "implementer", "chosen"),
+    ] {
+        let mut other = agent.clone();
+        other.project_id = Some(project.into());
+        other.role = role.into();
+        other.target.conversation_id = cid.into();
+        let scoped = launch(&state, &other);
+        assert_eq!(scoped.native_disabled, ["mcp:books"]);
+        assert!(!scoped.instructions.contains("Lookup"));
+    }
+    state
+        .native
+        .assignments
+        .get_mut(&scoped_key)
+        .unwrap()
+        .suspended = true;
+    assert_eq!(launch(&state, &agent).native_disabled, ["mcp:books"]);
+    state
+        .native
+        .assignments
+        .get_mut(&scoped_key)
+        .unwrap()
+        .suspended = false;
+    state.providers.get_mut("codex").unwrap().digest = "changed".into();
+    assert_eq!(launch(&state, &agent).native_disabled, ["mcp:books"]);
+    state.providers.get_mut("codex").unwrap().identity = "cli:other".into();
+    assert!(launch(&state, &agent).native_disabled.is_empty());
+}
+
+#[test]
+fn priority_and_explicit_omissions_survive_item_and_allocation_limits() {
+    let mut selected = capability("Chosen");
+    selected.accessible = None;
+    let (_temp, mut host) = fixture(vec![selected.clone()]);
+    host.native_apply(None, &[choice(&view(&host)["items"][0])])
+        .unwrap();
+    let state = host.store.state();
+    let remote = NativeCapability {
+        kind: "connector".into(),
+        installed: Some(false),
+        authenticated: Some(true),
+        ..capability("Connected")
+    };
+    let mut inventory = state.native.clone();
+    let entries = vec![
+        NativeCapability {
+            installed: Some(false),
+            ..capability("Offer")
+        },
+        NativeCapability {
+            enabled: Some(false),
+            ..capability("Installed")
+        },
+        remote,
+        selected,
+    ];
+    for (count, bytes) in [
+        (2, MAX_METADATA_BYTES),
+        (
+            NativeCapability::MAX_ITEMS,
+            entries[2].metadata_bytes() + entries[3].metadata_bytes(),
+        ),
+    ] {
+        record_bounded(
+            &mut inventory,
+            "codex",
+            &state.providers["codex"],
+            entries.clone(),
+            count,
+            bytes,
+        );
+        let list = inventory
+            .append(json!({"items":[],"warnings":[]}), None, None)
+            .unwrap();
+        assert!(
+            list["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("2 items were omitted")
+        );
+        assert_eq!(list["items"][0]["name"], "Chosen");
+        let second = &list["items"][1];
+        assert_eq!(second["name"], "Connected");
+        assert_eq!(second["native"]["requires_installation"], false);
+        assert!(second["blocked"].is_null());
+    }
+}
+
+#[test]
+fn repeated_native_events_share_the_pending_catalog_budget() {
+    let mut pending = None;
+    accumulate(&mut pending, vec![capability("Existing")]);
+    let mut batch = vec![NativeCapability::default(); NativeCapability::MAX_ITEMS - 1];
+    batch.last_mut().unwrap().name = "Last".into();
+    accumulate(&mut pending, batch);
+    assert!(!pending.as_ref().unwrap()[0].partial);
+    accumulate(&mut pending, vec![capability("Extra")]);
+    let staged = pending.unwrap();
+    assert_eq!(staged.len(), NativeCapability::MAX_ITEMS);
+    assert!(staged[0].partial);
+    assert_eq!(staged[0].name, "Existing");
+    assert_eq!(staged.last().unwrap().name, "Last");
 }

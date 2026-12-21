@@ -6,23 +6,36 @@ import SwiftUI
     enum Tab: String, CaseIterable { case all = "All", skills = "Skills", tools = "Tools", history = "History" }
 
     var presented = false
-    var token: ComposerToken?
-    var tab: Tab = .all
-    var query = ""
+    var token: ComposerToken? { didSet { if oldValue != token { filter() } } }
+    private var openingToken: ComposerToken?
+    var replacement: ComposerToken? { presented ? openingToken : token }
+    private(set) var needsDiscovery = false
+    var tab: Tab = .all { didSet { if tab != oldValue { filter() } } }
+    var query = "" { didSet { if query != oldValue { filter() } } }
     var highlight = 0
     private(set) var loading = false
     private(set) var warning: String?
     private(set) var target: NativeTarget?
-    private(set) var choices = [ComposerChoice]()
-    private(set) var recent = [String]()
-    var refresh = UUID()
+    private(set) var context: LibraryContext?
+    private(set) var discovering = false
+    static let pageSize = 32
+    private var index: ComposerIndex?
+    @ObservationIgnored private var matches = [Int]()
+    private(set) var count = 0
+    private(set) var offset = 0
+    private(set) var results = [ComposerChoice]()
+    var recent: [String] { index?.recent ?? [] }
+    var hasChoices: Bool { index?.entries.isEmpty == false }
+    var refresh: UUID?
 
     var open: Bool { presented || token != nil }
 
     func show() {
+        openingToken = token
+        query = token?.query ?? ""
         token = nil
+        refresh = nil
         tab = .all
-        query = ""
         highlight = 0
         presented = true
     }
@@ -33,24 +46,33 @@ import SwiftUI
         highlight = 0
     }
 
-    func load(host: NativeHostStore?, agent: NativeAgent?) async {
+    func load(host: NativeHostStore?, agent: NativeAgent?, draft: MessageDraft? = nil) async {
         target = nil
-        choices = []
-        recent = []
+        context = nil
+        discovering = false
+        needsDiscovery = false
+        index = nil
+        filter()
         warning = nil
         loading = false
-        guard open else { return }
+        guard open, !presented || tab != .history else { return }
         guard let host, let agent, let current = ExtensionSettings.current(host) else {
             warning = "Reconnect to load skills and tools."
             return
         }
         loading = true
+        let scope = LibraryContext(host)
         let catalog = try? await LibraryCatalog.read(host: host, target: current, projectID: agent.projectID)
         guard !Task.isCancelled else { return }
         let legacy: SkillCatalog? = try? await ExtensionSettings.read(.skills, host: host, target: current)
         guard !Task.isCancelled else { return }
+        let selection = ComposerChoice.Selection(draft)
+        let prepared = await Task.detached(priority: .userInitiated) {
+            ComposerIndex(items: catalog?.items ?? [], legacy: legacy?.skills ?? [], agent: agent, selection: selection)
+        }.value
+        guard !Task.isCancelled else { return }
         loading = false
-        guard ExtensionSettings.current(host) == current,
+        guard ExtensionSettings.current(host) == current, LibraryContext(host) == scope,
               host.snapshot?.agents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
         else {
             warning = "This chat changed. Refresh to check access."
@@ -60,34 +82,81 @@ import SwiftUI
             warning = "Some items couldn’t load. Check Tools in Settings."
         }
         target = agent.target
-        choices = ComposerChoice.choices(catalog?.items ?? [], legacy: legacy?.skills ?? [], for: agent)
-        recent = ComposerChoice.recent(choices, messages: agent.messages)
+        context = scope
+        index = prepared
+        filter()
+        guard let catalog else { return }
+        let missing = catalog.nativeObservedAt?[agent.provider] == nil
+        // Typing a path, email or shell variable should not launch a CLI.
+        // Only opening the picker or explicitly refreshing can start discovery.
+        guard presented else {
+            needsDiscovery = missing && host.snapshot?.providers.contains(where: {
+                $0.id == agent.provider && $0.state == "connected" && $0.account?.isEmpty == false
+            }) == true
+            return
+        }
+        guard missing || refresh != nil else { return }
+        discovering = true
+        let refreshed = try? await catalog.discoverIfMissing(host: host, target: current, projectID: agent.projectID,
+                                                             provider: agent.provider, force: refresh != nil)
+        guard !Task.isCancelled else { return }
+        discovering = false
+        guard let refreshed, LibraryContext(host) == scope else {
+            target = nil
+            index = nil
+            filter()
+            warning = "This chat changed. Refresh to check access."
+            return
+        }
+        if refreshed.warnings.count > catalog.warnings.count {
+            warning = "Some provider tools are unavailable. Retry discovery in Tools."
+        }
+        guard refreshed.nativeObservedAt?[agent.provider] != nil else { return }
+        let replacement = await Task.detached(priority: .userInitiated) {
+            ComposerIndex(items: refreshed.items, legacy: legacy?.skills ?? [], agent: agent, selection: selection)
+        }.value
+        guard !Task.isCancelled, LibraryContext(host) == scope else { return }
+        let selected = results.indices.contains(highlight) ? results[highlight].id : nil
+        index = replacement
+        filter()
+        if let selected, let position = matches.firstIndex(where: {
+            replacement.entries[$0].choice.id == selected && replacement.entries[$0].choice.enabled
+        }) {
+            move(to: position)
+        }
     }
 
-    var results: [ComposerChoice] {
+    private func filter() {
         let term = token?.query ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = choices.filter { choice in
-            if token == nil && (tab == .skills && !choice.skill || tab == .tools && choice.skill) { return false }
-            return choice.matches(term)
-        }
-        func rank(_ item: ComposerChoice) -> Int {
-            if !item.enabled { return 20 }
-            if !term.isEmpty {
-                if item.name.localizedCaseInsensitiveCompare(term) == .orderedSame { return 0 }
-                if item.name.lowercased().hasPrefix(term.lowercased()) { return 1 }
-            }
-            return 2 + (recent.firstIndex(of: item.id) ?? 5)
-        }
-        return filtered.sorted { lhs, rhs in
-            let a = rank(lhs), b = rank(rhs)
-            return a == b ? lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending : a < b
-        }
+        let skills = token == nil && (tab == .skills || tab == .tools) ? tab == .skills : nil
+        matches = index?.matches(term, skills: skills) ?? []
+        count = matches.count
+        offset = 0
+        highlight = 0
+        updatePage()
     }
+
+    private func updatePage() {
+        guard let index else { results = []; return }
+        results = matches.dropFirst(offset).prefix(Self.pageSize).map { index.entries[$0].choice }
+    }
+
+    private func move(to position: Int) {
+        guard matches.indices.contains(position) else { return }
+        let next = position / Self.pageSize * Self.pageSize
+        if next != offset { offset = next; updatePage() }
+        highlight = position - offset
+    }
+
+    func page(_ direction: Int) { move(to: offset + Self.pageSize * direction) }
 
     func advance(_ amount: Int) {
-        let count = results.prefix(while: \.enabled).count
-        guard count > 0 else { return }
-        highlight = (highlight + count + amount) % count
+        guard let index, !matches.isEmpty else { return }
+        let position = offset + highlight
+        for step in 1...matches.count {
+            let next = (position + amount * step + matches.count) % matches.count
+            if index.entries[matches[next]].choice.enabled { move(to: next); return }
+        }
     }
 
     func accept(_ select: (ComposerChoice) -> Void) {
@@ -136,7 +205,7 @@ struct ComposerToolBrowser: View {
                 Spacer()
                 Text(LibraryAudience.label(agent.provider)).foregroundStyle(.secondary)
                 AstraIconButton("Refresh skills and tools", icon: "refresh") { tools.refresh = UUID() }
-                    .disabled(tools.loading)
+                    .disabled(tools.loading || tools.discovering || tools.tab == .history)
                 AstraIconButton("Close skills and tools", icon: "x") { tools.presented = false }
             }
             HStack(spacing: 6) {
@@ -167,8 +236,7 @@ struct ComposerToolBrowser: View {
             }
         }
         .onAppear { searching = true }
-        .onChange(of: tools.query) { _, _ in tools.highlight = 0 }
-        .onChange(of: tools.tab) { _, _ in tools.highlight = 0; searching = true }
+        .onChange(of: tools.tab) { _, _ in searching = true }
         .onExitCommand { tools.presented = false }
         .padding(14)
         .frame(width: 404, height: 434, alignment: .topLeading)
@@ -187,11 +255,14 @@ struct ComposerSuggestions: View {
             if tools.loading {
                 HStack { ProgressView().controlSize(.small); Text("Loading skills and tools…") }
             } else {
+                if tools.discovering {
+                    Text("Checking provider tools…").font(.caption).foregroundStyle(.secondary)
+                }
                 if let warning = tools.warning {
                     Text(warning).font(.caption).foregroundStyle(.orange)
                 }
-                if rows.isEmpty && tools.warning == nil {
-                    Text(tools.choices.isEmpty ? "Add skills or tools in Settings." : "No matching skills or tools.")
+                if rows.isEmpty && tools.warning == nil && !tools.discovering {
+                    Text(!tools.hasChoices ? "Add skills or tools in Settings." : "No matching skills or tools.")
                         .foregroundStyle(.secondary)
                 } else if !rows.isEmpty {
                     ScrollViewReader { proxy in
@@ -207,6 +278,22 @@ struct ComposerSuggestions: View {
                         .onChange(of: tools.highlight) { _, index in proxy.scrollTo(index) }
                         .onChange(of: rows.first?.id) { _, _ in proxy.scrollTo(0, anchor: .top) }
                     }
+                }
+                if tools.count > ComposerTools.pageSize {
+                    HStack(spacing: 6) {
+                        Button("Previous") { tools.page(-1) }.disabled(tools.offset == 0)
+                        Spacer()
+                        Text("\(tools.offset + 1)–\(tools.offset + rows.count) of \(tools.count)").monospacedDigit()
+                        Spacer()
+                        Button("Next") { tools.page(1) }.disabled(tools.offset + rows.count >= tools.count)
+                    }
+                    .buttonStyle(.link).font(.caption)
+                    .accessibilityIdentifier("composer-tool-pages")
+                }
+                if inline && tools.needsDiscovery {
+                    Button("Discover provider tools…", action: tools.show)
+                        .buttonStyle(.link)
+                        .accessibilityIdentifier("composer-tool-discover")
                 }
                 if inline {
                     Text("↑↓ Browse    ↩ Choose    Esc Keep typing").font(.caption).foregroundStyle(.secondary)
@@ -229,7 +316,11 @@ struct ComposerSuggestions: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
                             Text(verbatim: row.name).fontWeight(.medium).lineLimit(1)
-                            if tools.recent.contains(row.id) { Text("Recent").font(.caption2).foregroundStyle(.secondary) }
+                            if tools.recent.contains(row.id) {
+                                Text("Recent").font(.caption2).foregroundStyle(.secondary)
+                            } else if row.assigned && row.enabled && !inline && !selected {
+                                Text("Assigned").font(.caption2).foregroundStyle(.secondary)
+                            }
                             Spacer(minLength: 0)
                             Text(verbatim: status).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                         }

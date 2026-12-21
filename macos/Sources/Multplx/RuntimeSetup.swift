@@ -81,6 +81,8 @@ struct RuntimeSetup: View {
     @State private var backgroundIssue: String?
     @State private var chooseUpdate = false
     @State private var inspectLegacy = false
+    @State private var history: HistoryImportModel?
+    @State private var reviewProvider: ChatHarness?
     @State private var exportResult: String?
     @State private var advanced = false
     @AppStorage(MacPreference.menuBarAttention.rawValue) private var menuBarAttention = true
@@ -169,7 +171,10 @@ struct RuntimeSetup: View {
         case .projects:
             ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
                 .id(workspace.home)
-        case .models: ModelsSettings(workspace: workspace).id(workspace.home)
+        case .models:
+            ModelsSettings(workspace: workspace)
+                .environment(\.reviewConnection, reviewProvider)
+                .id(workspace.home)
         case .usage: UsageSettings(workspace: workspace).id(workspace.home)
         case .library: LibrarySettings(workspace: workspace, navigate: select).id(workspace.home)
         case .mcp, .skills:
@@ -195,6 +200,7 @@ struct RuntimeSetup: View {
             UserPreferencesSettings(model: instructions, application: workspace.application, handoff: perform) {
                 select(.models)
             }
+            .sheet(item: $history) { HistorySheet(model: $0, historyHome: HistoryImportButton.historyHome(workspace)) }
         case .appearance: options { ChatAppearanceSettings() }
         case .notifications:
             options {
@@ -265,6 +271,15 @@ struct RuntimeSetup: View {
         case .inspectLegacy:
             inspectLegacy = true
             select(.tools)
+        case .history:
+            if let target = ExtensionSettings.current(workspace.host) {
+                history = HistoryImportModel(host: workspace.host, target: target)
+            }
+        case .connection(let provider):
+            reviewProvider = provider
+            select(.models)
+        case .session(let target):
+            workspace.showAgent(target)
         case .background(let enabled):
             backgroundIssue = nil
             select(.workspace)
@@ -278,6 +293,7 @@ struct RuntimeSetup: View {
 
     private func select(_ item: SetupSection) {
         guard !instructions.locked else { return }
+        if item != .models { reviewProvider = nil }
         switch item {
         case .github: workspace.showTool(.github)
         case .browser: workspace.showTool(.browser)

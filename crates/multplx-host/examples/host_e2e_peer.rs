@@ -174,7 +174,7 @@ impl Peer {
             "app/installed" => {
                 json!({"apps":[{"id":"slack","name":"Slack"},{"id":"drive","name":"Google Drive"}]})
             }
-            "plugin/list" => {
+            "plugin/installed" | "plugin/list" => {
                 json!({"marketplaces":[{"name":"enterprise","plugins":[{"name":"handbook","id":"handbook@enterprise","enabled":true,"installed":true}]}]})
             }
             "skills/list" => {
@@ -902,6 +902,12 @@ impl Peer {
     }
 
     fn progress(&mut self) {
+        if self.text == "wait" && self.controls.join("drop-active").exists() {
+            // The test has observed our turn ID. Simulate transport loss
+            // without a terminal event or an interrupt acknowledgement.
+            self.record("peer-loss", Value::Null);
+            process::exit(1);
+        }
         if self.login && self.controls.join("finish-login").exists() {
             self.login = false;
             fs::remove_file(self.controls.join("signed-out")).unwrap();

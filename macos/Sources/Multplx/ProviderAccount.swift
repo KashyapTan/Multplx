@@ -73,9 +73,13 @@ struct ProviderAccount: Equatable, Sendable {
         let maskedEmail = email.count == 2 && email.allSatisfy { masked($0, limit: 2) }
         if provider == "cursor" { return parts.count == 1 && maskedEmail ? value : nil }
         if provider == "claude" {
-            guard parts.count == 2 || (parts.count == 3 && maskedEmail),
-                  parts.suffix(2).first == "Claude", let plan = parts.last,
-                  !plan.isEmpty else { return nil }
+            let fields = parts.dropFirst(maskedEmail ? 1 : 0)
+            guard let label = fields.first else { return nil }
+            let plan: String
+            if fields.count == 2, label == "Claude", let text = fields.last { plan = text }
+            else if fields.count == 1, label == "Claude" || label.hasPrefix("Claude ") {
+                plan = String(label.dropFirst("Claude ".count))
+            } else { return nil }
             let known = ["pro", "max", "ultra", "team", "enterprise", "business", "api", "free", "edu"]
             let suffix = known.contains(plan.lowercased()) ? " " + plan.capitalized : ""
             return (maskedEmail ? parts[0] + " · " : "") + "Claude" + suffix

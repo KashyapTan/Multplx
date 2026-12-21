@@ -10,7 +10,8 @@ mod view;
 
 const STALE: &str =
     "Native tools changed. Refresh the Tool Library and review the selection again.";
-const LIMIT: usize = 2048;
+const MAX_ASSIGNMENTS: usize = 6144;
+const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const MISSING: &str =
     "The provider did not confirm this item. Refresh discovery or remove the assignment.";
 
@@ -28,6 +29,7 @@ struct Scan {
     binding: String,
     observed: u64,
     partial: bool,
+    omitted: usize,
     items: BTreeMap<String, NativeCapability>,
 }
 
@@ -110,10 +112,51 @@ impl NativeCapability {
         true
     }
 
+    // Order by confirmed use before unrelated marketplace entries.
+    fn priority(&self) -> usize {
+        if self.blocked().is_none() && self.accessible == Some(true) {
+            0
+        } else if self.installed == Some(true)
+            || self.authenticated == Some(true)
+            || !matches!(self.kind.as_str(), "app" | "plugin")
+        {
+            1
+        } else {
+            2
+        }
+    }
+
+    // Count retained allocations, including the account-scoped lookup key.
+    // Descriptions and provider locators can dwarf the public item count.
+    fn metadata_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of::<String>()
+            + 64
+            + self.id.capacity()
+            + self.name.capacity()
+            + self.description.capacity()
+            + self.kind.capacity()
+            + self.invocation.as_ref().map_or(0, String::capacity)
+            + self.parents.capacity() * std::mem::size_of::<String>()
+            + self.parents.iter().map(String::capacity).sum::<usize>()
+    }
+
+    // A provider may expose an already authorized account integration
+    // independently of an installation. Unknown state is not confirmation.
+    fn requires_installation(&self) -> Option<bool> {
+        (self.installed == Some(false)).then(|| {
+            !(matches!(self.kind.as_str(), "app" | "connector")
+                && !self.restricted
+                && self.enabled == Some(true)
+                && self.accessible == Some(true)
+                && self.authenticated == Some(true))
+        })
+    }
+
     fn blocked(&self) -> Option<&'static str> {
         if self.restricted {
             Some("Restricted by provider policy. Review access with your administrator.")
-        } else if self.installed == Some(false) {
+        } else if self.requires_installation() == Some(true) {
             Some("Install this item through the original provider, then refresh.")
         } else if self.enabled == Some(false) {
             Some("Disabled in the provider. Enable it there, then refresh.")
@@ -127,6 +170,46 @@ impl NativeCapability {
     }
 }
 
+/// Staging is separate from the verified cache. Adapters normally return
+/// one bounded catalog. Multiple callbacks must share the same limits.
+pub(super) fn accumulate(
+    pending: &mut Option<Vec<NativeCapability>>,
+    entries: Vec<NativeCapability>,
+) {
+    let mut remaining = MAX_METADATA_BYTES * 2;
+    let mut slots = NativeCapability::MAX_ITEMS;
+    if let Some(previous) = pending.as_ref() {
+        slots = slots.saturating_sub(previous.len());
+        for item in previous {
+            remaining = remaining.saturating_sub(item.metadata_bytes());
+        }
+    }
+    let mut incoming = entries;
+    let mut omitted = false;
+    incoming.retain(|item| {
+        let size = item.metadata_bytes();
+        if slots == 0 || size > remaining {
+            omitted = true;
+            return false;
+        }
+        remaining -= size;
+        slots -= 1;
+        true
+    });
+    if let Some(previous) = pending.as_mut() {
+        previous.append(&mut incoming);
+    } else {
+        incoming.shrink_to_fit();
+        *pending = Some(incoming);
+    }
+    if omitted && let Some(items) = pending {
+        if items.is_empty() {
+            items.push(NativeCapability::default());
+        }
+        items[0].partial = true;
+    }
+}
+
 /// Called after the pinned account probe and its exit are verified.
 pub(super) fn record(
     inventory: &mut Inventory,
@@ -134,15 +217,40 @@ pub(super) fn record(
     account: &setup::Account,
     entries: Vec<NativeCapability>,
 ) {
+    record_bounded(
+        inventory,
+        provider,
+        account,
+        entries,
+        NativeCapability::MAX_ITEMS,
+        MAX_METADATA_BYTES,
+    );
+}
+
+fn record_bounded(
+    inventory: &mut Inventory,
+    provider: &str,
+    account: &setup::Account,
+    mut entries: Vec<NativeCapability>,
+    item_limit: usize,
+    mut remaining: usize,
+) {
     let mut scan = Scan {
         owner: owner(provider, account),
         binding: binding(account),
         observed: now(),
-        partial: entries.len() > LIMIT,
         ..Default::default()
     };
-    let mut ambiguous = BTreeSet::new();
-    for mut item in entries.into_iter().take(LIMIT) {
+    let assigned = inventory
+        .assignments
+        .values()
+        .filter(|s| s.owner == scan.owner)
+        .map(|s| s.id.as_str())
+        .collect::<BTreeSet<_>>();
+    // Keep an index of the adapter's already bounded metadata. Sort only
+    // small keys, never clone the full catalog or any raw response.
+    let mut ranked = Vec::with_capacity(entries.len());
+    for (index, item) in entries.iter_mut().enumerate() {
         scan.partial |= item.partial;
         if !item.sanitize() {
             scan.partial = true;
@@ -162,16 +270,34 @@ pub(super) fn record(
             .collect();
         // Only gated tools require their original adapter key at launch.
         if !item.selectable && !item.excludable {
-            item.id.clear();
+            item.id = String::new();
         }
-        if let Some(old) = scan.items.get(&id)
-            && old != &item
-        {
-            ambiguous.insert(id);
-            scan.partial = true;
+        item.description.shrink_to_fit();
+        let rank = if assigned.contains(id.as_str()) {
+            0
         } else {
-            scan.items.insert(id, item);
+            item.priority() + 1
+        };
+        ranked.push((rank, index, id));
+    }
+    ranked.sort_unstable_by_key(|(priority, index, _)| (*priority, *index));
+    let mut ambiguous = BTreeSet::new();
+    for (_, index, id) in ranked {
+        let item = std::mem::take(&mut entries[index]);
+        if let Some(old) = scan.items.get(&id) {
+            if old != &item {
+                ambiguous.insert(id);
+                scan.partial = true;
+            }
+            continue;
         }
+        let size = item.metadata_bytes();
+        if size > remaining || scan.items.len() >= item_limit {
+            scan.omitted += 1;
+            continue;
+        }
+        remaining -= size;
+        scan.items.insert(id, item);
     }
     for id in ambiguous {
         scan.items.remove(&id);
@@ -364,10 +490,9 @@ impl Host {
             next.projects.select(id)?;
         }
         let inventory = Inventory::capture(&next);
-        let rows = inventory.rows(project);
         let generation = next.native.generation.wrapping_add(1);
         for choice in choices {
-            let row = rows.get(choice.id.as_str()).ok_or(STALE)?;
+            let row = inventory.row(project, &choice.id).ok_or(STALE)?;
             row.check(project, choice)?;
             let key = key(&choice.id, project);
             if choice.remove {
@@ -425,7 +550,7 @@ impl Host {
                 ));
             }
         }
-        if next.native.assignments.len() > 3 * LIMIT {
+        if next.native.assignments.len() > MAX_ASSIGNMENTS {
             return Err("Remove unused native assignments before adding more.".into());
         }
         next.native.generation = generation;

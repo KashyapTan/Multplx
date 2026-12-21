@@ -89,13 +89,16 @@ struct MessageComposer: View {
         let target: NativeTarget
         let provider, role: String
         let projectID, permission: String?
-        let refresh: UUID
+        let context: LibraryContext?
+        let presented: Bool
+        let refresh: UUID?
     }
 
     private var request: ToolRequest? {
-        guard tools.open, let recipient else { return nil }
+        guard tools.open, !tools.presented || tools.tab != .history, let recipient else { return nil }
         return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
-                           projectID: recipient.projectID, permission: recipient.preferences?.permission, refresh: tools.refresh)
+                           projectID: recipient.projectID, permission: recipient.preferences?.permission,
+                           context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh)
     }
 
     var body: some View {
@@ -111,13 +114,10 @@ struct MessageComposer: View {
                 .buttonStyle(.plain).font(.caption)
                 .accessibilityIdentifier(editorID + "-active-skill")
             }
+            if recipient?.provider == "claude" {
+                claudeNotice
+            }
             if !attachments.isEmpty {
-                if recipient?.provider == "claude", trimmedText.hasPrefix("/") {
-                    Text("Claude receives slash commands with attachments as text. Remove attachments to request a native skill.")
-                        .font(.caption).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(editorID + "-command-notice")
-                }
                 AttachmentRow(attachments: attachments, onRemove: remove)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
@@ -221,7 +221,7 @@ struct MessageComposer: View {
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
-        .task(id: request) { await tools.load(host: host, agent: recipient) }
+        .task(id: request) { await tools.load(host: host, agent: recipient, draft: content) }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
@@ -232,6 +232,26 @@ struct MessageComposer: View {
                 queuedImports.removeAll()
                 if !content.sending { content.discardAttachments(using: store) }
             }
+        }
+    }
+
+    @ViewBuilder private var claudeNotice: some View {
+        let converted = draft.hasPrefix(ComposerInvocation.claudeRequest)
+        if converted || (!attachments.isEmpty && ComposerInvocation.leadingCommand(draft)?.first == "/") {
+            HStack {
+                Text(converted ? "Claude will receive a text request. Skill use is up to the agent."
+                     : "Claude treats slash commands with attachments as text. You can ask the agent to use the skill with these files.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(converted ? Color.secondary : Color.orange)
+                    .accessibilityIdentifier(editorID + "-command-notice")
+                Button(converted ? "Undo" : "Ask with files") {
+                    ComposerInvocation.toggleClaudeRequest(content)
+                    focusRequest += 1
+                }
+                .fixedSize().disabled(busy || content.unconfirmed)
+                .accessibilityIdentifier(editorID + "-command-convert")
+            }
+            .font(.caption)
         }
     }
 
@@ -301,13 +321,13 @@ struct MessageComposer: View {
 
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
-              let recipient, recipient.target == tools.target,
-              host?.snapshot?.agents.contains(where: {
+              let recipient, recipient.target == tools.target, let host, tools.context == LibraryContext(host),
+              host.snapshot?.agents.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
-              }) == true, tools.choices.contains(choice) else { return }
+              }) == true, tools.results.contains(choice) else { return }
         do {
-            try action.apply(to: content, replacing: tools.token)
+            try action.apply(to: content, replacing: tools.replacement)
         } catch {
             content.error = error.localizedDescription
         }

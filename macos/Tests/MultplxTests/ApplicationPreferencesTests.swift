@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -60,7 +61,7 @@ private actor ApplicationPeer: NativeHostTransport {
             let imported = try #require(request["values"] as? [String: Any])
             #expect(Set(imported.keys) == Set(fields.keys))
             #expect(imported["chat.text_size"] as? Int == 17)
-            values = imported
+            values = imported.merging(values) { _, saved in saved }
             values["application.worker_access"] = false
             values["application.cli_access"] = false
         case "read":
@@ -232,6 +233,12 @@ extension ApplicationPreferencesTests {
         #expect(handoff("export_diagnostics") == .exportDiagnostics)
         #expect(handoff("choose_app_update") == .chooseUpdate)
         #expect(handoff("inspect_legacy") == .inspectLegacy)
+        #expect(handoff("review_history") == .history)
+        #expect(handoff("review_connection", ["provider": .string("codex")]) == .connection(.codex))
+        #expect(handoff("review_session", ["conversation_id": .string("unavailable")]) == .unavailable)
+        let session = ApplicationState.Proposal(id: "test", actor: "main", operation: "review_session",
+                                                summary: nil, arguments: ["conversation_id": .string("leaf")])
+        #expect(ApplicationHandoff(session, github: nil, snapshot: AgentFixture.snapshot()) == .session(AgentFixture.target("leaf")))
         #expect(handoff("set_preferences") == nil)
     }
 }
@@ -263,5 +270,121 @@ extension ApplicationPreferencesTests {
         #expect(workspace.notices.issue != nil)
         #expect(model.state?.values["notifications.enabled"] == .boolean(false))
         #expect(await peer.edits == [["notifications.enabled"]])
+    }
+}
+
+extension ApplicationPreferencesTests {
+    @Test func offlineOptOutSurvivesRelaunchAndCorrectsHost() async throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(17, forKey: "chatTextSize")
+        defaults.set(true, forKey: "alertsEnabled")
+        let peer = ApplicationPeer()
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let delivery = Notices.Delivery(available: true, authorize: {
+            Issue.record("Unexpected notification reauthorization")
+            return false
+        }, add: { _ in }, remove: { _ in })
+        do {
+            let host = NativeHostStore(home: home, transport: peer)
+            let first = Workspace(demo: true, host: host, welcomeDefaults: defaults, noticeDelivery: delivery)
+            first.application.bind(first)
+            await host.refresh()
+            try await waitForSettings { first.application.current }
+            #expect(first.application.state?.values["notifications.enabled"] == .boolean(true))
+        }
+        defaults.set(false, forKey: "alertsEnabled")
+        let host = NativeHostStore(home: home, transport: peer)
+        let next = Workspace(demo: true, host: host, welcomeDefaults: defaults, noticeDelivery: delivery)
+        next.application.bind(next)
+        await host.refresh()
+        try await waitForSettings { next.application.current }
+        #expect(!next.notices.enabled)
+        #expect(next.application.state?.values["notifications.enabled"] == .boolean(false))
+        #expect(await peer.edits == [["notifications.enabled"]])
+    }
+
+    @Test func libraryApprovalRequiresCurrentResolvedToolAndExactAudience() throws {
+        let choice: ApplicationValues = ["id": .string("tool"), "revision": .string("current"),
+                                         "roles": .list([.string("reviewer")]), "providers": .list([.string("codex")]),
+                                         "enabled": .boolean(true)]
+        let details: ApplicationValues = ["name": .string("Example"), "source": .string("shared"), "kind": .string("skill"),
+                                          "effect": .string("Enable"), "remove": .boolean(false),
+                                          "file_source": .string("/fixture/skill"), "script_count": .integer(2)]
+        let operation = "library_apply"
+        var arguments: ApplicationValues = ["choices": .list([.object(choice)])]
+        func proposed() -> ApplicationState.Proposal {
+            .init(id: "test", actor: "main", operation: operation, summary: nil, arguments: arguments)
+        }
+        #expect(proposed().needsToolReview)
+        #expect(ReviewedTool.validated(proposed()) == nil)
+        var tool = choice.merging(details) { _, new in new }
+        arguments["reviewed_tools"] = .list([.object(tool)])
+        let approved = try #require(ReviewedTool.validated(proposed())?.first)
+        #expect(approved.name == "Example" && approved.scriptCount == 2 && approved.fileSource == "/fixture/skill")
+        tool["revision"] = .string("replaced")
+        arguments["reviewed_tools"] = .list([.object(tool)])
+        #expect(ReviewedTool.validated(proposed()) == nil)
+        tool["revision"] = .string("current")
+        tool["roles"] = .list([.string("orchestrator")])
+        arguments["reviewed_tools"] = .list([.object(tool)])
+        #expect(ReviewedTool.validated(proposed()) == nil)
+    }
+}
+
+extension ApplicationPreferencesTests {
+    @Test func nativeReviewRequiresVerifiedScopeAndExplainsProviderControl() throws {
+        let choice: ApplicationValues = ["id": .string("tool"), "revision": .string("reviewed"),
+                                         "providers": .list([.string("codex")]), "roles": .list([.string("reviewer")]),
+                                         "conversation_id": .string("leaf"), "enabled": .boolean(true)]
+        let native: ApplicationValues = ["provider": .string("codex"), "enabled": .boolean(true), "partial": .boolean(false),
+                                         "selectable": .boolean(false), "restricted": .boolean(false)]
+        var tool = choice
+        tool["source"] = .string("codex")
+        tool["native"] = .object(native)
+        tool["kind"] = .string("plugin")
+        tool["effect"] = .string("Recommend this plugin.")
+        tool["remove"] = .boolean(false)
+        tool["project_id"] = .string("shop")
+        tool["name"] = .string("Example")
+        var arguments: ApplicationValues = ["choices": .list([.object(choice)]), "reviewed_tools": .list([.object(tool)])]
+        func proposed() -> ApplicationState.Proposal {
+            .init(id: "test", actor: "main", operation: "native_apply", summary: nil, arguments: arguments)
+        }
+        #expect(ReviewedTool.validated(proposed()) == nil)
+        arguments["project_id"] = .string("shop")
+        let item = try #require(ReviewedTool.validated(proposed())?.first)
+        #expect(item.native?.selectable == false && item.native?.provider == "codex")
+        #expect(item.projectID == "shop" && item.conversationID == "leaf")
+    }
+
+    @Test func serverActivationReviewsPinnedExecutableAndHidesPaths() async throws {
+        let digest = String(repeating: "a", count: 64)
+        let command = "/fixture/private/example"
+        let details: [String: Any] = ["revision": "reviewed." + digest, "command": command, "executable_sha256": digest,
+                                      "args": ["--data=/fixture/private/data"]]
+        var row: ApplicationValues = [
+            "id": .string("example"), "name": .string("example"), "source": .string("Multplx"), "kind": .string("mcp"),
+            "revision": .string("reviewed"), "effect": .string("Enable server."), "providers": .list([.string("codex")]),
+            "roles": .list([]), "enabled": .boolean(true), "remove": .boolean(false), "local_stdio": .boolean(true)
+        ]
+        func proposal() -> ApplicationState.Proposal {
+            .init(id: "test", actor: "main", operation: "set_mcp_enabled", summary: nil,
+                  arguments: ["name": .string("example"), "revision": .string("reviewed"), "enabled": .boolean(true),
+                              "reviewed_tools": .list([.object(row)])])
+        }
+        #expect(ReviewedTool.validated(proposal()) == nil)
+        row["file_detail"] = .string(String(decoding: try JSONSerialization.data(withJSONObject: details), as: UTF8.self))
+        let item = try #require(ReviewedTool.validated(proposal())?.first)
+        #expect(item.serverReview?.digest == digest)
+        let view = HostedView(ApplicationToolReview(item: item, snapshot: AgentFixture.snapshot())
+            .environment(\.accessibilityEnabled, true), width: 450, height: 600)
+        defer { view.close() }
+        func visible(_ text: String) -> Bool {
+            view.widgetElements().contains { $0.label.contains(text) || $0.value.contains(text) }
+        }
+        try await view.wait(for: "server review") { visible("Copy executable path") }
+        #expect(visible("Enable server.") && visible("Codex") && !visible("/fixture/private"))
     }
 }

@@ -79,15 +79,14 @@ fn replied(s: &Value, id: &str, text: &str) -> bool {
 
 // Hold all three worker prompts open at once. A provider swap, a stale
 // selection or a sequential scheduler cannot satisfy the turn assertions.
-fn matrix(parent: &str) {
-    let lab = Lab::new();
-    let mut h = setup(&lab);
+fn start_matrix(lab: &Lab, parent: &str) -> (Host, Value, Value) {
+    let mut h = setup(lab);
     for (name, var) in [
         ("claude", "MULTPLX_TEST_CLAUDE_PEER"),
         ("cursor", "MULTPLX_TEST_CURSOR_PEER"),
     ] {
         h.main(json!({"op":"adopt_provider","provider":name,"path":std::env::var(var).unwrap()}));
-        accounts::connect(&mut h, &lab, name, "cli");
+        accounts::connect(&mut h, lab, name, "cli");
     }
     let s = h.read("snapshot");
     h.accept(accounts::consent(&s, true));
@@ -121,6 +120,12 @@ fn matrix(parent: &str) {
             a["state"] == "busy" && a["target"]["turn_id"].is_string()
         })
     });
+    (h, connected, active)
+}
+
+fn matrix(parent: &str) {
+    let lab = Lab::new();
+    let (mut h, connected, active) = start_matrix(&lab, parent);
     for (id, p, model, effort) in WORKERS {
         let a = agent(&active, id);
         assert_eq!(a["parent_id"], main_target(&active)["conversation_id"]);
@@ -265,6 +270,26 @@ fn timeout_before_submission_retries_the_saved_input_once() {
     assert_eq!(chat["messages"], agent(&initial, "main")["messages"]);
     assert_eq!(h.accept(request.clone()), receipt);
     assert!(lab.inputs().is_empty());
+    let before = lab.events();
+    let diagnostics = extensions::read(
+        &mut h,
+        json!({"kind":"provider_diagnostics","provider":"codex"}),
+    );
+    let failure = &diagnostics["last_failure"];
+    assert_eq!(failure["operation"], "execution");
+    assert_eq!(failure["category"], "timeout");
+    assert_eq!(failure["retryable"], true);
+    assert_eq!(diagnostics["custom_certificate"], true);
+    assert_eq!(diagnostics["proxy"], true);
+    for private in [
+        "fixture.pem",
+        "proxy.invalid",
+        "queued offline",
+        "fixture-only",
+    ] {
+        assert!(!diagnostics.to_string().contains(private));
+    }
+    assert_eq!(lab.events(), before);
     lab.mark("restore");
     h.main(json!({"op":"resume","account":codex(&initial)["account"]}));
     let done = h.idle();
@@ -477,4 +502,64 @@ fn cursor_ambiguous_store_is_preserved_before_any_provider_process_runs() {
     assert!(lab.events().is_empty());
     h.quit();
     lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin all provider peers"]
+fn mid_turn_peer_loss_fences_only_the_uncertain_worker_even_after_restart() {
+    let lab = Lab::new();
+    let (mut h, _, active) = start_matrix(&lab, "cursor");
+    let target = &agent(&active, "alpha")["target"];
+    let queued = json!({"op":"send","mode":"queue","id":"saved-alpha","target":target,
+        "text":"pending after loss"});
+    let receipt = h.accept(queued.clone());
+    let saved = agent(&h.read("snapshot"), "alpha")["queue"].clone();
+    assert_eq!(saved[0]["text"], "pending after loss");
+    lab.mark("drop-active");
+    let lost = h.until(|s| agent(s, "alpha")["state"] == "uncertain");
+    fs::remove_file(lab.controls.join("drop-active")).unwrap();
+    assert!(lab.events().iter().any(|e| e["event"] == "peer-loss"
+        && e["session"] == target["session_id"]
+        && e["turn"] == target["turn_id"]));
+    assert_eq!(agent(&lost, "alpha")["queue"], saved);
+    for id in ["beta", "gamma"] {
+        let sibling = agent(&lost, id);
+        assert_eq!(sibling["state"], "busy");
+        assert_eq!(
+            sibling["target"]["turn_id"],
+            agent(&active, id)["target"]["turn_id"]
+        );
+        h.accept(json!({"op":"send","target":sibling["target"],"mode":"steer","text":format!("finish {id}")}));
+    }
+    let done =
+        h.until(|s| replied(s, "beta", "finish beta") && replied(s, "gamma", "finish gamma"));
+    for id in ["beta", "gamma"] {
+        ownership(&done, id, &active);
+    }
+    assert_eq!(agent(&done, "alpha")["state"], "uncertain");
+    h.quit();
+    lab.no_children();
+    let mut h = lab.launch();
+    let reopened = h.read("hello");
+    ownership(&reopened, "alpha", &active);
+    let alpha = agent(&reopened, "alpha");
+    assert_eq!(alpha["state"], "uncertain");
+    assert_eq!(h.accept(queued), receipt);
+    h.reject(json!({"op":"resume","target":alpha["target"]}));
+    assert_eq!(agent(&h.read("snapshot"), "alpha")["queue"], saved);
+    h.quit();
+    lab.no_children();
+    let inputs = lab.inputs();
+    assert_eq!(inputs.len(), 6);
+    assert_eq!(inputs.iter().filter(|text| *text == "wait").count(), 3);
+    assert!(!inputs.iter().any(|text| text == "pending after loss"));
+    assert!(
+        !lab.events()
+            .iter()
+            .any(|event| event["session"] == target["session_id"]
+                && matches!(
+                    event["event"].as_str(),
+                    Some("terminal" | "turn/interrupt" | "thread/resume")
+                ))
+    );
 }

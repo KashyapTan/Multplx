@@ -286,7 +286,8 @@ import HostBridge
     }
 
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
-        _ operation: String, _ payload: Payload, id: String = UUID().uuidString
+        _ operation: String, _ payload: Payload, id: String = UUID().uuidString,
+        decodeInBackground: Bool = false
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
@@ -334,9 +335,17 @@ import HostBridge
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         let expectedType = readType ?? "receipt"
+        let decoded: Reply?
+        if settingsRead && decodeInBackground {
+            decoded = await Task.detached(priority: .userInitiated) {
+                try? JSONDecoder().decode(Reply.self, from: response)
+            }.value
+            guard session == generation else { throw NativeHostError.disconnected }
+        } else {
+            decoded = try? JSONDecoder().decode(Reply.self, from: response)
+        }
         guard settingsRead || frame.type == expectedType,
-              frame.type != "receipt" || frame.cursor != nil,
-              let value = try? JSONDecoder().decode(Reply.self, from: response) else {
+              frame.type != "receipt" || frame.cursor != nil, let value = decoded else {
             if shutdown { draining = false }
             invalidate(NativeHostError.invalidFrame)
             throw NativeHostError.invalidFrame

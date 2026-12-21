@@ -56,6 +56,8 @@ import Combine
     @Published private(set) var signingOut = false
     @Published private(set) var pendingSignOut: AccountReview?
     @Published private(set) var active: ChatHarness?
+    @Published private(set) var reviewedProviders: [ChatHarness] = []
+    private var remaining: [ProviderSetup] = []
     @Published private var messages: [ChatHarness: String] = [:]
     private(set) weak var host: NativeHostStore?
     private let open: @MainActor (URL) -> Bool
@@ -187,6 +189,37 @@ import Combine
                       cancelling: cancelled,
                       notice: notice(harness), hostError: host?.problem?.message,
                       harness: harness, blocked: active != nil && active != harness)
+    }
+
+    func connectSelected(_ reviews: [ProviderSetup]) {
+        let providers = reviews.map(\.harness)
+        guard reviewedProviders.isEmpty, active == nil, !changingPlan, !signingOut, refreshingUsage == nil,
+              pendingSignOut == nil, host?.isReady == true, reviews.count > 1,
+              Set(providers).count == reviews.count,
+              reviews.allSatisfy({ $0.canConnectTogether && setup(for: $0.harness) == $0 }) else { return }
+        reviewedProviders = providers
+        remaining = reviews
+        connectNext()
+    }
+
+    // Each host request has its own receipt and completion snapshot. A failed
+    // provider never grants a replacement account or suppresses another CLI.
+    private func connectNext() {
+        while !remaining.isEmpty {
+            let review = remaining.removeFirst()
+            let provider = review.harness
+            if setup(for: provider) == review {
+                prepare(provider, action: .connect)
+                if active != nil { return }
+            }
+            messages[provider] = "The workspace or CLI account changed. Review the current account before connecting."
+        }
+    }
+
+    func endReview() {
+        guard active == nil else { return }
+        remaining.removeAll()
+        reviewedProviders.removeAll()
     }
 
     func select(_ action: ProviderSetup.Action, from review: ProviderSetup) {
@@ -353,8 +386,10 @@ import Combine
             // Cursor drops plan permission when the login becomes uncertain.
             // Verifying the original identity never authorizes charges.
             guard receipt.status == "saved", host.isReady, status(provider) == .connected || (provider == .cursor && status(provider) == .planReview),
-                  let current = info(provider), current.account == review.account, current.version == review.version,
-                  current.accountSource == review.source, host.snapshot?.main?.target == review.target else {
+                  let current = info(provider), current.version == review.version,
+                  current.accountSource == review.source, host.snapshot?.main?.target == review.target,
+                  current.account == review.account || (provider == .claude && current.verifiedFrom == review.account &&
+                      current.account?.isEmpty == false && current.state == "connected") else {
                 throw NativeHostError.stale
             }
             messages[provider] = nil
@@ -532,6 +567,7 @@ import Combine
 
     func cancel() {
         guard let active, !cancelled else { return }
+        remaining.removeAll()
         cancelled = true
         if login != nil { endLogin("Connection cancelled.") }
         else { messages[active] = "Cancelling setup… Waiting for the current check to finish." }
@@ -568,5 +604,6 @@ import Combine
         browser = nil
         if let active { messages[active] = message }
         active = nil
+        if !remaining.isEmpty { connectNext() }
     }
 }

@@ -90,6 +90,23 @@ struct MacPreferenceCatalog {
     }
 
     private var legacyKey: String { "orbit.tasks.layout." + homeID }
+    private var syncKey: String { "application.baseline.v1." + homeID }
+
+    /// Compare against the last acknowledged values across restarts. In
+    /// particular, an offline opt-out must survive the next registration.
+    func acknowledged(_ defaults: UserDefaults) -> ApplicationValues {
+        guard let data = defaults.data(forKey: syncKey),
+              let previous = try? JSONDecoder().decode(ApplicationValues.self, from: data) else { return [:] }
+        var result = ApplicationValues()
+        for (key, value) in previous { result[key] = schema[key]?.validated(value) }
+        return result
+    }
+
+    func remember(_ values: ApplicationValues, defaults: UserDefaults) {
+        guard let validated = try? validated(values), validated != acknowledged(defaults),
+              let data = try? JSONEncoder().encode(validated) else { return }
+        defaults.set(data, forKey: syncKey)
+    }
 
     private func layout(_ defaults: UserDefaults) -> WidgetLayout {
         WidgetLayout(data: defaults.data(forKey: WidgetPreferences.key(homeID)) ?? Data(),
@@ -237,12 +254,14 @@ final class ApplicationPreferences {
     func handoff(_ proposal: ApplicationState.Proposal) -> ApplicationHandoff? {
         guard let workspace else { return nil }
         let profile = PersonalInstructions(host: workspace.host, demo: workspace.demo).profile
-        return ApplicationHandoff(proposal, github: workspace.github.connection, profile: profile)
+        return ApplicationHandoff(proposal, github: workspace.github.connection, profile: profile,
+                                  snapshot: workspace.host.snapshot)
     }
 
     func decide(_ proposal: ApplicationState.Proposal, allow: Bool,
                 reviewed: ApplicationHandoff? = nil, perform: @escaping (ApplicationHandoff) -> Void = { _ in }) {
         guard state?.pending.contains(proposal) == true,
+              !allow || !proposal.needsToolReview || ReviewedTool.validated(proposal) != nil,
               !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else { return }
         submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) {
             if allow, let reviewed { perform(reviewed) }
@@ -301,7 +320,8 @@ final class ApplicationPreferences {
                     let initial = next.values(defaults)
                     try await save(ApplicationRequest(action: "register", schema: next.schema, values: initial),
                                    host: host, target: target)
-                    baseline = initial.merging(baseline.filter { initial[$0.key] != nil }) { _, prior in prior }
+                    let previous = catalog?.homeID == next.homeID ? baseline : next.acknowledged(defaults)
+                    baseline = initial.merging(previous.filter { initial[$0.key] != nil }) { _, prior in prior }
                     catalog = next
                     state = nil
                     queued = true
@@ -323,6 +343,7 @@ final class ApplicationPreferences {
                     state = reply.value
                     baseline = remote
                     await catalog.apply(changes, workspace: workspace)
+                    catalog.remember(remote, defaults: defaults)
                     if changes[MacPreference.alertsEnabled.definition.key] != nil,
                        let message = workspace.notices.issue { issue = message }
                     queued = true
@@ -333,6 +354,7 @@ final class ApplicationPreferences {
                 if !edits.isEmpty {
                     try await save(.init(action: "set", values: edits, revision: revision), host: host, target: target)
                     baseline = local
+                    catalog.remember(local, defaults: defaults)
                     queued = true
                 }
             } catch {

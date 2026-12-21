@@ -1068,6 +1068,9 @@ pub struct ConnectionPreview {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
+    /// Original opaque account binding after a verified identity upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_from: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub execution_blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

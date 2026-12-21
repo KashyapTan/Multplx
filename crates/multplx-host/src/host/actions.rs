@@ -237,6 +237,7 @@ impl State {
                     }
                     binding = inherited.binding;
                     assigned = Some(AssignedEffort {
+                        implicit_model: false,
                         effort: effort.or(inherited.effort),
                         options: inherited.options,
                     });
@@ -264,6 +265,7 @@ impl State {
                         }
                         if delegated || item.model.is_empty() {
                             assigned = Some(AssignedEffort {
+                                implicit_model: choice.model.is_none(),
                                 effort: choice.effort,
                                 options: choice.options,
                             });

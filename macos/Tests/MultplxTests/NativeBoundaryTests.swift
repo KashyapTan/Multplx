@@ -101,6 +101,7 @@ struct NativeBoundaryTests {
                     // Only the shared foreground and background relay reads these
                     // names. Provider settings must remain inert inside the host.
                     let fields: Set<String> = [
+                        #"static let profileNames = ["codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "cursor": "CURSOR_CONFIG_DIR"]"#,
                         #""codex": environment["CODEX_HOME"],"#,
                         #""claude": environment["CLAUDE_CONFIG_DIR"],"#,
                         #""cursor": environment["CURSOR_CONFIG_DIR"] ?? environment["XDG_CONFIG_HOME"].map { $0 + "/cursor" }"#,

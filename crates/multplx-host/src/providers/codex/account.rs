@@ -13,6 +13,7 @@ pub(super) struct Identity {
     method: String,
     provider: String,
     organization: bool,
+    unclassified: bool,
 }
 
 fn id(value: &Value) -> Result<Option<String>> {
@@ -99,6 +100,7 @@ impl Identity {
             label: account["workspaceName"].as_str().and_then(|w| masked(w, 4)),
             plan,
             organization: false,
+            unclassified: false,
         })
     }
 
@@ -157,10 +159,18 @@ impl Identity {
                 Some("personal") => {}
                 Some("workspace") if allow_organization => self.organization = true,
                 Some("workspace") => return Err(Error::CodexWorkspace),
+                None if allow_organization
+                    && (meta.is_some() || session["workspaces"].is_null()) =>
+                {
+                    self.unclassified = true
+                }
                 _ => return Err(Error::Auth),
             }
         }
         if let Some(meta) = meta {
+            if meta["canAccessWithSession"] == false || meta["isDeactivated"] == true {
+                return Err(Error::OrganizationPolicy);
+            }
             if meta["kind"] == "personal" {
                 self.label = Some("Personal".into());
             } else if self.label.is_none() {
@@ -168,6 +178,37 @@ impl Identity {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn missing_catalog(&mut self) -> Result<()> {
+        if self.user.is_none() || self.workspace.is_none() {
+            return Err(Error::AccountMetadata);
+        }
+        self.unclassified = true;
+        Ok(())
+    }
+
+    // Old pins incorporated a workspace-kind tag. Missing optional kind
+    // metadata must not rotate a pin. Every candidate is recomputed with
+    // the same verified provider, profile, user and workspace identifiers.
+    pub(super) fn preserve_scope(&mut self, expected: &str) -> Result<()> {
+        if self.binding()? == expected {
+            return Ok(());
+        }
+        if self.unclassified {
+            self.unclassified = false;
+            if self.binding()? == expected {
+                return Ok(());
+            }
+            self.organization = true;
+        } else {
+            self.unclassified = true;
+        }
+        if self.binding()? == expected {
+            Ok(())
+        } else {
+            Err(Error::Auth)
+        }
     }
 
     pub(super) fn binding(&self) -> Result<String> {
@@ -179,7 +220,9 @@ impl Identity {
                     "codex",
                     self.provider,
                     self.method,
-                    if self.organization {
+                    if self.unclassified {
+                        "cli-unclassified"
+                    } else if self.organization {
                         "cli-organization"
                     } else {
                         "cli"
@@ -240,11 +283,9 @@ impl Identity {
         let individual = &limits["individualLimit"];
         let credits = &limits["credits"];
         let unit = label(&individual["unit"]);
-        let unlimited = if individual["limit"] == "unlimited" {
-            Some(true)
-        } else {
-            individual["unlimited"].as_bool()
-        };
+        // The spend cap and the available credits are separate. Codex
+        // reports a placeholder percentage of 100 for an unlimited cap.
+        let uncapped = individual["limit"] == "unlimited" || individual["unlimited"] == true;
         let details = crate::protocol::UsageDetails {
             organization: self.organization.then(|| self.label.clone()).flatten(),
             subscription: (self.plan != "unknown").then(|| self.plan.clone()),
@@ -252,13 +293,21 @@ impl Identity {
             currency: unit
                 .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
                 .map(|s| s.to_ascii_uppercase()),
-            spending_limit: amount(&individual["limit"]),
+            spending_limit: if uncapped {
+                Some("Unlimited".into())
+            } else {
+                amount(&individual["limit"])
+            },
             consumed: amount(&individual["used"]),
-            remaining: amount(&individual["remaining"]),
+            remaining: if uncapped {
+                None
+            } else {
+                amount(&individual["remaining"])
+            },
             scope: individual.is_object().then(|| "individual".to_owned()),
             remaining_percent: individual["remainingPercent"]
                 .as_u64()
-                .filter(|p| *p <= 100 && unlimited != Some(true)),
+                .filter(|p| *p <= 100 && !uncapped),
             spend_limit_reached: limits["spendControlReached"].as_bool(),
             rate_limit_reached: if !limits["rateLimitReachedType"].is_null() {
                 Some(true)
@@ -267,7 +316,7 @@ impl Identity {
             },
             credit_balance: amount(&credits["balance"]),
             has_credits: credits["hasCredits"].as_bool(),
-            unlimited: unlimited.or_else(|| credits["unlimited"].as_bool()),
+            unlimited: credits["unlimited"].as_bool(),
             ..Default::default()
         };
         let usage = Event::AccountUsage {

@@ -8,6 +8,9 @@ use crate::owner::{ExitProof, Guard, ProcessProof};
 use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
+const MAX_MODELS: usize = 4096;
+const MAX_BATCH: usize = 128;
+
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
     if config.discovery && !(config.probe && config.usage_only && config.account.is_some()) {
         return Err(Error::Policy);
@@ -323,6 +326,45 @@ impl Session {
         Ok(())
     }
 
+    // A single model-list reply expands to a catalog, up to one effort
+    // list and one controls list per model, and ordinary setup operations.
+    // Bound the expansion independently so a quota request or Ready event
+    // can accompany the catalog on a probe, a new session or a resume.
+    fn check_batch(&self, outputs: &[Output]) -> Result<(), Error> {
+        if outputs.len() <= MAX_BATCH {
+            return Ok(());
+        }
+        if !matches!(self.phase, Phase::Opening | Phase::Login)
+            || outputs.len() > MAX_BATCH + 1 + 2 * MAX_MODELS
+        {
+            return Err(Error::Oversize);
+        }
+        let mut catalogs = outputs.iter().filter_map(|output| match output {
+            Output::Event(Event::Models(models)) => Some(models),
+            _ => None,
+        });
+        let models = catalogs.next().ok_or(Error::Oversize)?;
+        if models.len() > MAX_MODELS || catalogs.next().is_some() {
+            return Err(Error::Oversize);
+        }
+        let names: HashSet<_> = models.iter().collect();
+        let mut seen = HashSet::new();
+        for output in outputs {
+            let (model, controls) = match output {
+                Output::Event(Event::Efforts { model, .. }) => (model, false),
+                Output::Event(Event::Controls { model, .. }) => (model, true),
+                _ => continue,
+            };
+            if !names.contains(model) || !seen.insert((model, controls)) {
+                return Err(Error::Model);
+            }
+        }
+        if outputs.len() - 1 - seen.len() > MAX_BATCH {
+            return Err(Error::Oversize);
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, event: &Event) -> Result<(), Error> {
         let opening = matches!(self.phase, Phase::Opening | Phase::Login);
         let running = matches!(self.phase, Phase::Active | Phase::Interrupting);
@@ -393,7 +435,7 @@ impl Session {
                     && efforts.iter().all(|e| id(e)) => {}
             Event::Models(models) if opening => {
                 if (models.is_empty() && !self.config.usage_only)
-                    || models.len() > 4096
+                    || models.len() > MAX_MODELS
                     || !models.iter().all(|m| id(m))
                 {
                     return Err(Error::Model);
@@ -604,20 +646,24 @@ impl Driver {
             self.state.observe(&event)?;
             return Ok(vec![event]);
         }
-        let Some(line) = self.guard.recv(timeout).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::FileTooLarge {
-                Error::Oversize
-            } else {
-                Error::Transport
-            }
-        })?
+        let Some(line) = self
+            .guard
+            .recv_bounded(timeout, self.adapter.frame_limit())
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::FileTooLarge {
+                    Error::Oversize
+                } else {
+                    Error::Transport
+                }
+            })?
         else {
             return Ok(vec![]);
         };
-        if line.len() > MAX_FRAME_BYTES {
-            return Err(Error::Oversize);
-        }
-        let frame = serde_json::from_slice(&line).map_err(|_| Error::Protocol)?;
+        let frame = if line.len() > MAX_FRAME_BYTES {
+            self.adapter.large_frame(&line)?
+        } else {
+            serde_json::from_slice(&line).map_err(|_| Error::Protocol)?
+        };
         if let Some(bridge) = &mut self.bridge
             && matches!(self.state.phase, Phase::Submitted | Phase::Active)
         {
@@ -651,6 +697,7 @@ impl Driver {
             return Ok(events);
         }
         let outputs = self.adapter.handle(input)?;
+        self.state.check_batch(&outputs)?;
         if self.adapter.recheck_status() {
             let c = &self.state.config;
             let after_login = self.state.phase == Phase::Login && c.private_login;
@@ -664,17 +711,6 @@ impl Driver {
             // Hold session/new or session/load until a fresh status confirms
             // the same Cursor user and team after catalog discovery.
             auth::status(&self.guard_exe, c, self.adapter.as_mut())?;
-        }
-        // Catalog probes may report controls and efforts per model. Keep
-        // the smaller limit for turns and any batch containing commands.
-        if outputs.len() > 128
-            && (!self.state.config.probe
-                || outputs.len() > 2 * 4096 + 16
-                || !outputs
-                    .iter()
-                    .all(|output| matches!(output, Output::Event(_))))
-        {
-            return Err(Error::Oversize);
         }
         for output in outputs {
             if self.state.phase == Phase::Terminal {
@@ -837,6 +873,88 @@ mod tests {
         probe.observe(&Event::Models(vec![])).unwrap();
         probe.observe(&Event::Probed).unwrap();
         assert_eq!(probe.phase, Phase::Terminal);
+    }
+
+    fn catalog(count: usize, controls: bool) -> Vec<Output> {
+        let names: Vec<_> = (0..count).map(|i| format!("model-{i}")).collect();
+        let mut outputs = vec![Output::Event(Event::Models(names.clone()))];
+        for model in names {
+            outputs.push(Output::Event(Event::Efforts {
+                model: model.clone(),
+                efforts: vec!["high".into()],
+            }));
+            if controls {
+                outputs.push(Output::Event(Event::Controls {
+                    model,
+                    controls: vec![crate::protocol::ModelControl {
+                        id: "serviceTier".into(),
+                        name: "Service tier".into(),
+                        category: None,
+                        current: None,
+                        values: vec!["fast".into()],
+                        groups: Default::default(),
+                    }],
+                }));
+            }
+        }
+        outputs
+    }
+
+    #[test]
+    fn large_catalogs_allow_setup_commands_and_terminal_events_on_probe_and_turn() {
+        for probe in [true, false] {
+            let mut session = opening();
+            session.config.probe = probe;
+            let mut codex = catalog(64, true);
+            codex.push(Output::Send(json!({"method":"account/rateLimits/read"})));
+            assert_eq!(codex.len(), 130);
+            session.check_batch(&codex).unwrap();
+            let mut claude = vec![Output::Event(Event::Account("a".into()))];
+            claude.extend(catalog(126, false));
+            claude.push(Output::Event(if probe {
+                Event::Probed
+            } else {
+                Event::Ready {
+                    session: "s".into(),
+                    model: "model-0".into(),
+                }
+            }));
+            assert_eq!(claude.len(), 129);
+            session.check_batch(&claude).unwrap();
+            session.config.model = Some("model-0".into());
+            for output in claude {
+                if let Output::Event(event) = output {
+                    session.observe(&event).unwrap();
+                }
+            }
+            assert_eq!(
+                session.phase,
+                if probe { Phase::Terminal } else { Phase::Ready }
+            );
+        }
+    }
+
+    #[test]
+    fn only_bounded_catalog_expansion_gets_extra_space_during_opening() {
+        let session = opening();
+        let ordinary = Output::Event(Event::Progress("progress".into()));
+        assert_eq!(
+            session.check_batch(&vec![ordinary; MAX_BATCH + 1]),
+            Err(Error::Oversize)
+        );
+        let mut mixed = catalog(MAX_MODELS, true);
+        mixed.extend(vec![Output::Send(json!({})); MAX_BATCH]);
+        session.check_batch(&mixed).unwrap();
+        assert_eq!(active().check_batch(&mixed), Err(Error::Oversize));
+        mixed.push(Output::CloseStdin);
+        assert_eq!(session.check_batch(&mixed), Err(Error::Oversize));
+        let mut duplicate = catalog(64, true);
+        duplicate.push(duplicate[1].clone());
+        assert_eq!(session.check_batch(&duplicate), Err(Error::Model));
+        assert_eq!(
+            session.check_batch(&catalog(MAX_MODELS + 1, false)),
+            Err(Error::Oversize)
+        );
     }
 
     #[test]

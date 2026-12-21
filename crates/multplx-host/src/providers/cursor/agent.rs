@@ -40,6 +40,17 @@ fn profile_pin(config: &Config, profile: &Path) -> Result<String, Error> {
     hash.update(home.as_os_str().as_encoded_bytes());
     hash.update([0]);
     hash.update(profile.as_os_str().as_encoded_bytes());
+    // Project state and trust markers may be in a different tree from
+    // settings (notably with XDG_CONFIG_HOME). Never transfer a profile
+    // grant across a change of that tree. The CLI can create it on login.
+    let data = crate::providers::driver::environment::cursor_data(home)?;
+    if data != profile {
+        if data == *home || data.starts_with(&config.home) {
+            return Err(Error::Policy);
+        }
+        hash.update([0]);
+        hash.update(data.as_os_str().as_encoded_bytes());
+    }
     Ok(format!("{:x}", hash.finalize()))
 }
 

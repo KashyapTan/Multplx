@@ -50,7 +50,19 @@ struct ModelsSettings: View {
     }
 }
 
+private enum ReviewConnection: EnvironmentKey {
+    static let defaultValue: ChatHarness? = nil
+}
+
+extension EnvironmentValues {
+    var reviewConnection: ChatHarness? {
+        get { self[ReviewConnection.self] }
+        set { self[ReviewConnection.self] = newValue }
+    }
+}
+
 struct ModelsPane: View {
+    @Environment(\.reviewConnection) private var reviewConnection
     let host: NativeHostStore
     @ObservedObject var connections: ProviderConnections
     var selected: NativeTarget? = nil
@@ -124,6 +136,7 @@ struct ModelsPane: View {
             }
         }
         .task {
+            if let reviewConnection { expanded.insert(reviewConnection) }
             if host.snapshot?.agents.contains(where: { $0.provider == "cursor" && $0.paused && !$0.archived }) == true {
                 expanded.insert(.cursor)
             }

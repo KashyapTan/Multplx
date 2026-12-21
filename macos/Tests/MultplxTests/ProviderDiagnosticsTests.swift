@@ -103,4 +103,39 @@ struct ProviderDiagnosticsTests {
         #expect(!health.sanitizedReport.contains("secret"))
         #expect(!health.sanitizedReport.contains("/secret-path"))
     }
+
+    @Test func proxyDraftRejectsCredentialsBeforeReview() {
+        for value in ["http://user:password@proxy.invalid:80", "https://proxy.invalid:80?token=value",
+                      "http://proxy.invalid:80#fragment", "host%40proxy", "one\ntwo"] {
+            #expect(!ProviderLaunchChange.acceptsInput(value))
+        }
+        #expect(ProviderLaunchChange.acceptsInput("https://proxy.invalid:8080"))
+        #expect(ProviderLaunchChange.acceptsInput("localhost,.example.invalid,127.0.0.1"))
+    }
+
+    @Test func launchChangesStayScopedAndRequireSeparateReset() throws {
+        let url = URL(fileURLWithPath: "/fixture/nonstandard-profile")
+        var profileWrites = [(URL?, String)]()
+        var proxyWrites = [(String, String)]()
+        let folder = ProviderLaunchChange(kind: .folder(url))
+        #expect(!folder.explanation(provider: .cursor).contains(url.path))
+        #expect(folder.explanation(provider: .cursor).contains("Verify the original account"))
+        #expect(profileWrites.isEmpty)
+        for change in [folder, ProviderLaunchChange(kind: .folder(nil)),
+                       ProviderLaunchChange(kind: .proxy(reset: false)), ProviderLaunchChange(kind: .proxy(reset: true))] {
+            try change.apply(provider: .cursor, endpoint: "https://proxy.invalid:8888", bypass: "localhost",
+                             saveProfile: { profileWrites.append(($0, $1)) }, saveProxy: { proxyWrites.append(($0, $1)) })
+        }
+        #expect(profileWrites.map { $0.1 } == ["cursor", "cursor"])
+        #expect(profileWrites.map { $0.0 } == [url, nil])
+        #expect(proxyWrites.map { $0.0 } == ["https://proxy.invalid:8888", ""])
+        #expect(proxyWrites.map { $0.1 } == ["localhost", ""])
+    }
+
+    @Test func individualLimitAndCreditsRemainSeparate() throws {
+        let info = try provider(.codex, details: #"{"currency":"USD","spending_limit":"Unlimited","unlimited":false}"#)
+        let rows = try #require(info.usage?.details?.rows)
+        #expect(rows.contains { $0.label == "Spending limit" && $0.value == "Unlimited" })
+        #expect(rows.contains { $0.label == "Unlimited credits" && $0.value == "No" })
+    }
 }

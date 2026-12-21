@@ -6,6 +6,7 @@ use crate::tools::{MAX_INSPECT_BYTES, digest};
 use serde_json::{Value, json};
 
 mod operations;
+mod review;
 
 const CHANGED: &str = "The settings changed. Read the current values and try again.";
 const FORBIDDEN: &str = "This action requires authorization from the user in the Mac app.";
@@ -105,6 +106,10 @@ struct Proposal {
     arguments: Values,
     // Bind the effect to the reviewed state, never a browser or tool token.
     fingerprint: String,
+    // Paths and commands may be displayed during a native review only.
+    // Require a fresh proposal if the host restarted in the meantime.
+    #[serde(skip)]
+    reviewed_tools: Vec<Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -171,6 +176,9 @@ impl Configuration {
                 let mut view=json!({"id":p.id,"actor":p.caller.name(),"operation":p.operation,"summary":p.summary});
                 if *caller==Caller::App{
                     view["arguments"]=json!(p.arguments);
+                    if !p.reviewed_tools.is_empty(){
+                        view["arguments"]["reviewed_tools"]=json!(p.reviewed_tools);
+                    }
                 }
                 view
             })
@@ -445,14 +453,14 @@ impl Host {
                             return Err(CHANGED.into());
                         }
                         config.apply(&p, patch);
-                    } else if operations::handoff(&p.operation, &p.arguments)? {
+                    } else if operations::handoff(self.store.state(), &p.operation, &p.arguments)? {
                         config.audit(&p, "handoff", None, None);
                         status = "handoff";
                     } else {
                         let request_id = id.strip_prefix("app:").ok_or(FORBIDDEN)?;
-                        let (effect, binding) =
+                        let (effect, binding, reviewed) =
                             self.effect(request_id, &p.operation, &p.arguments)?;
-                        if binding != p.fingerprint {
+                        if binding != p.fingerprint || reviewed != p.reviewed_tools {
                             return Err(CHANGED.into());
                         }
                         config.audit(&p, "approved", None, Some(request_id.into()));
@@ -487,6 +495,7 @@ impl Host {
                     arguments: args.clone(),
                     summary: String::new(),
                     fingerprint: String::new(),
+                    reviewed_tools: vec![],
                 };
                 let mut direct = false;
                 let mut before = Value::Null;
@@ -518,15 +527,25 @@ impl Host {
                     if caller.worker() {
                         return Err(FORBIDDEN.into());
                     }
-                    if !operations::handoff(operation, &args)? {
-                        let (_, binding) = self.effect("preview", operation, &args)?;
+                    if !operations::handoff(self.store.state(), operation, &args)? {
+                        let (_, binding, reviewed) = self.effect("preview", operation, &args)?;
+                        if json!([args, reviewed]).to_string().len() > 48 * 1024 {
+                            return Err("Choose fewer tools in one review.".into());
+                        }
+                        p.reviewed_tools = reviewed;
                         p.fingerprint = binding;
                     }
                     p.summary = operations::summary(operation)?;
                 }
                 if matches!(request, Action::Preview { .. } | Action::Validate { .. }) {
+                    for tool in &mut p.reviewed_tools {
+                        if let Some(fields) = tool.as_object_mut() {
+                            fields.retain(|key, _| !key.starts_with("file_"))
+                        }
+                    }
                     return read(
                         json!({"operation":operation,"summary":p.summary,"before":before,"arguments":p.arguments,
+                        "reviewed_tools":p.reviewed_tools,
                         "requires_approval":!direct,"validation":"request valid; owner rechecks at execution"}),
                     );
                 }

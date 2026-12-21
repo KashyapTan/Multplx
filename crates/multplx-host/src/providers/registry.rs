@@ -164,6 +164,7 @@ impl Registry {
         ProviderInfo {
             execution_blocked: false,
             verified_at_ms: None,
+            verified_from: None,
             controls: Default::default(),
             preview: None,
             auth_source: None,

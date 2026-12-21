@@ -9,6 +9,14 @@ struct ProviderSetupView: View {
     @State private var selection: ChatHarness?
 
     var body: some View {
+        if connections.reviewedProviders.isEmpty {
+            individual
+        } else {
+            ProviderReviewSummary(connections: connections, onSkip: onSkip, onReady: onReady)
+        }
+    }
+
+    @ViewBuilder private var individual: some View {
         let choices = connections.availableProviders
         let preferred = connections.active ?? selection ?? connections.currentProvider
         let provider = choices.contains(preferred) ? preferred : (choices.first ?? preferred)
@@ -48,7 +56,7 @@ struct ProviderSetupView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: setup.phase, initial: true) { _, phase in
-            if phase == .ready && provider == connections.currentProvider { onReady() }
+            if phase == .ready && provider == connections.currentProvider && connections.reviewedProviders.isEmpty { onReady() }
         }
     }
 }
@@ -106,7 +114,9 @@ struct ProviderSetupControls: View {
                 }
                 .accessibilityIdentifier("provider-profile-details")
             }
-            if context != .settings {
+            if context == .welcome && setup.canConnectTogether {
+                ProviderFirstRunSelection(connections: connections, primary: setup).id(provider)
+            } else if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
             if !setup.otherInstallations.isEmpty {
@@ -205,5 +215,128 @@ struct ProviderSetupPrimary: View {
         if action == .check && setup.phase != .account { return "provider-check-again" }
         if action == .open { return "provider-open-login" }
         return settings ? "models-provider-" + setup.harness.rawValue : "chat-connect"
+    }
+}
+
+/// Changing identity, workspace or even the preview invalidates the selection.
+/// Extras start unchecked. A click on the default action only grants that CLI.
+private struct ProviderFirstRunSelection: View {
+    @ObservedObject var connections: ProviderConnections
+    let primary: ProviderSetup
+    @State private var checked: [ChatHarness: ProviderSetup] = [:]
+
+    private var others: [ProviderSetup] {
+        connections.availableProviders.filter { $0 != primary.harness }
+            .map { connections.setup(for: $0) }.filter(\.canConnectTogether)
+    }
+
+    var body: some View {
+        let choices = others
+        let selected = choices.filter { checked[$0.harness] == $0 }
+        if !choices.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Also connect").fontWeight(.medium)
+                ForEach(choices, id: \.harness) { choice in
+                    Toggle(isOn: Binding(get: { checked[choice.harness] == choice }, set: { value in
+                        checked[choice.harness] = value ? choice : nil
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choice.harness.packageName)
+                            Text(verbatim: choice.title).font(.callout).foregroundStyle(AstraStyle.muted)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("provider-add-" + choice.harness.rawValue)
+                }
+                if !selected.isEmpty {
+                    Text("Each selected CLI uses its native settings, integrations and billing policies. Existing charges and limits apply.").font(.callout)
+                    if selected.contains(where: { $0.harness == .codex }) {
+                        Text("Codex shares your active workspace and personal AGENTS.md. Trusted hooks can run commands and see prompts.").font(.callout)
+                    }
+                    if selected.contains(where: { $0.harness == .cursor }) {
+                        Text("Review Cursor plan access separately after connecting.").font(.callout)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 10))
+        }
+        if selected.isEmpty {
+            ProviderSetupPrimary(connections: connections, setup: primary)
+        } else {
+            Button("Connect \(selected.count + 1) accounts") {
+                connections.connectSelected([primary] + selected)
+            }
+            .buttonStyle(AstraButtonStyle(primary: true))
+            .accessibilityLabel("Connect \(selected.count + 1) accounts")
+            .accessibilityIdentifier("provider-connect-selected")
+        }
+    }
+}
+
+private struct ProviderReviewSummary: View {
+    @ObservedObject var connections: ProviderConnections
+    let onSkip: () -> Void
+    let onReady: () -> Void
+    @Environment(\.openModelSettings) private var openModelSettings
+
+    var body: some View {
+        let providers = connections.reviewedProviders
+        let ready = providers.filter { connections.setup(for: $0).phase == .ready }
+        let working = connections.active != nil || connections.changingPlan
+        let currentReady = ready.contains(connections.currentProvider)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(working ? "Connecting accounts…" : "Provider accounts")
+                .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            ForEach(providers, id: \.self) { provider in
+                let setup = connections.setup(for: provider)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(provider.packageName).fontWeight(.medium)
+                        Spacer()
+                        if connections.active == provider { ProgressView().controlSize(.small) }
+                        else if ready.contains(provider) { AstraLabel("Ready", icon: "circle-check") }
+                    }
+                    if setup.offers(.approvePlan) {
+                        ProviderSetupControls(connections: connections, context: .welcome, provider: provider)
+                    } else if !working && !ready.contains(provider) {
+                        Text(verbatim: connections.message(provider) ?? setup.title).font(.callout).textSelection(.enabled)
+                    } else if ready.contains(provider) {
+                        Text(verbatim: setup.detail).font(.callout).foregroundStyle(AstraStyle.muted)
+                    }
+                }
+            }
+            if connections.active != nil {
+                Button("Stop setup") { connections.cancel() }.keyboardShortcut(.cancelAction)
+            } else if !working {
+                if !ready.isEmpty {
+                    Button(currentReady ? "Continue" : "Choose model") {
+                        connections.endReview()
+                        onReady()
+                        if !currentReady { openModelSettings?() }
+                    }
+                    .buttonStyle(AstraButtonStyle(primary: true))
+                }
+                if !currentReady {
+                    Button("Back to setup") { connections.endReview() }
+                }
+                if ready.isEmpty {
+                    Button("Set up later") {
+                        connections.endReview()
+                        onSkip()
+                    }
+                } else if ready.count < providers.count {
+                    Text("Finish other connections in Models & accounts.").font(.callout).foregroundStyle(AstraStyle.muted)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: !working && currentReady && ready.count == providers.count, initial: true) { _, complete in
+            if complete && !providers.isEmpty {
+                connections.endReview()
+                onReady()
+            }
+        }
     }
 }

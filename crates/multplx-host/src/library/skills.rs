@@ -6,7 +6,7 @@ mod privacy;
 use super::{Approved, Candidate, Payload, Skill, discovery};
 pub(crate) use delivery::{Bundles, Delivery, attachment, read, selected};
 use multplx_core::mcp::visible;
-pub(crate) use privacy::{private_file, private_header, sensitive};
+pub(crate) use privacy::{private_file, private_header, sensitive, sensitive_arguments};
 use rustix::fs::Dir;
 use serde::{Deserialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};

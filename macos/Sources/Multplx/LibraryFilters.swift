@@ -4,7 +4,7 @@ struct LibraryFilterMenu: View {
     @Bindable var model: LibraryModel
 
     var body: some View {
-        let types = Set((model.catalog?.items ?? []).map(\.typeLabel)).sorted()
+        let types = model.index.types
         let active = model.filters != LibraryFilters()
         Menu(active ? "Filtered" : "Filters") {
             Menu("Provider") {

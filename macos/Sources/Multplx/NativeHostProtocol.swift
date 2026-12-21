@@ -235,6 +235,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var controls: [String: [ModelControl]] = [:]
     var preview: NativeAccountPreview?
     var executionBlocked = false
+    var verifiedFrom: String?
     enum CodingKeys: String, CodingKey {
         case verifiedAtMs = "verified_at_ms"
         case id, state, models, reason, account, version, efforts, usage, controls, preview
@@ -245,7 +246,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
         case canRetryPrivateLogin = "can_retry_private_login"
-        case cliProfile = "cli_profile", executionBlocked = "execution_blocked"
+        case cliProfile = "cli_profile", executionBlocked = "execution_blocked", verifiedFrom = "verified_from"
     }
 }
 
@@ -273,6 +274,7 @@ extension NativeProviderInfo {
         connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
         loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
         models = try fields.decodeIfPresent([String].self, forKey: .models) ?? []
+        verifiedFrom = try fields.decodeIfPresent(String.self, forKey: .verifiedFrom)
         executionBlocked = try fields.decodeIfPresent(Bool.self, forKey: .executionBlocked) ?? false
         preview = try fields.decodeIfPresent(NativeAccountPreview.self, forKey: .preview)
         controls = try fields.decodeIfPresent([String: [ModelControl]].self, forKey: .controls) ?? [:]

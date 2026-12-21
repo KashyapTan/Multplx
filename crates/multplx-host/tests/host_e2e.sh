@@ -82,6 +82,8 @@ else
       /^test controlled::library::(codex|claude|cursor)_cli .* ok$/ { shared++ }
       /^test controlled::library::(skip_|denied_|project_|checkout_).* ok$/ { controls++ }
       /^test controlled::enterprise::(codex|claude|cursor)_orchestrator .* ok$/ { pairs += 3 }
+      /^test controlled::enterprise::mid_turn_peer_loss_.* ok$/ { loss = 1 }
+      /^test controlled::enterprise::cursor_ambiguous_store_.* ok$/ { store = 1 }
       /^test controlled::enterprise::cursor_workspace_trust_.* ok$/ { trust = 1 }
       /^test controlled::enterprise::claude_discovery_.* ok$/ { connector = 1 }
       /^test controlled::enterprise::native_apps_.* ok$/ { apps = 1 }
@@ -94,7 +96,7 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
-        if (!(pairs == 9 && apps && retry && trust && connector)) exit 1
+        if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
         if (!(matrix == 3 && shared == 3 && controls == 4)) exit 1
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1

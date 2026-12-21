@@ -3,7 +3,11 @@
 use super::*;
 use crate::protocol::NativeCapability as Capability;
 
-const LIMIT: usize = 2048;
+const LIMIT: usize = Capability::MAX_ITEMS;
+// Leave room for installed apps, MCP tools and skills discovered after a
+// saturated directory. Only the highest-priority LIMIT records are emitted.
+const ACTIVE_RESERVE: usize = 8192;
+const APP_PAGE: usize = 6000;
 
 // Restrict overrides to a single provider key. Never permit wildcards,
 // provider-wide defaults, secrets or arbitrary configuration fragments.
@@ -32,7 +36,7 @@ pub(super) struct Inventory {
     rows: BTreeMap<String, Capability>,
     configured: BTreeSet<String>,
     cursors: BTreeSet<String>,
-    partial: bool,
+    pub(super) partial: bool,
 }
 
 fn name(v: &Value) -> Option<&str> {
@@ -68,13 +72,19 @@ impl Inventory {
         id: &str,
         title: &str,
         description: &str,
+        active: bool,
     ) -> Option<&mut Capability> {
         if crate::settings::sensitive(id) || id.contains("://") {
             self.partial = true;
             return None;
         }
         let id = format!("{kind}:{id}");
-        if self.rows.len() >= LIMIT && !self.rows.contains_key(&id) {
+        let ceiling = if active {
+            LIMIT + ACTIVE_RESERVE
+        } else {
+            LIMIT
+        };
+        if self.rows.len() >= ceiling && !self.rows.contains_key(&id) {
             self.partial = true;
             return None;
         }
@@ -104,7 +114,8 @@ impl Inventory {
                 self.partial = true;
                 continue;
             };
-            let Some(row) = self.add("app", &id, title, "Codex app") else {
+            let active = installed || app["isInstalled"] == true || app["isAccessible"] == true;
+            let Some(row) = self.add("app", &id, title, "Codex app", active) else {
                 continue;
             };
             row.excludable = exclusion(&row.id).is_some();
@@ -114,15 +125,19 @@ impl Inventory {
                 row.accessible = app["callable"].as_bool().or(row.accessible);
             } else {
                 row.name = title.into();
-                row.installed = app["isInstalled"].as_bool().or(row.installed);
-                row.enabled = app["isEnabled"].as_bool();
-                row.accessible = app["isAccessible"].as_bool();
+                // app/installed carries the account-bound callable state. A
+                // late directory notification must not overwrite that answer.
+                if row.installed != Some(true) {
+                    row.installed = app["isInstalled"].as_bool().or(row.installed);
+                    row.enabled = app["isEnabled"].as_bool();
+                    row.accessible = app["isAccessible"].as_bool();
+                }
                 row.authenticated = app["isAuthenticated"].as_bool();
             }
         }
     }
 
-    fn plugins(&mut self, v: &Value) -> Result<()> {
+    pub(super) fn plugins(&mut self, v: &Value) -> Result<()> {
         self.partial |= v["marketplaceLoadErrors"]
             .as_array()
             .is_some_and(|a| !a.is_empty());
@@ -139,7 +154,8 @@ impl Inventory {
                     self.partial = true;
                     continue;
                 };
-                let Some(row) = self.add("plugin", &id, title, "Codex plugin") else {
+                let active = p["installed"] == true || p["enabled"] == true;
+                let Some(row) = self.add("plugin", &id, title, "Codex plugin", active) else {
                     continue;
                 };
                 row.excludable = exclusion(&row.id).is_some();
@@ -175,6 +191,7 @@ impl Inventory {
                 if configurable { title } else { &id },
                 title,
                 "Codex MCP server",
+                true,
             ) else {
                 break;
             };
@@ -213,6 +230,7 @@ impl Inventory {
                         &format!("{id}:{tool}"),
                         tool,
                         &format!("Codex MCP - {title}"),
+                        true,
                     ) else {
                         break;
                     };
@@ -267,7 +285,8 @@ impl Inventory {
                         json!([title, scope, skill["path"], skill["pluginId"]]).to_string()
                     )
                 );
-                let Some(row) = self.add("skill", &id, title, &format!("{scope} Codex skill"))
+                let Some(row) =
+                    self.add("skill", &id, title, &format!("{scope} Codex skill"), true)
                 else {
                     break;
                 };
@@ -291,10 +310,13 @@ impl Inventory {
 impl Adapter {
     pub(super) fn discover(&mut self, rpc: Rpc, cursor: Option<&str>) -> Output {
         let params = match rpc {
-            Rpc::Apps => json!({"limit":100,"cursor":cursor,"forceRefetch":cursor.is_none()}),
+            // Codex may push the entire app directory before *each* page.
+            // Ask for a directory-sized page, but honor every cursor because
+            // notifications can precede the final response by several rows.
+            Rpc::Apps => json!({"limit":APP_PAGE,"cursor":cursor,"forceRefetch":cursor.is_none()}),
             Rpc::Installed => json!({"forceRefresh":false}),
-            Rpc::Plugins => json!({"cwds":[self.config.cwd]}),
-            Rpc::Servers => json!({"limit":8,"cursor":cursor,"detail":"toolsAndAuthOnly"}),
+            Rpc::Plugins | Rpc::InstalledPlugins => json!({"cwds":[self.config.cwd]}),
+            Rpc::Servers => json!({"limit":1,"cursor":cursor,"detail":"toolsAndAuthOnly"}),
             Rpc::NativeSkills => json!({"cwds":[self.config.cwd],"forceReload":true}),
             _ => unreachable!(),
         };
@@ -310,9 +332,9 @@ impl Adapter {
             }
             Rpc::Installed => {
                 inventory.apps(&v["apps"], true);
-                Rpc::Plugins
+                Rpc::InstalledPlugins
             }
-            Rpc::Plugins => {
+            Rpc::Plugins | Rpc::InstalledPlugins => {
                 inventory.partial |= inventory.plugins(v).is_err();
                 Rpc::Servers
             }
@@ -324,6 +346,19 @@ impl Adapter {
                 inventory.partial |= inventory.skills(v, &self.config.cwd).is_err();
                 let mut records: Vec<_> =
                     std::mem::take(&mut inventory.rows).into_values().collect();
+                records.sort_by_key(|row| {
+                    let installed = row.installed == Some(true);
+                    let available = row.accessible == Some(true);
+                    (
+                        !installed && !available,
+                        !installed,
+                        row.enabled == Some(false),
+                    )
+                });
+                if records.len() > LIMIT {
+                    inventory.partial = true;
+                    records.truncate(LIMIT);
+                }
                 if inventory.partial {
                     if let Some(first) = records.first_mut() {
                         first.partial = true;
@@ -347,7 +382,7 @@ impl Adapter {
                 && let Some(cursor) = v["nextCursor"].as_str()
                 && !cursor.is_empty()
                 && cursor.len() <= 4096
-                && inventory.cursors.len() < 64
+                && inventory.cursors.len() < 256
                 && inventory.cursors.insert(cursor.into())
             {
                 return Ok(vec![self.discover(rpc, Some(cursor))]);

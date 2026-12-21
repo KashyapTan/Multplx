@@ -10,11 +10,12 @@ enum ApplicationHandoff: Equatable {
     case personal(PersonalInstructions.Profile)
     case exportDiagnostics, chooseUpdate, inspectLegacy
     case background(Bool)
+    case history, connection(ChatHarness), session(NativeTarget)
     case unavailable
 
     @MainActor
     init?(_ proposal: ApplicationState.Proposal, github: CompanionGitHubReader.Connection?,
-          profile: PersonalInstructions.Profile? = nil) {
+          profile: PersonalInstructions.Profile? = nil, snapshot: NativeHostSnapshot? = nil) {
         switch proposal.operation {
         case "open_settings", "open_tool":
             let tool = proposal.operation == "open_tool"
@@ -34,6 +35,20 @@ enum ApplicationHandoff: Equatable {
         case "export_diagnostics": self = .exportDiagnostics
         case "choose_app_update": self = .chooseUpdate
         case "inspect_legacy": self = .inspectLegacy
+        case "review_history": self = .history
+        case "review_connection":
+            guard case .string(let name) = proposal.arguments["provider"], let provider = ChatHarness(rawValue: name) else {
+                self = .unavailable
+                return
+            }
+            self = .connection(provider)
+        case "review_session":
+            guard case .string(let id) = proposal.arguments["conversation_id"],
+                  let agent = snapshot?.agents.first(where: { $0.id == id }) else {
+                self = .unavailable
+                return
+            }
+            self = .session(agent.target)
         case "set_background":
             if case .boolean(let enabled) = proposal.arguments["enabled"] { self = .background(enabled) }
             else { self = .unavailable }

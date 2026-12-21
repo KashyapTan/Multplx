@@ -24,6 +24,22 @@ fn native_tool(name: &str) -> bool {
     name == "Skill" || name.starts_with("mcp__") && !name.starts_with("mcp__multplx__")
 }
 
+// Native approval summaries are retained in the conversation. Check the
+// decoded fields before producing any event, including nested header values.
+// The shared detector recognizes placeholders and unexpanded references.
+fn sensitive_input(key: &str, value: &Value) -> bool {
+    use crate::library::skills::sensitive;
+    match value {
+        Value::Object(fields) => fields.iter().any(|(name, field)| {
+            sensitive(name) || sensitive_input(&name.replace(['-', '_'], ""), field)
+        }),
+        Value::Array(items) => items.iter().any(|item| sensitive_input(key, item)),
+        Value::String(text) => sensitive(text) || sensitive(&format!("{key}={text}")),
+        Value::Null => false,
+        other => sensitive(&format!("{key}={other}")),
+    }
+}
+
 impl Adapter {
     pub(super) fn inventory_request(&mut self) -> Option<Output> {
         if !self.listed || self.phase != Phase::Listing {
@@ -196,6 +212,15 @@ impl Adapter {
                         json!({"behavior":"deny","message":"This native capability is not assigned to this conversation"}),
                     )]);
                 }
+                if native_tool(&tool.name) && sensitive_input("", &tool.input) {
+                    return Ok(vec![response(
+                        id,
+                        json!({
+                            "behavior":"deny",
+                            "message":"Remove credential values and use provider-managed authentication or a credential reference."
+                        }),
+                    )]);
+                }
                 // Do not show a truncated operation and then approve the hidden remainder.
                 let summary = format!("Allow {} once?\n{}", tool.name, tool.input);
                 if summary.len() > 8192 {
@@ -287,7 +312,11 @@ impl Adapter {
         let id = token(&block["id"])?;
         let name = token(&block["name"])?;
         let input = &block["input"];
-        if !self.permitted(name) || !input.is_object() || !self.seen.insert(format!("tool:{id}")) {
+        if !self.permitted(name)
+            || native_tool(name) && crate::library::skills::sensitive(name)
+            || !input.is_object()
+            || !self.seen.insert(format!("tool:{id}"))
+        {
             return Err(Error::Policy);
         }
         self.tools.insert(

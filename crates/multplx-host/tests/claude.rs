@@ -1643,6 +1643,36 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
         ("t2", "mcp__Docs__delete", json!({}), false),
         ("t3", "Skill", json!({"skill":"fixture"}), true),
         ("t4", "Skill", json!({"skill":"other"}), false),
+        (
+            "t5",
+            "mcp__Docs__find",
+            json!({"headers":[{"Authorization":"Bearer synthetic-marker"}]}),
+            false,
+        ),
+        (
+            "t6",
+            "Skill",
+            json!({"skill":"fixture","args":"--password=synthetic-marker"}),
+            false,
+        ),
+        (
+            "t7",
+            "mcp__Docs__find",
+            json!({"client_secret":"synthetic-marker"}),
+            false,
+        ),
+        (
+            "t8",
+            "Skill",
+            json!({"skill":"fixture","args":"TOKEN=${FIXTURE_REF}"}),
+            true,
+        ),
+        (
+            "t9",
+            "mcp__Docs__find",
+            json!({"api_key":"<placeholder>"}),
+            true,
+        ),
     ] {
         frame(
             &mut a,
@@ -1668,7 +1698,7 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
             .unwrap();
         } else {
             assert!(
-                matches!(&out[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny")
+                matches!(&out[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny" && !v.to_string().contains("synthetic-marker"))
             );
         }
         frame(&mut a,json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":!selected}]}})).unwrap();
@@ -1749,4 +1779,90 @@ fn resumed_session_rechecks_managed_policy_on_every_launch() {
             matches!(ready.last(),Some(Output::Event(Event::Ready{session,..})) if session==SESSION)
         );
     }
+}
+
+#[test]
+fn adding_a_user_id_proves_the_old_cli_pin_only_during_verified_account_migration() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let profile = root.join(".claude");
+    std::fs::create_dir(&profile).unwrap();
+    let mut digest = Sha256::new();
+    digest.update(b"claude-default-profile\0");
+    digest.update(profile.as_os_str().as_encoded_bytes());
+    for folder in [&root, &profile] {
+        use std::os::unix::fs::MetadataExt;
+        let meta = folder.metadata().unwrap();
+        digest.update(meta.uid().to_le_bytes());
+        digest.update(meta.dev().to_le_bytes());
+        digest.update(meta.ino().to_le_bytes());
+    }
+    let profile_id = format!("{:x}", digest.finalize());
+    let old = format!(
+        "cli:{:x}",
+        Sha256::digest(
+            json!([
+                "claude",
+                "firstParty",
+                "claude.ai",
+                profile_id,
+                "fixture@example.invalid",
+                "org001"
+            ])
+            .to_string()
+        )
+    );
+    let mut c = Config {
+        existing_native: Some(profile_id),
+        claude_home: Some(profile.clone()),
+        native_home: Some(root.clone()),
+        home: root.join("scratch"),
+        cwd: root.join("work"),
+        executable: root.join("bin/claude"),
+        ..probe_config()
+    };
+    let mut account = status(&profile);
+    let mut a = new(&c).unwrap();
+    a.status(0, account.clone()).unwrap();
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", init())).unwrap();
+    assert!(qualify(&mut a, true).contains(&Output::Event(Event::Account(old.clone()))));
+
+    account["userId"] = json!("subject-1");
+    let mut r = init();
+    r["account"]["userId"] = json!("subject-1");
+    r["account"]["orgId"] = json!("org001");
+    let mut a = new(&c).unwrap();
+    a.status(0, account.clone()).unwrap();
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", r.clone())).unwrap();
+    let out = qualify(&mut a, true);
+    let Output::Event(Event::Account(current)) = &out[0] else {
+        panic!()
+    };
+    assert_ne!(current, &old);
+    assert!(out.contains(&Output::Event(Event::LegacyAccount(old.clone()))));
+    for (field, wrong) in [
+        ("email", "other@example.invalid"),
+        ("orgId", "different"),
+        ("userId", "subject-2"),
+    ] {
+        let mut a = new(&c).unwrap();
+        a.status(0, account.clone()).unwrap();
+        a.handle(Input::Open).unwrap();
+        let mut changed = r.clone();
+        changed["account"][field] = json!(wrong);
+        assert_eq!(frame(&mut a, reply("init", changed)), Err(Error::Auth));
+    }
+    // New pins never fall back to a matching email from another user.
+    c.account = Some(current.clone());
+    for (field, wrong) in [("orgId", "different"), ("userId", "subject-2")] {
+        let mut changed = account.clone();
+        changed[field] = json!(wrong);
+        assert_eq!(new(&c).unwrap().status(0, changed), Err(Error::Auth));
+    }
+    c.account = Some(old);
+    c.usage_only = true;
+    assert_eq!(new(&c).unwrap().status(0, account), Err(Error::Auth));
 }

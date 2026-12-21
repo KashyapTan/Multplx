@@ -206,6 +206,7 @@ impl State {
             chat.agent.provider.clone_from(&option.provider);
             chat.agent.requested_model = Some(option.model.clone());
             chat.assigned_effort = Some(AssignedEffort {
+                implicit_model: false,
                 effort,
                 options: selected.options.clone(),
             });

@@ -102,6 +102,7 @@ struct ComposerInvocationTests {
         let options = ComposerChoice.choices(rows, legacy: [], for: ChatFixture.agent())
         #expect(options.filter(\.enabled).map(\.name) == ["shared"])
         #expect(options.last?.reason?.contains("Duplicate") == true)
+        #expect(ComposerChoice.ambiguousCommands(rows, for: ChatFixture.agent()) == ["$ambiguous"])
 
         var command = row(name: "quick", kind: "command", native: "/quick", provider: "cursor")
         command["native"] = ["provider": "cursor", "restricted": false, "installed": true, "selectable": false,
@@ -110,6 +111,51 @@ struct ComposerInvocationTests {
         let cursor = try JSONDecoder().decode(LibraryCatalog.self, from: Data(commands.utf8)).items
         let entry = try #require(ComposerChoice.choices(cursor, legacy: [], for: ChatFixture.agent(provider: "cursor")).first)
         #expect(entry.enabled && entry.source.contains("Unverified") && entry.invocation == .request("/quick"))
+    }
+
+    @Test func inheritedExclusionsDoNotHideProviderDefaultsFromSiblings() throws {
+        var scoped = row(name: "plugin", kind: "plugin", native: "@plugin", assigned: "child", enabled: false)
+        scoped["roles"] = ["researcher"]
+        scoped["native"] = ["provider": "codex", "restricted": false, "excludable": true,
+                            "selectable": false, "accessible": true, "partial": false,
+                            "exclusions": [["roles": ["researcher"], "conversation_id": "child"]]]
+        var tool = row(name: "lookup", kind: "tool", native: "@lookup", enabled: false)
+        tool["roles"] = []
+        tool["imported"] = false
+        tool["native"] = ["provider": "codex", "restricted": false, "excludable": false,
+                          "selectable": false, "accessible": true, "partial": false,
+                          "exclusions": [["roles": [], "except_roles": ["researcher"], "except_conversation_id": "sibling"]]]
+        let json = try catalog([scoped, tool])
+        let rows = try JSONDecoder().decode(LibraryCatalog.self, from: Data(json.utf8)).items
+        let denied = ChatFixture.agent("child")
+        let allowed = ChatFixture.agent("sibling")
+        let third = ChatFixture.agent("third")
+        #expect(ComposerChoice.choices(rows, legacy: [], for: denied).map(\.enabled) == [false, false])
+        #expect(ComposerChoice.choices(rows, legacy: [], for: allowed).map(\.enabled) == [true, true])
+        #expect(ComposerChoice.choices(rows, legacy: [], for: third).map(\.enabled) == [true, false])
+        let otherRole = NativeAgent(target: allowed.target, name: "Other", role: "reviewer", provider: "codex", state: "idle")
+        #expect(!rows[1].canUse(in: otherRole))
+    }
+
+    @Test func claudeCanKeepFilesAndRestoreTheExactOriginalCommand() throws {
+        let draft = MessageDraft()
+        let original = "/use-db  show stats\n  preserve indentation"
+        let files = [ChatAttachment(reference: "att_one")]
+        draft.attachments = files
+        draft.text = original
+        #expect(throws: ChatFailure.self) { try ComposerInvocation.request("/other").apply(to: draft) }
+        #expect(draft.text == original && draft.attachments == files)
+        ComposerInvocation.toggleClaudeRequest(draft)
+        #expect(!draft.text.hasPrefix("/") && draft.text.hasSuffix(original))
+        #expect(draft.attachments == files && draft.deliveryID == nil)
+        draft.sending = true
+        ComposerInvocation.toggleClaudeRequest(draft)
+        #expect(!draft.text.hasPrefix("/"))
+        draft.sending = false
+        ComposerInvocation.toggleClaudeRequest(draft)
+        #expect(draft.text == original && draft.attachments == files)
+        try ComposerInvocation.request("Use “Search”.").apply(to: draft)
+        #expect(draft.text.hasPrefix(original) && draft.text.hasSuffix("Use “Search”."))
     }
 
     @Test func catalogSearchRecencyKeyboardAndDirectChatAreRecipientScoped() async throws {
@@ -123,7 +169,10 @@ struct ComposerInvocationTests {
         var agent = try #require(host.snapshot?.agents.first { $0.id == "child" })
         agent.messages = [.init(id: "saved", role: "user", text: "Check", status: "sent", attachments: [reference])]
         let tools = ComposerTools()
+        tools.update(token("@use"))
         tools.show()
+        #expect(tools.query == "use" && tools.replacement == token("@use") && tools.token == nil)
+        tools.query = ""
         await tools.load(host: host, agent: agent)
         #expect(await peer.kinds == ["library_list", "skills"])
         #expect(tools.warning == nil && tools.target == agent.target)
@@ -142,6 +191,88 @@ struct ComposerInvocationTests {
         #expect(chosen?.name == "find")
         #expect(tools.handle(#selector(NSResponder.cancelOperation(_:))) { chosen = $0 })
         #expect(!tools.open)
+    }
+
+    @Test func explicitPickerDiscoversNativeSkillsButTypingAloneDoesNotLaunchTheProvider() async throws {
+        let empty = ExtensionSettingsPeer.Response.catalog(try catalog([]))
+        let skills = ExtensionSettingsPeer.Response.catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
+        let data: [String: Any] = ["items": [row(native: "$use-db")], "warnings": [],
+                                   "native_observed_at": ["codex": 111]]
+        let populated = ExtensionSettingsPeer.Response.catalog(
+            String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self))
+        let peer = ExtensionSettingsPeer([empty, skills, empty, skills, .saved, populated], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let agent = try #require(host.snapshot?.main)
+        let tools = ComposerTools()
+        tools.update(token("/use"))
+        await tools.load(host: host, agent: agent)
+        #expect(tools.needsDiscovery && tools.results.isEmpty)
+        #expect(await peer.kinds == ["library_list", "skills"])
+        tools.show()
+        await tools.load(host: host, agent: agent)
+        #expect(await peer.kinds == ["library_list", "skills", "library_list", "skills", "discovery", "library_list"])
+        #expect(tools.results.map(\.name) == ["use-db"])
+        #expect(tools.results.first?.enabled == true && tools.replacement == token("/use"))
+    }
+
+    @Test func largeCatalogFiltersOffersAndPagesSearchWithoutLosingCommandAmbiguity() async throws {
+        func listing(_ name: String, installed: Bool) -> [String: Any] {
+            var result = row(name: name, kind: installed ? "tool" : "app", native: "@unused", enabled: false)
+            result["imported"] = false
+            result["roles"] = []
+            result["native"] = ["provider": "codex", "installed": installed, "accessible": true,
+                                "restricted": false, "partial": false, "selectable": false]
+            return result
+        }
+        var replies = [ExtensionSettingsPeer.Response]()
+        for page in 0..<10 {
+            var rows = (page * 370 ..< min(3698, (page + 1) * 370)).map { listing("offer-\($0)", installed: false) }
+            if page == 0 { rows.append(row(name: "left", native: "$duplicate")) }
+            if page == 9 {
+                rows += (0..<70).map { listing("search-\($0)", installed: true) }
+                rows.append(row(name: "right", native: "$duplicate"))
+                var remote = listing("remote", installed: false)
+                remote["native"] = ["provider": "codex", "installed": false, "authenticated": true,
+                                    "enabled": true, "accessible": true, "requires_installation": false,
+                                    "restricted": false, "partial": false, "selectable": false]
+                rows.append(remote)
+                rows.append(row(name: "zzz", native: "$zzz"))
+                rows.append(row(name: "assigned", native: "$assigned"))
+            }
+            var data: [String: Any] = ["items": rows, "warnings": [], "native_observed_at": ["codex": 1]]
+            if page < 9 { data["native_cursor"] = "fixture-\(page)" }
+            replies.append(.catalog(String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self)))
+        }
+        replies.append(.catalog(#"{"skills":[],"warnings":[],"notice":""}"#))
+        let peer = ExtensionSettingsPeer(replies)
+        let host = await peer.connect()
+        let agent = try #require(host.snapshot?.main)
+        let draft = MessageDraft()
+        draft.text = "$zzz inspect records"
+        let tools = ComposerTools()
+        tools.show()
+        await tools.load(host: host, agent: agent, draft: draft)
+        #expect(tools.count == 75)
+        #expect(tools.results.count == ComposerTools.pageSize)
+        #expect(tools.results.prefix(2).map(\.name) == ["zzz", "assigned"])
+        tools.page(1)
+        #expect(tools.offset == ComposerTools.pageSize)
+        tools.advance(-1)
+        #expect(tools.offset == 0 && tools.highlight == ComposerTools.pageSize - 1)
+        tools.advance(1)
+        #expect(tools.offset == ComposerTools.pageSize && tools.highlight == 0)
+        tools.query = "search-69"
+        #expect(tools.offset == 0 && tools.results.map(\.name) == ["search-69"])
+        tools.query = "right"
+        #expect(tools.results.first?.reason?.contains("Duplicate") == true)
+        tools.query = "offer"
+        #expect(tools.results.isEmpty)
+        tools.query = "remote"
+        #expect(tools.results.first?.enabled == true)
+        tools.query = ""
+        tools.tab = .tools
+        #expect(tools.count == 71 && tools.results.allSatisfy(\.enabled))
+        #expect(await peer.kinds.count == 11)
     }
 
     @Test func activityShowsOnlyScopedObservedOutcomes() throws {

@@ -288,6 +288,8 @@ impl<'a> Source<'a> {
             native: None,
             source_path: candidate.source_path.clone(),
             plugin: candidate.plugin.clone(),
+            alternate_sources: vec![],
+            alternate_plugins: vec![],
             conversation_id: prior.and_then(|r| r.conversation_id.clone()),
             env_file: candidate.env_file.as_ref().map(|file| file.path.clone()),
             env_file_external: candidate.env_file.as_ref().map(|file| file.external),
@@ -362,7 +364,7 @@ impl Candidate {
             self.project,
             self.disabled,
             self.manual,
-            (self.kind == "skill").then_some((&self.name, &self.summary)),
+            (self.kind == "skill").then_some((&self.name, &self.summary, &self.bundle_digest)),
             &self.binding_digest,
             &self.env_file,
             &self.payload,
@@ -378,22 +380,60 @@ impl Review {
         action: &SettingsAction,
     ) -> LibraryResult<Self> {
         let (rows, mut warnings) = Source::collect(root, scope, catalog, action)?;
-        let mut seen = BTreeSet::new();
-        let mut choices = Vec::new();
+        let mut seen = BTreeMap::<String, usize>::new();
+        let mut choices = Vec::<Choice>::new();
         let mut duplicates = 0;
         // A stale or unavailable copy cannot stand in for a matching
         // candidate. Compare live origins only. Apply independently checks
         // destination conflicts against the saved approvals.
         for source in rows {
-            if source.candidate.payload.is_some()
-                && source.candidate.blocked.is_none()
-                && !seen.insert(source.candidate.duplicate_key()?)
-                && source.prior.is_none()
+            let choice = source.choice(root, scope, catalog, !action.is_read())?;
+            if choice.candidate.payload.is_some()
+                && choice.row.blocked.is_none()
+                && !choice.row.changed
             {
-                duplicates += 1;
-                continue;
+                let key = choice.candidate.duplicate_key()?;
+                let index = *seen.entry(key).or_insert(choices.len());
+                // Keep every saved destination independently revocable, even
+                // when separate origins have converged on the same contents.
+                if index != choices.len() && !choice.row.imported {
+                    let first = &mut choices[index].row;
+                    if choice.row.source != first.source
+                        && !first.alternate_sources.contains(&choice.row.source)
+                    {
+                        first.alternate_sources.push(choice.row.source);
+                    }
+                    if let Some(plugin) = choice.row.plugin
+                        && first.plugin.as_ref() != Some(&plugin)
+                        && !first.alternate_plugins.contains(&plugin)
+                    {
+                        first.alternate_plugins.push(plugin);
+                    }
+                    duplicates += 1;
+                    continue;
+                }
             }
-            choices.push(source.choice(root, scope, catalog, !action.is_read())?);
+            choices.push(choice);
+        }
+        for choice in &mut choices {
+            let row = &mut choice.row;
+            if !row.alternate_sources.is_empty() || !row.alternate_plugins.is_empty() {
+                row.alternate_sources.sort();
+                row.alternate_plugins.sort();
+                let sources = row
+                    .alternate_sources
+                    .iter()
+                    .cloned()
+                    .chain(
+                        row.alternate_plugins
+                            .iter()
+                            .take(4)
+                            .map(|name| format!("plugin {name}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                row.warnings.push(format!("Identical copies also found in {sources}. Approval applies only to the displayed source."));
+            }
         }
         if duplicates > 0 {
             warnings.push(format!("Skipped {duplicates} identical copies."));

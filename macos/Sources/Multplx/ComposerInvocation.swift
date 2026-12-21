@@ -27,7 +27,7 @@ struct ComposerToken: Equatable {
 
 /// References are checked by the host twice. Native commands and tool
 /// mentions are visible, editable requests and never trigger a call here.
-enum ComposerInvocation: Equatable {
+enum ComposerInvocation: Equatable, Sendable {
     case attach(String)
     case request(String)
 
@@ -65,11 +65,38 @@ enum ComposerInvocation: Equatable {
         case .request(let syntax):
             // Slash commands need to lead the prompt on Claude and Cursor.
             if !Self.contains(syntax, in: body) {
-                body = syntax + " " + body
+                if let current = Self.leadingCommand(body) {
+                    if !syntax.contains(" ") && syntax != current {
+                        throw ChatFailure.unavailable("Only one command can lead a message. Edit the existing command before choosing another.")
+                    }
+                    if syntax.contains(" ") && !body.hasSuffix(syntax) { body += "\n" + syntax }
+                } else {
+                    body = syntax + " " + body
+                }
             }
         }
         if message.text != body { message.text = body }
         message.error = nil
+    }
+
+    static func leadingCommand(_ text: String) -> String? {
+        let first = text.drop(while: \.isWhitespace).prefix(130).prefix(while: { !$0.isWhitespace })
+        guard let marker = first.first, "/@$".contains(marker), (2...129).contains(first.utf8.count),
+              first.dropFirst().allSatisfy(ComposerToken.allowed) else { return nil }
+        return String(first)
+    }
+
+    /// Claude's array input carries the original prompt and files as text.
+    /// The visible request is reversible and never sends or discards files.
+    static let claudeRequest = "Ask the assigned Claude Skill tool to handle this request with the attached files.\n"
+
+    static func toggleClaudeRequest(_ draft: MessageDraft) {
+        guard !draft.busy, !draft.unconfirmed else { return }
+        if draft.text.hasPrefix(claudeRequest) {
+            draft.text.removeFirst(claudeRequest.count)
+        } else if !draft.attachments.isEmpty && leadingCommand(draft.text)?.first == "/" {
+            draft.text = claudeRequest + draft.text
+        }
     }
 
     static func contains(_ syntax: String, in text: String) -> Bool {
@@ -77,42 +104,69 @@ enum ComposerInvocation: Equatable {
     }
 }
 
-struct ComposerChoice: Identifiable, Equatable {
+struct ComposerChoice: Identifiable, Equatable, Sendable {
     let id, name, summary, source: String
-    let skill: Bool
+    let skill, assigned: Bool
     let invocation: ComposerInvocation?
     let path: String?
     let reason: String?
 
     var enabled: Bool { invocation != nil && reason == nil }
 
-    func selected(in draft: MessageDraft) -> Bool {
-        switch invocation {
-        case .attach(let reference): draft.attachments.contains { $0.reference == reference }
-        case .request(let syntax): ComposerInvocation.contains(syntax, in: draft.text)
-        case nil: false
+    struct Selection: Sendable {
+        let reference: String?
+        let prefix: String
+
+        init(_ draft: MessageDraft?) {
+            reference = draft?.attachments.first(where: \.isSkill)?.reference
+            prefix = String(draft?.text.prefix(256) ?? "")
+        }
+
+        func contains(_ choice: ComposerChoice) -> Bool {
+            switch choice.invocation {
+            case .attach(let handle): handle == reference
+            case .request(let syntax): ComposerInvocation.contains(syntax, in: prefix)
+            case nil: false
+            }
         }
     }
 
-    func matches(_ query: String) -> Bool {
-        query.isEmpty || [name, summary, source].contains { $0.localizedCaseInsensitiveContains(query) }
+    func selected(in draft: MessageDraft) -> Bool { Selection(draft).contains(self) }
+
+    static func ambiguousCommands(_ items: [LibraryItem], for agent: NativeAgent) -> Set<String> {
+        var seen = Set<String>()
+        var duplicates = Set<String>()
+        for item in items {
+            guard !item.isMarketplace, let syntax = item.commandKey, item.canUse(in: agent) else { continue }
+            if !seen.insert(syntax).inserted { duplicates.insert(syntax) }
+        }
+        return duplicates
     }
 
     static func choices(_ items: [LibraryItem], legacy: [SkillCatalog.Skill], for agent: NativeAgent) -> [Self] {
         let provider = LibraryAudience.label(agent.provider)
-        let nativeNames = Dictionary(grouping: items.compactMap { item in
-            item.native?.provider == agent.provider && item.canUse(in: agent) ? item.native?.invocation : nil
-        }, by: { $0 })
-        var result: [Self] = items.compactMap { item in
-            guard item.inScope(of: agent), item.imported || item.native != nil,
-                  item.roles.isEmpty || item.roles.contains(agent.role), ActivityText.clean(item.name) == item.name,
+        // A catalog can include thousands of marketplace listings. Discard
+        // unrelated offers before constructing display labels and search text.
+        let candidates = items.filter { item in
+            guard item.inScope(of: agent) else { return false }
+            guard let native = item.native else { return item.imported }
+            if item.imported || item.savedEnabled || item.exclusionRequested { return true }
+            if item.isMarketplace { return false }
+            if item.kind == "skill" || item.kind == "command" { return true }
+            return native.provider == agent.provider && native.available
+        }
+        let duplicates = ambiguousCommands(candidates, for: agent)
+        var result: [Self] = candidates.compactMap { item in
+            guard ActivityText.clean(item.name) == item.name,
                   ["skill", "command", "mcp", "tool", "app", "connector", "plugin"].contains(item.kind)
             else { return nil }
             let action = item.composerInvocation
             let reason: String?
             if item.native.map({ $0.provider != agent.provider }) == true || item.incompatible[agent.provider] != nil {
                 reason = "Unavailable on \(provider)"
-            } else if let syntax = item.native?.invocation, (nativeNames[syntax]?.count ?? 0) > 1 {
+            } else if item.native?.excluded(for: agent) == true {
+                reason = "Excluded for this chat"
+            } else if let syntax = item.commandKey, duplicates.contains(syntax) {
                 reason = "Duplicate name · Review Tools"
             } else if item.native?.provider == "claude" && item.kind == "command" {
                 reason = "Claude CLI only"
@@ -132,7 +186,7 @@ struct ComposerChoice: Identifiable, Equatable {
             let source = item.unverifiedCommand ? "Cursor · Unverified command" :
                 item.originLabel + (item.native == nil ? " · Library" : " · Native")
             return Self(id: item.id, name: item.name, summary: ActivityText.clean(item.summary) ?? "",
-                        source: source, skill: item.kind == "skill", invocation: action,
+                        source: source, skill: item.kind == "skill", assigned: item.assigned, invocation: action,
                         path: item.sourcePath, reason: reason)
         }
         // Legacy copies have independent references. Project basenames are
@@ -144,7 +198,7 @@ struct ComposerChoice: Identifiable, Equatable {
                 : action == nil ? "Check Skills in Settings" : nil
             result.append(Self(id: "custom-" + row.id, name: row.name,
                                summary: ActivityText.clean(row.description) ?? "", source: row.sourceLabel,
-                               skill: true, invocation: action, path: nil, reason: reason))
+                               skill: true, assigned: true, invocation: action, path: nil, reason: reason))
         }
         var seen = Set<String>()
         return result.filter { seen.insert($0.id).inserted }
@@ -179,6 +233,14 @@ struct ComposerChoice: Identifiable, Equatable {
 }
 
 extension LibraryItem {
+    /// Equal visible requests cannot identify which integration to target.
+    /// Compare both native syntax and plain mentions across all provider pages.
+    var commandKey: String? {
+        if let syntax = native?.invocation { return syntax }
+        guard !["hook", "command", "skill"].contains(kind) else { return nil }
+        return "Use “\(name)”."
+    }
+
     var composerInvocation: ComposerInvocation? {
         if native == nil && kind == "skill" {
             let reference = "skill_\(id)_\(revision)_\(name)"
@@ -195,6 +257,57 @@ extension LibraryItem {
         guard !["hook", "command", "skill"].contains(kind), (1...128).contains(name.utf8.count),
               ActivityText.clean(name) == name,
               name.allSatisfy({ ComposerToken.allowed($0) || $0 == " " }) else { return nil }
-        return .request("Use “\(name)”.")
+        return commandKey.map(ComposerInvocation.request)
+    }
+}
+
+/// Prepared once per catalog, outside the editor's actor. The list includes
+/// all valid commands when resolving namesakes, even across display pages.
+struct ComposerIndex: Sendable {
+    struct Entry: Sendable {
+        let choice: ComposerChoice
+        let name, details: String
+        let priority: Int
+    }
+
+    let entries: [Entry]
+    let recent: [String]
+
+    init(items: [LibraryItem], legacy: [SkillCatalog.Skill], agent: NativeAgent, selection: ComposerChoice.Selection) {
+        let choices = ComposerChoice.choices(items, legacy: legacy, for: agent)
+        let recent = ComposerChoice.recent(choices, messages: agent.messages)
+        self.recent = recent
+        entries = choices.map { item in
+            let priority: Int
+            if !item.enabled { priority = 10 }
+            else if selection.contains(item) { priority = 0 }
+            else if let index = recent.firstIndex(of: item.id) { priority = index + 1 }
+            else { priority = item.assigned ? 6 : 7 }
+            return Entry(choice: item, name: Self.fold(item.name),
+                         details: Self.fold(item.source + "\n" + item.summary), priority: priority)
+        }.sorted { a, b in
+            if a.priority != b.priority { return a.priority < b.priority }
+            return a.name == b.name ? a.choice.id < b.choice.id : a.name < b.name
+        }
+    }
+
+    private static func fold(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
+    /// Preserve the prepared order within each match group. Filtering does
+    /// no per-keystroke sorting and retains only integer row positions.
+    func matches(_ text: String, skills: Bool?) -> [Int] {
+        let query = Self.fold(text)
+        var exact = [Int](), prefixes = [Int](), others = [Int](), disabled = [Int]()
+        for (offset, entry) in entries.enumerated() {
+            if let skills, entry.choice.skill != skills { continue }
+            guard query.isEmpty || entry.name.contains(query) || entry.details.contains(query) else { continue }
+            if !entry.choice.enabled { disabled.append(offset) }
+            else if !query.isEmpty && entry.name == query { exact.append(offset) }
+            else if !query.isEmpty && entry.name.hasPrefix(query) { prefixes.append(offset) }
+            else { others.append(offset) }
+        }
+        return exact + prefixes + others + disabled
     }
 }

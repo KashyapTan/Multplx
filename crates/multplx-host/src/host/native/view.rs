@@ -38,9 +38,12 @@ impl Row<'_> {
             || self.revision(project) != choice.revision
             || choice.enabled && self.blocked().is_some()
             || choice.remove
-                && !self
-                    .saved
-                    .is_some_and(|s| s.project_id.as_deref() == project)
+                && !self.saved.is_some_and(|s| {
+                    s.project_id.as_deref() == project
+                        && s.conversation_id == choice.conversation_id
+                        && s.roles.len() == choice.roles.len()
+                        && s.roles.iter().all(|role| choice.roles.contains(role))
+                })
         {
             return Err(STALE.into());
         }
@@ -94,6 +97,7 @@ impl Row<'_> {
                 provider: self.provider.into(),
                 exclusions: self.exclusions.clone(),
                 installed: item.installed,
+                requires_installation: item.requires_installation(),
                 enabled: item.enabled,
                 authenticated: item.authenticated,
                 accessible: if self.missing { None } else { item.accessible },
@@ -105,6 +109,8 @@ impl Row<'_> {
             }),
             source_path: None,
             plugin: None,
+            alternate_sources: vec![],
+            alternate_plugins: vec![],
             skill_executable_indices: None,
             project_id: saved.and_then(|s| s.project_id.clone()),
             conversation_id: saved.and_then(|s| s.conversation_id.clone()),
@@ -135,53 +141,72 @@ impl Row<'_> {
 }
 
 impl Inventory {
-    pub(super) fn rows(&self, project: Option<&str>) -> BTreeMap<&str, Row<'_>> {
-        let mut rows = BTreeMap::new();
-        for (provider, scan) in &self.scans {
+    // Page only lightweight ID references. Materialize scope rules and
+    // desktop metadata for the requested page or exact review IDs.
+    pub(super) fn ordered(&self, project: Option<&str>) -> Vec<&str> {
+        let assigned = self
+            .assignments
+            .values()
+            .filter(|s| s.project_id.is_none() || s.project_id.as_deref() == project)
+            .map(|s| s.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut ids: Vec<_> = assigned.iter().copied().collect();
+        let mut tiers = [vec![], vec![], vec![]];
+        for scan in self.scans.values() {
             for (id, item) in &scan.items {
-                rows.insert(
-                    id.as_str(),
-                    Row {
-                        id,
-                        provider,
-                        owner: &scan.owner,
-                        binding: &scan.binding,
-                        item,
-                        saved: None,
-                        exclusions: vec![],
-                        missing: false,
-                    },
-                );
+                if !assigned.contains(id.as_str()) {
+                    tiers[item.priority()].push(id.as_str());
+                }
             }
         }
-        for saved in self.assignments.values() {
-            if saved.project_id.is_some() && saved.project_id.as_deref() != project {
-                continue;
+        ids.extend(tiers.into_iter().flatten());
+        ids
+    }
+
+    pub(super) fn row(&self, project: Option<&str>, id: &str) -> Option<Row<'_>> {
+        let saved = if self.assignments.is_empty() {
+            None
+        } else {
+            project
+                .and_then(|_| self.assignments.get(&key(id, project)))
+                .or_else(|| self.assignments.get(&key(id, None)))
+        };
+        let mut row = if let Some((provider, scan, key, item)) =
+            self.scans.iter().find_map(|(provider, scan)| {
+                scan.items
+                    .get_key_value(id)
+                    .map(|(key, item)| (provider, scan, key, item))
+            }) {
+            Row {
+                id: key,
+                provider,
+                owner: &scan.owner,
+                binding: &scan.binding,
+                item,
+                saved,
+                exclusions: vec![],
+                missing: false,
             }
-            let row = rows.entry(saved.id.as_str()).or_insert_with(|| Row {
+        } else {
+            let saved = saved?;
+            Row {
                 id: &saved.id,
                 provider: &saved.provider,
                 owner: &saved.owner,
                 binding: &saved.binding,
                 item: &saved.item,
-                saved: None,
+                saved: Some(saved),
                 exclusions: vec![],
                 missing: saved.suspended || self.scans.contains_key(&saved.provider),
-            });
-            if saved.project_id.is_some() || row.saved.is_none() {
-                row.saved = Some(saved);
             }
-        }
+        };
         if !self.assignments.is_empty() {
-            for row in rows.values_mut() {
-                for id in std::iter::once(row.id).chain(row.item.parents.iter().map(String::as_str))
-                {
-                    row.exclusions
-                        .extend(self.exclusions(id, project, row.binding));
-                }
+            for id in std::iter::once(row.id).chain(row.item.parents.iter().map(String::as_str)) {
+                row.exclusions
+                    .extend(self.exclusions(id, project, row.binding));
             }
         }
-        rows
+        Some(row)
     }
 
     /// Render precisely the reviewed items for an application permission
@@ -192,11 +217,10 @@ impl Inventory {
         choices: &[NativeChoice],
     ) -> Result<Vec<Value>, String> {
         NativeChoice::validate(choices)?;
-        let rows = self.rows(project);
         choices
             .iter()
             .map(|choice| {
-                let row = rows.get(choice.id.as_str()).ok_or(STALE)?;
+                let row = self.row(project, &choice.id).ok_or(STALE)?;
                 row.check(project, choice)?;
                 Ok(json!(row.render(project)))
             })
@@ -238,8 +262,8 @@ impl Inventory {
         } else {
             0
         };
-        let rows = self.rows(project);
-        if cursor.is_some() && offset >= rows.len() {
+        let ids = self.ordered(project);
+        if cursor.is_some() && offset >= ids.len() {
             return Err(STALE.into());
         }
         view["native_stamp"] = json!(stamp);
@@ -251,6 +275,11 @@ impl Inventory {
         );
         if cursor.is_none() {
             for (provider, scan) in &self.scans {
+                if scan.omitted != 0 {
+                    view["warnings"].as_array_mut().ok_or(STALE)?.push(json!(format!(
+                        "{provider} inventory reached the size limit. {} items were omitted. Review the complete list in the original provider.",scan.omitted
+                    )));
+                }
                 if scan.partial {
                     view["warnings"].as_array_mut().ok_or(STALE)?.push(json!(format!(
                         "{provider} returned a partial inventory. Refresh to retry unavailable sources."
@@ -261,29 +290,42 @@ impl Inventory {
         let mut bytes = serde_json::to_vec(&view).map_err(|_| STALE)?.len();
         // A file copy can be useful for another provider. A matching label
         // alone cannot establish that both entries have the same origin.
-        let native_names = rows
-            .values()
-            .filter(|row| {
-                matches!(row.item.kind.as_str(), "mcp" | "skill") && row.blocked().is_none()
-            })
-            .map(|row| {
-                (
-                    row.provider,
-                    row.item.kind.as_str(),
-                    row.item.name.to_ascii_lowercase(),
-                )
-            })
-            .collect::<BTreeSet<_>>();
-        const DUPLICATE: &str = "This provider also lists a native item with the same name. Check the native entry before adding a separate copy.";
+        let mut native_names = BTreeSet::new();
+        if cursor.is_none()
+            && view["items"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+        {
+            for (provider, scan) in &self.scans {
+                for item in scan
+                    .items
+                    .values()
+                    .filter(|i| matches!(i.kind.as_str(), "mcp" | "skill") && i.blocked().is_none())
+                {
+                    native_names.insert((
+                        provider.as_str(),
+                        item.kind.as_str(),
+                        item.name.to_ascii_lowercase(),
+                    ));
+                }
+            }
+        }
+        const DUPLICATE: &str = "A matching source also lists a native item with the same name. Check the native entry before adding a separate copy.";
         for file in view["items"].as_array_mut().ok_or(STALE)? {
             if bytes + DUPLICATE.len() + 3 > MAX_FRAME_BYTES - 2048 {
                 break;
             }
-            if let (Some(provider), Some(kind), Some(name)) = (
-                file["source"].as_str(),
-                file["kind"].as_str(),
-                file["name"].as_str(),
-            ) && native_names.contains(&(provider, kind, name.to_ascii_lowercase()))
+            let mut sources = file["source"].as_str().into_iter().chain(
+                file["alternate_sources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+            if let (Some(kind), Some(name)) = (file["kind"].as_str(), file["name"].as_str())
+                && sources.any(|provider| {
+                    native_names.contains(&(provider, kind, name.to_ascii_lowercase()))
+                })
             {
                 file["warnings"]
                     .as_array_mut()
@@ -292,8 +334,8 @@ impl Inventory {
                 bytes += DUPLICATE.len() + 3;
             }
         }
-        for (index, row) in rows.values().enumerate().skip(offset) {
-            let item = row.render(project);
+        for (index, id) in ids.into_iter().enumerate().skip(offset) {
+            let item = self.row(project, id).ok_or(STALE)?.render(project);
             bytes += serde_json::to_vec(&item).map_err(|_| STALE)?.len() + 1;
             if bytes > MAX_FRAME_BYTES - 2048 {
                 view["native_cursor"] = json!(format!("{page}.{index}"));

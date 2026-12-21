@@ -773,3 +773,235 @@ extension ExtensionSettingsTests {
         #expect(await peer.kinds == ["library_scan", "library_scan"])
     }
 }
+
+extension ExtensionSettingsTests {
+    @Test func libraryInheritedExclusionsKeepSiblingsRestrictedAndCoverChildTools() async throws {
+        var tool = nativeLibraryRow("search-index", kind: "tool")
+        var native = try #require(tool["native"] as? [String: Any])
+        native["exclusions"] = [
+            ["roles": ["researcher"], "except_roles": ["researcher"], "except_conversation_id": "allowed"],
+            ["roles": ["reviewer"], "conversation_id": "review"]
+        ] as [[String: Any]]
+        tool["native"] = native
+        let peer = ExtensionSettingsPeer([try libraryScan([tool])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host, project: "fixture")
+        let child = try #require(model.visible.first)
+        let item = try #require(child.native)
+        #expect(child.status == "Check exclusions")
+        #expect(item.available && !child.exclusionRequested)
+        #expect(!item.excluded(for: ChatFixture.agent("allowed")))
+        #expect(item.excluded(for: ChatFixture.agent("sibling")))
+        #expect(item.exclusions?.first?.summary.contains("except") == true)
+        let reviewer = NativeAgent(target: ChatFixture.agent("review").target, name: "Review",
+                                   role: "reviewer", provider: "codex", state: "busy")
+        #expect(item.excluded(for: reviewer))
+        model.filters = LibraryFilters(activation: .excluded)
+        #expect(model.visible.count == 1)
+        model.filters = LibraryFilters(activation: .available)
+        #expect(model.visible.isEmpty)
+        model.filters = LibraryFilters()
+        model.beginReview(of: child)
+        #expect(model.exclusions.isEmpty)
+        #expect(model.review.first?.choice.enabled == true)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
+    @Test func libraryExclusionExceptionsRequireBothRoleAndConversation() throws {
+        func rule(_ json: String) throws -> NativeExclusion {
+            try JSONDecoder().decode(NativeExclusion.self, from: Data(json.utf8))
+        }
+        let intended = ChatFixture.agent("intended")
+        let sibling = ChatFixture.agent("sibling")
+        #expect(try rule("{}").matches(intended))
+        #expect(try rule(#"{"roles":[],"except_roles":[]}"#).matches(sibling) == false)
+        #expect(try rule(#"{"except_conversation_id":"intended"}"#).matches(intended))
+        #expect(try rule(#"{"except_roles":["reviewer"],"except_conversation_id":"intended"}"#).matches(intended))
+        let scoped = try rule(#"{"roles":[],"except_roles":[],"except_conversation_id":"intended"}"#)
+        #expect(!scoped.matches(intended) && scoped.matches(sibling))
+        #expect(try rule(#"{"conversation_id":"intended"}"#).matches(sibling) == false)
+    }
+
+    @Test func libraryReplacementIsExplicitAndOtherSelectionsKeepTheirRecipients() async throws {
+        var previous = nativeLibraryRow("assigned", saved: true)
+        previous["conversation_id"] = "prior"
+        previous["project_id"] = "fixture"
+        var other = nativeLibraryRow("sibling", saved: true)
+        other["conversation_id"] = "sibling"
+        let peer = ExtensionSettingsPeer([try libraryScan([previous, other])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host, project: "fixture")
+        model.selectAll()
+        model.beginReview()
+        let before = try #require(model.review.first)
+        let otherBefore = try #require(model.review.last)
+        model.customize(.init(destinations: ["codex"], recipients: ["reviewer"], conversationID: "next"),
+                        item: before.item)
+        let after = try #require(model.review.first)
+        #expect(after.item.replacementNotice(after.choice, project: model.projectID)?.contains("replaces") == true)
+        #expect(after.item.replacementNotice(after.choice, project: model.projectID)?.contains("prior") == true)
+        #expect(model.review.last?.choice == otherBefore.choice)
+        #expect(after.choice.conversationID == "next")
+    }
+
+    @Test func libraryComposerDiscoversOnlyTheRequestedConnectedProviderOncePerInventory() async throws {
+        let empty = try libraryScan([])
+        let populated = ExtensionSettingsPeer.Response.catalog(
+            #"{"items":[],"warnings":[],"native_observed_at":{"codex":123}}"#)
+        let peer = ExtensionSettingsPeer([empty, .saved, populated, .saved, populated], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let target = try #require(ExtensionSettings.current(host))
+        let cached = try await LibraryCatalog.read(host: host, target: target, projectID: "project")
+        _ = try await cached.discoverIfMissing(host: host, target: target, projectID: "project", provider: "claude")
+        #expect(await peer.kinds == ["library_list"])
+        let refreshed = try await cached.discoverIfMissing(host: host, target: target, projectID: "project", provider: "codex")
+        #expect(refreshed.nativeObservedAt?["codex"] == 123)
+        _ = try await refreshed.discoverIfMissing(host: host, target: target, projectID: "project", provider: "codex")
+        #expect(await peer.kinds == ["library_list", "discovery", "library_list"])
+        _ = try await refreshed.discoverIfMissing(host: host, target: target, projectID: "project",
+                                                   provider: "codex", force: true)
+        #expect(await peer.kinds == ["library_list", "discovery", "library_list", "discovery", "library_list"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryProviderFilterRetainsBlockedFilesAndSeparatesConfigurationFromSignIn() async throws {
+        var invalid = libraryRow("broken", kind: "mcp", imported: true, enabled: true)
+        invalid["authentication"] = "Check the server restrictions."
+        invalid["alternate_sources"] = ["claude"]
+        invalid["alternate_plugins"] = ["calendar"]
+        let peer = ExtensionSettingsPeer([try libraryScan([
+            invalid, libraryRow("needs-fix", blocked: "Fix the link."), libraryRow("other", source: "cursor")
+        ])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let server = try #require(model.visible.first)
+        #expect(server.status == "Needs changes")
+        #expect(server.authenticationState == .unknown)
+        model.source = "claude"
+        model.filters = LibraryFilters(origin: .plugin)
+        model.query = "calendar"
+        #expect(model.visible.map(\.name) == ["broken"])
+        model.query = ""
+        model.source = ""
+        model.filters = LibraryFilters(provider: "codex", compatibility: .blocked)
+        #expect(model.visible.map(\.name) == ["needs-fix"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryLargeMarketplaceIsSearchableAcrossPagesAndDoesNotHideAssignedTools() async throws {
+        var replies: [ExtensionSettingsPeer.Response] = []
+        for page in 0..<74 {
+            var rows: [[String: Any]] = []
+            for offset in 0..<50 {
+                var row = nativeLibraryRow("market-\(page * 50 + offset)")
+                var native = try #require(row["native"] as? [String: Any])
+                native["installed"] = false
+                row["native"] = native
+                rows.append(row)
+            }
+            var payload: [String: Any] = ["warnings": []]
+            if page == 73 {
+                rows.append(nativeLibraryRow("personal-search"))
+                rows.append(nativeLibraryRow("pinned-tool", saved: true))
+                rows.append(libraryRow("local-notes"))
+            } else {
+                payload["native_cursor"] = "offset-\(page + 1)"
+            }
+            payload["items"] = rows
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            #expect(data.count < NativeFrame.byteLimit)
+            replies.append(.catalog(String(decoding: data, as: UTF8.self)))
+        }
+        let peer = ExtensionSettingsPeer(replies)
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        await model.waitForResults()
+        try #require(model.matches.rows.count == 3703)
+        #expect(model.pageItems.count == LibraryResults.pageSize)
+        #expect(model.pageItems.prefix(3).map(\.name) == ["pinned-tool", "personal-search", "local-notes"])
+        #expect(model.matches.pages == 62)
+        model.selectAll()
+        #expect(model.selected.count == 3)
+        #expect(model.review.allSatisfy { !$0.item.isMarketplace })
+        model.page = model.matches.pages - 1
+        #expect(model.pageItems.last?.name == "market-3699")
+        model.query = "market-3"
+        model.query = "market-3699"
+        await model.waitForResults()
+        #expect(model.page == 0 && model.pageItems.map(\.name) == ["market-3699"])
+        #expect(model.matches.selectable.isEmpty && model.selected.count == 3)
+        model.back(clear: true)
+        model.query = ""
+        model.filters = LibraryFilters(origin: .marketplace)
+        await model.waitForResults()
+        #expect(model.matches.rows.count == 3700)
+        model.selectCompatible()
+        #expect(model.selected.isEmpty)
+        #expect(await peer.kinds.count == 74)
+    }
+
+    @Test func libraryAllowsOnlyVerifiedRemoteAccessWhenAnInstallationIsAbsent() async throws {
+        var rows: [[String: Any]] = []
+        for index in 0..<3 {
+            var row = nativeLibraryRow("remote-\(index)", kind: "connector")
+            var native = try #require(row["native"] as? [String: Any])
+            native["installed"] = false
+            if index > 0 { native["requires_installation"] = false }
+            if index == 2 { native.removeValue(forKey: "authenticated") }
+            row["native"] = native
+            rows.append(row)
+        }
+        let peer = ExtensionSettingsPeer([try libraryScan(rows)])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        #expect(model.visible.map(\.isMarketplace) == [true, false, true])
+        #expect(model.visible.map(\.status) == ["Not installed", "Available natively", "Not installed"])
+        model.selectCompatible()
+        #expect(model.review.map(\.item.name) == ["remote-1"])
+    }
+
+    @Test func libraryRejectsARepeatedPageCursorWithoutExposingPartialResults() async throws {
+        let page = ExtensionSettingsPeer.Response.catalog(#"{"items":[],"warnings":[],"native_cursor":"cycle"}"#)
+        let peer = ExtensionSettingsPeer([page, page])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        #expect(model.error != nil && model.catalog == nil)
+        #expect(await peer.kinds == ["library_scan", "native_page"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryLargeSelectionWarnsWithoutPartialSelectionAndAllowsIndividualPages() async throws {
+        var replies: [ExtensionSettingsPeer.Response] = []
+        for page in 0..<9 {
+            let rows = (0..<230).map { nativeLibraryRow("service-\(page)-\($0)") }
+            var payload: [String: Any] = ["warnings": [], "items": rows]
+            if page < 8 { payload["native_cursor"] = "page-\(page + 1)" }
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            replies.append(.catalog(String(decoding: data, as: UTF8.self)))
+        }
+        let peer = ExtensionSettingsPeer(replies)
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        await model.waitForResults()
+        model.selectCompatible()
+        #expect(model.selected.isEmpty)
+        #expect(model.error?.contains("2,048") == true)
+        model.selectPage()
+        #expect(model.selected.count == LibraryResults.pageSize && model.error == nil)
+        model.page += 1
+        model.selectPage()
+        #expect(model.selected.count == LibraryResults.pageSize * 2)
+        model.beginReview()
+        #expect(model.canApply)
+    }
+}

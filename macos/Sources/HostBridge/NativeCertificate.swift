@@ -8,18 +8,7 @@ import Security
 public enum NativeCertificate {
     private static let key = "NativeProviderCertificate"
 
-    private static var domain: String? {
-        #if MULTPLX_UI_TESTS
-        return nil
-        #else
-        let main = Bundle.main.bundleURL
-        let app = main.pathExtension == "app" ? main : main.deletingLastPathComponent().deletingLastPathComponent()
-        guard let id = Bundle(url: app)?.bundleIdentifier,
-              [ServiceIdentity.development, ServiceIdentity.production, ServiceIdentity.production + ".brew"].contains(id)
-        else { return nil }
-        return id
-        #endif
-    }
+    private static var domain: String? { NativeEnvironment.domain }
 
     public static var available: Bool {
         domain != nil && ProcessInfo.processInfo.environment["NODE_EXTRA_CA_CERTS", default: ""].isEmpty

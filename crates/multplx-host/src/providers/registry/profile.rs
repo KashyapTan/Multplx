@@ -36,20 +36,13 @@ pub(super) fn standard() -> bool {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn standard_home() -> Result<PathBuf, Error> {
-    use nix::unistd::{Uid, User};
     if !standard() {
         return Err(Error::Unsupported);
     }
-    let uid = Uid::effective();
-    if uid != Uid::current() || uid.is_root() {
+    if nix::unistd::Uid::effective().is_root() {
         return Err(Error::Policy);
     }
-    let user = User::from_uid(uid)
-        .map_err(|_| Error::Auth)?
-        .ok_or(Error::Auth)?;
-    if user.uid != uid || !user.dir.is_absolute() || user.dir.parent().is_none() {
-        return Err(Error::Auth);
-    }
+    let user = environment::effective_user()?;
     Ok(user.dir)
 }
 

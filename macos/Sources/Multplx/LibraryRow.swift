@@ -54,7 +54,9 @@ struct LibraryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             header
-            notices.font(.callout).padding(.leading, 24)
+            if item.section != .marketplace || expanded {
+                notices.font(.callout).padding(.leading, 24)
+            }
             if let selection, !item.compatible.isEmpty {
                 let choice = selection.choice(for: item)
                 let menus = LibraryMenus(audience: selection, item: item) { model.customize($0, item: item) }
@@ -78,7 +80,7 @@ struct LibraryRow: View {
                 LibraryDetails(item: item, includeDestinations: !item.blockedDestinations)
                 linkedFiles
                 if let native = item.native, native.available && !native.selectable && !item.enabled && !item.exclusionRequested {
-                    LibraryChatUse(workspace: workspace, item: item)
+                    LibraryChatUse(workspace: workspace, item: item, catalog: model.catalog?.items ?? [], projectID: model.projectID)
                 }
             }
             if item.imported || (item.native != nil && item.enabled) {
@@ -124,7 +126,7 @@ struct LibraryRow: View {
             Text("Review the updated source before use.")
         }
         if let native = item.native {
-            Text(item.enabled ? "Assigned in Multplx" : "No active Multplx assignment")
+            Text(item.nativeAssignmentLabel(project: model.projectID))
                 .accessibilityIdentifier("library-assignment-" + item.name)
             if let recovery = native.recovery, item.blocked == nil {
                 Text(verbatim: recovery)
@@ -139,9 +141,9 @@ struct LibraryRow: View {
                 .disabled(model.refreshing)
                 .accessibilityIdentifier("library-recheck-" + item.name)
             }
-        } else if item.blockedDestinations {
+        } else if item.blockedDestinations || item.configurationIssue {
             LibraryDestinationIssues(item: item)
-            if item.compatible.isEmpty {
+            if item.compatible.isEmpty || item.configurationIssue {
                 if !expanded, let path = item.sourcePath { LibrarySourcePath(path: path) }
                 if let match = model.nativeMatch(for: item), let native = match.native {
                     Button("View \(match.name) in \(LibraryAudience.label(native.provider))") {
@@ -232,7 +234,7 @@ struct LibraryRow: View {
 
     @ViewBuilder private var use: some View {
         if item.active {
-            LibraryChatUse(workspace: workspace, item: item)
+            LibraryChatUse(workspace: workspace, item: item, catalog: model.catalog?.items ?? [], projectID: model.projectID)
         }
     }
 
@@ -286,6 +288,14 @@ struct LibraryDetails: View {
             if let native = item.native {
                 Text(verbatim: native.facts.joined(separator: " · "))
                 Text(verbatim: native.control)
+                if let exclusions = native.exclusions, !exclusions.isEmpty {
+                    AstraDisclosure("Exclusions for this tool or a required integration") {
+                        ForEach(exclusions.indices, id: \.self) { index in
+                            Text(verbatim: exclusions[index].summary)
+                        }
+                        Text("An assignment cannot override an exclusion on a required integration.")
+                    }
+                }
                 if let invocation = native.invocation {
                     Text(verbatim: invocation).font(.system(.callout, design: .monospaced))
                 }

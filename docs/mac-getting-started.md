@@ -12,7 +12,9 @@ You can try it without adding a project.
 2. Choose Codex, Claude Code or Cursor Agent.
    Review the [detected CLI](mac-app.md#packages-and-sign-in) and verify it if prompted.
    If it is missing, approve installation when offered or follow the official instructions and choose **Check again**.
-3. Check the account and organization, then choose **Connect**.
+3. Check the account and organization.
+   On first launch, **Also connect** lets you select other verified accounts to connect together.
+   Review each one before choosing **Connect**.
    If signed out, choose **Sign in** and follow the provider's prompts.
    The CLI can refresh your login, save chats and run hooks and servers.
    Your current [billing terms](mac-app.md#costs-and-limits) apply.

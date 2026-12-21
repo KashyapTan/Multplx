@@ -3,6 +3,8 @@ import Foundation
 // Rust validates ownership and opens components without following links when
 // the user asks to scan, or to recheck an approved origin.
 public enum DiscoveryProfiles {
+    static let profileNames = ["codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "cursor": "CURSOR_CONFIG_DIR"]
+
     public static func hints(from environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
         let paths = [
             "codex": environment["CODEX_HOME"],
@@ -25,6 +27,7 @@ public enum DiscoveryProfiles {
     public static func hostEnvironment(
         from environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
+        let environment = NativeEnvironment.resolved(environment)
         var result = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
                       "TMPDIR": FileManager.default.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
         result["MULTPLX_DISCOVERY_PATH"] = environment["PATH"]
@@ -32,7 +35,7 @@ public enum DiscoveryProfiles {
         for name in [
             "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CURSOR_CONFIG_DIR",
             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
-            "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "TMPDIR", "AGENT_CLI_CREDENTIAL_STORE",
+            "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "TMPDIR", "CURSOR_DATA_DIR", "AGENT_CLI_CREDENTIAL_STORE",
             "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_USE_SYSTEM_CA", "NODE_USE_ENV_PROXY",
             "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
             "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL",

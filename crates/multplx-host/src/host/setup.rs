@@ -12,6 +12,10 @@ pub(super) struct Account {
     // Used only during native account discovery and migration.
     #[serde(skip)]
     pub(super) legacy_identity: Option<String>,
+    /// Proof for the requesting app that verification promoted an older
+    /// CLI identifier. Never persisted or consulted as a login grant.
+    #[serde(skip)]
+    pub(super) verified_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -64,6 +68,8 @@ pub(super) struct Probe {
     preview: bool,
     expected: Option<String>,
     migrate_from: Option<String>,
+    previous_cli: Option<String>,
+    reviewed: bool,
     discovery: bool,
     inventory: Option<Vec<NativeCapability>>,
     usage_only: bool,
@@ -71,8 +77,8 @@ pub(super) struct Probe {
 }
 
 impl Probe {
-    pub(super) fn migration(&self) -> bool {
-        self.preview || self.migrate_from.is_some()
+    pub(super) fn migration(&self, provider: &str) -> bool {
+        self.preview || self.migrate_from.is_some() || self.verify && provider == "claude"
     }
 
     /// Called only after a matching process exit. Display text and plan
@@ -84,12 +90,18 @@ impl Probe {
         previews: &mut BTreeMap<String, Account>,
     ) -> Result<(), String> {
         let candidate = &mut self.account;
+        // The adapter derives this alias only when the authenticated Claude
+        // user ID, prior email, organization and original profile agree.
+        let prior = self
+            .previous_cli
+            .as_ref()
+            .filter(|id| provider == "claude" && !self.usage_only && id.starts_with("cli:"));
         if candidate.source() != AuthSource::Cli
             || !candidate.matches_source(provider)
             || self
                 .expected
                 .as_ref()
-                .is_some_and(|id| *id != candidate.identity)
+                .is_some_and(|id| *id != candidate.identity && !(self.verify && Some(id) == prior))
         {
             return Err(accounts::VERIFY.into());
         }
@@ -101,12 +113,27 @@ impl Probe {
         if !self.usage_only && candidate.models.is_empty() {
             return Err("The CLI authenticated but returned no usable models. Review model access and retry.".into());
         }
+        if !self.usage_only
+            && !self.verify
+            && !self.reviewed
+            && state
+                .chats
+                .values()
+                .filter(|chat| chat.agent.provider == provider)
+                .filter_map(|chat| chat.account.as_ref())
+                .any(|id| id.starts_with("cli:") && *id != candidate.identity && Some(id) != prior)
+        {
+            return Err("Saved CLI conversations belong to a different account. Verify the original account.".into());
+        }
         if self.usage_only || self.verify {
             let active = state
                 .providers
                 .get_mut(provider)
                 .filter(|a| {
-                    a.identity == candidate.identity
+                    (a.identity == candidate.identity
+                        || self.verify
+                            && Some(&a.identity) == prior
+                            && self.expected.as_ref() == Some(&a.identity))
                         && a.cli_profile == candidate.cli_profile
                         && (self.verify || !a.verification_required && a.digest == candidate.digest)
                 })
@@ -130,26 +157,33 @@ impl Probe {
                 }
                 return Ok(());
             }
+            candidate.verified_from =
+                (active.identity != candidate.identity).then(|| active.identity.clone());
             candidate.usage.clone_from(&active.usage);
             candidate.plan_approval.clone_from(&active.plan_approval);
         } else if let Some(old) = &self.migrate_from {
             if candidate.legacy_identity.as_ref() != Some(old)
-                || !state
-                    .providers
-                    .get(provider)
-                    .is_some_and(|a| a.source() == AuthSource::Private && a.identity == *old)
+                || !state.private_binding(provider, old)
             {
                 return Err(MIGRATION.into());
             }
-            for chat in state
-                .chats
-                .values_mut()
-                .filter(|c| c.agent.provider == provider && c.account.as_ref() == Some(old))
+        } else if state.providers.contains_key(provider) {
+            return Err(accounts::VERIFY.into());
+        }
+        // Only exact aliases from this verified login may be advanced.
+        // An explicit connection for new work never adopts other chats.
+        for chat in state
+            .chats
+            .values_mut()
+            .filter(|c| c.agent.provider == provider)
+        {
+            if chat
+                .account
+                .as_ref()
+                .is_some_and(|id| Some(id) == prior || Some(id) == self.migrate_from.as_ref())
             {
                 chat.account = Some(candidate.identity.clone());
             }
-        } else if state.providers.contains_key(provider) {
-            return Err(accounts::VERIFY.into());
         }
         candidate.legacy_identity = None;
         state.providers.insert(provider.into(), candidate.clone());
@@ -173,6 +207,32 @@ pub(super) struct Finished {
 }
 
 impl State {
+    fn private_binding(&self, provider: &str, id: &str) -> bool {
+        if id.is_empty() || id.starts_with("cli:") {
+            return false;
+        }
+        match self.providers.get(provider) {
+            Some(a) => a.source() == AuthSource::Private && a.identity == id,
+            None => self
+                .chats
+                .values()
+                .any(|c| c.agent.provider == provider && c.account.as_deref() == Some(id)),
+        }
+    }
+
+    // After a local disconnect the only authority for a prior private
+    // identity is a saved conversation. Reveal it for an exact match only.
+    fn detached_match(&self, provider: &str, preview: Option<&Account>) -> Option<Account> {
+        if self.providers.contains_key(provider) {
+            return None;
+        }
+        let identity = preview?.legacy_identity.as_ref()?;
+        self.private_binding(provider, identity).then(|| Account {
+            identity: identity.clone(),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn setup_pending(&self, provider: &str) -> bool {
         self.operations
             .values()
@@ -272,7 +332,8 @@ impl Host {
         let mut info = self.registry.info();
         let state = self.store.state();
         for p in &mut info {
-            let saved = state.providers.get(&p.id);
+            let detached = state.detached_match(&p.id, self.previews.get(&p.id));
+            let saved = state.providers.get(&p.id).or(detached.as_ref());
             p.supports_private_login = false;
             p.execution_blocked = true;
             if let Some(probe) = self
@@ -337,6 +398,7 @@ impl Host {
                 p.requires_plan_consent = p.id == "cursor";
                 p.plan_approved = p.requires_plan_consent && account.plan_allowed(&p.id);
                 p.state = "connected".into();
+                p.verified_from.clone_from(&account.verified_from);
                 p.models = account.models.clone();
                 p.efforts = account.efforts.clone();
                 p.controls = account.controls.clone();
@@ -535,7 +597,14 @@ impl Host {
                     return Err(Fault("stale_target", accounts::VERIFY.into()));
                 }
                 if let Some(reason) = state.upgrades.blocked(provider) {
-                    return Err(reason.into());
+                    // A new Claude CLI can start reporting stable user IDs.
+                    // Verify the account before attempting strict thread recovery.
+                    if !refresh && provider == "claude" && state.upgrades.provider_change(provider)
+                    {
+                        state.upgrades.pin_migration(provider)?;
+                    } else {
+                        return Err(reason.into());
+                    }
                 }
                 if !refresh && state.providers[provider].verification_required {
                     Self::hold_queues(state, provider);
@@ -561,7 +630,8 @@ impl Host {
                         "Connect using the installed provider CLI.".into(),
                     ));
                 }
-                let saved = state.providers.get(provider);
+                let detached = state.detached_match(provider, self.previews.get(provider));
+                let saved = state.providers.get(provider).or(detached.as_ref());
                 if saved.is_some_and(|a| a.source() == AuthSource::Cli) {
                     return Err(Fault("blocked", "Verify the connected CLI account or disconnect it before choosing another.".into()));
                 }
@@ -581,7 +651,15 @@ impl Host {
                     ));
                 }
                 if let Some(reason) = state.upgrades.blocked(provider) {
-                    if saved.is_some_and(|a| a.source() == AuthSource::Private)
+                    let retained_private = saved.is_some_and(|a| a.source() == AuthSource::Private)
+                        || state.chats.values().any(|chat| {
+                            chat.agent.provider == *provider
+                                && chat
+                                    .account
+                                    .as_deref()
+                                    .is_some_and(|id| !id.is_empty() && !id.starts_with("cli:"))
+                        });
+                    if retained_private
                         && (*preview || migrate_from.is_some())
                         && state.upgrades.provider_change(provider)
                     {
@@ -921,7 +999,8 @@ impl Host {
             }
         }
         let mut migration = None;
-        let mut signed_out_pin = None;
+        let mut host_pin = None;
+        let mut reviewed = false;
         if let Command::Connect {
             expected_account,
             migrate_from,
@@ -930,32 +1009,9 @@ impl Host {
         {
             migration.clone_from(migrate_from);
             config.account.clone_from(expected_account);
-            if !preview {
-                // Detached conversations keep their own account pin. An
-                // explicit reconnect must not silently move them elsewhere.
-                for chat in self
-                    .store
-                    .state()
-                    .chats
-                    .values()
-                    .filter(|c| c.agent.provider == provider)
-                {
-                    if let Some(id) = chat.account.as_ref().filter(|a| a.starts_with("cli:"))
-                        && config
-                            .account
-                            .replace(id.clone())
-                            .is_some_and(|old| old != *id)
-                    {
-                        return Err("Saved CLI conversations belong to a different account. Verify the original account.".into());
-                    }
-                }
-            }
-            // During an explicit sign-in the login workflow may not accept an
-            // account pin. Keep the prior identity on the host until exit.
             config.native_login = !preview && expected_account.is_none();
-            if config.native_login {
-                signed_out_pin = config.account.take();
-            }
+            reviewed =
+                !preview && expected_account.is_some() && self.previews.contains_key(provider);
             let prior = self.previews.remove(provider);
             let expected_pin = if preview {
                 None
@@ -977,10 +1033,16 @@ impl Host {
             config.account = Some(saved.identity.clone());
             let profile = saved.cli_profile.clone().ok_or(accounts::VERIFY)?;
             self.bind_cli(&mut config, &profile)?;
+            // Only a no-login, non-inference verification may compare a new
+            // canonical identifier against the old pin after SDK confirmation.
+            if verify && provider == "claude" {
+                host_pin = config.account.take();
+            }
         }
         let probe = Probe {
             login_allowed: config.native_login,
-            expected: signed_out_pin.or(config.account.clone()),
+            expected: host_pin.or(config.account.clone()),
+            reviewed,
             preview,
             migrate_from: migration,
             usage_only: config.usage_only,
@@ -1104,13 +1166,18 @@ impl Host {
                 probe.account.identity = identity;
             }
             Observation::Event(Event::LegacyAccount(id)) => {
-                if probe.account.legacy_identity.replace(id).is_some() {
+                let slot = if provider == "claude" && id.starts_with("cli:") {
+                    &mut probe.previous_cli
+                } else {
+                    &mut probe.account.legacy_identity
+                };
+                if slot.replace(id).is_some() {
                     op.failed = Some(MIGRATION.into());
                     control = Some(Control::Shutdown);
                 }
             }
             Observation::Event(Event::NativeInventory(entries)) if probe.discovery => {
-                probe.inventory.get_or_insert_with(Vec::new).extend(entries);
+                super::native::accumulate(&mut probe.inventory, entries);
             }
             Observation::Event(sample @ Event::AccountUsage { .. }) => {
                 if let Ok(sample) = usage::sample(&probe.account.identity, &sample) {
@@ -1333,6 +1400,117 @@ mod tests {
             state.chats[MAIN].agent.target.session_id.as_deref(),
             Some("existing-session")
         );
+    }
+
+    #[test]
+    fn detached_private_chat_can_be_rematched_after_new_work_with_another_account() {
+        let mut state = legacy_state();
+        let mut previews = BTreeMap::new();
+        let mut other = native_probe();
+        other.account.legacy_identity = Some("private-b".into());
+        other.account.identity = "cli:b".into();
+        other.reviewed = true;
+        other.expected = Some("cli:b".into());
+        state.providers.remove("codex");
+        assert!(
+            state
+                .detached_match("codex", Some(&other.account))
+                .is_none()
+        );
+        other.publish(&mut state, "codex", &mut previews).unwrap();
+        assert_eq!(state.providers["codex"].identity, "cli:b");
+        assert_eq!(state.chats[MAIN].account.as_deref(), Some("original"));
+        assert!(state.chats[MAIN].launch_account(&state).is_err());
+        state.providers.remove("codex");
+        let mut back = native_probe();
+        back.preview = true;
+        back.publish(&mut state, "codex", &mut previews).unwrap();
+        let previous = state.detached_match("codex", previews.get("codex"));
+        assert_eq!(previous.as_ref().unwrap().identity, "original");
+        assert_eq!(
+            previews["codex"].preview(previous.as_ref()).matches_legacy,
+            Some(true)
+        );
+        back.preview = false;
+        back.expected = Some("cli:current".into());
+        back.reviewed = true;
+        back.migrate_from = Some("original".into());
+        back.publish(&mut state, "codex", &mut previews).unwrap();
+        assert_eq!(state.chats[MAIN].account.as_deref(), Some("cli:current"));
+        assert_eq!(
+            state.chats[MAIN].agent.target.session_id.as_deref(),
+            Some("existing-session")
+        );
+    }
+
+    #[test]
+    fn claude_verified_id_promotes_only_the_exact_prior_cli_pin() {
+        for detached in [false, true] {
+            let mut state = legacy_state();
+            let mut previews = BTreeMap::new();
+            let mut probe = native_probe();
+            let old = "cli:prior-email-and-org".to_owned();
+            let chat = state.chats.get_mut(MAIN).unwrap();
+            chat.agent.provider = "claude".into();
+            chat.account = Some(old.clone());
+            probe.previous_cli = Some(old.clone());
+            if detached {
+                probe.reviewed = true;
+                probe.expected = Some(probe.account.identity.clone());
+            } else {
+                let mut stored = probe.account.clone();
+                stored.identity = old.clone();
+                stored.verification_required = true;
+                state.providers.insert("claude".into(), stored);
+                probe.verify = true;
+                probe.expected = Some(old.clone());
+                probe.account.cli_profile = Some("changed".into());
+                assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
+                probe.account.cli_profile = Some("profile".into());
+                probe.previous_cli = Some("cli:other-organization".into());
+                assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
+                assert_eq!(state.chats[MAIN].account.as_ref(), Some(&old));
+                probe.previous_cli = Some(old.clone());
+            }
+            probe.publish(&mut state, "claude", &mut previews).unwrap();
+            assert_eq!(state.chats[MAIN].account.as_deref(), Some("cli:current"));
+            assert_eq!(
+                state.verified_account("claude").unwrap().identity,
+                "cli:current"
+            );
+            let canonical = state.verified_account("claude").unwrap();
+            assert_eq!(
+                canonical.verified_from.as_ref(),
+                (!detached).then_some(&old)
+            );
+            assert!(
+                serde_json::to_value(canonical)
+                    .unwrap()
+                    .get("verified_from")
+                    .is_none()
+            );
+            // A recycled email cannot stand in for a verified user ID.
+            probe.expected = Some("cli:current".into());
+            probe.account.identity = "cli:other-user".into();
+            probe.verify = true;
+            assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
+            assert_eq!(state.chats[MAIN].account.as_deref(), Some("cli:current"));
+        }
+    }
+
+    #[test]
+    fn reviewed_distinct_account_cannot_adopt_a_prior_cli_conversation() {
+        let mut state = legacy_state();
+        state.providers.clear();
+        state.chats.get_mut(MAIN).unwrap().account = Some("cli:other".into());
+        let mut probe = native_probe();
+        let mut previews = BTreeMap::new();
+        assert!(probe.publish(&mut state, "codex", &mut previews).is_err());
+        probe.reviewed = true;
+        probe.expected = Some("cli:current".into());
+        probe.publish(&mut state, "codex", &mut previews).unwrap();
+        assert_eq!(state.chats[MAIN].account.as_deref(), Some("cli:other"));
+        assert!(state.chats[MAIN].launch_account(&state).is_err());
     }
 
     #[test]

@@ -149,3 +149,25 @@ import Testing
     panel.resolveInitialFocus(.leftMouseDown, assistiveNavigation: false)
     #expect(panel.firstResponder === text)
 }
+
+@Test @MainActor func pointerPresentationResetsOnceAndDoesNotInterceptLaterFocus() async throws {
+    _ = NSApplication.shared
+    let panel = StatusPopupWindow()
+    defer { panel.close() }
+    let target = PopupFocusTarget()
+    panel.contentView = target
+    try #require(panel.makeFirstResponder(target))
+    let anchor = AstraPresentationFocus.Anchor()
+    anchor.activation = .leftMouseUp
+    target.addSubview(anchor)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    if !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+        && NSApp.currentEvent?.type != .keyDown {
+        #expect(panel.firstResponder === panel)
+    }
+    try #require(panel.makeFirstResponder(target))
+    target.layoutSubtreeIfNeeded()
+    #expect(panel.firstResponder === target)
+}

@@ -5,6 +5,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub(super) struct Identity {
     pub(super) binding: String,
     pub(super) legacy: Option<String>,
+    pub(super) prior_cli: Option<String>,
     provider: String,
     method: String,
     key_source: Option<String>,
@@ -115,13 +116,18 @@ impl Identity {
         });
         let user = user(v);
         // A key source, cloud vendor or display name cannot identify a user.
-        let subject = user.or(email).ok_or(Error::AccountMetadata)?;
+        // Keep the new identifier domain separate from old string subjects.
+        // Even an ID that looks exactly like an email is not an email pin.
+        let subject = match user {
+            Some(id) => json!({"userId":id}),
+            None => json!(email.ok_or(Error::AccountMetadata)?),
+        };
         let org = organization(v);
         let name = first(v, &["orgName", "organizationName", "teamName"]);
         if name.is_some() && org.is_none() {
             return Err(Error::AccountMetadata);
         }
-        let digest = |pin: Option<&str>, subject: &str| {
+        let digest = |pin: Option<&str>, subject: Value| {
             let fields = match key {
                 Some(source) => json!(["claude", provider, method, pin, subject, org, source]),
                 None => json!(["claude", provider, method, pin, subject, org]),
@@ -134,9 +140,18 @@ impl Identity {
             && org.is_some()
             && c.existing_native.is_some()
         {
-            email.map(|email| digest(None, email))
+            email.map(|email| digest(None, json!(email)))
         } else {
             None
+        };
+        // Older Claude CLI bindings used verified email, organization and
+        // profile. An alias is migration evidence only, never a turn grant.
+        let prior_cli = match (&legacy, user, email) {
+            (Some(_), Some(_), Some(email)) => Some(format!(
+                "cli:{}",
+                digest(c.existing_native.as_deref(), json!(email))
+            )),
+            _ => None,
         };
         let hash = digest(c.existing_native.as_deref(), subject);
         let binding = if c.existing_native.is_some() {
@@ -153,6 +168,7 @@ impl Identity {
         Ok(Some(Self {
             binding,
             legacy,
+            prior_cli,
             plan: label(&v["subscriptionType"]),
             provider: provider.into(),
             method: method.into(),
@@ -199,6 +215,10 @@ impl Identity {
             if Some(display) != self.org.as_deref() && Some(display) != self.name.as_deref() {
                 return Err(Error::Auth);
             }
+        }
+        if !same_email {
+            self.legacy = None;
+            self.prior_cli = None;
         }
         self.plan = label(&v["subscriptionType"]).or_else(|| self.plan.take());
         Ok(())

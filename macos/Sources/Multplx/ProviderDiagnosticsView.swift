@@ -84,6 +84,9 @@ private struct DiagnosticsPanel: View {
                                 .foregroundStyle(AstraStyle.muted)
                         }
                     }
+                    if NativeEnvironment.available {
+                        DiagnosticLaunchSettings(provider: provider)
+                    }
                     inventoryView(health)
                     HStack {
                         Button(copied ? "Report copied" : "Copy sanitized report") {

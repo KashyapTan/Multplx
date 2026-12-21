@@ -77,6 +77,8 @@ pub struct Config {
     pub instructions: String,
     pub account: Option<String>, // expected opaque binding (provider/account hash)
     pub model: Option<String>,
+    /// No user or assignment selected this model. Require a unique CLI default.
+    pub implicit_model: bool,
     pub effort: Option<String>,
     /// A reviewed per-conversation choice for an intentional turn.
     pub apply_preferences: bool,
@@ -247,7 +249,7 @@ pub enum Error {
     #[error("Verify the provider account and sign in again")]
     Auth,
     #[error(
-        "The CLI could not load its environment. Check the profile directory and executable search path."
+        "The CLI could not resolve its environment. Check your macOS user account, profile directory and executable search path."
     )]
     Environment,
     #[error("Certificate verification failed. Check the trusted certificates used by the CLI.")]
@@ -365,6 +367,14 @@ pub enum Error {
 }
 
 pub trait AdapterProtocol: Send {
+    /// Inbound provider stdout only. A higher transport bound requires
+    /// validating the response kind and request ID before accepting it.
+    fn frame_limit(&self) -> usize {
+        crate::protocol::MAX_FRAME_BYTES
+    }
+    fn large_frame(&mut self, _bytes: &[u8]) -> Result<Value, Error> {
+        Err(Error::Oversize)
+    }
     fn args(&self) -> Vec<String>;
     /// Only the vendor-owned browser command on explicit private sign-in.
     fn login_args(&self) -> Option<Vec<String>> {

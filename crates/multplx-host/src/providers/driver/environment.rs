@@ -209,18 +209,47 @@ pub(crate) fn profile(provider: &str, home: &Path) -> Result<PathBuf, Error> {
     location(provider, home, &inherited).map(|(_, p, _)| p)
 }
 
+// Cursor's project and trust data is independent of its XDG config root.
+fn data_directory(home: &Path, value: Option<String>) -> Result<PathBuf, Error> {
+    let path = value.map_or_else(|| home.join(".cursor"), PathBuf::from);
+    if !path.to_str().is_some_and(directory) || path.parent().is_none() {
+        return Err(Error::Environment);
+    }
+    Ok(path)
+}
+
+pub(crate) fn cursor_data(home: &Path) -> Result<PathBuf, Error> {
+    data_directory(home, inherited("CURSOR_DATA_DIR"))
+}
+
+fn resolve_user(uid: Uid, record: nix::Result<Option<User>>) -> Result<User, Error> {
+    let user = record
+        .map_err(|_| Error::Environment)?
+        .ok_or(Error::Environment)?;
+    if user.uid != uid
+        || !super::id(&user.name)
+        || !user.dir.is_absolute()
+        || user.dir.parent().is_none()
+    {
+        return Err(Error::Environment);
+    }
+    Ok(user)
+}
+
+pub(crate) fn effective_user() -> Result<User, Error> {
+    let uid = Uid::effective();
+    if uid != Uid::current() {
+        return Err(Error::Policy);
+    }
+    resolve_user(uid, User::from_uid(uid))
+}
+
 pub(crate) fn configure_native(
     cmd: &mut Command,
     provider: &str,
     home: &Path,
 ) -> Result<(), Error> {
-    let uid = Uid::effective();
-    let user = User::from_uid(uid)
-        .map_err(|_| Error::Environment)?
-        .ok_or(Error::Environment)?;
-    if user.uid != uid || uid != Uid::current() || !super::id(&user.name) {
-        return Err(Error::Environment);
-    }
+    let user = effective_user()?;
     configure(cmd, provider, home, &user.name, &inherited)
 }
 
@@ -243,6 +272,11 @@ fn configure(
     // Keychain entry. Preserve the distinction between unset and explicit.
     if explicit {
         cmd.env(key, profile);
+    }
+    if provider == "cursor"
+        && let Some(data) = lookup("CURSOR_DATA_DIR")
+    {
+        cmd.env("CURSOR_DATA_DIR", data_directory(home, Some(data))?);
     }
     let provider_keys: &[&str] = match provider {
         "codex" => &["OPENAI_BASE_URL"],
@@ -353,6 +387,10 @@ pub(crate) fn failure(message: &str) -> Option<Error> {
             "token expired",
             "token has expired",
             "revoked token",
+            "token revoked",
+            "token has been revoked",
+            "token was revoked",
+            "token_revoked",
             "invalid_grant",
             "unauthorized",
             "http 401",

@@ -86,7 +86,7 @@ struct LibrarySettings: View {
             }
             if model.removals.isEmpty && !model.reviewing {
                 AstraInfoButton("About tool discovery") {
-                    Text("Browse connected accounts and local folders. Discovery grants no permissions. Provider-managed tools may already be available.")
+                    Text("Browse connected accounts and local folders. Provider discovery can contact services and start configured servers. It grants no additional permissions.")
                     if !projects.isEmpty {
                         Text("Choose a project to include its tools. They stay in that project.")
                     }
@@ -116,7 +116,7 @@ struct LibrarySettings: View {
     }
 
     private var browse: some View {
-        let items = model.visible
+        let items = model.pageItems
         return VStack(alignment: .leading, spacing: 10) {
             if let error = model.error {
                 AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
@@ -125,7 +125,8 @@ struct LibrarySettings: View {
                 AstraLabel(result, icon: "circle-check").accessibilityIdentifier("library-result")
             }
             if let catalog = model.catalog {
-                filters(catalog)
+                filters
+                if model.matches.pages > 1 { pageControls }
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if let notice = model.discoveryNotice {
@@ -135,16 +136,18 @@ struct LibrarySettings: View {
                         ForEach(catalog.warnings.indices, id: \.self) { index in
                             ToolNotice(message: catalog.warnings[index]).font(.callout)
                         }
-                        if items.isEmpty {
+                        if model.searching {
+                            ProgressView("Searching tools…")
+                        } else if items.isEmpty {
                             empty(catalog.items.isEmpty)
                         } else {
                             selection
-                            group("Provider-managed", items.filter { $0.native != nil })
-                            group("In Multplx", items.filter { $0.native == nil && $0.imported })
-                            group("Found locally", items.filter { $0.native == nil && !$0.imported })
+                            ForEach(LibrarySection.allCases, id: \.self) { section in
+                                group(section.rawValue, items.filter { $0.section == section })
+                            }
                         }
                     }.padding(.trailing, 4)
-                }.scrollBounceBehavior(.basedOnSize)
+                }.scrollBounceBehavior(.basedOnSize).id(model.page)
             } else if model.busy {
                 Text("Finding tools…").foregroundStyle(AstraStyle.muted)
             }
@@ -152,8 +155,26 @@ struct LibrarySettings: View {
         }
     }
 
-    private func filters(_ catalog: LibraryCatalog) -> some View {
-        let sources = Set(catalog.items.map(\.source)).sorted()
+    private var pageControls: some View {
+        let total = model.matches.rows.count
+        let start = model.page * LibraryResults.pageSize
+        return HStack(spacing: 6) {
+            Text("\(start + 1)–\(min(total, start + LibraryResults.pageSize)) of \(total)").monospacedDigit()
+            Spacer(minLength: 0)
+            Button("Select page") { model.selectPage() }
+                .disabled(!model.pageItems.contains { $0.imported || !$0.compatible.isEmpty })
+                .accessibilityIdentifier("library-select-page")
+            Button { model.page -= 1 } label: { Image(systemName: "chevron.left") }
+                .disabled(model.page == 0).accessibilityLabel("Previous page")
+                .accessibilityIdentifier("library-previous-page")
+            Button { model.page += 1 } label: { Image(systemName: "chevron.right") }
+                .disabled(model.page + 1 >= model.matches.pages).accessibilityLabel("Next page")
+                .accessibilityIdentifier("library-next-page")
+        }.font(.callout).disabled(!editable)
+    }
+
+    private var filters: some View {
+        let sources = model.index.sources
         return ViewThatFits(in: .horizontal) {
             HStack {
                 search.frame(minWidth: 130)
@@ -231,7 +252,7 @@ struct LibrarySettings: View {
 
     private var selectVisible: some View {
         Button("Select all") { model.selectAll() }
-            .disabled(!model.visible.contains { $0.imported || !$0.compatible.isEmpty })
+            .disabled(model.matches.selectable.isEmpty)
             .accessibilityIdentifier("library-select-visible")
             .help("Select all reviewable tools and saved assignments matching these filters.")
     }
@@ -248,7 +269,7 @@ struct LibrarySettings: View {
                 Button("Select all compatible") { model.selectCompatible() }
             }
         }
-        .disabled(!model.visible.contains { !$0.imported && !model.audience.destinations.isDisjoint(with: $0.compatible) })
+        .disabled(model.audience.destinations.isDisjoint(with: model.matches.compatibleProviders))
         .accessibilityIdentifier("library-select-all")
         .help("Select compatible new items matching this search. Disabled items stay off.")
     }
@@ -265,7 +286,8 @@ struct LibrarySettings: View {
     }
 
     private func scope(_ item: LibraryItem) -> String {
-        guard let id = item.projectID else { return "Workspace" }
+        let scopeID = item.native == nil ? item.projectID : model.projectID
+        guard let id = scopeID else { return "Workspace" }
         return (projects.first(where: { $0.id == id })?.label(in: projects) ?? "Project") + " only"
     }
 
@@ -339,6 +361,11 @@ struct LibrarySettings: View {
             AstraLabel(item.name, icon: item.kind == "mcp" ? "server" : "skill").font(.headline)
             if let native = item.native {
                 Text("\(item.originLabel) · \(model.projectID == nil ? "Workspace" : "Project only") · \(native.status)")
+                if let notice = item.replacementNotice(choice, project: model.projectID) {
+                    Text(verbatim: notice)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("library-replacement-" + item.name)
+                }
                 if native.excludable == true {
                     Toggle("Exclude on future turns for the selected agents", isOn: Binding(
                         get: { model.exclusions.contains(item.id) },

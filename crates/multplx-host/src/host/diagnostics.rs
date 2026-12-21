@@ -66,7 +66,7 @@ impl Failure {
                 "environment",
                 "Environment",
                 false,
-                "Check the CLI profile directory and the environment available to the app.",
+                "Check your macOS user account, CLI profile directory and the environment available to the app.",
             ),
             Certificate => (
                 "certificate",
@@ -199,6 +199,12 @@ impl Host {
             ));
         }
         self.recheck()?;
+        self.current_diagnostics(provider)
+    }
+
+    // Tool inspections read the already verified host state, without
+    // mutating the store during a staged agent transaction.
+    pub(super) fn current_diagnostics(&self, provider: &str) -> Result<Value, Fault> {
         let installation = self.registry.installation(provider);
         let (custom_certificate, proxy) = environment::network_status();
         let recovery = self.validate_session_recovery(provider);

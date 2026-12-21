@@ -24,6 +24,11 @@ pub struct NativeCapability {
     pub partial: bool,
 }
 
+impl NativeCapability {
+    /// Per-provider metadata ceiling, independent of assignment limits.
+    pub const MAX_ITEMS: usize = 32_768;
+}
+
 #[derive(Clone, Serialize)]
 pub struct NativeExclusion {
     pub roles: Vec<String>,
@@ -37,6 +42,8 @@ pub struct NativeItem {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclusions: Vec<NativeExclusion>,
     pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_installation: Option<bool>,
     pub installed: Option<bool>,
     pub enabled: Option<bool>,
     pub authenticated: Option<bool>,

@@ -319,15 +319,34 @@ fn changed_account(name: &str) {
     let other = &provider(&changed, name)["preview"]["account"];
     assert_ne!(other, account);
     h.reject(
-        json!({"op":"connect","target":main_target(&changed),"provider":name,
-        "auth_source":"cli","expected_account":other}),
+        json!({"op":"connect","provider":name,"auth_source":"cli","target":main_target(&changed)}),
     );
-    h.reject(json!({"op":"resume","target":main_target(&changed),"account":other}));
-    h.reject(
-        json!({"op":"send","target":main_target(&changed),"mode":"queue","text":"wrong recipient"}),
-    );
+    let switched = reviewed_connect(&mut h, name, other);
+    for id in [other, account] {
+        h.reject(json!({"op":"resume","target":main_target(&switched),"account":id}));
+    }
+    h.reject(json!({"op":"send","target":main_target(&switched),"mode":"queue","text":"wrong recipient"}));
+    h.reject(batch_for(
+        &switched,
+        name,
+        "must not delegate as the old account",
+    ));
     assert_eq!(lab.inputs(), ["wait"]);
     assert_eq!(agent(&h.read("snapshot"), "main")["queue"], retained);
+    h.main(json!({"op":"disconnect","provider":name,"account":other}));
+    fs::remove_file(lab.controls.join("changed-account")).unwrap();
+    let original = preview(&mut h, name);
+    assert_eq!(&provider(&original, name)["preview"]["account"], account);
+    let restored = reviewed_connect(&mut h, name, account);
+    assert_eq!(agent(&restored, "main")["queue"], retained);
+    assert_eq!(agent(&restored, "main")["paused"], true);
+    assert_eq!(lab.inputs(), ["wait"]);
+    h.main(json!({"op":"resume","account":account}));
+    assert_eq!(
+        main_target(&h.idle())["session_id"],
+        main_target(&stopped)["session_id"]
+    );
+    assert_eq!(lab.inputs(), ["wait", "retained"]);
     h.quit();
     lab.no_children();
 }
@@ -457,4 +476,60 @@ fn claude_crash_does_not_replay() {
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn cursor_crash_does_not_replay() {
     crash("cursor");
+}
+
+fn reviewed_connect(h: &mut Host, name: &str, account: &Value) -> Value {
+    h.main(json!({"op":"connect","provider":name,"auth_source":"cli","expected_account":account}));
+    let s = h.until(|s| provider(s, name)["state"] == "connected");
+    assert_eq!(&provider(&s, name)["account"], account);
+    if name == "cursor" {
+        assert_ne!(provider(&s, name)["plan_approved"], true);
+        h.accept(consent(&s, true));
+        return h.read("snapshot");
+    }
+    s
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_reviewed_account_only_accepts_new_assignments() {
+    let lab = Lab::new();
+    // Keep main unbound so new assignments need no handoff from A's chat.
+    let mut h = adopt(&lab, "claude");
+    let a = verified(&mut h, &lab, "claude");
+    h.accept(batch_for(&a, "claude", "first account"));
+    let first = h.until(|s| agent(s, "child")["state"] == "idle");
+    let original = agent(&first, "child");
+    let a_id = &provider(&a, "claude")["account"];
+    h.main(json!({"op":"disconnect","provider":"claude","account":a_id}));
+    lab.mark("changed-account");
+    let seen = preview(&mut h, "claude");
+    let b_id = &provider(&seen, "claude")["preview"]["account"];
+    assert_ne!(a_id, b_id);
+    let b = reviewed_connect(&mut h, "claude", b_id);
+    let send = |s: &Value, task: &str| json!({"op":"send","target":agent(s,task)["target"],"mode":"queue","text":"wrong account"});
+    h.reject(send(&b, "child"));
+    let mut assignment = batch_for(&b, "claude", "second account");
+    assignment["items"][0]["id"] = json!("second");
+    assignment["items"][0]["name"] = json!("Second");
+    h.accept(assignment);
+    let second = h.until(|s| agent(s, "second")["state"] == "idle");
+    let fresh = agent(&second, "second");
+    assert!(fresh["target"]["session_id"].is_string());
+    assert_ne!(
+        fresh["target"]["session_id"],
+        original["target"]["session_id"]
+    );
+    for field in ["target", "queue", "messages"] {
+        assert_eq!(agent(&second, "child")[field], original[field]);
+    }
+    h.main(json!({"op":"disconnect","provider":"claude","account":b_id}));
+    fs::remove_file(lab.controls.join("changed-account")).unwrap();
+    preview(&mut h, "claude");
+    let restored = reviewed_connect(&mut h, "claude", a_id);
+    h.reject(send(&restored, "second"));
+    assert_eq!(lab.inputs(), ["first account", "second account"]);
+    assert_eq!(login_count(&lab), 0);
+    h.quit();
+    lab.no_children();
 }

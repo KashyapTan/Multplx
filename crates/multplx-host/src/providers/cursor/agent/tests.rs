@@ -216,3 +216,143 @@ fn workspace_trust_requires_an_exact_profile_and_directory_grant() {
     fs::create_dir(&c.cwd).unwrap();
     assert_eq!(check_cli_launch(&c), Err(Error::CursorWorkspace));
 }
+
+/// The provider loads its own HTTP/SSE configuration. Only host-owned stdio
+/// servers should appear in the ACP request. Exercise the independent session
+/// and permission protocol across two advertised release versions.
+#[test]
+fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
+    fn sent(out: &[Output]) -> &Value {
+        out.iter()
+            .find_map(|output| match output {
+                Output::Send(v) => Some(v),
+                _ => None,
+            })
+            .unwrap()
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(dir.path());
+    fs::create_dir(&c.cwd).unwrap();
+    let definition = c.cursor_home.as_ref().unwrap().join("mcp.json");
+    let settings = json!({"mcpServers":{
+        "http":{"url":"http://127.0.0.1:8177/tenant/test/mcp"},
+        "sse":{"url":"http://127.0.0.1:8177/tenant/test/sse"}
+    }})
+    .to_string();
+    fs::write(&definition, &settings).unwrap();
+    c.account = Some(identity(None, "user-123", "123"));
+    c.probe = false;
+    c.model = Some("worker".into());
+    for (version, transport) in [
+        ("2026.10.01-e373342", "http"),
+        ("2026.12.15-99da7c2", "sse"),
+    ] {
+        c.version = version.into();
+        c.executable = dir.path().join(version).join("node");
+        let mut a = new(&c).unwrap();
+        a.status(0, status()).unwrap();
+        assert!(a.login_args().is_none());
+        a.handle(Input::Open).unwrap();
+        let out = a
+            .handle(reply(
+                1,
+                json!({
+                    "protocolVersion":1,"agentInfo":{"version":version},
+                    "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}},
+                        "mcpCapabilities":{"http":true,"sse":true}},
+                    "authMethods":[{"id":"cursor_login"}]
+                }),
+            ))
+            .unwrap();
+        assert_eq!(sent(&out)["method"], "cursor/list_available_models");
+        let mut out = a
+            .handle(reply(2, json!({"models":[{"value":"worker"}]})))
+            .unwrap();
+        if let Some(session) = &c.resume {
+            assert_eq!(sent(&out)["method"], "session/list");
+            assert_eq!(sent(&out)["params"]["cwd"], json!(c.cwd));
+            out = a
+                .handle(reply(
+                    3,
+                    json!({"sessions":[{"sessionId":session,"cwd":c.cwd}]}),
+                ))
+                .unwrap();
+            assert_eq!(sent(&out)["method"], "session/load");
+            assert_eq!(sent(&out)["params"]["sessionId"], json!(session));
+        } else {
+            assert_eq!(sent(&out)["method"], "session/new");
+        }
+        assert_eq!(sent(&out)["params"]["mcpServers"], json!([]));
+        assert!(a.recheck_status());
+        a.status(0, status()).unwrap();
+        assert!(!a.recheck_status());
+        let out = a.handle(reply(sent(&out)["id"].as_u64().unwrap(),json!({
+            "sessionId":"managed","cwd":c.cwd,"configOptions":[
+                {"category":"mode","id":"mode","type":"select","currentValue":"ask","options":[{"value":"ask"}]},
+                {"category":"model","id":"model","type":"select","currentValue":"worker","options":[{"value":"worker"}]}
+            ]
+        }))).unwrap();
+        let Some(Output::Event(Event::Ready { session, .. })) = out.last() else {
+            panic!()
+        };
+        c.resume = Some(session.clone());
+        let out = a
+            .handle(Input::Start {
+                id: transport.into(),
+                text: "Use fixture_echo".into(),
+            })
+            .unwrap();
+        assert_eq!(sent(&out)["params"]["sessionId"], "managed");
+        let call = json!({"kind":"other","toolCallId":"echo","title":format!("{transport}: fixture_echo"),
+            "sessionUpdate":"tool_call","status":"pending"});
+        let update = |body: Value| {
+            Input::Frame(
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"managed","update":body}}),
+            )
+        };
+        let out = a.handle(update(call.clone())).unwrap();
+        assert!(matches!(
+            out.last(),
+            Some(Output::Event(Event::Tool { active: true, .. }))
+        ));
+        let out = a
+            .handle(Input::Frame(json!({
+                "jsonrpc":"2.0","id":12,"method":"session/request_permission",
+                "params":{"sessionId":"managed","toolCall":call,"options":[
+                    {"kind":"allow_once","optionId":"one","name":"Use once"},
+                    {"kind":"allow_always","optionId":"all","name":"Always"},
+                    {"kind":"reject_once","optionId":"no","name":"Deny"}
+                ]}
+            })))
+            .unwrap();
+        let Some(Output::Event(Event::Permission { id, summary })) = out.last() else {
+            panic!()
+        };
+        assert!(summary.contains(transport));
+        let out = a
+            .handle(Input::Decide {
+                id: id.clone(),
+                allow: true,
+            })
+            .unwrap();
+        assert_eq!(sent(&out)["result"]["outcome"]["optionId"], "one");
+        let out=a.handle(update(json!({"sessionUpdate":"tool_call_update","toolCallId":"echo","status":"completed"}))).unwrap();
+        assert!(matches!(
+            out.last(),
+            Some(Output::Event(Event::Tool { active: false, .. }))
+        ));
+        let out = a
+            .handle(Input::Frame(
+                json!({"jsonrpc":"2.0","id":transport,"result":{"stopReason":"end_turn"}}),
+            ))
+            .unwrap();
+        assert!(matches!(
+            out.last(),
+            Some(Output::Event(Event::Ended {
+                status: End::Completed,
+                ..
+            }))
+        ));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), settings);
+    }
+}

@@ -1,6 +1,7 @@
 //! Distinguish literal credentials from documentation and runtime references.
 //! Never expand, evaluate, look up or log matching values.
 use regex::Regex;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -128,4 +129,31 @@ pub(crate) fn private_file(name: &str) -> bool {
             name.rsplit('.').next(),
             Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx")
         )
+}
+
+/// Reject credential-bearing arguments before rendering a permission prompt.
+pub(crate) fn sensitive_arguments(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+            matches!(
+                key.as_str(),
+                "apikey"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "authorization"
+                    | "token"
+                    | "accesstoken"
+                    | "refreshtoken"
+                    | "cookie"
+                    | "privatekey"
+            ) || sensitive_arguments(value)
+        }),
+        Value::Array(items) => items.iter().any(sensitive_arguments),
+        Value::String(text) => {
+            crate::settings::sensitive(text) || sensitive(text) || text.contains("PRIVATE KEY-----")
+        }
+        _ => false,
+    }
 }

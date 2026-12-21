@@ -97,6 +97,10 @@ struct State {
 /// provider default. Older chats continue to use their existing preferences.
 #[derive(Clone, Serialize, Deserialize)]
 struct AssignedEffort {
+    // A delegation pins the catalog entry before launch. Remember whether
+    // it was an implicit default so a stale catalog cannot pick the model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    implicit_model: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     options: BTreeMap<String, String>,
     effort: Option<String>,

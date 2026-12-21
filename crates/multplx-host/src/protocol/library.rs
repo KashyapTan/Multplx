@@ -53,6 +53,11 @@ pub(crate) struct LibraryItem {
     pub source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    /// Discovery aliases only. Approvals never cover an alternate origin.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternate_sources: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternate_plugins: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     pub id: String,

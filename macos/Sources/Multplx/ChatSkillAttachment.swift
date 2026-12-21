@@ -58,7 +58,11 @@ extension ChatAttachment {
 
 extension LibraryItem {
     func inScope(of agent: NativeAgent) -> Bool {
-        (projectID == nil || projectID == agent.projectID) && (conversationID == nil || conversationID == agent.id)
+        guard projectID == nil || projectID == agent.projectID else { return false }
+        // A scoped exclusion describes who loses a provider default, not a
+        // positive assignment to the excluded role or conversation.
+        if native?.selectable == false && native?.hasExclusions == true && exclusionRequested { return true }
+        return (conversationID == nil || conversationID == agent.id) && (roles.isEmpty || roles.contains(agent.role))
     }
 
     // Cursor's offline command inventory confirms installation only. A
@@ -75,8 +79,8 @@ extension LibraryItem {
         guard inScope(of: agent) else { return false }
         if let native {
             guard native.provider == agent.provider, native.available || unverifiedCommand,
-                  blocked == nil, !disabled, !changed, !exclusionRequested,
-                  roles.isEmpty || roles.contains(agent.role) else { return false }
+                  blocked == nil, !disabled, !changed, !native.excluded(for: agent),
+                  native.hasExclusions || !exclusionRequested else { return false }
             return !native.selectable || (active && providers.contains(agent.provider))
         }
         guard active, compatible.contains(agent.provider), providers.contains(agent.provider),
@@ -88,7 +92,8 @@ extension LibraryItem {
     }
 
     func chatGuidance(_ agents: [NativeAgent]) -> String {
-        let scoped = agents.filter { inScope(of: $0) }
+        let scoped = agents.filter { (projectID == nil || projectID == $0.projectID) &&
+            (conversationID == nil || conversationID == $0.id) }
         if conversationID != nil && scoped.isEmpty { return "Open the assigned chat or edit this tool’s access." }
         if let native {
             return native.recovery ?? "Check the provider and agent in Edit access."
@@ -112,12 +117,15 @@ extension LibraryItem {
 struct LibraryChatUse: View {
     let workspace: Workspace
     let item: LibraryItem
+    let catalog: [LibraryItem]
+    var projectID: String? = nil
     @State private var issue: String?
     private var addsToDraft: Bool { item.kind == "skill" || item.native != nil }
 
     private var recipients: [NativeAgent] {
         (workspace.host.snapshot?.agents ?? []).filter { agent in
-            item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
+            (item.native == nil || projectID == agent.projectID) &&
+                item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
         }
     }
 
@@ -150,7 +158,11 @@ struct LibraryChatUse: View {
 
     private func use(_ target: NativeTarget) {
         do {
-            guard recipients.contains(where: { $0.target == target }) else { throw NativeHostError.stale }
+            guard let agent = recipients.first(where: { $0.target == target }) else { throw NativeHostError.stale }
+            if addsToDraft, let command = item.commandKey,
+               ComposerChoice.ambiguousCommands(catalog, for: agent).contains(command) {
+                throw ChatFailure.unavailable("Multiple items use this command. Review the duplicate names in Tools.")
+            }
             if !addsToDraft {
                 issue = workspace.showAgent(target) ? nil : "Couldn’t open this chat. Check its current status and try again."
                 return

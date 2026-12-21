@@ -48,16 +48,20 @@ A newer build can qualify if its package and required protocol features pass ver
 | Claude Code | 2.1.332 | User, login method, provider and organization where applicable |
 | Cursor Agent | 2026.10.01 | Browser login, user, team where applicable and separate spending approval |
 
-- If setup detects your CLI, check the path, then choose **Verify** for that provider if offered.
+- If setup detects your CLI, check the path and choose **Verify** for that provider if offered.
   Cursor verification may download the matching release for comparison.
-  Use **More options** to review another installation or choose the original executable instead of a launcher script.
+  Review **Other installations** or use **More options** to choose the original executable instead of a launcher script.
 - If the CLI is missing, choose **Install** when offered to install a Homebrew cask available in Terminal.
   Otherwise follow the provider's installation instructions or update the CLI through its original installer, then choose **Check again**.
-  Review Cursor's installer before running it because it may replace existing command links.
-  An executable named `agent` alone cannot establish that it is Cursor Agent.
+  Review Cursor's installer before running it because it may replace `agent` and `cursor-agent` links, including links to Grok Build.
+  If both are installed, select the verified Cursor Agent executable.
   Grok Build and Pi are unavailable in the Mac app.
 - If already signed in, review the detected account and **Which profile settings apply?** before choosing **Connect**.
-  If needed, choose **Check account** to refresh the preview.
+  On first launch, use **Also connect** to select additional verified accounts.
+  Extras start unchecked.
+  Confirm the selected accounts together and review each result.
+  Finish any incomplete connections in **Models & accounts**.
+  Migration, sign-in and Cursor spending approval remain separate.
 - If signed out, choose **Sign in** for the official CLI login and follow any browser or SSO prompts.
   Cancelling a check does not close an open browser or undo a completed login.
   Keep credentials out of chat.
@@ -79,29 +83,29 @@ A provider or administrator can still block a model, integration or operation.
 
 ### Disconnect or switch accounts
 
-Expand the provider in **Models & accounts** and choose **Disconnect…** after active work finishes.
-This removes the connection from Multplx and leaves the CLI signed in.
-Change the active account or organization through the official CLI, then check the detected identity before connecting.
-Saved conversations and queued messages remain tied to the original account.
+After active work finishes, expand the provider in **Models & accounts** and choose **Disconnect…**.
+The CLI stays signed in.
+To use another account for new work, switch in the official CLI, choose **Check again** and review the new identity before choosing **Connect**.
+A login alone cannot switch a workspace with saved CLI conversations to a different account.
+Earlier chats and queued messages stay with their original account.
 
-If upgrading from a **Previous private profile**, check the detected CLI against the earlier account.
-Sign in with the original user and workspace, organization or team.
-When Multplx confirms the match, choose **Reconnect** to keep compatible conversations.
-This leaves previous credentials intact and does not transfer tokens or provider session files.
-The native CLI must still recognize a saved session for it to resume.
-If the match fails, restore the original identity and choose **Check again**.
-Disconnect only if you intend to connect a different account for new work.
-Keep the earlier profile and history for [recovery](#updates-and-recovery).
+To return, disconnect the newer account, restore the original CLI profile, user and workspace, organization or team, then check the account again.
+For a **Previous private profile**, Multplx can match a saved conversation even after you disconnected and used another account.
+Choose **Reconnect** only after Multplx confirms the match.
+If identity cannot be verified, keep the earlier profile and history for [recovery](#updates-and-recovery).
+Multplx leaves previous credentials intact and does not transfer tokens or provider session files.
+The native CLI must still recognize the saved session to resume it.
 
 ### If sign-in fails
 
 Expand **Provider diagnostics** in **Models & accounts**.
 Check the version, executable, profile, last verification and failed operation.
+Copy the report before disconnecting or restarting, which clears recent failures.
 **Run a check** lets you verify the account, initialization or configuration, refresh models, usage or tools, and check local session recovery.
 Several checks share a single profile verification.
 They send no prompt.
 Local recovery checks do not resume a conversation.
-Use **Copy sanitized report** to share status, times and counts after reviewing the report.
+Choose **Copy sanitized report** and review the status, times and counts before sharing.
 
 - For an expired login, sign in through the official CLI with the same account and organization, then choose **Verify** when offered.
 - For a timeout or service failure, check connectivity and retry when service returns.
@@ -123,7 +127,15 @@ Make custom paths, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SS
 **Network and certificates** shows detected settings.
 A configured proxy or certificate does not establish connectivity.
 
-If the CA bundle is available only in your shell, choose **Choose CA file…** and review an administrator-provided public PEM bundle before choosing **Trust certificate**.
+For shell-only settings, open **Advanced launch settings** under the provider's diagnostics when available.
+Use **Choose profile folder…** to set a fallback directory for that provider or **Reset folder** to remove it.
+For a shared proxy, enter an HTTP or HTTPS address with a host and port, without credentials, path or query.
+Use **Bypass** for comma-separated hosts, domains or IP addresses.
+Choose **Save proxy** or **Reset proxy**.
+Existing launch settings take priority, including `NO_PROXY` and Cursor’s `XDG_CONFIG_HOME`.
+Confirm **Apply after restart**, restart Multplx and the background service, then verify the original account.
+
+If the CA bundle is available only in your shell, use **Network and certificates → Choose CA file…** and review an administrator-provided public PEM bundle before choosing **Trust certificate**.
 This adds trust for CLIs using `NODE_EXTRA_CA_CERTS` and Tool library HTTP connections.
 It leaves system trust and an existing launch setting unchanged.
 Use a regular file up to 4 MiB owned by you or root, without symlinks or group or public write access.
@@ -175,6 +187,7 @@ An explicit spending or rate limit can pause work even while the account stays s
 - Claude Code can report personal, Team or Enterprise usage, including enabled additional spending.
   Plan labels can vary across checks.
   The CLI must still establish the user and applicable organization unambiguously.
+  An API key or cloud provider name alone cannot identify the user.
 - For Cursor, choose **Use my Cursor plan** only if you accept possible charges even when the remaining balance is unknown.
   Approval follows the verified account, profile and team through compatible upgrades.
   A changed identity needs verification.
@@ -309,13 +322,16 @@ A Codex connection to Slack or Google Drive gives no access through Claude or Cu
 Use an independently authorized connection for the other provider.
 If an assignment stalls, check the affected provider and model before changing anything.
 Other agents can keep working independently.
+If a saved role no longer matches an account, choose an available model in **Inbox** when prompted or save the role default again against the verified connection.
 A change of defaults does not transfer existing work to another account.
 
 ### Ask an agent to change settings
 
 Ask the orchestrator to show available preferences, preview a change or request an action.
 Try “Change my chat font size” or “Show me which skills I can assign to researchers.”
-The agent can discover supported operations, including model defaults, project registration, skill imports, MCP servers and notifications.
+The agent can discover supported operations, including model defaults, project registration, skill imports, MCP servers, widget placement and notifications.
+The orchestrator can change ordinary preferences directly.
+Sensitive settings and workspace actions require your review.
 Some actions open a Mac control for you to finish.
 Check the result there.
 
@@ -410,7 +426,8 @@ A Model Context Protocol (MCP) server supplies tools through a program or servic
 3. Check destinations and roles, including orchestrator, workers and researchers.
    Choose **Agent** where offered to restrict access to one conversation.
    Workspace assignments can cover all matching chats in this workspace only.
-   Project assignments stay in that project.
+   Selecting a project also shows workspace files.
+   Only local definitions from the project are automatically limited to it.
 4. Review dependencies, permissions, scripts, commands, service addresses and [credential requests](#signing-in-to-a-service).
    Approve only inputs you trust the server to receive.
    Choose **Add** or **Apply**.
@@ -424,16 +441,25 @@ A provider may already load tools, skills, hooks and plugins independently.
 Check the control shown for each entry.
 
 - **Codex** can report connected apps such as Slack or Google Drive, plugins, servers and skills.
-  For supported items, you can request exclusion from future turns.
+  For supported items, choose **Exclude on future turns for the selected agents** to request an exclusion.
 - **Claude Code** can report native connectors, MCP tools and skills.
-  Where a Multplx assignment is required, assign the item before requesting it.
-- **Cursor Agent** can report local configuration.
+  Assign supported Claude skills and MCP tools before requesting them.
+- **Cursor Agent** reports local commands, plugins and hook names.
+  File discovery covers skills and MCP definitions.
   This cannot confirm remote authorization or list every tool the current session will expose.
+
+Multplx saves one assignment per native item at the workspace level and one per project.
+Choosing another individual chat replaces the previous choice at that level.
+A project exception to a workspace exclusion applies only to matching roles and conversations.
+Other chats keep the exclusion.
+Removing a project override restores the workspace assignment.
+Native selection changes apply to future turns.
+If a turn is in progress, stop it and check the provider for completed actions before changing access.
 
 Where the provider controls loading, assignments guide agents and unassigning an item cannot revoke native access.
 **Unassign** or remove selected assignments to change Multplx access while retaining the original integration.
 Use the provider's controls to withdraw native access.
-Refresh after a login or installation change and review any partial or changed results.
+After reconnecting or upgrading, refresh discovery to recheck saved assignments.
 Prefer an existing native integration to registering the same server twice.
 Only share a file-based definition across providers when its dependencies, access rules and credentials support that use.
 
@@ -464,14 +490,21 @@ Changing the link target requires a new review.
 
 ### Using a skill
 
-In the composer, type `/` or `@` or open **Skills and tools**.
-Search by name, description or source, then choose a result to update the draft.
-Check the selected agent and provider before sending.
-Use `$name` for a native Codex skill or `/name` for an assigned Claude skill.
-Cursor receives `/name` as text and may not treat it as a command.
-For a manual skill, use **Add to draft** when offered.
-A selection applies to one message and the provider can retain it.
-Replace older attachments after editing a skill.
+Type `/`, `@` or `$` in the composer to search cached suggestions.
+Open **Skills and tools** or refresh it to check the current provider, which can contact configured services.
+Check the agent and source, then choose a result to update your draft.
+Use one native command at the start of a direct message.
+
+- For Codex, start with `$name`.
+  Multplx sends a skill by name and path only when the CLI reports one matching enabled skill.
+- For Claude, start with `/name` for a currently assigned skill and send a text-only message.
+  Claude treats forwarded requests and slash commands with attachments as text.
+  Choose **Ask with files** to ask the agent to use the skill with your files, or **Undo** to restore the original wording.
+  The agent decides whether to use the skill.
+- Cursor receives `/name` as text and may not recognize it as a command.
+- For a reviewed library skill, use **Add to draft** where offered.
+  This attaches one version to one message.
+  Replace the attachment after editing the skill.
 
 Agents may also discover and use skills automatically.
 **History** shows recorded activity in the chat, including attachments, reported tool calls and errors.
@@ -697,7 +730,8 @@ Return to **Widgets** to show a hidden widget or reset the layout.
 
 - **Questions** lets you select questions and send the same answer to each. Check every recipient first. Use **Inbox → Approvals** for tool requests.
 - **Review Groups** can alert you when all selected results are delivered. Enable alerts in **Workspace settings → Notifications**. The original results stay in Inbox.
-- **Git & Pull Requests** uses your selected checkout. Connect [GitHub](#github) separately for pull requests.
+- **Git & Pull Requests** uses your selected checkout.
+  Connect [GitHub](#github) separately for pull requests.
 - **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
 - **Calendar** needs Full Access from macOS to read events. Choose the calendars to show. Multplx doesn't edit them.
 

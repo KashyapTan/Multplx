@@ -404,13 +404,21 @@ impl Guard {
     }
 
     pub fn recv(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        self.recv_bounded(timeout, MAX)
+    }
+
+    pub(crate) fn recv_bounded(
+        &mut self,
+        timeout: Duration,
+        limit: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
         if !self.ready {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let result = self
             .connection
             .output
-            .next(Instant::now() + timeout.min(COMMAND));
+            .next_bounded(Instant::now() + timeout.min(COMMAND), limit);
         match result {
             Ok(Some(ref line)) if std::str::from_utf8(line).is_err() => {
                 self.connection.close();
@@ -564,6 +572,26 @@ mod tests {
         assert_eq!(launch.env, vec![("HOME".into(), "/".into())]);
         cmd.env("BAD=KEY", "x");
         assert!(Launch::from_command(&cmd, None).is_err());
+    }
+
+    #[test]
+    fn catalog_pipe_uses_a_per_frame_limit_and_preserves_following_input() {
+        let (input, mut output) = io::pipe().unwrap();
+        let writer = std::thread::spawn(move || {
+            output.write_all(b"one\n").unwrap();
+            output.write_all(&vec![b'x'; MAX + 1]).unwrap();
+            output.write_all(b"\ntwo\n12345\n").unwrap();
+        });
+        let mut lines = Lines::new(input, 4).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        assert_eq!(lines.next(end).unwrap().unwrap(), b"one");
+        assert_eq!(
+            lines.next_bounded(end, MAX + 1).unwrap().unwrap().len(),
+            MAX + 1
+        );
+        assert_eq!(lines.next(end).unwrap().unwrap(), b"two");
+        assert_eq!(lines.next(end).unwrap_err().kind(), ErrorKind::FileTooLarge);
+        writer.join().unwrap();
     }
 
     #[test]

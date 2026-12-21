@@ -578,6 +578,7 @@ impl<'a> Inventory<'a> {
             item.source = source.into();
             item.origin = id;
             item.project = project;
+            item.bundle_digest = Some(item.fingerprint.clone());
             skill.bind(&mut item);
             skill.policy(personal, &mut item, self, roots);
             let manual = item.manual;

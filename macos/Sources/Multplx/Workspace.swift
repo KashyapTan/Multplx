@@ -168,7 +168,7 @@ extension PortfolioSnapshot {
     // The host owns readiness and discovery. The shell only decides whether
     // this workspace should start with guidance or its existing conversation.
     private func reviewWelcome(_ snapshot: NativeHostSnapshot) {
-        guard !welcomeSettled, host.isReady, !store.isStale else { return }
+        guard !welcomeSettled, host.isReady, !store.isStale, providerConnections.reviewedProviders.isEmpty else { return }
         guard let main = snapshot.main, snapshot.agents.count == 1,
               ChatHarness(rawValue: main.provider) != nil, main.state == "idle",
               !main.paused, !main.archived, main.hasPendingEffects != true,

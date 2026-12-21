@@ -37,6 +37,7 @@ struct UsageDetails: Codable, Equatable, Sendable {
 
     private func amount(_ value: String?) -> String? {
         guard let amount = Self.label(value) else { return nil }
+        if amount.lowercased() == "unlimited" { return "Unlimited" }
         if let unit = Self.label(currency), !amount.localizedCaseInsensitiveContains(unit) {
             return amount + " " + unit.uppercased()
         }

@@ -110,7 +110,27 @@ private struct ApplicationProposalReview: View {
                     }
                 }
             }
-            ApplicationFields(fields: proposal.arguments, previous: model.state?.values ?? [:])
+            let tools = ReviewedTool.validated(proposal)
+            let missingReview = proposal.needsToolReview && tools == nil
+            if proposal.needsToolReview {
+                if let tools {
+                    ForEach(tools) { item in
+                        ApplicationToolReview(item: item, snapshot: model.host?.snapshot)
+                    }
+                    if case .string(let instructions) = proposal.arguments["instructions"] {
+                        Text("Replacement instructions").font(.headline)
+                        Text(verbatim: instructions).textSelection(.enabled).privacySensitive()
+                    }
+                    AstraDisclosure("Request details") {
+                        ApplicationFields(fields: proposal.arguments.filter { !["reviewed_tools", "instructions"].contains($0.key) },
+                                          previous: [:])
+                    }
+                } else {
+                    Text("Tool details are missing or have changed. Decline this request and ask for a new review.")
+                }
+            } else {
+                ApplicationFields(fields: proposal.arguments, previous: model.state?.values ?? [:])
+            }
             let stale = reviewed == .unavailable || reviewed != model.handoff(proposal)
             if stale {
                 Text("This request is unavailable or the account has changed. Review it again or decline.")
@@ -126,7 +146,7 @@ private struct ApplicationProposalReview: View {
                 Button("Decline") { model.decide(proposal, allow: false) }
                     .accessibilityIdentifier("settings-deny-change")
                 Button("Allow once") { model.decide(proposal, allow: true, reviewed: reviewed, perform: perform) }
-                    .disabled(stale)
+                    .disabled(stale || missingReview)
                     .buttonStyle(AstraButtonStyle(primary: true))
                     .accessibilityIdentifier("settings-allow-change")
             }.disabled(!model.current)

@@ -511,12 +511,14 @@ impl Adapter {
         self.native.select_skills(&self.config.native_capabilities);
         self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
         self.discovery.extend(levels);
-        if self.config.probe
-            && !self.config.usage_only
-            && let Some(legacy) = &identity.legacy
-        {
-            self.discovery
-                .push(event(Event::LegacyAccount(legacy.clone())));
+        if self.config.probe && !self.config.usage_only {
+            for legacy in [&identity.legacy, &identity.prior_cli]
+                .into_iter()
+                .flatten()
+            {
+                self.discovery
+                    .push(event(Event::LegacyAccount(legacy.clone())));
+            }
         }
         self.phase = Phase::Checking;
         Ok(vec![rpc("settings", json!({"subtype":"get_settings"}))])

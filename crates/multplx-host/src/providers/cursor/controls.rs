@@ -141,6 +141,13 @@ pub(super) fn selector(source: &Value, key: &str) -> Result<Option<Selector>, Er
     let Some(option) = option else {
         return Ok(None);
     };
+    // A session snapshot replaces the catalog. A previously harmless ID
+    // may now refer to a privileged control. Reject before issuing any set.
+    if let Some(category @ ("mode" | "model" | "auth")) = option["category"].as_str()
+        && (category == "auth" || category != key)
+    {
+        return Err(Error::Model);
+    }
     let c = parse(option).ok_or(Error::Model)?;
     Ok(Some(Selector {
         id: c.id,

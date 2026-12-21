@@ -66,6 +66,12 @@ struct ProviderSetup: Equatable {
     private(set) var profileDetails: String?
     private(set) var detectedPackage: ProviderCandidate?
     var detectedVersion: String? { detectedPackage?.build }
+
+    /// Batch consent is strictly for freshly previewed native sign-ins.
+    /// Migrations and interactive logins always require an individual review.
+    var canConnectTogether: Bool {
+        reviewedAccount == nil && reviewedPreview?.account.isEmpty == false && primary?.action == .connect
+    }
     private(set) var primary: Option?
     private(set) var alternatives: [Option] = []
     private(set) var cancel: Option?
@@ -224,7 +230,7 @@ struct ProviderSetup: Equatable {
         let verb = provider.needsMigration ? "Reconnect " : provider.preview == nil ? "Sign in to " : "Connect "
         primary = Option(verb + name, .connect)
         detail += Self.consent(harness)
-        profileDetails = "The CLI may refresh your login and save chats in its history. It can load native skills, plugins, MCP servers and hooks. Full Access can also enable project settings. Hooks can see prompts and tool activity, run local commands or change actions. Multplx shows only its own conversations."
+        profileDetails = "The CLI may refresh your login and save chats in its history. It can load native skills, plugins, MCP servers and hooks. Full Access can also enable project settings. Hooks can see prompts and tool activity, run local commands or change actions. Multplx shows only its own conversations. Connecting a different account preserves previous chats. They can only resume with their original account."
         alternatives.append(Option("Check again", .check))
     }
 

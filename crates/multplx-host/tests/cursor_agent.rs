@@ -923,6 +923,27 @@ fn unknown_controls_keep_provider_defaults_and_cannot_change_permissions() {
 }
 
 #[test]
+fn an_updated_control_must_not_reuse_a_selected_id_for_privileged_settings() {
+    for category in ["auth", "mode", "model"] {
+        let c = Config {
+            options: [("thinking".into(), "true".into())].into(),
+            ..config()
+        };
+        let (mut adapter, _) = init(&c, status());
+        adapter
+            .handle(reply(
+                2,
+                json!({"models":[dynamic_model("false","low",false)]}),
+            ))
+            .unwrap();
+        let mut state = dynamic_session("false", "low", false);
+        assert_eq!(state["configOptions"][2]["id"], "thinking");
+        state["configOptions"][2]["category"] = json!(category);
+        assert_eq!(adapter.handle(reply(3, state)), Err(Error::Model));
+    }
+}
+
+#[test]
 fn native_fetch_and_workspace_diff_preserve_individual_tool_approval() {
     for (kind, title, content, expected) in [
         (

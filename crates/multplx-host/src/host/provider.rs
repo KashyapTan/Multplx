@@ -433,7 +433,9 @@ impl Host {
         self.recheck().map_err(|e| e.1)?;
         let upgrades = &self.store.state().upgrades;
         if let Some(reason) = upgrades.blocked(&config.provider)
-            && !(probe.as_ref().is_some_and(setup::Probe::migration)
+            && !(probe
+                .as_ref()
+                .is_some_and(|p| p.migration(&config.provider))
                 && upgrades.provider_change(&config.provider)
                 && upgrades.accepts_digest(&config.provider, &config.sha256))
         {
@@ -643,6 +645,7 @@ impl Host {
         for provider in &mut snapshot.providers {
             provider.login_url = None;
             provider.preview = None;
+            provider.verified_from = None;
             provider.account = None;
             provider.account_display = None;
             provider.usage = None;
@@ -710,6 +713,7 @@ impl Host {
         config.library_mcp = library_mcp;
         config.effort = effort;
         config.options = agent.model_options(&defaults, chat.assigned_effort.as_ref());
+        config.implicit_model = chat.implicit_model(&defaults);
         // Cursor may inherit a selector changed by a different session.
         // Reapply this assignment's verified choices on intentional turns
         // only. Continuity checks use a separate non-mutating config.

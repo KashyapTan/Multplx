@@ -176,7 +176,9 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     }
     // Model and effort are public choices. Never put instructions or
     // credentials on argv. Saved threads can also require explicit overrides.
-    if let Some(model) = &c.model {
+    if !c.implicit_model
+        && let Some(model) = &c.model
+    {
         args.extend(["-c".into(), format!("model={}", json!(model))]);
     }
     if let Some(effort) = &c.effort {
@@ -275,6 +277,12 @@ impl Adapter {
     }
 
     pub(super) fn authenticated(&mut self) -> Outputs {
+        if self.config.existing_codex.is_some()
+            && self.config.codex_workspace_approved
+            && let Some(expected) = &self.config.account
+        {
+            self.identity.preserve_scope(expected)?;
+        }
         let binding = self.identity.binding()?;
         if self
             .config
@@ -334,6 +342,7 @@ impl Adapter {
                         && let Ok(model) = key(&v["config"]["model"])
                     {
                         self.model = model;
+                        self.profile_default = true;
                     }
                 }
                 self.hooks.enabled = match &v["config"]["features"]["hooks"] {
@@ -549,10 +558,14 @@ impl Adapter {
             let Ok(name) = key(&m["model"]) else {
                 continue;
             };
-            if m["isDefault"] == true && self.catalog_default.is_none() {
-                self.catalog_default = Some(name.clone());
-                if self.model.is_empty() {
-                    self.model = name.clone();
+            if m["isDefault"] == true {
+                if let Some(previous) = &self.catalog_default {
+                    self.ambiguous_default |= previous != &name;
+                } else {
+                    self.catalog_default = Some(name.clone());
+                    if self.model.is_empty() {
+                        self.model = name.clone();
+                    }
                 }
             }
             if m["inputModalities"]
@@ -600,6 +613,17 @@ impl Adapter {
             return Err(Error::Model);
         }
         if !self.config.probe {
+            if (self.config.implicit_model || self.config.model.is_none())
+                && !self.profile_default
+                && self.ambiguous_default
+                || self
+                    .config
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model != &self.model)
+            {
+                return Err(Error::Model);
+            }
             if self.config.options.iter().any(|(id, value)| {
                 id != "serviceTier"
                     || self

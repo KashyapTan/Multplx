@@ -163,6 +163,16 @@ impl Chat {
         Ok(())
     }
 
+    pub(super) fn implicit_model(&self, defaults: &settings::Selection) -> bool {
+        self.agent.provider == "codex"
+            && self.agent.preferences.is_none()
+            && ((self.agent.requested_model.is_none() && defaults.model.is_none())
+                || self
+                    .assigned_effort
+                    .as_ref()
+                    .is_some_and(|a| a.implicit_model))
+    }
+
     pub(super) fn workspace_edit(&self) -> bool {
         self.has_edit_assignment() && self.permission() != ReadOnly
     }
@@ -624,7 +634,11 @@ impl Host {
                     return Err(Fault("stale_target", STALE.into()));
                 }
                 verify_choice(account, model, None)?;
-                state.chat(target)?.agent.requested_model = Some(model.clone());
+                let chat = state.chat(target)?;
+                chat.agent.requested_model = Some(model.clone());
+                if let Some(assigned) = chat.assigned_effort.as_mut() {
+                    assigned.implicit_model = false;
+                }
             }
             Command::SetPreferences {
                 provider,

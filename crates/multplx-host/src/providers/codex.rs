@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
+mod catalog;
 mod discovery;
 mod hooks;
 mod mcp;
@@ -78,6 +79,7 @@ enum Rpc {
     Apps,
     Installed,
     Plugins,
+    InstalledPlugins,
     Servers,
     NativeSkills,
     Skills,
@@ -109,6 +111,7 @@ impl Rpc {
             Self::Apps => "app/list",
             Self::Installed => "app/installed",
             Self::Plugins => "plugin/list",
+            Self::InstalledPlugins => "plugin/installed",
             Self::Servers => "mcpServerStatus/list",
             Self::NativeSkills => "skills/list",
             Self::Skills => "skills/list",
@@ -143,6 +146,8 @@ pub struct Adapter {
     discovery: discovery::Inventory,
     model: String,
     catalog_default: Option<String>,
+    profile_default: bool,
+    ambiguous_default: bool,
     models: BTreeMap<String, Vec<String>>,
     images: BTreeSet<String>,
     history: session::History,
@@ -173,7 +178,13 @@ pub fn new(config: &Config) -> Result<Adapter> {
         tiers: BTreeMap::new(),
         skills: BTreeMap::new(),
         discovery: discovery::Inventory::default(),
-        model: config.model.clone().unwrap_or_default(),
+        model: if config.implicit_model {
+            String::new()
+        } else {
+            config.model.clone().unwrap_or_default()
+        },
+        profile_default: false,
+        ambiguous_default: false,
         catalog_default: None,
         models: BTreeMap::new(),
         images: BTreeSet::new(),
@@ -190,6 +201,12 @@ pub fn new(config: &Config) -> Result<Adapter> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn frame_limit(&self) -> usize {
+        self.catalog_limit()
+    }
+    fn large_frame(&mut self, bytes: &[u8]) -> Result<Value> {
+        self.catalog_frame(bytes)
+    }
     fn args(&self) -> Vec<String> {
         setup::args(&self.config)
     }
@@ -306,9 +323,17 @@ impl Adapter {
         }
         let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
+        if rpc == Rpc::InstalledPlugins && frame["error"]["code"] == -32601 {
+            return Ok(vec![self.discover(Rpc::Plugins, None)]);
+        }
         if matches!(
             rpc,
-            Rpc::Apps | Rpc::Installed | Rpc::Plugins | Rpc::Servers | Rpc::NativeSkills
+            Rpc::Apps
+                | Rpc::Installed
+                | Rpc::Plugins
+                | Rpc::InstalledPlugins
+                | Rpc::Servers
+                | Rpc::NativeSkills
         ) {
             let page = if frame.get("error").is_some() {
                 &Value::Null
@@ -337,9 +362,7 @@ impl Adapter {
             {
                 // A server without the optional session catalog must still
                 // supply the complete user/workspace pair via account/read.
-                self.identity
-                    .binding()
-                    .map_err(|_| Error::AccountMetadata)?;
+                self.identity.missing_catalog()?;
                 return self.authenticated();
             }
             if rpc == Rpc::Mcp {

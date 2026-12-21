@@ -20,7 +20,7 @@ rustix = { workspace = true, features = ["rand", "event"] }
 semver = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 signal-hook.workspace = true
 tar = { version = "0.4", default-features = false }

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -8,6 +9,8 @@ private actor MultiPeer: NativeHostTransport {
     var selections: [String] = []
     var sources: [String] = []
     var loginRetries: [Bool?] = []
+    private var previewed = Set<String>()
+    private let authenticated: Bool
     private var nextCLIFailure: String?
     func refuseNextCLI(_ message: String) { nextCLIFailure = message }
     var hold = false
@@ -17,7 +20,8 @@ private actor MultiPeer: NativeHostTransport {
     var session: String?
     var permitted = ["claude", "cursor"]
 
-    init(_ installed: [NativeProviderInfo], main: String = "codex") {
+    init(_ installed: [NativeProviderInfo], main: String = "codex", authenticated: Bool = false) {
+        self.authenticated = authenticated
         self.installed = installed
         self.provider = main
     }
@@ -47,8 +51,14 @@ private actor MultiPeer: NativeHostTransport {
             var providers = try #require(data["providers"] as? [[String: Any]])
             for index in providers.indices {
                 providers[index]["connect_id"] = installed[index].connectID
+                providers[index]["verified_from"] = installed[index].verifiedFrom
                 if installed[index].canRetryPrivateLogin { providers[index]["can_retry_private_login"] = true }
                 providers[index]["account_display"] = installed[index].accountDisplay
+                if previewed.contains(installed[index].id) {
+                    providers[index]["preview"] = ["account": "account-1", "verified_at_ms": 1,
+                                                     "account_display": installed[index].id == "claude" ?
+                                                        "a…@e… · Claude · team" : "b…@e…"]
+                }
             }
             data["providers"] = providers
             reply["snapshot"] = data
@@ -83,8 +93,9 @@ private actor MultiPeer: NativeHostTransport {
                 #expect(op == "connect" && fields["auth_source"] as? String == "cli")
                 let index = try #require(installed.firstIndex { $0.id == selected })
                 let previous = installed[index]
-                installed[index] = NativeProviderInfo(id: selected, state: "signed_out", version: previous.version,
-                                                       supportsCLILogin: true)
+                if authenticated { previewed.insert(selected) }
+                installed[index] = NativeProviderInfo(id: selected, state: authenticated ? "installed" : "signed_out",
+                                                       version: previous.version, supportsCLILogin: true)
                 reply["type"] = "receipt"
                 reply["cursor"] = revision
                 reply["status"] = "saved"
@@ -105,6 +116,10 @@ private actor MultiPeer: NativeHostTransport {
                 installed[index] = current
             case "connect":
                 let source = try #require(fields["auth_source"] as? String)
+                if authenticated {
+                    #expect(fields["expected_account"] as? String == "account-1")
+                    previewed.remove(selected)
+                }
                 sources.append(source)
                 loginRetries.append(fields["retry_private_login"] as? Bool)
                 if source == "cli", let reason = nextCLIFailure {
@@ -125,6 +140,12 @@ private actor MultiPeer: NativeHostTransport {
             case "verify_account":
                 #expect(previous.state == "verification_required")
                 #expect(fields["account"] as? String == previous.account)
+                if selected == "claude", let alias = previous.verifiedFrom {
+                    installed[index] = NativeProviderInfo(id: selected, state: "connected", models: ["sonnet"],
+                                                          account: "promoted", version: previous.version,
+                                                          authSource: "cli", supportsCLILogin: true, verifiedFrom: alias)
+                    break
+                }
                 if selected == "cursor" {
                     installed[index] = NativeProviderInfo(id: selected, state: "connected", models: ["auto"],
                                                           account: previous.account, version: previous.version,
@@ -188,6 +209,11 @@ struct MultiProviderTests {
 
     @Test func multiProviderRoleAndIdentityAreRequired() async throws {
         #expect(ProviderAccount(claude).display == "mo…@ex… · Claude Max")
+        for label in ["mo…@ex… · Claude Enterprise", "mo…@ex… · Claude", "Claude Enterprise"] {
+            #expect(ProviderAccount.maskedLabel(label, provider: "claude") == label)
+        }
+        #expect(ProviderAccount.maskedLabel("mo…@ex… · Claude Future", provider: "claude") == "mo…@ex… · Claude")
+        #expect(ProviderAccount.maskedLabel("raw@example.com · Claude Enterprise", provider: "claude") == nil)
         #expect(ProviderAccount.maskedLabel("Claude · ultra", provider: "claude") == "Claude Ultra")
         #expect(ProviderAccount(cursor).display == "a…@e…")
         #expect(ProviderAccount.maskedLabel("person@example.com", provider: "cursor") == nil)
@@ -295,6 +321,23 @@ struct MultiProviderTests {
         connections.select(.connect, from: original)
         #expect(await peer.sources == ["cli"])
         #expect(connections.models(.claude).isEmpty)
+    }
+
+    @Test func multiProviderClaudeVerificationAcceptsOnlyHostProvenPriorBinding() async throws {
+        for alias in ["prior", "other"] {
+            let held = NativeProviderInfo(id: "claude", state: "verification_required", account: "prior",
+                                          version: "2.1.353", authSource: "cli", supportsCLILogin: true, verifiedFrom: alias)
+            let peer = MultiPeer([held], main: "claude")
+            let host = await start(peer)
+            let connections = ProviderConnections()
+            connections.bind(host: host)
+            let account = try #require(connections.reviewAccount(.claude))
+            await connections.verify(account)
+            #expect((connections.notice(.claude) == nil) == (alias == "prior"))
+            #expect(await peer.changes == ["verify_account"])
+            let cache = String(decoding: try JSONEncoder().encode(host.snapshot), as: UTF8.self)
+            #expect(!cache.contains("verified_from"))
+        }
     }
 
     @Test func multiProviderClaudeDriftDoesNotStartAnotherLoginAfterFailedVerification() async throws {
@@ -528,6 +571,74 @@ struct MultiProviderTests {
         await host.refresh()
         #expect(controller.canSend(main))
         #expect(await peer.changes.isEmpty)
+    }
+
+    @Test func multiProviderWelcomeRequiresExplicitOptInAndSeparatePlanApproval() async throws {
+        let profiles = [
+            NativeProviderInfo(id: "claude", state: "installed", version: "2.1.332", supportsCLILogin: true),
+            NativeProviderInfo(id: "cursor", state: "installed", version: "2026.12.15-99da7c2", supportsCLILogin: true)
+        ]
+        let peer = MultiPeer(profiles, main: "claude", authenticated: true)
+        let host = await start(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        var ready = false
+        let view = HostedView(ProviderSetupView(connections: connections, onSkip: { Issue.record("Unexpected skip") },
+                                                onReady: { ready = true }).environment(\.accessibilityEnabled, true),
+                              width: 498, height: 820)
+        defer { view.close() }
+        try await view.wait(for: "optional native account") {
+            view.widgetElements().contains { $0.id == "provider-add-cursor" && $0.isEnabled }
+        }
+        #expect(view.widgetElements().contains { $0.id == "chat-connect" })
+        #expect(!view.widgetElements().contains { $0.id == "provider-connect-selected" })
+        let checkbox = try #require(view.widgetElements().first { $0.id == "provider-add-cursor" && $0.isEnabled })
+        try checkbox.press()
+        #expect(await peer.changes.isEmpty)
+        try await view.pressWidget("Connect 2 accounts")
+        try await view.wait(for: "Cursor plan consent") {
+            view.widgetElements().contains { $0.id == "provider-cursor-plan-on" && $0.isEnabled }
+        }
+        #expect(!ready)
+        #expect(await peer.changes == ["connect", "connect"])
+        try await view.pressWidget("Use my Cursor plan")
+        try await view.wait(for: "welcome complete") { ready }
+        #expect(await peer.changes == ["connect", "connect", "approve_plan"])
+    }
+
+    @Test func multiProviderFirstRunBindsExplicitSelectionsAndIsolatesFailures() async throws {
+        let profiles = [
+            NativeProviderInfo(id: "claude", state: "installed", version: "2.1.332", supportsCLILogin: true),
+            NativeProviderInfo(id: "cursor", state: "installed", version: "2026.12.15-99da7c2", supportsCLILogin: true)
+        ]
+        for fails in [true, false] {
+            let peer = MultiPeer(profiles, main: "claude", authenticated: true)
+            let host = await start(peer)
+            let connections = ProviderConnections()
+            connections.bind(host: host)
+            try await waitForSettings {
+                connections.setup(for: .claude).canConnectTogether && connections.setup(for: .cursor).canConnectTogether
+            }
+            let first = connections.setup(for: .claude)
+            let second = connections.setup(for: .cursor)
+            connections.connectSelected([first, first])
+            #expect(await peer.changes.isEmpty)
+            if fails { await peer.refuseNextCLI("Certificate unavailable") }
+            connections.connectSelected([first, second])
+            connections.connectSelected([first, second])
+            try await waitForSettings { connections.active == nil }
+            #expect(connections.reviewedProviders == [.claude, .cursor])
+            #expect(await peer.changes == ["connect", "connect"])
+            #expect(await peer.selections == ["claude", "cursor"])
+            #expect(connections.status(.cursor) == .planReview)
+            #expect(connections.models(.cursor).isEmpty)
+            #expect((connections.setup(for: .claude).phase == .ready) != fails)
+            if fails { #expect(connections.message(.claude) == "Certificate unavailable") }
+            connections.endReview()
+            #expect(connections.reviewedProviders.isEmpty)
+            connections.connectSelected([first, second])
+            #expect(await peer.changes == ["connect", "connect"])
+        }
     }
 
     @Test func multiProviderWorkspaceTrustRequiresExactReviewedAccountAndConversation() async throws {

@@ -167,6 +167,21 @@ fn verified_provider_default_and_researcher_inheritance_are_pinned() {
     );
     assert_eq!(receipt["assigned"][0]["model"], "catalog-first");
     assert!(receipt["assigned"][0]["effort"].is_null());
+    let state = host.store.state();
+    let child = &state.tree.children(&main).unwrap()[0];
+    let chat = &state.chats[&child.conversation_id];
+    let changed = settings::Selection {
+        model: Some("worker-choice".into()),
+        ..Default::default()
+    };
+    // The catalog supplied this fallback. Later settings must not silently
+    // convert the fallback into an explicit selection.
+    assert!(chat.implicit_model(&changed));
+    let mut chat = state.chats[MAIN].clone();
+    assert!(chat.implicit_model(&Default::default()));
+    assert!(!chat.implicit_model(&changed));
+    chat.agent.requested_model = Some("catalog-first".into());
+    assert!(!chat.implicit_model(&Default::default()));
 }
 
 #[test]
