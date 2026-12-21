@@ -481,7 +481,12 @@ extension ChatUITests {
         XCTAssertTrue(nested.label.contains("Reports to scope"))
         tasks(app)
         button("task-project-picker", app).click()
-        button("task-project-all", app).click()
+        let allProjects = button("task-project-all", app)
+        try requireSetup(ownsForeground(app) && allProjects.isEnabled && allProjects.label == "All projects"
+                         && !allProjects.frame.isEmpty && !allProjects.frame.isInfinite,
+                         "Expected the All projects row")
+        allProjects.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        try requireSetup(allProjects.waitForNonExistence(timeout: 5), "Project picker did not dismiss")
         closeSheet(app, "Close tasks")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep this draft")
         try await observed(["delegate", "coordinate", "investigate"])
