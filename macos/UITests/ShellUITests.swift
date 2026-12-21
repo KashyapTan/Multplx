@@ -821,12 +821,40 @@ extension MultplxUITests {
         let tasks = app.windows["Multplx"].sheets.firstMatch
         let detail = tasks.scrollViews.containing(.button, identifier: "task-view-agent").element
         try requireSetup(detail.staticTexts["leaf"].existsOrWait(timeout: 5), "Missing leaf task details")
-        // TaskDetail lazily mounts Artifacts below the lifecycle controls.
-        // Scroll the selected worker's pane, leaving the task list untouched.
-        detail.scroll(byDeltaX: 0, deltaY: -detail.frame.height)
-        let artifact = tasks.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-artifact-")).element
-        try requireSetup(artifact.waitForExistence(timeout: 8) && artifact.isHittable, "Missing leaf artifact")
-        artifact.click()
+        let rows = tasks.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-row-"))
+        let selected = try XCTUnwrap(rows.allElementsBoundByIndex.first { $0.isSelected }, "No selected leaf task")
+        let rowID = selected.identifier
+        let key = rowID.dropFirst("task-row-".count)
+        // Bind the detail pane before its lazy header scrolls out of the AX tree.
+        // The artifact ID embeds the exact task key, including the worker's home.
+        let viewport = detail.frame
+        let pane = try XCTUnwrap(tasks.scrollViews.allElementsBoundByIndex.first { $0.frame == viewport })
+        let artifact = pane.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "task-artifact-\(key)#"
+        )).element
+        // A narrow pane wraps the lifecycle controls. SwiftUI can expose the
+        // artifact to accessibility while the button is still below the fold.
+        for _ in 0..<8 {
+            let bounds = pane.frame
+            let row = artifact.exists ? artifact.frame : .null
+            if !row.isEmpty && bounds.contains(row) { break }
+            let upward = !row.isEmpty && row.midY < bounds.midY
+            pane.scroll(byDeltaX: 0, deltaY: bounds.height * (upward ? 0.5 : -0.5))
+        }
+        try requireSetup(artifact.waitForExistence(timeout: 8), "Missing artifact for the selected leaf task")
+        try requireSetup(selected.isSelected && selected.identifier == rowID && selected.label.hasPrefix("leaf,"),
+                         "The selected task is no longer the reporting worker")
+        try requireSetup(artifact.isEnabled && artifact.label == "Research complete, Evidence",
+                         "The selected worker's verified report is unavailable")
+        // XCTest can reject a scrolled SwiftUI row as non-hittable even
+        // when fully visible. Click its title through the enclosing pane.
+        let bounds = pane.frame
+        let row = artifact.frame
+        try requireSetup(!row.isEmpty && bounds.contains(row) && tasks.frame.contains(row) && ownsForeground(app),
+                         "Leaf report is outside the active task detail pane")
+        pane.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: row.minX - bounds.minX + min(row.width / 2, row.height * 2), dy: row.midY - bounds.minY
+        )).click()
         let reader = tasks.sheets.containing(.button, identifier: "Close preview").element
         let report = NSPredicate(format: "value CONTAINS %@", "Verified leaf report")
         try requireSetup(reader.staticTexts.matching(report).firstMatch.waitForExistence(timeout: 8),
@@ -876,14 +904,48 @@ extension MultplxUITests {
         try received("investigate", in: app)
         inspectTask(app)
         button("task-view-agent", app).click()
+        let agent = app.windows["Multplx"].sheets.firstMatch
+        let recipient = element("graph-message-recipient", app)
+        expect(recipient, NSPredicate(format: "value == %@", "To leaf"))
+        button("agent-tab-results", app).click()
+        try requireSetup(agent.staticTexts["No acceptance recorded"].existsOrWait(timeout: 8)
+                         && agent.staticTexts["Verified"].firstMatch.exists,
+                         "Expected the leaf's verified result awaiting acceptance")
         button("agent-tab-details", app).click()
-        button("agent-action-archive", app).click()
-        button("Go back", app).click()
-        button("agent-action-archive", app).click()
-        button("agent-confirm-action", app).click()
-        button("agent-action-open", app).click()
-        button("agent-confirm-action", app).click()
-        XCTAssertTrue(button("agent-action-archive", app).isEnabled)
+
+        func review(_ action: String, goBack: Bool = false) throws {
+            let control = agent.buttons["agent-action-" + action]
+            try requireSetup(control.existsOrWait(timeout: 8) && control.wait(for: \.isEnabled, toEqual: true, timeout: 5),
+                             "Missing available leaf action " + action)
+            try requireSetup(recipient.value as? String == "To leaf" && ownsForeground(app),
+                             "The selected worker changed before " + action)
+            control.click()
+            let confirm = agent.sheets.buttons["agent-confirm-action"]
+            try requireSetup(confirm.existsOrWait(timeout: 5) && confirm.isEnabled,
+                             "Missing confirmation for " + action)
+            if goBack { agent.sheets.buttons["Go back"].click() }
+            else { confirm.click() }
+            try requireSetup(confirm.waitForNonExistence(timeout: 5), "Confirmation remained open for " + action)
+        }
+
+        // Finishing the turn records the worker's report. It must be
+        // reviewed and accepted before the reporting route can be archived.
+        try requireSetup(agent.buttons["agent-action-complete"].existsOrWait(timeout: 8),
+                         "Missing acceptance action for the verified result")
+        XCTAssertFalse(agent.buttons["agent-action-archive"].exists)
+        try review("complete")
+        try review("archive", goBack: true)
+        XCTAssertFalse(agent.buttons["agent-action-open"].exists)
+        try review("archive")
+        try review("open")
+        let restored = agent.buttons["agent-action-archive"]
+        try requireSetup(restored.existsOrWait(timeout: 8) && restored.wait(for: \.isEnabled, toEqual: true, timeout: 5),
+                         "The restored assignment should be archivable again")
+        XCTAssertFalse(agent.buttons["agent-action-complete"].exists)
+        button("agent-tab-results", app).click()
+        XCTAssertTrue(agent.staticTexts["Accepted by you"].existsOrWait(timeout: 8))
+        XCTAssertTrue(agent.staticTexts["Verified"].firstMatch.exists)
+        expect(recipient, NSPredicate(format: "value == %@", "To leaf"))
         try await observed(["delegate", "coordinate", "investigate"])
     }
 
