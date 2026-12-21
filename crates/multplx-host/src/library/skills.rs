@@ -29,7 +29,7 @@ const RESTRICTED: &str =
     "Remove hidden settings, plugin manifests and automatic hooks. Helpers can be kept in scripts.";
 const HEADER: &str =
     "Use valid YAML frontmatter with a name and description, followed by instructions.";
-pub(crate) const PRIVACY: &str = "Keep credentials and .env files outside the skill. Use a path in the helper or placeholders in .env.example.";
+pub(crate) const PRIVACY: &str = "Keep credentials and .env files outside the skill. Replace embedded values with environment variable or Keychain references. Use placeholders in .env.example, then rescan.";
 const UNAVAILABLE: &str = "This skill or reference is unavailable for this request.";
 
 type Check<T> = Result<T, &'static str>;
@@ -424,8 +424,11 @@ pub(crate) fn inspect_at(dir: &Path, pinned: &File) -> Candidate {
     };
     let result = bundle
         .collect(pinned, "", 0)
-        .inspect_err(|_| {
+        .inspect_err(|reason| {
             if let Some(path) = &bundle.inspecting {
+                if *reason == PRIVACY {
+                    item.recovery_file = Some(path.clone());
+                }
                 item.detail = format!("Check {path} in the source skill folder.");
             }
         })

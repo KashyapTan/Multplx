@@ -52,7 +52,7 @@ It checks Keychain metadata without requesting a password or uses file type quer
 A stored API key or uncertain result blocks the launch.
 Cursor owns the credentials.
 These checks cannot prevent concurrent external changes to the store.
-The separate Grok Build CLI cannot establish a Cursor login.
+A different vendor's CLI reached through an `agent` alias cannot establish a Cursor login.
 
 ## Verification and recovery
 

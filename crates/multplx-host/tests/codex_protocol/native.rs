@@ -21,6 +21,33 @@ fn fail(p: &mut Peer, code: i32, message: &str) -> Result<(), Error> {
 }
 
 #[test]
+fn sandbox_denials_are_specific_to_thread_setup_and_never_reveal_provider_text() {
+    let denied = "error creating thread: failed to load AGENTS.md instructions for environment local: /sensitive/fixture: Operation not permitted (os error 1)";
+    let nested = "fs sandbox helper failed with status exit status: 71: sandbox-exec: sandbox_apply: Operation not permitted";
+    for (code, message, expected) in [
+        (-32603, denied, Error::CodexSandboxLaunch),
+        (-32603, nested, Error::CodexSandboxLaunch),
+        (-32603, "Permission denied", Error::Protocol),
+        (
+            -32603,
+            "failed to load AGENTS.md instructions: malformed file",
+            Error::Protocol,
+        ),
+        (-32602, denied, Error::Protocol),
+    ] {
+        let mut p = authenticated(native());
+        p.until("thread/start");
+        let error = fail(&mut p, code, message).unwrap_err();
+        assert_eq!(error, expected);
+        assert!(!error.to_string().contains("sensitive"));
+        assert!(!p.sent.iter().any(|v| v["method"] == "turn/start"));
+        assert!(!p.events.iter().any(|e| matches!(e, Event::Ready { .. })));
+    }
+    let mut p = init(native());
+    assert_eq!(fail(&mut p, -32603, denied), Err(Error::Protocol));
+}
+
+#[test]
 fn enterprise_unknown_allowance_preserves_native_tools_and_supports_submission() {
     let mut cfg = existing();
     cfg.codex_workspace_approved = true;

@@ -254,6 +254,10 @@ pub enum Error {
         "The CLI could not resolve its environment. Check your macOS user account, profile directory and executable search path."
     )]
     Environment,
+    #[error(
+        "Codex was denied access during session setup. Check project instruction permissions and whether macOS allows the Codex sandbox helper to run."
+    )]
+    CodexSandboxLaunch,
     #[error("Certificate verification failed. Check the trusted certificates used by the CLI.")]
     Certificate,
     #[error("The CLI could not connect through its proxy. Check the network and proxy settings.")]

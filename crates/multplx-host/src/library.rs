@@ -38,6 +38,9 @@ pub(crate) struct Candidate {
     // to a provider, or trust a path supplied by a settings client.
     #[serde(skip)]
     pub source_path: Option<String>,
+    // Validated relative member for source remediation, never a read request.
+    #[serde(skip)]
+    recovery_file: Option<String>,
     /// Full package digest before link routing and plugin provenance are
     /// added to the fingerprint. Used only to group discovery results.
     #[serde(skip)]

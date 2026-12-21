@@ -267,6 +267,22 @@ impl AdapterProtocol for Adapter {
     }
 }
 
+// Codex reports macOS sandbox startup failures as an internal RPC error.
+// Keep raw provider text (including local paths) out of diagnostics.
+fn sandbox_denied(error: &Value) -> bool {
+    if error["code"] != -32603 {
+        return false;
+    }
+    let Some(message) = error["message"].as_str() else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    (message.contains("failed to load agents.md instructions")
+        || message.contains("fs sandbox helper failed")
+        || message.contains("sandbox-exec: sandbox_apply:"))
+        && (message.contains("operation not permitted") || message.contains("permission denied"))
+}
+
 fn provider_error(v: &Value) -> Option<Error> {
     let detail = v
         .get("codexErrorInfo")
@@ -385,6 +401,9 @@ impl Adapter {
                 // A failed refresh is unavailable evidence, never proof of
                 // exhaustion or permission to bill another funding source.
                 return self.setup(rpc, &Value::Null);
+            }
+            if matches!(rpc, Rpc::NewThread | Rpc::Resume) && sandbox_denied(&frame["error"]) {
+                return Err(Error::CodexSandboxLaunch);
             }
             return Err(match rpc {
                 // An unavailable identity check stops dispatch, but does not

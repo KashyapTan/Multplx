@@ -574,7 +574,10 @@ impl<'a> Inventory<'a> {
                 self.warn(links::CHANGED);
                 continue;
             }
-            item.source_path = display_path(&dir.join("SKILL.md"));
+            // Reveal the affected member through the reviewed alias only.
+            // No credential contents or resolved link target leave the host.
+            let member = item.recovery_file.as_deref().unwrap_or("SKILL.md");
+            item.source_path = display_path(&dir.join(member));
             item.source = source.into();
             item.origin = id;
             item.project = project;

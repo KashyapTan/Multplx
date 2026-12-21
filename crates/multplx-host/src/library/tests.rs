@@ -782,3 +782,38 @@ fn distinct_metadata_and_saved_destinations_survive_deduplication_and_project_sc
             .is_empty()
     );
 }
+
+#[test]
+fn embedded_secret_points_to_the_reviewed_helper_without_disclosing_its_contents() {
+    let f = Fixture::new();
+    let dir = skill(&f.user, "collection", "guide", "Use the helper.");
+    let alias = f.user.join(".cursor/skills/guide");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let helper = "scripts/query.py";
+    fs::create_dir(dir.join("scripts")).unwrap();
+    let input = "token = 'fixture-private-value'\n";
+    fs::write(dir.join(helper), input).unwrap();
+    let scan = f.scan();
+    let row = &scan["items"][0];
+    assert_eq!(row["source_path"], json!(alias.join(helper)));
+    assert!(
+        row["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("environment variable")
+    );
+    assert!(row["detail"].as_str().unwrap().contains(helper));
+    assert!(!scan.to_string().contains("fixture-private-value"));
+    assert!(!scan.to_string().contains(dir.to_str().unwrap()));
+    assert!(f.save(row, true).is_err());
+    assert!(!f.file().exists());
+    assert_eq!(fs::read_to_string(dir.join(helper)).unwrap(), input);
+    fs::write(dir.join(helper), "token = os.getenv('SERVICE_TOKEN')\n").unwrap();
+    let refreshed = f.scan();
+    let ready = &refreshed["items"][0];
+    assert!(ready["blocked"].is_null());
+    assert_eq!(ready["source_path"], json!(alias.join("SKILL.md")));
+    assert_eq!(ready["enabled"], false);
+    f.save(ready, true).unwrap();
+}

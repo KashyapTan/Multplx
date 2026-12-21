@@ -53,9 +53,9 @@ A newer build can qualify if its package and required protocol features pass ver
   Review **Other installations** or use **More options** to choose the original executable instead of a launcher script.
 - If the CLI is missing, choose **Install** when offered to install a Homebrew cask available in Terminal.
   Otherwise follow the provider's installation instructions or update the CLI through its original installer, then choose **Check again**.
-  Review Cursor's installer before running it because it may replace `agent` and `cursor-agent` links, including links to Grok Build.
-  If both are installed, select the verified Cursor Agent executable.
-  Grok Build and Pi are unavailable in the Mac app.
+  Review Cursor's installer before running it because it may replace `agent` and `cursor-agent` links used by another vendor's CLI.
+  If several tools share those names, select the verified Cursor Agent executable using **Other installations**.
+  The Mac app supports only the three providers listed above.
 - If already signed in, review the detected account and **Which profile settings apply?** before choosing **Connect**.
   On first launch, use **Also connect** to select additional verified accounts.
   Extras start unchecked.

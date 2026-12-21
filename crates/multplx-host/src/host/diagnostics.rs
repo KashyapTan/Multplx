@@ -68,6 +68,12 @@ impl Failure {
                 false,
                 "Check your macOS user account, CLI profile directory and the environment available to the app.",
             ),
+            CodexSandboxLaunch => (
+                "environment",
+                "Codex sandbox",
+                false,
+                "Check access to project instructions and whether macOS or your organization blocks the Codex sandbox helper.",
+            ),
             Certificate => (
                 "certificate",
                 "TLS",
@@ -294,6 +300,10 @@ mod tests {
             assert!(!item.recommendation.is_empty());
             assert!(!json!(item).to_string().contains("sensitive fixture"));
         }
+        let sandbox = Failure::execution(&Error::CodexSandboxLaunch);
+        assert_eq!(sandbox.category, "environment");
+        assert_eq!(sandbox.capability, "Codex sandbox");
+        assert!(!sandbox.retryable);
         assert!(Failure::execution(&Error::Timeout).retryable);
         assert_eq!(Failure::execution(&Error::Uncertain).operation, "execution");
         assert!(!Failure::probe(&Error::OrganizationPolicy, false, false).retryable);
