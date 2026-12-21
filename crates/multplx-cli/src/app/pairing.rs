@@ -51,35 +51,42 @@ pub(super) fn pair() -> Result<Channel, &'static str> {
         flag,
     };
     let cancelled = Arc::new(AtomicBool::new(false));
-    let stream = (|| {
-        for signal in [SIGINT, SIGTERM, SIGHUP] {
-            flag::register_conditional_shutdown(signal, 128 + signal, cancelled.clone())
-                .map_err(|_| ERROR)?;
-            flag::register(signal, cancelled.clone()).map_err(|_| ERROR)?;
-        }
-        let code = format!("{:032x}", u128::from_be_bytes(random()?));
-        let (_cleanup, listener) = Endpoint::bind(&code).map_err(|_| ERROR)?;
+    for signal in [SIGINT, SIGTERM, SIGHUP] {
+        flag::register_conditional_shutdown(signal, 128 + signal, cancelled.clone())
+            .map_err(|_| ERROR)?;
+        flag::register(signal, cancelled.clone()).map_err(|_| ERROR)?;
+    }
+    let stream = accept(&cancelled, |code| {
         eprintln!(
             "Enter this one-time code in Multplx Settings within 90 seconds. Keep it private.\n{code}"
         );
-        let end = Instant::now() + Duration::from_secs(90);
-        while Instant::now() < end && !cancelled.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => return Ok((stream, code)),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                _ => return Err(ERROR),
-            }
-        }
-        Err("Pairing cancelled or expired.")
-    })();
+    });
     // The endpoint has been unlinked. Subsequent signals can exit immediately.
     cancelled.store(true, Ordering::Relaxed);
     let (stream, code) = stream?;
     let channel = Channel::open(stream, &code)?;
     eprintln!("Paired for up to five minutes. Changes require approval in Multplx.");
     Ok(channel)
+}
+
+fn accept(
+    cancelled: &AtomicBool,
+    announce: impl FnOnce(&str),
+) -> Result<(UnixStream, String), &'static str> {
+    let code = format!("{:032x}", u128::from_be_bytes(random()?));
+    let (_cleanup, listener) = Endpoint::bind(&code).map_err(|_| ERROR)?;
+    announce(&code);
+    let end = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < end && !cancelled.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => return Ok((stream, code)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            _ => return Err(ERROR),
+        }
+    }
+    Err("Pairing cancelled or expired.")
 }
 
 pub(super) struct Channel {

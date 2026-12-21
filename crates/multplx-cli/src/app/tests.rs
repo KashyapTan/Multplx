@@ -30,3 +30,20 @@ fn cli_uses_application_actions_only() {
     assert!(request(b"not JSON").is_err());
     assert!(request(br#"{"op":"settings"}"#).is_err());
 }
+
+#[test]
+fn one_shot_reader_stops_after_the_requested_line() {
+    let input = input(
+        || &b"{\"action\":\"read\"}\n{\"action\":\"set\"}\n"[..],
+        true,
+    );
+    assert_eq!(input.recv().unwrap().unwrap(), br#"{"action":"read"}"#);
+    assert!(input.recv().is_err());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn normal_command_refuses_an_unsupported_platform_before_pairing() {
+    let cli = Cli::try_parse_from(["mx", "app", "session"]).unwrap();
+    assert_eq!(cli.run(), 1);
+}

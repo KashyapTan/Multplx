@@ -41,11 +41,14 @@ fn request(line: &[u8]) -> Result<Vec<u8>, &'static str> {
     }
 }
 
-fn input() -> std::sync::mpsc::Receiver<Result<Vec<u8>, &'static str>> {
+fn input<R: BufRead>(
+    reader: impl FnOnce() -> R + Send + 'static,
+    single: bool,
+) -> std::sync::mpsc::Receiver<Result<Vec<u8>, &'static str>> {
     use std::io::Read;
     let (tx, rx) = std::sync::mpsc::sync_channel(0);
     std::thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
+        let mut stdin = reader();
         loop {
             let mut line = Vec::new();
             match (&mut stdin)
@@ -54,7 +57,9 @@ fn input() -> std::sync::mpsc::Receiver<Result<Vec<u8>, &'static str>> {
             {
                 Ok(0) => return,
                 Ok(n) if n <= MAX_REQUEST => {
-                    if tx.send(request(&line)).is_err() {
+                    let parsed = request(&line);
+                    let last = single || parsed.is_err();
+                    if tx.send(parsed).is_err() || last {
                         return;
                     }
                 }
@@ -75,10 +80,26 @@ fn execute(command: Action) -> Result<(), &'static str> {
     if !io::stderr().is_terminal() {
         return Err("Use an interactive terminal for the one-time pairing code.");
     }
-    let mut channel = pairing::pair()?;
-    let end = Instant::now() + Duration::from_secs(300);
+    let channel = pairing::pair()?;
+    session(
+        command,
+        channel,
+        || io::stdin().lock(),
+        io::stdout().lock(),
+        Instant::now() + Duration::from_secs(300),
+    )
+}
+
+fn session<R: BufRead>(
+    command: Action,
+    mut channel: pairing::Channel,
+    reader: impl FnOnce() -> R + Send + 'static,
+    mut stdout: impl Write,
+    end: Instant,
+) -> Result<(), &'static str> {
     let mut failed = false;
-    let lines = matches!(command, Action::Request | Action::Session).then(input);
+    let lines = matches!(command, Action::Request | Action::Session)
+        .then(|| input(reader, matches!(command, Action::Request)));
     loop {
         let body = match &lines {
             None => {
@@ -90,11 +111,13 @@ fn execute(command: Action) -> Result<(), &'static str> {
                 json!({"action": action}).to_string().into_bytes()
             }
             Some(lines) => loop {
-                if Instant::now() >= end || channel.closed() {
+                let remaining = end.saturating_duration_since(Instant::now());
+                if remaining.is_zero() || channel.closed() {
                     return Err("Session ended.");
                 }
                 use std::sync::mpsc::RecvTimeoutError::*;
-                match lines.recv_timeout(Duration::from_millis(200)) {
+                match lines.recv_timeout(remaining.min(Duration::from_millis(200))) {
+                    Ok(Ok(_)) if Instant::now() >= end => return Err("Session ended."),
                     Ok(Ok(line)) => break line,
                     Ok(Err(error)) => return Err(error),
                     Err(Timeout) => continue,
@@ -112,7 +135,6 @@ fn execute(command: Action) -> Result<(), &'static str> {
         let reply = channel
             .exchange(&body)
             .map_err(|_| "Connection lost. Check the app before trying again.")?;
-        let mut stdout = io::stdout().lock();
         writeln!(stdout, "{reply}")
             .and_then(|_| stdout.flush())
             .map_err(|_| "Cannot write the response.")?;

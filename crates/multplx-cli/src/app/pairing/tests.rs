@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::{Action, MAX_REQUEST, session};
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
@@ -87,4 +89,216 @@ fn swift_frame_interoperates() {
     a.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
     a.write_all(&bytes).unwrap();
     assert_eq!(receiver.receive(128).unwrap(), br#"{"action":"read"}"#);
+}
+
+fn pairing_path(code: &str) -> PathBuf {
+    PathBuf::from(format!("/tmp/mx-app-{:x}", Sha256::digest(code.as_bytes())))
+}
+
+#[test]
+fn cancelled_pairing_unlinks_even_if_a_connection_was_queued() {
+    let cancelled = AtomicBool::new(false);
+    let mut path = PathBuf::new();
+    let result = accept(&cancelled, |code| {
+        path = pairing_path(code);
+        let _waiting = UnixStream::connect(path.join("pair")).unwrap();
+        cancelled.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(result.unwrap_err(), "Pairing cancelled or expired.");
+    assert!(!path.exists());
+}
+
+#[test]
+fn short_authenticated_challenge_cannot_establish_a_session() {
+    let (a, b) = UnixStream::pair().unwrap();
+    let client = std::thread::spawn(move || Channel::open(a, CODE));
+    let mut app = peer(b, CODE);
+    app.stream.read_exact(&mut app.binding).unwrap();
+    app.send(&[0; 15]).unwrap();
+    assert!(client.join().unwrap().is_err());
+    assert!(app.closed());
+}
+
+/// Connect through the same one-use listener, key and frame sequence as Settings.
+fn paired() -> (Channel, Channel) {
+    let mut remote = None;
+    let (stream, code) = accept(&AtomicBool::new(false), |code| {
+        let path = pairing_path(code);
+        remote = Some(peer(UnixStream::connect(path.join("pair")).unwrap(), code));
+    })
+    .unwrap();
+    assert!(!pairing_path(&code).exists());
+    let client = std::thread::spawn(move || Channel::open(stream, &code).unwrap());
+    let mut app = remote.unwrap();
+    app.stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    app.stream.read_exact(&mut app.binding).unwrap();
+    app.send(&[7; 16]).unwrap();
+    app.binding.extend([7; 16]);
+    assert_eq!(app.receive(16).unwrap(), ACK);
+    (client.join().unwrap(), app)
+}
+
+fn dialogue(
+    command: Action,
+    input: &[u8],
+    expected: &[(Value, Value)],
+) -> (Result<(), &'static str>, Vec<Value>) {
+    let (cli, mut app) = paired();
+    let input = input.to_vec();
+    let task = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = session(
+            command,
+            cli,
+            || io::Cursor::new(input),
+            &mut output,
+            Instant::now() + Duration::from_secs(5),
+        );
+        (result, output)
+    });
+    for (request, reply) in expected {
+        let received: Value = serde_json::from_slice(&app.receive(MAX_REQUEST).unwrap()).unwrap();
+        assert_eq!(received, *request);
+        app.send(reply.to_string().as_bytes()).unwrap();
+    }
+    let (result, output) = task.join().unwrap();
+    // EOF and local failures must not send another request.
+    assert_eq!(app.stream.read(&mut [0u8]).unwrap(), 0);
+    let values = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    (result, values)
+}
+
+#[test]
+fn discovery_reads_and_single_proposals_match_the_application_wire_format() {
+    for (command, name) in [(Action::Discover, "discover"), (Action::Read, "read")] {
+        let reply = json!({"revision": 4, "values":{"appearance.theme":"orbit"}});
+        let (result, output) = dialogue(
+            command,
+            b"ignored",
+            &[(json!({"action":name}), reply.clone())],
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(output, [reply]);
+    }
+    let proposal = json!({"action":"set","revision":4,"values":{"appearance.theme":"black"}});
+    let pending = json!({"status":"pending","message":"Approval requested"});
+    let input = format!("{proposal}\n{{\"action\":\"read\"}}\n");
+    let (result, output) = dialogue(
+        Action::Request,
+        input.as_bytes(),
+        &[(proposal, pending.clone())],
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(output, [pending]);
+}
+
+#[test]
+fn session_reports_rejections_then_continues_in_order_until_eof() {
+    let request = json!({"action":"read"});
+    let accepted = json!({"revision":8});
+    let rejected = json!({"error":"Read the current settings."});
+    for (command, first, result) in [
+        (
+            Action::Request,
+            rejected.clone(),
+            Err("Action rejected by Multplx."),
+        ),
+        (
+            Action::Session,
+            rejected,
+            Err("One or more actions failed."),
+        ),
+        (Action::Session, accepted.clone(), Ok(())),
+    ] {
+        let mut turns = vec![(request.clone(), first)];
+        if matches!(command, Action::Session) {
+            turns.push((request.clone(), accepted.clone()));
+        }
+        let (actual, output) =
+            dialogue(command, format!("{request}\n{request}").as_bytes(), &turns);
+        assert_eq!(actual, result);
+        assert_eq!(
+            output,
+            turns
+                .into_iter()
+                .map(|(_, reply)| reply)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn empty_malformed_oversize_and_privileged_input_never_reaches_the_app() {
+    for (input, message) in [
+        (&b""[..], "Expected a JSON action"),
+        (b"not-json", "Expected a JSON object"),
+        (br#"{"action":"decide","allow":true}"#, "Unsupported action"),
+        (&vec![b'x'; MAX_REQUEST + 1], "Failed to read"),
+    ] {
+        let (result, output) = dialogue(Action::Request, input, &[]);
+        assert!(result.unwrap_err().starts_with(message));
+        assert!(output.is_empty());
+    }
+}
+
+#[test]
+fn lost_connection_bad_reply_or_broken_output_never_retries_the_action() {
+    let (cli, app) = paired();
+    drop(app);
+    let error = session(
+        Action::Read,
+        cli,
+        io::empty,
+        io::sink(),
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(error.unwrap_err().starts_with("Connection lost."));
+    let request = json!({"action":"read"});
+    let (result, output) = dialogue(Action::Read, b"", &[(request, Value::Null)]);
+    assert!(result.unwrap_err().starts_with("Connection lost."));
+    assert!(output.is_empty());
+    let (cli, mut app) = paired();
+    let task = std::thread::spawn(move || {
+        session(
+            Action::Read,
+            cli,
+            io::empty,
+            &mut [0u8; 0][..],
+            Instant::now() + Duration::from_secs(5),
+        )
+    });
+    assert_eq!(app.receive(MAX_REQUEST).unwrap(), br#"{"action":"read"}"#);
+    app.send(b"{}").unwrap();
+    assert_eq!(task.join().unwrap(), Err("Cannot write the response."));
+    assert_eq!(app.stream.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn session_disconnects_while_stdin_is_idle_or_time_has_expired() {
+    for expired in [true, false] {
+        let (cli, app) = paired();
+        let (idle, _writer) = UnixStream::pair().unwrap();
+        let end = if expired {
+            Instant::now() + Duration::from_millis(15)
+        } else {
+            Instant::now() + Duration::from_secs(5)
+        };
+        if !expired {
+            drop(app);
+        }
+        let result = session(
+            Action::Session,
+            cli,
+            || io::BufReader::new(idle),
+            io::sink(),
+            end,
+        );
+        assert_eq!(result, Err("Session ended."));
+    }
 }
