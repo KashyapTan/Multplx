@@ -1515,6 +1515,22 @@ extension ExtensionSettingsTests {
     }
 }
 
+@MainActor private extension HostedView {
+    // The scroll area's navigation children omit static text. Hit-test
+    // across the named disclosure's row and require the matching AX status.
+    func showsLibraryStatus(_ status: String, for name: String, in elements: [HostedWidgetElement]) -> Bool {
+        guard let frame = elements.first(where: { $0.id == "library-details-" + name })?.frame else { return false }
+        let right = window.convertToScreen(host.convert(host.bounds, to: nil)).maxX
+        for x in stride(from: frame.maxX, to: right, by: NSFont.systemFontSize / 2) {
+            let hit = host.accessibilityHitTest(CGPoint(x: x, y: frame.midY)) as AnyObject
+            guard hit.accessibilityIdentifier?() == "library-status-" + name else { continue }
+            let value = (hit.accessibilityValue?() as Any?) as? String
+            return hit.accessibilityLabel?() == status || value == status
+        }
+        return false
+    }
+}
+
 extension ExtensionSettingsTests {
     @Test func libraryMountedRowsFollowAssignmentsAcrossSections() async throws {
         // Saving and removing assignments leave source IDs and revisions intact.
@@ -1540,7 +1556,7 @@ extension ExtensionSettingsTests {
         func shows(_ status: String, add: Bool) -> Bool {
             let elements = view.widgetElements()
             return names.allSatisfy { name in
-                elements.contains { $0.id == "library-status-" + name && ($0.label == status || $0.value == status) }
+                view.showsLibraryStatus(status, for: name, in: elements)
                     && elements.contains { $0.id == "library-add-" + name } == add
             }
         }
@@ -1579,7 +1595,7 @@ extension ExtensionSettingsTests {
 
         func shows(_ status: String, retry: Bool) -> Bool {
             let elements = view.widgetElements()
-            return elements.contains { $0.id == "library-status-lookup" && ($0.label == status || $0.value == status) }
+            return view.showsLibraryStatus(status, for: "lookup", in: elements)
                 && elements.contains { $0.id == "library-recheck-lookup" } == retry
         }
         try await view.wait(for: "authorization required") { shows("Needs sign-in", retry: true) }
