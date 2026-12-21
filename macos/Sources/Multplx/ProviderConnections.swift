@@ -104,17 +104,18 @@ import Combine
             defer {
                 self.lookup[harness] = nil
                 if self.discoveries[harness] == .checking { self.discoveries[harness] = .failed }
-                if self.host?.snapshot?.main?.target != target {
-                    self.lookupTarget[harness] = nil
+                // A new host attachment gets its own scan. A changed chat or
+                // revision must never silently redirect this one.
+                if let current = host.snapshot?.main?.target, current.ownerID != target.ownerID {
                     self.discover(harness)
                 }
             }
-            guard host.isReady, host.snapshot?.main?.target == target, self.info(harness) == original else { return }
+            guard await self.discoveryIsCurrent(harness, original: original, target: target) else { return }
             var scan = ProviderScan(candidate: nil)
             do {
                 if original.needsPackage {
                     scan = try await ProviderCandidate.detect(harness, host: host, target: target)
-                    guard host.isReady, host.snapshot?.main?.target == target, self.info(harness) == original else {
+                    guard await self.discoveryIsCurrent(harness, original: original, target: target) else {
                         throw NativeHostError.stale
                     }
                     guard let candidate = scan.candidate, candidate.requiresDownload != true else {
@@ -138,6 +139,15 @@ import Combine
         }
         lookup[harness] = task
         lastLookup = task
+    }
+
+    private func discoveryIsCurrent(_ provider: ChatHarness, original: NativeProviderInfo, target: NativeTarget) async -> Bool {
+        guard let host else { return false }
+        // A cursor notification can arrive while discovery is queued or the
+        // registry is scanning. Join that refresh before validating the exact
+        // inputs. Never retry adoption or an account request.
+        if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+        return host.isReady && host.snapshot?.main?.target == target && info(provider) == original
     }
 
     func preview(_ provider: ChatHarness) {

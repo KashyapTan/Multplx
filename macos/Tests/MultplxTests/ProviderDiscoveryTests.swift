@@ -86,3 +86,81 @@ private func candidate(_ version: String = "0.174.0", prefix: String = "/opt/hom
         #expect(await peer.previews == 0)
     }
 }
+
+/// Simulate the cursor advance of an overlapping settings write while
+/// detection returns. Hold the snapshot so the intermediate state is visible.
+private actor DiscoveryProjection: NativeHostTransport {
+    let peer = SettingsPeer("missing")
+    let gate: AsyncStream<Void>
+    let change: String
+    private var nextCursor: UInt64 = 0
+    private var scanned = false
+    private var updating = false
+    private let requested = AsyncStream<Void>.makeStream()
+
+    init(_ change: String, gate: AsyncStream<Void>) {
+        self.change = change
+        self.gate = gate
+    }
+
+    func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        if body["op"] as? String == "snapshot", updating {
+            updating = false
+            requested.continuation.finish()
+            for await _ in gate {}
+            if change == "timeout" { throw NativeHostError.timedOut }
+        }
+        let reply = try await peer.exchange(request, id: id, observe: observe)
+        if body["op"] as? String == "hello" {
+            let frame = try NativeFrame.decode(reply)
+            nextCursor = try #require(frame.snapshot?.cursor) + 1
+        }
+        if !scanned, (body["action"] as? [String: Any])?["kind"] as? String == "detect_provider" {
+            scanned = true
+            updating = true
+            switch change {
+            case "target": await peer.revise()
+            case "provider": await peer.supportsCLI(false)
+            case "account": await peer.finish()
+            default: await peer.setInstructions(.init(text: "updated"))
+            }
+            observe(.changed(owner: "owner", cursor: nextCursor))
+            for await _ in requested.stream {}
+        }
+        return reply
+    }
+}
+
+@MainActor @Test func providerDiscoveryWaitsForLiveCursorAndRejectsChangedInputs() async throws {
+    for change in ["cursor", "target", "provider", "account", "timeout"] {
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let transport = DiscoveryProjection(change, gate: gate.stream)
+        let peer = transport.peer
+        await peer.supportsCLI(true, source: "cli")
+        await peer.setCandidate(candidate())
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                                   transport: transport)
+        await host.refresh()
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        try await waitForSettings { host.hasLiveSnapshot && !host.isReady }
+        #expect(connections.setup.phase == .checking)
+        #expect(await peer.adoptions.isEmpty)
+        gate.continuation.finish()
+        await connections.previewFinished(.codex)
+        try await waitForSettings { host.isReady || host.problem != nil }
+        if change == "timeout" {
+            #expect(host.problem == .timedOut)
+            #expect(connections.setup.phase == .unavailable)
+        } else if change == "account" {
+            #expect(connections.info(.codex)?.account == "private-account")
+        }
+        #expect(await peer.detections == 1)
+        #expect(await peer.adoptions.count == (change == "cursor" ? 1 : 0))
+        #expect(await peer.previews == (change == "cursor" ? 1 : 0))
+        #expect(await peer.connectSources.isEmpty)
+        #expect(connections.setup.offers(.connect) == (change == "cursor"))
+    }
+}
