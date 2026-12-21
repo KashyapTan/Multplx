@@ -171,19 +171,13 @@ fn manual_server_reuses_warm_session_and_never_replays_a_lost_call() {
     assert_eq!(events(&lab), [START]);
     lab.mark(&format!("{NAME}.crash"));
     h.queue("library changed");
-    let question = pending(&mut h, "main", NAME);
     let list = "lookup-codex list";
-    assert_eq!(events(&lab), [START, list]);
-    decide(&mut h, &question, true);
     answer(&mut h, "main", "Lookup unavailable");
     stopped(&lab);
     let lost = format!("{NAME} call changed-{token}");
     assert_eq!(events(&lab), [START, list, list, &lost]);
-    // Recovery is a new request with a distinct key and a new decision.
+    // Recovery is a new request with a distinct key and fresh authorization.
     h.queue("library recover");
-    let question = pending(&mut h, "main", NAME);
-    assert_eq!(events(&lab), [START, list, list, &lost, START, list]);
-    decide(&mut h, &question, true);
     answer(
         &mut h,
         "main",

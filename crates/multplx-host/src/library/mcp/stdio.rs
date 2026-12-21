@@ -2,7 +2,9 @@
 //! hold the initialized session between operations for a single recipient.
 pub(super) mod lifecycle;
 
-use super::{Budget, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, pin, response};
+use super::{
+    Budget, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, catalog, pin, response,
+};
 use crate::owner::pipe::{Lines, nonblocking};
 use crate::{library::Server, protocol::SessionCredentials};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
@@ -156,19 +158,22 @@ impl Transport for Session {
         let Some(id) = msg["id"].as_u64() else {
             return Ok(Value::Null);
         };
-        let mut left = FRAME;
+        let mut left = catalog::frame(&msg);
         loop {
             budget.check()?;
             let until = budget.until.min(Instant::now() + TICK);
-            let Some(line) = self.lines.next(until).map_err(|e| match e.kind() {
-                ErrorKind::FileTooLarge => TOO_LARGE,
-                _ => UNAVAILABLE,
-            })?
+            let Some(line) = self
+                .lines
+                .next_bounded(until, left)
+                .map_err(|e| match e.kind() {
+                    ErrorKind::FileTooLarge => TOO_LARGE,
+                    _ => UNAVAILABLE,
+                })?
             else {
                 continue;
             };
             left = left.checked_sub(line.len() + 1).ok_or(TOO_LARGE)?;
-            let packet: Value = serde_json::from_slice(&line).map_err(|_| INVALID)?;
+            let packet = catalog::decode(&line)?;
             if packet["jsonrpc"] == "2.0"
                 && packet["method"] == "ping"
                 && (packet["id"].is_string() || packet["id"].is_number())

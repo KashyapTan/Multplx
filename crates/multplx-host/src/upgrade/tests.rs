@@ -59,6 +59,10 @@ fn provider_updates_preserve_pending_work_and_exclude_only_the_changed_provider(
             assert!(s.blocked(peer).is_none());
         }
         let version = s.expected(id);
+        assert_eq!(
+            s.installation_hold(id),
+            Some(("installation_changed", Some(version.clone())))
+        );
         let later = UpdateAction::Defer {
             component: id.into(),
             expected: version.clone(),
@@ -90,9 +94,26 @@ fn provider_updates_preserve_pending_work_and_exclude_only_the_changed_provider(
         assert!(!observe(&mut s, id, Some(replacement), &work));
         assert!(s.blocked(id).is_none());
         assert_eq!(work, original);
+        assert_eq!(s.installation_hold(id), None);
         assert!(restart(&s).apply(&recover, &work).is_err());
         assert!(s.status().to_string().find("/private/").is_none());
     }
+}
+
+#[test]
+fn workspace_review_takes_precedence_and_needs_both_components() {
+    let mut state = Upgrades::default();
+    observe(&mut state, "codex", Some(identity("codex")), &[]);
+    state.components.get_mut("app").unwrap().phase = Phase::Changed;
+    assert_eq!(
+        state.installation_hold("codex"),
+        Some(("workspace_unverified", None))
+    );
+    state.components.get_mut("runtime").unwrap().phase = Phase::Changed;
+    assert_eq!(
+        state.installation_hold("codex"),
+        Some(("workspace_changed", Some(state.expected("app"))))
+    );
 }
 
 #[test]
@@ -125,6 +146,10 @@ fn any_unverified_effect_or_session_prevents_takeover() {
                 } else {
                     BUSY
                 }
+            );
+            assert_eq!(
+                state.installation_hold(id),
+                Some(("installation_unverified", None))
             );
             let update = UpdateAction::Recover {
                 approve_codex_hooks: false,

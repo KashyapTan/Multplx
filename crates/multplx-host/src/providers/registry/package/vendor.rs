@@ -182,6 +182,16 @@ mod tests {
         assert!(scan(&dir, &CURSOR.into(), true).is_err());
         let stamp = scan(&dir, &fixture.into(), true).unwrap();
         assert_eq!(scan(&dir, &fixture.into(), false).unwrap(), stamp);
+        let running = dir.join(".running");
+        private_directory(&running).unwrap();
+        fs::write(running.join("721"), []).unwrap();
+        assert_eq!(scan(&dir, &fixture.into(), true).unwrap(), stamp);
+        fs::write(running.join("721"), b"x").unwrap();
+        assert_eq!(
+            scan(&dir, &fixture.into(), false),
+            Err(Error::CursorRuntime)
+        );
+        fs::remove_file(running.join("721")).unwrap();
         fs::write(dir.join("unknown.js"), b"extra").unwrap();
         assert!(scan(&dir, &fixture.into(), false).is_err());
         fs::remove_file(dir.join("unknown.js")).unwrap();

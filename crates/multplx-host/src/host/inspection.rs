@@ -16,8 +16,30 @@ impl Settings {
         let projects = host.store.state().projects.bindings();
         Self {
             home: host.home.clone(),
-            native: native::Inventory::capture(host.store.state()),
+            native: native::Inventory::display(host),
             projects,
+        }
+    }
+
+    pub(super) fn inventory_binding(&self) -> String {
+        crate::tools::digest(&(&self.projects, self.native.stamp()))
+    }
+
+    pub(super) fn for_read(host: &Host, action: &SettingsAction) -> Self {
+        use SettingsAction::*;
+        match action {
+            NativeProgress {}
+            | NativePage { .. }
+            | LibraryList { .. }
+            | LibraryScan { .. }
+            | Mcp
+            | McpRefresh {}
+            | McpPage { .. } => Self::capture(host),
+            _ => Self {
+                home: host.home.clone(),
+                native: Default::default(),
+                projects: host.store.state().projects.bindings(),
+            },
         }
     }
 
@@ -28,6 +50,22 @@ impl Settings {
     ) -> Result<serde_json::Value, String> {
         use SettingsAction::*;
         match action {
+            NativeProgress {} => Ok(self.native.progress()),
+            Mcp | McpRefresh {} | McpPage { .. } => {
+                if matches!(action, McpRefresh {}) {
+                    self.native.invalidate_files();
+                }
+                let cursor = match action {
+                    McpPage { cursor } => Some(cursor.as_str()),
+                    _ => None,
+                };
+                let scopes = self
+                    .projects
+                    .iter()
+                    .map(crate::library::Scope::registered)
+                    .collect::<Vec<_>>();
+                self.native.integrations(&self.home, &scopes, cursor)
+            }
             DetectProvider { provider } => Ok(serde_json::json!(
                 crate::providers::registry::detect(provider)
             )),
@@ -44,9 +82,11 @@ impl Settings {
                 }
                 crate::library::auth::request(&self.home, id, revision, step)
             }
-            LibraryPreviewLocal { .. } | LibraryAddLocal { .. } => {
-                crate::library::execute(&self.home, None, action)
-            }
+            LibraryPreviewLocal { .. }
+            | LibraryAddLocal { .. }
+            | LibraryReadLocal { .. }
+            | LibraryPreviewEditLocal { .. }
+            | LibraryEditLocal { .. } => crate::library::execute(&self.home, None, action),
             NativePage { project_id, .. }
             | LibraryList { project_id }
             | LibraryScan { project_id }
@@ -70,6 +110,9 @@ impl Settings {
                     );
                 }
                 let local = crate::library::execute(&self.home, project, action);
+                if matches!(action, LibraryScan { .. }) {
+                    self.native.invalidate_files();
+                }
                 if !action.is_read() {
                     return local;
                 }
@@ -93,6 +136,103 @@ impl Settings {
                     .collect::<Vec<_>>(),
                 action,
             ),
+        }
+    }
+}
+
+pub(super) fn background(command: &Command, main: bool) -> bool {
+    use SettingsAction::*;
+    match command {
+        Command::ReadWork { .. } | Command::ReadChanges { .. } => true,
+        Command::Settings { action, .. } if main && action.is_read() => !matches!(
+            action,
+            PersonalInstructions { .. }
+                | Permissions
+                | Concurrency
+                | ReviewWorkspace { .. }
+                | ProviderDiagnostics { .. }
+        ),
+        _ => false,
+    }
+}
+
+// Separate small bounded pools prevent stalled processes or filesystem
+// mounts from consuming every slot needed by other parts of the app.
+// No waiting queue. A failed admission has no effect and can be retried.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadClass {
+    Local,
+    Git,
+    Detect,
+    Catalog,
+    Mcp,
+    Progress,
+    History,
+    Access,
+}
+
+impl ReadClass {
+    fn of(command: &Command) -> Self {
+        use SettingsAction::*;
+        match command {
+            Command::ReadChanges { .. } => Self::Git,
+            Command::Settings { action, .. } => match action {
+                DetectProvider { .. } => Self::Detect,
+                LibraryList { .. } | LibraryScan { .. } | NativePage { .. } => Self::Catalog,
+                Mcp
+                | McpRefresh {}
+                | McpPage { .. }
+                | ReadMcp { .. }
+                | ReviewMcp { .. }
+                | LibraryReadLocal { .. }
+                | LibraryPreviewEditLocal { .. }
+                | LibraryPreviewLocal { .. } => Self::Mcp,
+                NativeProgress {} => Self::Progress,
+                HistoryReview { .. }
+                | HistoryList { .. }
+                | HistoryRead { .. }
+                | InspectLegacy { .. }
+                | LegacyStatus { .. }
+                | Usage { .. } => Self::History,
+                LibraryEnvironment { .. } | LibraryAuth { .. } => Self::Access,
+                _ => Self::Local,
+            },
+            _ => Self::Local,
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Local => 4,
+            Self::Detect => 3, // one request per supported provider at startup
+            Self::Progress => 1,
+            _ => 2,
+        }
+    }
+
+    fn budget(self) -> Option<Duration> {
+        Some(Duration::from_secs(match self {
+            Self::Catalog | Self::Mcp | Self::History => 85,
+            Self::Detect => 110,
+            // These can change session state. The auth owner handles
+            // cancellation and deadlines. Never suggest replay on expiry.
+            Self::Access => return None,
+            _ => 10,
+        }))
+    }
+
+    fn timeout(self) -> &'static str {
+        match self {
+            Self::Catalog => {
+                "Tool Library discovery timed out. Keep your selections and refresh the library."
+            }
+            Self::Mcp => "MCP discovery timed out. Check the integration and refresh its status.",
+            Self::Detect => {
+                "CLI detection timed out. Check access to the installation and try again."
+            }
+            Self::Progress => "The tool status check timed out. Refresh the Tool Library.",
+            Self::Git => "Git inspection timed out. Check access to the project and try again.",
+            _ => "Local inspection timed out. Check access to the requested files and try again.",
         }
     }
 }
@@ -128,27 +268,7 @@ impl Host {
                 value: crate::library::auth::cancel(&self.home, id, revision, attempt)?,
             });
         }
-        let changes = matches!(req.command, Command::ReadChanges { .. });
-        // A cold Models & accounts sheet asks about all three providers.
-        // Keep Git changes capped at two and retain the four-reader total.
-        let bounded = changes
-            || matches!(
-                req.command,
-                Command::Settings {
-                    action: SettingsAction::DetectProvider { .. },
-                    ..
-                }
-            );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        if self.readers.len() >= 4
-            || self.readers.contains_key(&req.id)
-            || (changes && self.change_deadlines.len() >= 2)
-        {
-            return Err(Fault(
-                "busy",
-                "Another inspection is in progress. Try again shortly.".into(),
-            ));
-        }
+        let class = self.admit_inspection(&req.id, &req.command)?;
         let read: Box<dyn FnOnce() -> Result<Reply, String> + Send> = match req.command.clone() {
             Command::Settings {
                 action:
@@ -178,7 +298,7 @@ impl Host {
             Command::Settings { action, .. }
                 if target.conversation_id == MAIN && action.is_read() =>
             {
-                let settings = Settings::capture(self);
+                let settings = Settings::for_read(self, &action);
                 let id = req.id.clone();
                 Box::new(move || {
                     let value = settings.execute(&action, &id)?;
@@ -222,30 +342,66 @@ impl Host {
         let mcp = matches!(
             &req.command,
             Command::Settings {
-                action: SettingsAction::Mcp,
+                action: SettingsAction::Mcp
+                    | SettingsAction::McpRefresh {}
+                    | SettingsAction::McpPage { .. },
                 ..
             }
         );
+        self.launch_inspection(&req.id, target, class, mcp, read)
+    }
+
+    pub(super) fn admit_inspection(&self, id: &str, command: &Command) -> Result<ReadClass, Fault> {
+        let class = ReadClass::of(command);
+        let occupied = self
+            .readers
+            .keys()
+            .filter(|id| {
+                self.read_classes
+                    .get(*id)
+                    .is_none_or(|other| *other == class)
+            })
+            .count();
+        if occupied >= class.limit() || self.readers.contains_key(id) {
+            return Err(Fault(
+                "busy",
+                "Another inspection is in progress. Try again shortly.".into(),
+            ));
+        }
+        Ok(class)
+    }
+
+    pub(super) fn launch_inspection(
+        &mut self,
+        id: &str,
+        target: &Target,
+        class: ReadClass,
+        mcp: bool,
+        read: impl FnOnce() -> Result<Reply, String> + Send + 'static,
+    ) -> Result<Reply, Fault> {
         let tx = self.updates.clone();
-        let id = req.id.clone();
+        let reader = id.to_owned();
         std::thread::Builder::new()
             .name("host-inspection".into())
             .spawn(move || {
-                let _ = tx.send(Update::Inspection(id, mcp, read()));
+                let _ = tx.send(Update::Inspection(reader, mcp, read()));
             })
             .map_err(|_| Fault("busy", "Could not start inspection.".into()))?;
-        if bounded {
-            self.change_deadlines.insert(req.id.clone(), Some(deadline));
+        self.read_classes.insert(id.to_owned(), class);
+        if let Some(budget) = class.budget() {
+            self.change_deadlines
+                .insert(id.to_owned(), Some(Instant::now() + budget));
         }
-        self.readers.insert(req.id.clone(), target.clone());
+        self.readers.insert(id.to_owned(), target.clone());
         // The transport suppresses this internal marker and forwards the
         // actual result after it returns through the owner.
         Ok(Reply::Receipt {
-            id: req.id.clone(),
+            id: id.to_owned(),
             status: "pending".into(),
             cursor: self.store.cursor(),
             message: "Reading".into(),
             attachment_id: None,
+            submission_state: None,
         })
     }
 
@@ -270,18 +426,39 @@ impl Host {
 
     // A slow mount or signature check can stall outside Git's process
     // deadline. Return one local failure before the app's pipe times out.
-    pub(super) fn expire_change_reads(&mut self, now: Instant) {
+    pub(super) fn expire_change_reads(&mut self, now: Instant) -> Result<(), Fault> {
+        let mut expired = Vec::new();
         for (id, deadline) in &mut self.change_deadlines {
             if deadline.is_some_and(|end| end <= now) {
                 *deadline = None;
-                self.results.push(Reply::Error {
-                    id: id.clone(),
-                    code: "inspection_timeout".into(),
-                    message: "Local inspection timed out. Check access to the requested files and try again.".into(),
-                    retryable: true,
-                });
+                expired.push(id.clone());
             }
         }
+        for id in expired {
+            let class = self
+                .read_classes
+                .get(&id)
+                .copied()
+                .unwrap_or(ReadClass::Local);
+            let message = class.timeout().to_owned();
+            if let Some(read) = self.application_reads.remove(&id)
+                && let Some(call) = read.call()
+            {
+                self.submit_read(
+                    &self.readers[&id].clone(),
+                    call,
+                    Err(Fault("inspection_timeout", message)),
+                )?;
+                continue;
+            }
+            self.results.push(Reply::Error {
+                id,
+                code: "inspection_timeout".into(),
+                message,
+                retryable: true,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn finish_inspection(
@@ -291,14 +468,28 @@ impl Host {
         result: Result<Reply, String>,
     ) -> Result<(), Fault> {
         self.store.verify()?;
+        self.expire_change_reads(Instant::now())?;
+        self.read_classes.remove(&id);
         let Some(target) = self.readers.remove(&id) else {
             return Ok(());
         };
         if self.change_deadlines.remove(&id) == Some(None) {
-            // The app already received the failure. A second reply with the
-            // same ID would disconnect every conversation on the pipe.
+            // Exactly one terminal response per request. In particular do
+            // not apply stale results after a newer refresh has completed.
             return Ok(());
         }
+        let result = if let Some(read) = self.application_reads.remove(&id) {
+            if let Some(call) = read.call() {
+                if !self.active_read_target(&target) {
+                    return Ok(());
+                }
+                let value = read.accept(self, &target, result);
+                return self.submit_read(&target, call, value);
+            }
+            read.validate(self, &target).and(result)
+        } else {
+            result
+        };
         let mut reply = self
             .store
             .state()
@@ -371,8 +562,10 @@ fn widget_changes_timeout_retains_reader_and_discards_late_result() {
     host.readers.insert("git".into(), target.clone());
     host.readers.insert("settings".into(), target);
     host.change_deadlines.insert("git".into(), Some(start));
-    host.expire_change_reads(start);
-    host.expire_change_reads(start);
+    host.expire_change_reads(start)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    host.expire_change_reads(start)
+        .unwrap_or_else(|e| panic!("{}", e.1));
     assert_eq!(host.readers.len(), 2);
     assert!(matches!(&host.results[..], [Reply::Error { id, code, .. }]
         if id == "git" && code == "inspection_timeout"));

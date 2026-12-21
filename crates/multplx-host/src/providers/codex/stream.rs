@@ -294,8 +294,8 @@ impl Adapter {
                     let name = self.mcp_tool(v)?;
                     if active {
                         self.mcp_sources
-                            .insert(id.clone(), (key(&v["server"])?, v["environmentId"].clone()));
-                    } else if self.mcp_sources.remove(&id)
+                            .insert(id.clone(), requests::ActiveMcp::new(v)?);
+                    } else if self.mcp_sources.remove(&id).map(|m| m.identity)
                         != Some((key(&v["server"])?, v["environmentId"].clone()))
                     {
                         return Err(Error::Uncertain);
@@ -336,11 +336,24 @@ impl Adapter {
                 } else {
                     Vec::new()
                 };
+                let mut activity = ToolActivity::codex(kind, v);
+                if kind == "mcpToolCall" {
+                    if active {
+                        if let Some(source) = Integration::codex(v) {
+                            self.mcp_integrations.insert(id.clone(), source);
+                        }
+                    } else if let Some(source) = self.mcp_integrations.remove(&id)
+                        && Integration::codex(v).as_ref() == Some(&source)
+                        && matches!(v["result"].get("isError"), None | Some(Value::Bool(false)))
+                    {
+                        activity = activity.with_integration(Some(source));
+                    }
+                }
                 out.push(event(Event::Tool {
                     id,
                     name,
                     active,
-                    activity: ToolActivity::codex(kind, v),
+                    activity,
                 }));
                 return Ok(out);
             }

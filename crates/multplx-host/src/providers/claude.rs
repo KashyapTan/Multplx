@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 mod account;
+mod catalog;
 mod control;
 mod native;
 mod profile;
@@ -51,6 +52,7 @@ pub struct Adapter {
     initialized: bool,
     mcp: Mcp,
     listed: bool,
+    local_mcp_check: bool,
     tools: HashMap<String, control::Tool>,
     pending: HashMap<String, String>,
     calls: HashMap<String, (String, Value)>,
@@ -192,6 +194,14 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn frame_limit(&self) -> usize {
+        self.inventory_limit()
+    }
+
+    fn large_frame(&mut self, bytes: &[u8]) -> Result<Value, Error> {
+        self.inventory_frame(bytes)
+    }
+
     fn args(&self) -> Vec<String> {
         let mut tools = self.file_tools().to_vec();
         if self.skills_selected() {
@@ -374,7 +384,7 @@ impl AdapterProtocol for Adapter {
 
 impl Adapter {
     fn full_access(&self) -> bool {
-        self.config.full_access && !self.config.verify_checkpoint
+        crate::providers::policy::McpPolicy::for_config(&self.config).full()
     }
 
     fn permission_mode(&self) -> &'static str {
@@ -423,7 +433,9 @@ impl Adapter {
         } else {
             self.file_tools().to_vec()
         };
-        // Claude evaluates explicit ask rules before inherited allows.
+        // Keep the SDK callback even under Full Access. Without this rule
+        // Claude could execute an unassigned native server before this
+        // adapter could check tool identity, assignment and credentials.
         required.push("mcp__*");
         if self.skills_selected() {
             required.push("Skill");
@@ -538,7 +550,9 @@ impl Adapter {
             return Err(Error::Model);
         }
         if !self.config.probe {
-            profile::managed::effective(r, &self.launch_settings(), self.full_access())?;
+            let expected = self.launch_settings();
+            profile::managed::effective(r, &expected, self.full_access())?;
+            self.local_mcp_check = control::local_check(r, &expected);
         }
         self.native.settings(r);
         self.phase = Phase::Hooks;
@@ -546,6 +560,8 @@ impl Adapter {
     }
 
     fn hooks(&mut self, r: &Value) -> Reply {
+        // A provider hook can independently require a human decision.
+        self.local_mcp_check &= r["hooks"] == json!([]) && r["policy"]["policyHookCount"] == 0;
         self.native.hooks(r);
         if !self.usage_available || self.config.discovery {
             return self.usage(&Value::Null);
@@ -568,7 +584,10 @@ impl Adapter {
             }
             if self.config.discovery {
                 self.phase = Phase::Inventory(0);
-                return Ok(vec![rpc("inventory-0", json!({"subtype":"mcp_status"}))]);
+                let mut out = std::mem::take(&mut self.discovery);
+                self.native.preview(&mut out);
+                out.push(rpc("inventory-0", json!({"subtype":"mcp_status"})));
+                return Ok(out);
             }
             if let Some(sample) = sample {
                 self.discovery.push(event(sample));

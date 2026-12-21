@@ -4,9 +4,12 @@ use super::*;
 use crate::{providers::Config, tools::digest};
 use std::collections::BTreeSet;
 
+mod discovery;
+mod integrations;
 #[cfg(test)]
 mod tests;
 mod view;
+pub(super) use discovery::Discovery;
 
 const STALE: &str =
     "Native tools changed. Refresh the Tool Library and review the selection again.";
@@ -19,6 +22,18 @@ const MISSING: &str =
 pub(super) struct Inventory {
     #[serde(skip)]
     scans: BTreeMap<String, Arc<Scan>>,
+    #[serde(skip)]
+    previews: BTreeMap<String, Vec<Arc<Scan>>>,
+    #[serde(skip)]
+    discovery: BTreeMap<String, &'static str>,
+    #[serde(skip)]
+    failures: BTreeMap<String, discovery::Failure>,
+    #[serde(skip)]
+    connections: BTreeMap<String, (String, String)>,
+    #[serde(skip)]
+    agents: integrations::Agents,
+    #[serde(skip)]
+    files: crate::library::IntegrationCache,
     assignments: BTreeMap<String, Assignment>,
     generation: u64,
 }
@@ -33,6 +48,11 @@ struct Scan {
     // Kept apart from fresh observations and never consulted for access.
     offers: BTreeMap<String, NativeCapability>,
     partial: bool,
+    incomplete: BTreeSet<&'static str>,
+    // Only a presentation capture includes fallback data. Its rows never
+    // participate in lookup for native_apply, review or session launch.
+    unconfirmed: bool,
+    fallback: Option<Arc<Scan>>,
     omitted: usize,
     items: BTreeMap<String, NativeCapability>,
 }
@@ -52,7 +72,7 @@ struct Assignment {
     revision: String,
 }
 
-fn owner(provider: &str, account: &setup::Account) -> String {
+pub(super) fn owner(provider: &str, account: &setup::Account) -> String {
     digest(&(
         "provider-native/v1",
         provider,
@@ -64,7 +84,7 @@ fn owner(provider: &str, account: &setup::Account) -> String {
 
 // A compatible account can keep assignments across verification. A new
 // connection or executable needs a new inventory before granting access.
-fn binding(account: &setup::Account) -> String {
+pub(super) fn binding(account: &setup::Account) -> String {
     digest(&(&account.digest, &account.connection_id))
 }
 
@@ -114,6 +134,43 @@ impl NativeCapability {
                     .all(|c| c.is_alphanumeric() || "/$@_.:-".contains(c))
         });
         true
+    }
+
+    fn resolve_parents(&mut self, owner: &str) {
+        self.parents = self
+            .parents
+            .iter()
+            .take(8)
+            .filter_map(|parent| {
+                let (kind, _) = parent.split_once(':')?;
+                Some(digest(&(owner, kind, parent)))
+            })
+            .collect();
+    }
+
+    // app/list can enable every marketplace listing globally. Settings
+    // needs an account-specific signal before treating it as a registration.
+    fn registered(&self) -> bool {
+        self.registration_hint
+            || self.installed == Some(true)
+            || self.authenticated == Some(true)
+            || self.accessible == Some(true)
+            || (self.kind == "plugin" && self.enabled == Some(true) && self.installed.is_none())
+    }
+
+    fn unconfirmed(&self) -> Self {
+        // Preserve source relationships, never invocation strings, grants,
+        // raw keys or provider claims of connectivity.
+        Self {
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            parents: self.parents.clone(),
+            organization: self.organization,
+            project_scoped: self.project_scoped,
+            registration_hint: self.registered(),
+            partial: true,
+            ..Default::default()
+        }
     }
 
     // Order by confirmed use before unrelated marketplace entries.
@@ -225,6 +282,7 @@ pub(super) fn record(
 }
 
 /// Called after the pinned account probe and its exit are verified.
+#[cfg(test)]
 pub(super) fn record_probe(
     inventory: &mut Inventory,
     provider: &str,
@@ -243,35 +301,89 @@ pub(super) fn record_probe(
     );
 }
 
+#[cfg(test)]
 fn record_bounded(
     inventory: &mut Inventory,
     provider: &str,
     account: &setup::Account,
+    entries: Vec<NativeCapability>,
+    installed_only: bool,
+    item_limit: usize,
+    remaining: usize,
+) {
+    let scan = prepare(
+        &ScanContext::capture(inventory, provider, account),
+        entries,
+        installed_only,
+        item_limit,
+        remaining,
+    );
+    publish(inventory, provider, Arc::new(scan));
+}
+
+// The background callback needs opaque priority keys and the previous
+// directory for this connection. No other account state crosses that boundary.
+struct ScanContext {
+    owner: String,
+    binding: String,
+    assigned: BTreeSet<String>,
+    previous: Option<Arc<Scan>>,
+}
+
+impl ScanContext {
+    fn capture(inventory: &Inventory, provider: &str, account: &setup::Account) -> Self {
+        let owner = owner(provider, account);
+        let binding = binding(account);
+        let assigned = inventory
+            .assignments
+            .values()
+            .filter(|s| s.owner == owner)
+            .map(|s| s.id.clone())
+            .collect();
+        let previous = inventory
+            .scans
+            .get(provider)
+            .filter(|scan| scan.owner == owner && scan.binding == binding)
+            .cloned();
+        Self {
+            owner,
+            binding,
+            assigned,
+            previous,
+        }
+    }
+}
+
+fn prepare(
+    context: &ScanContext,
     mut entries: Vec<NativeCapability>,
     installed_only: bool,
     item_limit: usize,
     mut remaining: usize,
-) {
+) -> Scan {
     let observed = now();
     let mut scan = Scan {
-        owner: owner(provider, account),
-        binding: binding(account),
+        owner: context.owner.clone(),
+        binding: context.binding.clone(),
         observed,
         installed_only,
         catalog_observed: (!installed_only).then_some(observed),
         ..Default::default()
     };
-    let assigned = inventory
-        .assignments
-        .values()
-        .filter(|s| s.owner == scan.owner)
-        .map(|s| s.id.as_str())
-        .collect::<BTreeSet<_>>();
     // Keep an index of the adapter's already bounded metadata. Sort only
     // small keys, never clone the full catalog or any raw response.
     let mut ranked = Vec::with_capacity(entries.len());
     for (index, item) in entries.iter_mut().enumerate() {
         scan.partial |= item.partial;
+        if item.partial && item.kind == "partial" {
+            if let Some(category) = ["apps", "installed", "plugins", "mcp", "skills"]
+                .into_iter()
+                .find(|tag| *tag == item.id)
+            {
+                scan.incomplete.insert(category);
+            }
+            continue;
+        }
         if !item.sanitize() {
             scan.partial = true;
             continue;
@@ -279,21 +391,13 @@ fn record_bounded(
         let id = digest(&(&scan.owner, &item.kind, &item.id));
         // Resolve provider keys once, without storing or disclosing raw
         // dependency identifiers in a saved tool or the rendered view.
-        item.parents = item
-            .parents
-            .iter()
-            .take(8)
-            .filter_map(|parent| {
-                let (kind, _) = parent.split_once(':')?;
-                Some(digest(&(&scan.owner, kind, parent)))
-            })
-            .collect();
+        item.resolve_parents(&scan.owner);
         // Only gated tools require their original adapter key at launch.
         if !item.selectable && !item.excludable {
             item.id = String::new();
         }
         item.description.shrink_to_fit();
-        let rank = if assigned.contains(id.as_str()) {
+        let rank = if context.assigned.contains(&id) {
             0
         } else {
             item.priority() + 1
@@ -322,32 +426,11 @@ fn record_bounded(
     for id in &ambiguous {
         scan.items.remove(id);
     }
-    for saved in inventory
-        .assignments
-        .values_mut()
-        .filter(|s| s.owner == scan.owner)
-    {
-        // A refresh can reduce access. It cannot change a preference into
-        // a new, enforceable permission.
-        saved.suspended = true;
-        if let Some(item) = scan.items.get(&saved.id)
-            && item.selectable == saved.item.selectable
-            && item.excludable == saved.item.excludable
-            && item.name == saved.item.name
-        {
-            saved.item = item.clone();
-            saved.item.description.clear();
-            saved.binding.clone_from(&scan.binding);
-            saved.suspended = item.blocked().is_some();
-        }
-    }
     // A cheap refresh can omit the wider directory. Only retain historical
     // listings from a full scan. Fresh observations, including denials,
     // always win. Never revive an access decision or a provider locator.
     if installed_only
-        && let Some(previous) = inventory.scans.get(provider)
-        && previous.owner == scan.owner
-        && previous.binding == scan.binding
+        && let Some(previous) = &context.previous
         && previous.catalog_observed.is_some()
     {
         scan.catalog_observed = previous.catalog_observed;
@@ -384,15 +467,53 @@ fn record_bounded(
             scan.offers.insert(id.clone(), listing);
         }
     }
-    inventory.generation = inventory.generation.wrapping_add(1);
-    inventory.scans.insert(provider.into(), Arc::new(scan));
+    if scan.partial
+        && let Some(previous) = &context.previous
+    {
+        scan.retain_labels(previous, &ambiguous, item_limit, remaining);
+    }
+    scan
+}
+
+// Only the owner publishes a completed scan, using the current selection
+// even if the user edited assignments since the probe started.
+fn publish(inventory: &mut Inventory, provider: &str, scan: Arc<Scan>) {
+    for saved in inventory
+        .assignments
+        .values_mut()
+        .filter(|s| s.owner == scan.owner)
+    {
+        // A refresh can reduce access. It cannot change a preference into
+        // a new, enforceable permission.
+        saved.suspended = true;
+        if let Some(item) = scan.items.get(&saved.id)
+            && item.selectable == saved.item.selectable
+            && item.excludable == saved.item.excludable
+            && item.name == saved.item.name
+            && item.parents == saved.item.parents
+            && item.project_scoped == saved.item.project_scoped
+            && item.organization == saved.item.organization
+        {
+            saved.item = item.clone();
+            saved.item.description.clear();
+            saved.binding.clone_from(&scan.binding);
+            saved.suspended = item.blocked().is_some();
+        }
+    }
+    inventory.changed();
+    inventory.failures.remove(provider);
+    inventory.scans.insert(provider.into(), scan);
 }
 
 impl NativeExclusion {
     fn applies(&self, agent: &Agent) -> bool {
+        self.matches(&agent.role, &agent.target.conversation_id)
+    }
+
+    fn matches(&self, role: &str, conversation_id: &str) -> bool {
         let matches = |roles: &[String], conversation: Option<&str>| {
-            (roles.is_empty() || roles.contains(&agent.role))
-                && conversation.is_none_or(|id| id == agent.target.conversation_id)
+            (roles.is_empty() || roles.iter().any(|saved| saved == role))
+                && conversation.is_none_or(|id| id == conversation_id)
         };
         matches(&self.roles, self.conversation_id.as_deref())
             && !self
@@ -456,6 +577,11 @@ impl Inventory {
                 saved.suspended = true;
             }
         }
+        current.connections = owners
+            .into_iter()
+            .map(|(p, key)| (p.clone(), key))
+            .collect();
+        current.status(state);
         current
     }
 

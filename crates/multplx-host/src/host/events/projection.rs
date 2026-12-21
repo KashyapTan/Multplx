@@ -32,8 +32,12 @@ impl State {
             delivered: false,
             read: marker.is_some(),
             acknowledged: marker == Some(&EventMarker::Acknowledged),
+            application_action: None,
+            permission_audit: None,
+            accepted_by_user: false,
         };
         match entry.source {
+            Source::Application(review) => review.project(self, &mut row),
             Source::Turn(t) => {
                 row.parent_id.clone_from(&t.parent);
                 let (status, text) = match t.stage {
@@ -71,18 +75,30 @@ impl State {
                 row.question_id = Some(p.id.clone());
                 row.correlation_id = Some(permission_id(origin, &p.id));
                 row.target = bound.filter(|t| *t == origin).cloned();
-                if let Source::Choice(_, allow) = entry.source {
+                row.permission_audit = Some(PermissionAudit {
+                    choice: p.choice.map(|(choice, _)| choice),
+                    decided_at_ms: p.choice.map(|(_, ns)| ns / 1_000_000),
+                    closed_at_ms: p.resolved_ms,
+                });
+                if let Source::Choice(_, choice) = entry.source {
                     row.target = None;
                     row.actor = "human".into();
                     // Resolution also covers expiry. Describe the human choice
                     // and the request lifecycle without claiming execution.
-                    row.text = match (allow, p.resolved_ms.is_some()) {
-                        (true, false) => "Chose to approve the request. Awaiting confirmation.",
-                        (false, false) => "Chose to decline the request. Awaiting confirmation.",
-                        (true, true) => "Chose to approve the request. It is now closed.",
-                        (false, true) => "Chose to decline the request. It is now closed.",
-                    }
-                    .into();
+                    let decision = match choice {
+                        PermissionChoice::Approved => "Chose to approve the request.",
+                        PermissionChoice::Denied => "Chose to decline the request.",
+                        PermissionChoice::Once => "Chose to allow this tool once.",
+                        PermissionChoice::Session => {
+                            "Chose to allow this tool for the Codex session."
+                        }
+                    };
+                    let status = if p.resolved_ms.is_some() {
+                        "It is now closed."
+                    } else {
+                        "Awaiting confirmation."
+                    };
+                    row.text = format!("{decision} {status}");
                 } else {
                     row.actor = "provider".into();
                     row.text.clone_from(&p.text);
@@ -122,6 +138,15 @@ impl State {
                             _ => "superseded",
                         }
                         .into();
+                        if row.status == "unavailable" {
+                            row.target = None;
+                            if let Some(q) = q
+                                && let Err(reason) = self.check_reporting_route(&q.target)
+                            {
+                                row.text.push_str("\n\n");
+                                row.text.push_str(&reason);
+                            }
+                        }
                     }
                     "decision" => row.question_id.clone_from(&e.artifact),
                     "reply" => {
@@ -139,6 +164,7 @@ impl State {
                 }
                 if let Some(id) = &row.evidence_id {
                     row.verified = self.tree.verified(origin, id);
+                    row.accepted_by_user = self.accepted_by_user(id);
                     row.delivered = entry.kind == "delivery"
                         || self.tree.facts().any(|fact| {
                             fact.envelope.kind == "final-disposition"
@@ -164,10 +190,12 @@ impl State {
                 // answers and parent validation. It is not a general author.
                 match entry.kind {
                     "decision" => row.actor = "human".into(),
+                    "delivery" if row.accepted_by_user => row.actor = "human".into(),
                     "delivery" => {
                         row.actor = "agent".into();
                         row.actor_id.clone_from(&e.parent_id);
                     }
+                    "cancellation" if f.declined_by_user() => row.actor = "human".into(),
                     "cancellation" | "retirement" | "note" => {}
                     "blocked" | "failed" => {
                         match self
@@ -182,6 +210,14 @@ impl State {
                             }
                             None => row.actor = "unknown".into(),
                         }
+                    }
+                    "evidence" | "result"
+                        if row
+                            .evidence_id
+                            .as_ref()
+                            .is_some_and(|id| self.ledger.user_reply(id)) =>
+                    {
+                        row.actor = "human".into();
                     }
                     "evidence" | "result"
                         if row

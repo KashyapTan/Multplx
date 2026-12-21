@@ -54,8 +54,12 @@ fn retrospective_keeps_interruption_and_permission_order_after_busy_history_and_
         event.observed_ns = if event.denied { 4 } else { 1 };
     }
     for prompt in h.permissions.values_mut() {
-        let (allow, stamp) = prompt.choice.as_mut().unwrap();
-        *stamp = if *allow { 2 } else { 3 };
+        let (choice, stamp) = prompt.choice.as_mut().unwrap();
+        *stamp = if *choice == PermissionChoice::Approved {
+            2
+        } else {
+            3
+        };
     }
     // Successful activity must not push exceptional outcomes out of view.
     for i in 0..100 {

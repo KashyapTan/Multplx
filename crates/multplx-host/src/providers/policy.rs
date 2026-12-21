@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod mcp;
+pub(crate) use mcp::{McpPolicy, SourceApprovals};
+
 #[derive(Clone, PartialEq)]
 pub struct GitScope {
     checkout: PathBuf,

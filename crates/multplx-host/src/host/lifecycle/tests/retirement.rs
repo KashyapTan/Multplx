@@ -453,3 +453,26 @@ fn widget_changes_keeps_assignment_commits_separate_from_work_and_borrowed_files
 }
 
 mod changes;
+
+#[test]
+fn retirement_preflight_checks_the_worktree_without_moving_or_releasing_it() {
+    let (_tmp, mut host, target, _) = managed();
+    let checkout = prepared(&mut host, &target);
+    cancel(&mut host, &target);
+    let args = [(
+        "conversation_id".to_owned(),
+        serde_json::json!(target.conversation_id),
+    )]
+    .into();
+    let cursor = host.store.cursor();
+    assert!(host.effect("preview", "retire", &args).is_ok());
+    assert!(checkout.path.is_dir());
+    let local = checkout.path.join("private");
+    fs::write(&local, "only copy").unwrap();
+    let reason = host.effect("approval", "retire", &args).unwrap_err();
+    assert!(reason.contains("worktree") && reason.contains("hide"));
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(fs::read_to_string(local).unwrap(), "only copy");
+    assert!(host.store.state().projects.retained(&target));
+    assert_eq!(host.store.state().tree.state(&target).unwrap(), "cancelled");
+}

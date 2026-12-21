@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -55,6 +56,16 @@ for line in sys.stdin:
     elif method == "tools/list":
         assert ready
         record("list")
+        pause = script.with_suffix(".pause")
+        if pause.exists():
+            marker = script.with_suffix(".listed")
+            if marker.exists():
+                script.with_suffix(".waiting").touch()
+                deadline = time.monotonic() + 12
+                while pause.exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            marker.touch()
         result = {"tools": [{
             "name": "lookup",
             "description": "Read a fixture entry",
@@ -65,6 +76,16 @@ for line in sys.stdin:
                 "additionalProperties": False,
             },
         }]}
+        if script.with_suffix(".large").exists():
+            start = int(request["params"].get("cursor", "0"))
+            if start < 1000:
+                result = {
+                    "tools": [
+                        {**result["tools"][0], "name": f"entry_{n}", "description": "Read " * 48}
+                        for n in range(start, start + 100)
+                    ],
+                    "nextCursor": str(start + 100),
+                }
         if script.with_suffix(".matrix").exists():
             result["tools"].append({**result["tools"][0], "name": "erase"})
     else:

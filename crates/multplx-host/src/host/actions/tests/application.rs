@@ -26,27 +26,60 @@ fn register(host: &mut Host) {
     app(host, "register", request).unwrap();
 }
 
-fn agent(host: &mut Host, actor: &Target, id: &str, input: Value) -> Value {
-    replay(
-        host,
-        actor,
-        id,
-        "mx_application",
-        json!({"request":input.to_string()}),
-    )
+// The synthetic provider has no running process. Consume its inspection
+// through the same owner validation and receipt path, before provider send.
+fn receive_read(
+    host: &mut Host,
+    actor: &Target,
+    call: &str,
+) -> (crate::host::application::PendingRead, Result<Reply, String>) {
+    let Update::Inspection(id, false, result) =
+        host.inbox.recv_timeout(Duration::from_secs(10)).unwrap()
+    else {
+        panic!("expected application inspection");
+    };
+    assert_eq!(host.readers.remove(&id).as_ref(), Some(actor));
+    assert!(host.read_classes.remove(&id).is_some());
+    assert!(host.change_deadlines.remove(&id).flatten().is_some());
+    let read = host.application_reads.remove(&id).unwrap();
+    assert_eq!(read.call().as_deref(), Some(call));
+    (read, result)
 }
 
-fn denied(host: &mut Host, actor: &Target, id: &str, input: Value) {
-    let before = host.store.cursor();
-    assert!(
-        host.call(
+fn application_call(
+    host: &mut Host,
+    actor: &Target,
+    id: &str,
+    input: &Value,
+) -> Result<Value, Fault> {
+    let args = json!({"request":input.to_string()});
+    if let Some(result) = host.call(actor, id, "mx_application", args)? {
+        return Ok(result);
+    }
+    let (read, result) = receive_read(host, actor, id);
+    read.accept(host, actor, result)
+}
+
+fn agent(host: &mut Host, actor: &Target, id: &str, input: Value) -> Value {
+    let saved = application_call(host, actor, id, &input).unwrap_or_else(|e| panic!("{}", e.1));
+    let cursor = host.store.cursor();
+    assert_eq!(
+        call(
+            host,
             actor,
             id,
             "mx_application",
             json!({"request":input.to_string()})
-        )
-        .is_err()
+        ),
+        saved
     );
+    assert_eq!(host.store.cursor(), cursor);
+    saved
+}
+
+fn denied(host: &mut Host, actor: &Target, id: &str, input: Value) {
+    let before = host.store.cursor();
+    assert!(application_call(host, actor, id, &input).is_err());
     assert_eq!(host.store.cursor(), before);
 }
 
@@ -968,8 +1001,6 @@ fn active_native_items_lead_bounded_tool_pages_past_2048_entries() {
         .collect();
     crate::host::native::record(&mut state.native, "codex", &state.providers["codex"], items);
     host.store.commit(state).unwrap();
-    let snapshot = host.snapshot();
-    let mut state = host.store.state().clone();
     let mut input = json!({"action":"inspect","operation":"library_list"});
     let mut ids = std::collections::BTreeSet::new();
     let mut crossed = false;
@@ -977,20 +1008,20 @@ fn active_native_items_lead_bounded_tool_pages_past_2048_entries() {
         // Exercise the actual tool schema and owner projection without
         // repeatedly writing a full journal to disk for this large fixture.
         let id = format!("page-{index}");
-        let call = tools::dispatch(
-            &snapshot,
-            &main,
-            &id,
-            "mx_application",
-            json!({"request":input.to_string()}),
-        )
-        .unwrap();
-        let Action::Application(request) = call.action else {
-            panic!()
+        assert!(matches!(
+            host.call(
+                &main,
+                &id,
+                "mx_application",
+                json!({"request":input.to_string()})
+            ),
+            Ok(None)
+        ));
+        let (pending, result) = receive_read(&mut host, &main, &id);
+        pending.validate(&host, &main).unwrap();
+        let Reply::Settings { value: result, .. } = result.unwrap() else {
+            panic!("expected inventory page")
         };
-        let result = host
-            .agent_application(&mut state, &main, &id, &request)
-            .unwrap();
         let text = result.to_string();
         assert!(text.len() <= 52 * 1024);
         assert!(!text.contains("private:"));
@@ -1329,3 +1360,10 @@ fn native_inventory_explains_unavailability_and_reviews_exclusion_replacement() 
         effect.contains("Restore") && effect.contains("Replaces") && effect.contains("reviewer")
     );
 }
+
+#[path = "application/lifecycle.rs"]
+mod lifecycle;
+#[path = "application/mcp_proposals.rs"]
+mod mcp_proposals;
+#[path = "application/reads.rs"]
+mod reads;

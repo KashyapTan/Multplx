@@ -50,6 +50,13 @@ impl Store {
         self.archive(active, home, branch, || {}, None)
     }
 
+    /// Validate an app proposal against the live worktree and lease without
+    /// saving any state, creating a recovery directory or moving files.
+    pub fn check_retirement(&self, active: &Allocation, home: &Path, branch: &str) -> Result<()> {
+        self.archive_worktree(active, home, branch, || {}, None, true)
+            .map(|_| ())
+    }
+
     pub(super) fn archive(
         &self,
         active: &Allocation,
@@ -57,6 +64,18 @@ impl Store {
         branch: &str,
         before_move: impl FnOnce(),
         fault: Option<Fault>,
+    ) -> Result<Allocation> {
+        self.archive_worktree(active, home, branch, before_move, fault, false)
+    }
+
+    fn archive_worktree(
+        &self,
+        active: &Allocation,
+        home: &Path,
+        branch: &str,
+        before_move: impl FnOnce(),
+        fault: Option<Fault>,
+        preview: bool,
     ) -> Result<Allocation> {
         if self.git.program.is_none()
             || !active.binding.persistent
@@ -93,6 +112,9 @@ impl Store {
             self.verify_unchanged(source, branch)?;
             occupants(source)?;
             if absent(parent) {
+                if preview {
+                    return Ok(current);
+                }
                 fs::DirBuilder::new()
                     .mode(0o700)
                     .create(parent)
@@ -110,6 +132,9 @@ impl Store {
                 "A private recovery folder on the same volume is required. Worktree retained."
                     .into(),
             );
+        }
+        if preview && !moved {
+            return Ok(current);
         }
         let same_directory = || {
             fs::symlink_metadata(parent).is_ok_and(|now| {
@@ -169,7 +194,7 @@ impl Store {
                 dest.display()
             ));
         }
-        if expected.state != State::Archived {
+        if !preview && expected.state != State::Archived {
             self.save(&current)?;
         }
         Ok(current)

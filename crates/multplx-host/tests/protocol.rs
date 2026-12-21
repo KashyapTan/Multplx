@@ -28,10 +28,13 @@ fn request_goldens_are_lossless_and_only_reads_omit_targets() {
         assert_eq!(serde_json::to_string(&req).unwrap(), line);
         assert_eq!(
             req.command.target().is_none(),
-            matches!(req.command, Command::Hello | Command::Snapshot)
+            matches!(
+                req.command,
+                Command::Hello | Command::Snapshot | Command::Health
+            )
         );
     }
-    assert_eq!(ids.len(), 39);
+    assert_eq!(ids.len(), 47);
 }
 
 #[test]
@@ -56,7 +59,17 @@ fn cold_start_does_not_retarget_a_previous_attempt() {
     assert_ne!(old.target.home_id, live.target.home_id);
     assert_ne!(old.target.owner_id, snapshot.owner_id);
     assert_eq!(live.target.owner_id, snapshot.owner_id);
-    for op in ["open", "stop", "cancel", "retire", "cleanup", "archive"] {
+    for op in [
+        "open",
+        "stop",
+        "cancel",
+        "retire",
+        "cleanup",
+        "archive",
+        "hide_from_graph",
+        "restore_to_graph",
+        "complete",
+    ] {
         let req = decode(request(op)).unwrap();
         assert_eq!(req.command.target(), Some(&old.target));
         assert_ne!(req.command.target(), Some(&live.target));
@@ -65,6 +78,54 @@ fn cold_start_does_not_retarget_a_previous_attempt() {
         decode(request("send")).unwrap().command.target(),
         Some(&live.target)
     );
+}
+
+#[test]
+fn send_inspection_uses_a_distinct_correlation_on_the_original_conversation() {
+    let send = request("send");
+    let mut lookup = request("inspect_send");
+    assert_eq!(lookup["target"], send["target"]);
+    assert_eq!(lookup["request_id"], send["id"]);
+    let valid = decode(lookup.clone()).unwrap();
+    assert!(matches!(valid.command, Command::InspectSend { .. }));
+    for invalid in [json!(""), json!("inspect_send"), json!("invalid id")] {
+        lookup["request_id"] = invalid;
+        assert!(decode(lookup.clone()).is_err());
+    }
+    lookup["request_id"] = send["id"].clone();
+    lookup["text"] = send["text"].clone();
+    assert!(decode(lookup).is_err());
+}
+
+#[test]
+fn current_snapshot_keeps_visibility_queue_and_recovery_distinct() {
+    let snapshot = FRAMES
+        .lines()
+        .find_map(
+            |line| match serde_json::from_str::<Frame>(line).unwrap().body {
+                Reply::Snapshot { id, snapshot } if id == "snapshot" => Some(snapshot),
+                _ => None,
+            },
+        )
+        .unwrap();
+    assert_eq!(snapshot.native_revision, Some(7));
+    let agent = &snapshot.agents[1];
+    assert!(agent.graph_hidden && !agent.archived);
+    assert!(
+        agent.retirement_blocker.is_some()
+            && agent.completion_blocker.is_some()
+            && agent.cancellation_blocker.is_some()
+    );
+    assert_eq!(agent.queue[0].client_message_id.as_deref(), Some("send"));
+    assert_eq!(agent.queue[0].routed, Some(false));
+    let provider = &snapshot.providers[0];
+    assert!(provider.execution_blocked);
+    assert_eq!(
+        provider.execution_block_reason.as_deref(),
+        Some("workspace_changed")
+    );
+    assert_eq!(provider.recovery_expected.as_deref(), Some("fixture-token"));
+    assert!(!format!("{provider:?}").contains("fixture-token"));
 }
 
 #[test]
@@ -87,6 +148,8 @@ fn reject_invalid_or_ambiguous_inputs_without_echoing_user_text() {
         r#"{"v":1,"id":"a","op":"stop"}"#,
         r#"{"v":1,"id":"a","op":"hello"}{}"#,
         r#"{"v":1,"id":"a","op":"hello","target":null}"#,
+        r#"{"v":1,"id":"a","op":"health","target":null}"#,
+        r#"{"v":1,"id":"a","op":"health","text":"secret"}"#,
         r#"{"v":0,"id":"a","op":"hello"}"#,
         r#"{"v":2,"id":"a","op":"hello"}"#,
         r#"{"v":1,"id":"","op":"snapshot"}"#,
@@ -247,6 +310,8 @@ fn settings_require_main_and_validate_paths_and_digest() {
     let mut input = request("settings");
     let digest = "ab".repeat(32);
     for (action, is_read) in [
+        (json!({"kind":"native_progress"}), true),
+        (json!({"kind":"mcp_page","cursor":"page.1"}), true),
         (
             json!({"kind":"usage","days":365,"cursor_csv":"/fixture/cost.csv"}),
             true,
@@ -286,6 +351,10 @@ fn settings_require_main_and_validate_paths_and_digest() {
         assert!(!format!("{action:?}").contains("private draft"));
     }
     for action in [
+        json!({"kind":"native_progress","provider":"unknown"}),
+        json!({"kind":"mcp_page","cursor":""}),
+        json!({"kind":"mcp_page","cursor":"not a cursor"}),
+        json!({"kind":"mcp_page","cursor":"page.1","path":"/fixture/other"}),
         json!({"kind":"usage","days":0}),
         json!({"kind":"usage","days":366}),
         json!({"kind":"usage","days":1,"cursor_csv":"relative"}),

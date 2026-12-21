@@ -114,7 +114,8 @@ impl Tree {
         if node.admitted {
             return AdmissionGate::Execution;
         }
-        if node.phase != Phase::Open {
+        if node.phase != Phase::Open || self.check_reporting_route(&node.target, |_| false).is_err()
+        {
             return AdmissionGate::Closed;
         }
         if node.inbox.waiting_for_human(&node.target) {

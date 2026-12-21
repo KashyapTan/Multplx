@@ -896,6 +896,20 @@ impl Projects {
         }
     }
 
+    /// Review the exact reservation without moving or retiring anything.
+    /// Execute still has to re-acquire and verify the worktree under lock.
+    pub(crate) fn check_retirement(&self, target: &Target) -> R<()> {
+        let Some(plan) = self.reservation(target)? else {
+            return Ok(());
+        };
+        let Some(active) = &plan.allocation else {
+            return plan.unused();
+        };
+        plan.verify_retirement_owner(active, target)?;
+        plan.store(&git()?)?
+            .check_retirement(active, &plan.root, &plan.branch())
+    }
+
     /// App Retire only, after the host has fenced the execution and staged
     /// the tree transition. Keep the original assignment and recovery receipt.
     pub(crate) fn retire(&mut self, target: &Target) -> R<String> {
@@ -908,14 +922,7 @@ impl Projects {
             None => "Agent retired.".to_owned(),
             Some(plan) => {
                 if let Some(active) = &plan.allocation {
-                    if active.binding.task_id != target.task_id
-                        || active.binding.attempt_id != target.attempt_id
-                        || active.request_id != *plan.handoff.as_ref().unwrap_or(&plan.request)
-                    {
-                        return Err(
-                            "Worktree transfer or ownership unresolved. Checkout retained.".into(),
-                        );
-                    }
+                    plan.verify_retirement_owner(active, target)?;
                     let archived = plan.store(&git()?)?.retire_unchanged(
                         active,
                         &plan.root,
@@ -976,6 +983,16 @@ impl Reservation {
             return Err("Recovery folder identity changed. Files retained.".into());
         }
         Ok(observation.path)
+    }
+
+    fn verify_retirement_owner(&self, active: &Allocation, target: &Target) -> R<()> {
+        if active.binding.task_id != target.task_id
+            || active.binding.attempt_id != target.attempt_id
+            || active.request_id != *self.handoff.as_ref().unwrap_or(&self.request)
+        {
+            return Err("Worktree transfer or ownership unresolved. Checkout retained.".into());
+        }
+        Ok(())
     }
 
     fn unused(&self) -> R<()> {

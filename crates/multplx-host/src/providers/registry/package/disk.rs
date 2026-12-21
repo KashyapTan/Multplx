@@ -2,7 +2,7 @@
 //! that loses the publication race is inert. Never delete old releases or
 //! credentials to recover a malformed or interrupted selection.
 mod linked;
-use super::{Error, LIMIT, Package, Staged, private_directory};
+use super::{Error, LIMIT, Layout, Package, Staged, private_directory, runtime};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,17 +70,26 @@ fn stamp(meta: &Metadata) -> [u64; 7] {
     ]
 }
 
-fn verify_layout(root: &Path, dir: &Path, allowed: &HashSet<&Path>) -> Result<(), Error> {
+fn verify_layout(
+    root: &Path,
+    dir: &Path,
+    allowed: &HashSet<&Path>,
+    cursor: bool,
+) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let path = entry.path();
         let relative = path.strip_prefix(root).map_err(io_error)?;
+        if cursor && relative == Path::new(runtime::DIRECTORY) {
+            runtime::check(&path)?;
+            continue;
+        }
         let ty = entry.file_type().map_err(io_error)?;
         ensure(allowed.contains(relative))?;
         if ty.is_dir() {
             let meta = path.symlink_metadata().map_err(io_error)?;
             ensure(meta.mode() & 0o7022 == 0 && meta.uid() == rustix::process::geteuid().as_raw())?;
-            verify_layout(root, &path, allowed)?;
+            verify_layout(root, &path, allowed, cursor)?;
         } else {
             ensure(ty.is_file())?;
         }
@@ -102,7 +111,10 @@ pub(super) fn scan(dir: &Path, release: &Package, hash: bool) -> Result<[u8; 32]
         .lines()
         .flat_map(|name| Path::new(name).ancestors())
         .collect();
-    verify_layout(dir, dir, &allowed)?;
+    let cursor = release.layout == Layout::Cursor;
+    #[cfg(all(feature = "host-fixtures", debug_assertions))]
+    let cursor = cursor || release.layout == Layout::CursorPeer;
+    verify_layout(dir, dir, &allowed, cursor)?;
     for name in release.files().lines() {
         let path = dir.join(name);
         let meta = path.symlink_metadata().map_err(io_error)?;
@@ -215,7 +227,7 @@ impl Installed {
     fn validate(&self) -> Result<(), Error> {
         private(&self.base)?;
         if let Some(link) = &self.pointer.current.link {
-            return ensure(link.scan(&self.release, false)? == self.stamp);
+            return link.check(&self.release, self.stamp);
         }
         ensure(inode(&private(&self.profile())?) == self.pointer.current.profile)?;
         ensure(inode(&private(&self.dir())?) == self.pointer.current.package)

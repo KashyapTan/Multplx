@@ -77,6 +77,31 @@ impl<F: AsFd> Lines<F> {
         Ok(())
     }
 
+    // Once the owner has closed the command channel, protocol delivery is
+    // finished. Keep the relay moving without retaining any more frames.
+    pub(super) fn discard_until(
+        &mut self,
+        until: Instant,
+        remaining: &mut usize,
+    ) -> io::Result<()> {
+        *remaining = remaining.saturating_sub(self.pending.len() - self.offset);
+        self.pending.clear();
+        self.offset = 0;
+        let mut buf = [0; 16384];
+        while *remaining > 0 && Instant::now() < until {
+            let count = (*remaining).min(buf.len());
+            match read(&self.fd, &mut buf[..count]) {
+                Ok(0) => *remaining = 0,
+                Ok(n) => *remaining -= n,
+                Err(Errno::INTR) => (),
+                Err(Errno::AGAIN) if wait(&self.fd, PollFlags::IN, until)? => (),
+                Err(Errno::AGAIN) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
     // A single local CLI report is delimited by EOF, not by a line ending.
     // Never expose these bytes to the streaming protocol's frame decoder.
     pub(super) fn report(&self, output: &mut Vec<u8>, until: Instant) -> io::Result<bool> {
@@ -99,7 +124,7 @@ impl<F: AsFd> Lines<F> {
         self.next_bounded(until, self.limit)
     }
 
-    pub(super) fn next_bounded(
+    pub(crate) fn next_bounded(
         &mut self,
         until: Instant,
         limit: usize,

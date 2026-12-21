@@ -15,6 +15,7 @@ use multplx_core::mcp::visible;
 use policy::Policy;
 use serde_json::Value;
 pub(super) use servers::candidate as server_candidate;
+pub(crate) use servers::sensitive as sensitive_server_argument;
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -146,6 +147,7 @@ struct Document {
 type Include<'a> = dyn Fn(&str, &str, &str, bool) -> bool + 'a;
 
 struct Inventory<'a> {
+    watched: Option<&'a mut super::integrations::Inputs>,
     include: Option<&'a Include<'a>>,
     checkout: Option<&'a Path>,
     home: &'a Path,
@@ -158,6 +160,18 @@ struct Inventory<'a> {
 
 pub(crate) fn scan(user_home: &Path, project: Option<&Path>) -> Scan {
     Inventory::new(user_home, project, None).read(Overrides::for_home(user_home))
+}
+
+/// Only public names and provenance. Never resolve commands, secrets,
+/// skill bundles or executable pins to display a provider configuration.
+pub(super) fn mcp_metadata(
+    home: &Path,
+    project: Option<&Path>,
+    inputs: &mut super::integrations::Inputs,
+) -> Scan {
+    let mut inventory = Inventory::new(home, project, None);
+    inventory.watched = Some(inputs);
+    inventory.read(Overrides::for_home(home))
 }
 
 pub(crate) fn review(user_home: &Path, project: Option<&Path>, include: &Include<'_>) -> Scan {
@@ -221,6 +235,7 @@ impl<'a> Inventory<'a> {
             project,
             selected,
             include: None,
+            watched: None,
             checkout: None,
             scan: Scan::default(),
             bytes: 0,
@@ -344,6 +359,9 @@ impl<'a> Inventory<'a> {
     }
 
     fn wants(&self, source: &str, kind: &str, project: bool) -> bool {
+        if self.watched.is_some() {
+            return kind == "mcp" && project == self.project.is_some();
+        }
         self.selected.is_none_or(|rows| {
             rows.iter()
                 .any(|i| i.source == source && i.kind == kind && i.project == project)
@@ -358,6 +376,12 @@ impl<'a> Inventory<'a> {
             rows.iter()
                 .any(|i| i.source == source && i.origin == origin)
         })
+    }
+
+    fn watch(&mut self, path: &Path, directory: bool) {
+        if let Some(watched) = &mut self.watched {
+            watched.add(path, directory);
+        }
     }
 
     fn load(
@@ -380,6 +404,7 @@ impl<'a> Inventory<'a> {
             return;
         }
         for path in root.files(self.home) {
+            self.watch(&path, false);
             let policy = if project { &mut *local } else { &mut *personal };
             let mut data = match files::config(&path) {
                 Ok(value) => value,
@@ -482,6 +507,25 @@ impl<'a> Inventory<'a> {
                 || local.worker_denies(doc.source, name, entry);
             let restricted =
                 personal.server_restricted(doc.source) || local.server_restricted(doc.source);
+            if let Some(inputs) = &self.watched {
+                let mut item = Candidate {
+                    source: doc.source.into(),
+                    kind: "mcp".into(),
+                    project,
+                    origin: id,
+                    name: name.into(),
+                    disabled: disabled || entry["enabled"] == false || entry["disabled"] == true,
+                    ..Candidate::default()
+                };
+                if let Some(plugin) = plugin {
+                    plugin.bind(&mut item, personal, local);
+                }
+                // Passive metadata carries only the observed file stamp,
+                // distinct from the full fingerprint used for reviews.
+                item.fingerprint = inputs.revision(&doc.path, &item.origin);
+                self.push(item, doc.custom);
+                continue;
+            }
             let expanded;
             let entry = if let Some(plugin) = plugin {
                 expanded = plugin.expand(entry);

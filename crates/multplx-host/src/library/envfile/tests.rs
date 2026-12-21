@@ -81,12 +81,18 @@ fn consent_is_exact_and_file_replacement_requires_fresh_review() {
     let Payload::Mcp(server) = item.payload else {
         panic!()
     };
-    let launch = |call| {
+    let launch = |call: Option<(&str, &Value, &str)>| {
         mcp::invoke(
             &root,
             (id, revision, None),
             &server,
-            call,
+            call.map_or(
+                mcp::Request::List {
+                    query: None,
+                    cursor: None,
+                },
+                |(name, args, digest)| mcp::Request::Call(name, args, digest),
+            ),
             &|| false,
             &|| Ok(()),
         )

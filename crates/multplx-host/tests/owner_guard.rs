@@ -128,6 +128,24 @@ fn owner_loss() {
             println!("peer-ready");
             io::copy(&mut io::stdin(), &mut io::stdout()).unwrap();
         }
+        Ok("catalog-tail") => {
+            let asset = "x".repeat(1024);
+            let mut push = String::from(r#"{"method":"app/list/updated","params":{"data":["#);
+            for i in 0..5600 {
+                if i > 0 {
+                    push.push(',');
+                }
+                push.push_str(&format!(r#"{{"id":"app-{i}","icon":"{asset}"}}"#));
+            }
+            push.push_str("]}}");
+            println!("peer-ready");
+            let mut request = String::new();
+            io::stdin().read_line(&mut request).unwrap();
+            assert_eq!(request.trim(), r#"{"id":4,"method":"app/list"}"#);
+            println!(r#"{{"id":4,"result":{{"data":[]}}}}"#);
+            println!("{push}");
+            fs::write("tail-written", []).unwrap();
+        }
         Ok("huge") => {
             println!("peer-ready");
             io::stdout().write_all(&vec![b'x'; MAX + 1]).unwrap();
@@ -234,6 +252,25 @@ fn guard_death_does_not_fabricate_an_exit_receipt() {
     assert!(!guard.wait().unwrap().success());
     assert!(receipts.next().is_none());
     wait_file(&dir.path().join("eof"));
+}
+
+#[test]
+fn catalog_tail_is_drained_while_waiting_for_verified_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut guard = opened("catalog-tail", dir.path());
+    guard.send(br#"{"id":4,"method":"app/list"}"#).unwrap();
+    assert_eq!(
+        guard.recv(TIMEOUT).unwrap().unwrap(),
+        br#"{"id":4,"result":{"data":[]}}"#
+    );
+    // The final reply has been delivered. The subsequent directory push
+    // exceeds pipe capacity and must never be routed as another response.
+    let proof = guard.stop().unwrap();
+    assert!(proof.output_closed);
+    assert_eq!(proof.process, *guard.proof());
+    assert_eq!(proof.code, Some(0));
+    assert!(dir.path().join("tail-written").exists());
+    assert_eq!(guard.stop().unwrap(), proof);
 }
 
 #[test]

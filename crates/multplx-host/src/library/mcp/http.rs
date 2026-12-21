@@ -4,7 +4,8 @@ mod legacy;
 mod network;
 
 use super::{
-    Budget, EXPIRED, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, checked, response,
+    Budget, EXPIRED, FRAME, INVALID, LIMIT, TICK, TOO_LARGE, Transport, UNAVAILABLE, catalog,
+    checked_limit, response,
 };
 use crate::protocol::SessionCredentials;
 use serde_json::Value;
@@ -303,6 +304,7 @@ impl<'a> Session<'a> {
     }
 
     fn post(&mut self, msg: Value) -> Result<Value, String> {
+        let frame = catalog::frame(&msg);
         let target = self
             .stream
             .as_ref()
@@ -328,7 +330,7 @@ impl<'a> Session<'a> {
                 return Err(UNAVAILABLE.into());
             }
             drop(reply);
-            return stream.receive(msg["id"].as_u64());
+            return stream.receive(msg["id"].as_u64(), frame);
         }
         match reply.status().as_u16() {
             202 | 204 if msg.get("id").is_none() => return Ok(Value::Null),
@@ -356,24 +358,27 @@ impl<'a> Session<'a> {
             .ok_or(INVALID)?
             .trim()
             .to_ascii_lowercase();
-        let mut body = reply.body_mut().as_reader().take(FRAME as u64 + 1);
+        let mut body = reply.body_mut().as_reader().take(frame as u64 + 1);
         let result = match mime.as_str() {
             "application/json" => {
                 let mut bytes = Vec::new();
                 body.read_to_end(&mut bytes).map_err(|_| UNAVAILABLE)?;
-                if bytes.len() > FRAME {
+                if bytes.len() > frame {
                     return Err(TOO_LARGE.into());
                 }
-                response(serde_json::from_slice(&bytes).map_err(|_| INVALID)?, id)?
-                    .ok_or(INVALID)?
+                response(catalog::decode(&bytes)?, id)?.ok_or(INVALID)?
             }
-            "text/event-stream" => sse(BufReader::new(body), id)?,
+            "text/event-stream" => sse(BufReader::new(body), id, frame)?,
             _ => return Err(INVALID.into()),
         };
         if let Some(session) = &self.session
             && msg["method"] != "initialize"
         {
-            return checked(result, &[session]);
+            return checked_limit(
+                result,
+                &[session],
+                if frame == FRAME { LIMIT } else { frame },
+            );
         }
         Ok(result)
     }
@@ -451,11 +456,10 @@ impl Session<'_> {
     }
 }
 
-fn sse(mut reader: impl BufRead, id: u64) -> Result<Value, String> {
-    let mut left = FRAME;
+fn sse(mut reader: impl BufRead, id: u64, mut left: usize) -> Result<Value, String> {
     loop {
         let (_, data) = event(&mut reader, &mut left)?;
-        if let Some(result) = response(serde_json::from_str(&data).map_err(|_| INVALID)?, id)? {
+        if let Some(result) = response(catalog::decode(data.as_bytes())?, id)? {
             return Ok(result);
         }
     }
@@ -587,7 +591,7 @@ mod tests {
             "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n",
             "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
         ] {
-            assert!(sse(body.as_bytes(), 1).is_err());
+            assert!(sse(body.as_bytes(), 1, FRAME).is_err());
         }
     }
 }

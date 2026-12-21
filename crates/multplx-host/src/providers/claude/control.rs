@@ -1,5 +1,6 @@
 //! Permission decisions and MCP calls are distinct requests. Neither is chat.
 use super::*;
+use crate::providers::policy::McpPolicy;
 use crate::tools::{McpEvent, mcp_result};
 
 pub(super) struct Tool {
@@ -18,6 +19,55 @@ fn denial(id: &str) -> Output {
     Output::Send(
         json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Unavailable operation"}}),
     )
+}
+
+// Match the actual source as well as the effective settings. In particular,
+// two layers may contribute the same ask rule after deduplication.
+pub(super) fn local_check(settings: &Value, expected: &Value) -> bool {
+    let Some(sources) = settings["sources"].as_array() else {
+        return false;
+    };
+    let effective = &settings["effective"]["permissions"];
+    if !effective["deny"].is_null() && effective["deny"] != json!([]) {
+        return false;
+    }
+    let ours = &expected["permissions"]["ask"];
+    let mut flags = 0;
+    for source in sources {
+        let permissions = &source["settings"]["permissions"];
+        if source["source"] == "flagSettings" {
+            flags += 1;
+            if &permissions["ask"] != ours {
+                return false;
+            }
+        } else if !source["settings"].is_object()
+            || !matches!(
+                source["source"].as_str(),
+                Some("userSettings" | "projectSettings" | "localSettings")
+            )
+            || !permissions.is_null() && !permissions.is_object()
+            || !permissions["ask"].is_null() && permissions["ask"] != json!([])
+            || !permissions["deny"].is_null() && permissions["deny"] != json!([])
+        {
+            return false;
+        }
+    }
+    flags == 1 && &settings["effective"]["permissions"]["ask"] == ours
+}
+
+// can_use_tool is an SDK policy callback. Only the bare, host-requested
+// check may be settled here. Never turn a hook, challenge, blocked path,
+// policy suggestion or future request kind into an automatic approval.
+fn routine_check(r: &Value) -> bool {
+    r.as_object().is_some_and(|object| {
+        object.iter().all(|(key, value)| match key.as_str() {
+            "subtype" | "tool_name" | "tool_use_id" | "input" => true,
+            "permission_suggestions" => value.is_null() || value == &json!([]),
+            "blocked_path" | "decision_reason" | "agent_id" => value.is_null(),
+            "auto_mode_unchecked" => value == false,
+            _ => false,
+        })
+    })
 }
 
 fn native_tool(name: &str) -> bool {
@@ -50,11 +100,15 @@ impl Adapter {
     }
 
     fn inventory(&mut self, r: &Value, attempt: u8) -> Reply {
-        let servers = r["mcpServers"].as_array().ok_or(Error::ClaudeInventory)?;
         if self.config.discovery {
-            self.native.servers(servers, &[]);
+            if let Some(servers) = r["mcpServers"].as_array() {
+                self.native.servers(servers, &[]);
+            } else {
+                self.native.partial = true;
+            }
             return Ok(self.probed());
         }
+        let servers = r["mcpServers"].as_array().ok_or(Error::ClaudeInventory)?;
         if self.config.tools.is_empty() {
             self.native
                 .servers(servers, &self.config.native_capabilities);
@@ -221,8 +275,49 @@ impl Adapter {
                         }),
                     )]);
                 }
+                let policy = McpPolicy::for_config(&self.config);
+                let external = native_tool(&tool.name) && tool.name.starts_with("mcp__");
+                if external && !policy.external_decision() && self.native.reports_write(&tool.name)
+                {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"Read Only blocks tools marked as potentially changing data."}),
+                    )]);
+                }
+                let library = matches!(
+                    tool.name.as_str(),
+                    "mcp__multplx__mx_list_capabilities"
+                        | "mcp__multplx__mx_read_skill"
+                        | "mcp__multplx__mx_list_mcp_tools"
+                        | "mcp__multplx__mx_call_mcp"
+                );
+                let assigned =
+                    tool.name.starts_with("mcp__") && self.native.confirmed_tool(&tool.name);
+                if self.local_mcp_check
+                    && routine_check(r)
+                    && policy.full()
+                    && (library || assigned)
+                {
+                    // Multplx SDK dispatch still goes through the bridge's
+                    // independent review and revalidation before execution.
+                    tool.decision = Some(true);
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"allow","updatedInput":tool.input}),
+                    )]);
+                }
                 // Do not show a truncated operation and then approve the hidden remainder.
-                let summary = format!("Allow {} once?\n{}", tool.name, tool.input);
+                let summary = format!(
+                    "{} · Claude Code requires confirmation\n{}Allow {} once?\n{}",
+                    policy.label(),
+                    if external {
+                        policy.external_warning()
+                    } else {
+                        ""
+                    },
+                    tool.name,
+                    tool.input
+                );
                 if summary.len() > 8192 {
                     return Ok(vec![response(
                         id,
@@ -368,7 +463,8 @@ impl Adapter {
             }
             out.push(event(Event::Tool {
                 id: id.into(),
-                activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool()),
+                activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool())
+                    .with_integration(self.native.integration(&tool.name)),
                 name: tool.name,
                 active: false,
             }));

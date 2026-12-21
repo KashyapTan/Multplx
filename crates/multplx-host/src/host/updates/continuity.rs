@@ -384,6 +384,7 @@ impl Host {
         let key = id.clone();
         let tx = self.updates.clone();
         self.store.verify()?;
+        let started = Instant::now();
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -397,6 +398,7 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                started,
                 target,
                 provider: r.provider.clone(),
                 execution,
@@ -428,6 +430,14 @@ impl Host {
             return Ok(());
         };
         let r = next.upgrades.recovery.as_mut().ok_or(UNSAFE.to_owned())?;
+        if let Observation::Failure(error) | Observation::Event(Event::Blocked(error)) =
+            &observation
+        {
+            self.last_failure.insert(
+                run.provider.clone(),
+                diagnostics::Failure::recovery(error).measured("session_check", run.started),
+            );
+        }
         let request = r.request.clone();
         let chat = &next.chats[&r.target().conversation_id];
         let mut fault = None;
@@ -484,6 +494,7 @@ impl Host {
                     | Event::LegacyAccount(_)
                     | Event::McpStatus(_)
                     | Event::AccountDisplay(_)
+                    | Event::NativePreview(_)
                     | Event::NativeInventory(_)
                     | Event::Efforts { .. }
                     | Event::Progress(_)
@@ -524,10 +535,11 @@ impl Host {
                     | Error::AccountMetadata
                     | Error::InvalidAuth
                     | Error::Auth
+                    | Error::AccountChanged
                     | Error::Quota),
                 )
                 | Observation::Event(Event::Blocked(
-                    e @ (Error::Quota | Error::InvalidAuth | Error::Auth),
+                    e @ (Error::Quota | Error::InvalidAuth | Error::Auth | Error::AccountChanged),
                 )) if !r.ready && r.proof.is_some() => {
                     r.retryable = Some(e.to_string());
                 }

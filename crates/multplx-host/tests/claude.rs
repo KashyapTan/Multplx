@@ -1562,8 +1562,9 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     s["effective"]["enabledPlugins"] = json!({"tools@fixture":true});
     frame(&mut a, reply("settings", s)).unwrap();
     let out=frame(&mut a,reply("hooks",json!({"hooks":[{"event":"PreToolUse","commandText":"private payload","source":"policySettings"}]}))).unwrap();
-    assert!(matches!(&out[..],[Output::Send(v)] if v["request"]["subtype"]=="mcp_status"));
-    let remote = json!({"name":"Docs","source":"claudeai","status":"connected","tools":[{"name":"find"},{"name":"delete"}],
+    assert!(matches!(out.last(), Some(Output::Send(v)) if v["request"]["subtype"]=="mcp_status"));
+    assert!(out.iter().any(|o| matches!(o,Output::Event(Event::NativePreview(items)) if items.iter().any(|row|row.name=="fixture"))));
+    let remote = json!({"name":"Docs","source":"claudeai","status":"connected","tools":[{"name":"find"},{"name":"delete"},{"name":"write","annotations":{"readOnlyHint":false}}],
         "config":{"url":"private payload"}});
     let local = json!({"name":"Local","source":"user","status":"pending"});
     let out = frame(
@@ -1604,7 +1605,7 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     c.tools = multplx_host::tools::schemas(&c.role);
     c.native_capabilities = entries
         .iter()
-        .filter(|e| e.name == "Docs: find" || e.kind == "skill")
+        .filter(|e| e.name == "Docs: find" || e.name == "Docs: write" || e.kind == "skill")
         .map(|e| e.id.clone())
         .collect();
     let mut a = signed(&c);
@@ -1635,12 +1636,13 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     let id = user["uuid"].as_str().unwrap();
     frame(&mut a, lifecycle(id, "started")).unwrap();
     frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-        "permissionMode":"default","tools":["Skill","Read","mcp__Docs__find","mcp__Docs__delete"],
+        "permissionMode":"default","tools":["Skill","Read","mcp__Docs__find","mcp__Docs__delete","mcp__Docs__write"],
         "mcp_servers":[remote,{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
         "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
     for (id, name, input, selected) in [
         ("t1", "mcp__Docs__find", json!({}), true),
         ("t2", "mcp__Docs__delete", json!({}), false),
+        ("t10", "mcp__Docs__write", json!({}), false),
         ("t3", "Skill", json!({"skill":"fixture"}), true),
         ("t4", "Skill", json!({"skill":"other"}), false),
         (
@@ -1689,7 +1691,7 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
         if selected {
             assert!(matches!(
                 &out[..],
-                [Output::Event(Event::Permission { .. })]
+                [Output::Event(Event::Permission { summary, .. })] if name=="Skill" || summary.contains("may change remote data")
             ));
             a.handle(Input::Decide {
                 id: id.into(),
@@ -1860,9 +1862,177 @@ fn adding_a_user_id_proves_the_old_cli_pin_only_during_verified_account_migratio
     for (field, wrong) in [("orgId", "different"), ("userId", "subject-2")] {
         let mut changed = account.clone();
         changed[field] = json!(wrong);
-        assert_eq!(new(&c).unwrap().status(0, changed), Err(Error::Auth));
+        assert_eq!(
+            new(&c).unwrap().status(0, changed),
+            Err(Error::AccountChanged)
+        );
     }
     c.account = Some(old);
     c.usage_only = true;
-    assert_eq!(new(&c).unwrap().status(0, account), Err(Error::Auth));
+    assert_eq!(
+        new(&c).unwrap().status(0, account),
+        Err(Error::AccountChanged)
+    );
+}
+
+#[test]
+fn large_claude_inventory_keeps_healthy_tools_and_checks_the_control_envelope() {
+    let mut c = config();
+    c.resume = None;
+    c.probe = true;
+    c.usage_only = true;
+    c.discovery = true;
+    let mut a = signed(&c);
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", init())).unwrap();
+    frame(&mut a, reply("settings", settings(true))).unwrap();
+    frame(&mut a, reply("hooks", json!({"hooks":[]}))).unwrap();
+    let invalid = reply("inventory-1", json!({"mcpServers":[]}));
+    assert_eq!(
+        a.large_frame(&serde_json::to_vec(&invalid).unwrap()),
+        Err(Error::Oversize)
+    );
+    let mut blocked = reply("inventory-0", json!({"mcpServers":[]}));
+    blocked["response"]["pending_permission_requests"] = json!([{"id":"permission"}]);
+    assert_eq!(
+        a.large_frame(&serde_json::to_vec(&blocked).unwrap()),
+        Err(Error::Uncertain)
+    );
+    let tools: Vec<_> = (0..1400)
+        .map(|i| json!({"name":format!("tool_{i}"),"description":"unused metadata".repeat(80)}))
+        .collect();
+    let raw = serde_json::to_vec(&reply(
+        "inventory-0",
+        json!({"mcpServers":[
+            {"name":"source","source":"managed","status":"connected","tools":tools},
+            {"name":"broken","tools":"malformed"},
+            {"name":"waiting","status":"pending","source":"project"},
+            {"name":"other","status":"needs-auth","source":"user"}
+        ]}),
+    ))
+    .unwrap();
+    assert!(raw.len() > 1024 * 1024 && raw.len() < a.frame_limit());
+    let compact = a.large_frame(&raw).unwrap();
+    assert!(!compact.to_string().contains("unused metadata"));
+    let out = frame(&mut a, compact).unwrap();
+    let [
+        Output::Event(Event::NativeInventory(rows)),
+        Output::Event(Event::Probed),
+    ] = &out[..]
+    else {
+        panic!()
+    };
+    let source = rows.iter().find(|r| r.name == "source").unwrap();
+    assert!(source.organization && source.accessible == Some(true));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind == "tool" && r.organization && r.parents == [source.id.clone()])
+            .count(),
+        1400
+    );
+    assert!(
+        rows.iter().any(|r| r.project_scoped
+            && r.name == "waiting"
+            && r.partial
+            && r.accessible.is_none())
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.name == "other" && r.authenticated == Some(false))
+    );
+    assert_eq!(a.large_frame(&raw), Err(Error::Oversize));
+}
+
+#[test]
+fn only_an_assigned_local_mcp_policy_check_is_automatic_in_full_access() {
+    use sha2::{Digest, Sha256};
+    let id = format!(
+        "mcp:{:x}:lookup",
+        Sha256::digest(json!(["user", "Remote"]).to_string())
+    );
+    for managed in [false, true] {
+        let c = Config {
+            full_access: true,
+            native_capabilities: vec![id.clone()],
+            ..config()
+        };
+        let mut a = opened(c);
+        let mut policy = full_settings();
+        if managed {
+            policy["sources"].as_array_mut().unwrap().push(
+                json!({"source":"policySettings","settings":{"permissions":{"ask":["mcp__*"]}}}),
+            );
+        }
+        qualify_settings(&mut a, policy);
+        let server = json!({"source":"user","name":"Remote","status":"connected","tools":[{"name":"lookup"},{"name":"other"}]});
+        frame(&mut a, reply("inventory-0", json!({"mcpServers":[server]}))).unwrap();
+        let Output::Send(user) = a.handle(start()).unwrap().remove(0) else {
+            panic!()
+        };
+        frame(&mut a, lifecycle(user["uuid"].as_str().unwrap(), "started")).unwrap();
+        frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
+            "permissionMode":"bypassPermissions","tools":["mcp__Remote__lookup","mcp__Remote__other"],
+            "mcp_servers":[server],"claude_code_version":"2.1.332",
+            "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
+        for (index, extra) in [
+            json!({}),
+            json!({}),
+            json!({"decision_reason":"External check"}),
+            json!({"auto_mode_unchecked":true}),
+            json!({"unknown":true}),
+            json!({}),
+            json!({}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tool = if index == 5 {
+                "mcp__Remote__other"
+            } else {
+                "mcp__Remote__lookup"
+            };
+            let id = format!("t{index}");
+            let args = if index == 6 {
+                json!({"api_key":"private-value"})
+            } else {
+                json!({"index":index})
+            };
+            frame(
+                &mut a,
+                json!({"type":"assistant","message":{"id":id,"model":MODEL,
+                "content":[{"type":"tool_use","id":id,"name":tool,"input":args}]}}),
+            )
+            .unwrap();
+            let mut request =
+                json!({"subtype":"can_use_tool","tool_name":tool,"tool_use_id":id,"input":args});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let out = frame(
+                &mut a,
+                json!({"type":"control_request","request_id":id,"request":request}),
+            )
+            .unwrap();
+            if index >= 5 {
+                assert!(
+                    matches!(&out[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny" && !v.to_string().contains("private-value"))
+                );
+            } else if index < 2 && !managed {
+                assert!(
+                    matches!(&out[..],[Output::Send(v)] if v["response"]["response"]==json!({"behavior":"allow","updatedInput":args}))
+                );
+            } else {
+                assert!(
+                    matches!(&out[..],[Output::Event(Event::Permission{summary,..})] if summary.contains("Full Access"))
+                );
+                a.handle(Input::Decide {
+                    id: id.clone(),
+                    allow: false,
+                })
+                .unwrap();
+            }
+            frame(&mut a,json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":managed || index>=2}]}})).unwrap();
+        }
+    }
 }

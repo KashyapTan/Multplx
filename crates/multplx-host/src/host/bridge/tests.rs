@@ -158,6 +158,7 @@ fn exact_review_and_scoped_cancellation() {
     host.bridge.running.insert(
         "test".into(),
         Job {
+            integration: None,
             reads_skill: false,
             grant: None,
             target: target.clone(),
@@ -206,7 +207,8 @@ fn replacing_or_forgetting_credentials_invalidates_listed_and_pending_calls() {
     };
     let list = || Listed {
         grant: Grant::capture(home, "directory", "r1"),
-        schemas: BTreeMap::from([("lookup".into(), "schema".into())]),
+        catalog: "catalog".into(),
+        schemas: Arc::new(BTreeMap::from([("lookup".into(), "schema".into())])),
     };
     supply("account-a");
     let initial = list();
@@ -233,6 +235,7 @@ fn rejected_grants_request_sign_in_and_never_forward_the_previous_accounts_resul
     let tmp = tempfile::tempdir().unwrap();
     let host = Host::open(&tmp.path().join("workspace")).unwrap();
     let mut job = Job {
+        integration: None,
         reads_skill: false,
         target: host.store.state().chats[MAIN].agent.target.clone(),
         call: "call".into(),
@@ -319,6 +322,7 @@ fn running_lookup(host: &mut Host, target: &Target) -> Arc<AtomicBool> {
     host.bridge.running.insert(
         tools::request_id(target, "lookup"),
         Job {
+            integration: None,
             reads_skill: false,
             target: target.clone(),
             call: "lookup".into(),
@@ -447,4 +451,21 @@ fn skill_activity_reports_only_verified_public_fields() {
         skill_activity(&Err(Fault("stale", "PRIVATE".into())), false),
         ("Skill read".into(), "failed")
     );
+}
+
+#[test]
+fn shared_catalog_pages_authorize_only_returned_schemas_on_the_same_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let grant = Grant::capture(tmp.path(), "server", "r1");
+    let page = |catalog: &str, name: &str| json!({"catalog_digest":catalog, "tools":[{"name":name,"schema_digest":"hash"}]});
+    let first = Listed::page(None, grant.clone(), &page("a", "one")).unwrap();
+    assert!(first.authorize(tmp.path(), "two", "hash").is_err());
+    let next = Listed::page(Some(first), grant.clone(), &page("a", "two")).unwrap();
+    assert!(next.authorize(tmp.path(), "one", "hash").is_ok());
+    assert!(next.authorize(tmp.path(), "two", "hash").is_ok());
+    let changed = Listed::page(Some(next.clone()), grant, &page("b", "two")).unwrap();
+    assert!(changed.authorize(tmp.path(), "one", "hash").is_err());
+    let grant = Grant::capture(tmp.path(), "server", "r2");
+    let replaced = Listed::page(Some(next), grant, &page("a", "two")).unwrap();
+    assert!(replaced.authorize(tmp.path(), "one", "hash").is_err());
 }

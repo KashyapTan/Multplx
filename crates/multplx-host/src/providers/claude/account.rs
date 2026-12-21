@@ -163,7 +163,11 @@ impl Identity {
             .as_ref()
             .is_some_and(|expected| *expected != binding)
         {
-            return Err(Error::Auth);
+            return Err(if c.existing_native.is_some() {
+                Error::AccountChanged
+            } else {
+                Error::Auth
+            });
         }
         Ok(Some(Self {
             binding,

@@ -1000,3 +1000,80 @@ fn concurrency_respects_human_provider_and_project_gates_after_raising() {
     t.set_project_limit("other", 1);
     assert_eq!(t.next(&[w, other.clone()], 7), Some(other));
 }
+
+#[test]
+fn delivered_leaf_cannot_revise_under_a_closed_coordinator_after_restart() {
+    for phase in ["cancelled", "retired", "failed", "completed", "delivered"] {
+        let (mut tree, parent, child, _) = nested();
+        done(&mut tree, &child, "result");
+        tree.deliver(&parent, &child, "delivery", "Reviewed")
+            .unwrap();
+        match phase {
+            "cancelled" | "retired" => {
+                tree.cancel(&parent).unwrap();
+                if phase == "retired" {
+                    tree.retire(&parent).unwrap();
+                }
+            }
+            "failed" => {
+                tree.report(&parent, "failure", "failed", "Failed", None)
+                    .unwrap();
+            }
+            _ => {
+                done(&mut tree, &parent, "summary");
+                if phase == "delivered" {
+                    tree.deliver(&root(), &parent, "accept", "Reviewed")
+                        .unwrap();
+                }
+            }
+        }
+        let mut tree = restored(&tree);
+        let error = tree
+            .follow_up(&child, "new", "Additional work")
+            .unwrap_err();
+        assert!(error.contains("coordinator"), "{phase}: {error}");
+        assert!(tree.delivered(&child).unwrap());
+        assert_eq!(tree.completion(&child).unwrap(), Some("result"));
+        assert_eq!(tree.parent(&child).unwrap(), Some(&parent));
+    }
+}
+
+#[test]
+fn failed_ancestor_blocks_delegation_retries_and_dispatch_but_preserves_late_reports() {
+    let (mut tree, top, _, _) = nested();
+    let middle = tree
+        .batch(&top, "sub", &[item("mid", "coordinator")], 3)
+        .unwrap()
+        .remove(0);
+    let leaf = tree
+        .batch(&middle, "research", &[item("leaf", "researcher")], 4)
+        .unwrap()
+        .remove(0);
+    tree.report(&top, "failure", "failed", "Failed", None)
+        .unwrap();
+    assert_eq!(tree.state(&middle).unwrap(), "idle");
+    assert!(!tree.admit(&middle, 5).unwrap());
+    assert!(!tree.admit(&leaf, 6).unwrap());
+    assert!(
+        tree.batch(&middle, "more", &[item("other", "researcher")], 7)
+            .is_err()
+    );
+    assert!(
+        tree.report(&leaf, "late", "failed", "Cannot finish", None)
+            .unwrap()
+            .is_none()
+    );
+    let mut tree = restored(&tree);
+    assert!(tree.follow_up(&leaf, "retry", "Try again").is_err());
+    assert!(tree.revise(&middle, &leaf, "revise", "Try again").is_err());
+    assert!(tree.replace(&leaf, &middle, "replace", true).is_err());
+    assert_eq!(tree.state(&leaf).unwrap(), "failed");
+    assert!(
+        tree.inbox(&middle, 0)
+            .unwrap()
+            .iter()
+            .any(|event| event.envelope.kind == "failed")
+    );
+    tree.cancel(&leaf).unwrap();
+    tree.cancel(&middle).unwrap();
+}

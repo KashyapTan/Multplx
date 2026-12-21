@@ -306,7 +306,7 @@ fn real_scale_directory_preserves_late_pages_and_installed_tools() {
     assert_eq!(p.current()["params"], json!({"cwds":["/checkout"]}));
     p.result(json!({"marketplaces":[{"plugins":[{"id":"disabled@company","name":"Disabled","installed":true,"enabled":false}]}]})).unwrap();
     assert_eq!(p.method(), "mcpServerStatus/list");
-    assert_eq!(p.current()["params"]["limit"], 1);
+    assert_eq!(p.current()["params"]["limit"], 20);
     let tools: serde_json::Map<_, _> = (0..259)
         .map(|i| {
             let tool = format!("tool_{i}");
@@ -404,7 +404,13 @@ fn plugin_skill_names_follow_native_mentions_and_preserve_display_metadata() {
     let Event::NativeInventory(items) = &p.events[p.events.len() - 2] else {
         panic!()
     };
-    assert_eq!(items.len(), 7);
+    assert_eq!(items.iter().filter(|item| item.kind == "skill").count(), 7);
+    assert_eq!(items.len(), 8);
+    assert!(
+        items
+            .last()
+            .is_some_and(|item| item.partial && item.id.is_empty())
+    );
     for name in &names[..5] {
         let item = items.iter().find(|r| &r.name == name).unwrap();
         assert_eq!(item.parents, ["plugin:docs@team"]);
@@ -712,7 +718,7 @@ fn missing_kind_cannot_rotate_a_verified_workspace_or_hide_an_identity_change() 
     next["userId"] = json!("other-user");
     org["sessions"][0]["userId"] = json!("other-user");
     changed.result(next).unwrap();
-    assert_eq!(changed.result(org), Err(Error::Auth));
+    assert_eq!(changed.result(org), Err(Error::AccountChanged));
 }
 
 #[test]
@@ -881,4 +887,189 @@ fn expired_runtime_authentication_blocks_cached_oauth_tools() {
         assert_eq!(row.authenticated, Some(active));
         assert_eq!(row.accessible, Some(active));
     }
+}
+
+#[test]
+fn independent_discovery_sources_publish_while_other_replies_are_pending() {
+    let mut p = discovery();
+    let id =
+        |method: &str| p.sent.iter().rev().find(|v| v["method"] == method).unwrap()["id"].clone();
+    let (apps, installed, plugins, servers, skills) = (
+        id("app/list"),
+        id("app/installed"),
+        id("plugin/installed"),
+        id("mcpServerStatus/list"),
+        id("skills/list"),
+    );
+    // Hold plugins and the app directory open while other methods answer.
+    p.apply(Input::Frame(json!({"id":installed,"result":{"apps":[
+        {"id":"active","runtimeName":"Active","callable":false}
+    ]}})))
+    .unwrap();
+    p.apply(Input::Frame(json!({"id":skills,"result":{"data":[
+        {"cwd":"/checkout","skills":false},
+        {"cwd":"/checkout","skills":[{"scope":"repo","name":"guide","enabled":true}]}
+    ]}})))
+    .unwrap();
+    assert!(
+        matches!(p.events.last(), Some(Event::NativePreview(rows)) if rows.len()==1 &&
+        rows[0].project_scoped && rows[0].name=="guide")
+    );
+    p.apply(Input::Frame(json!({"id":servers,"result":{"data":[
+        {"name":"managed","source":"managed","runtimeStatus":"connected","tools":{"query":{"name":"query"}}},
+        {"name":"malformed","runtimeStatus":"connected","tools":[]},
+        {"name":"offline","runtimeStatus":"failed"},
+        {"name":"expired","runtimeStatus":"authenticationRequired"}
+    ],"nextCursor":"same"}}))).unwrap();
+    let Some(Event::NativePreview(rows)) = p.events.last() else {
+        panic!()
+    };
+    let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
+    assert!(row("managed").organization && row("query").organization);
+    assert_eq!(row("query").parents, [row("managed").id.clone()]);
+    assert_eq!(row("query").accessible, Some(true));
+    assert!(row("malformed").partial && row("malformed").accessible == Some(false));
+    assert_eq!(row("offline").accessible, Some(false));
+    assert_eq!(row("expired").authenticated, Some(false));
+    let server_next = p.current()["id"].clone();
+    p.apply(Input::Frame(json!({"id":apps,"result":{"data":[{"id":"active","isAccessible":true}],"nextCursor":"same"}}))).unwrap();
+    assert_eq!(p.method(), "app/list");
+    assert_eq!(p.current()["params"]["cursor"], "same");
+    let app_next = p.current()["id"].clone();
+    p.apply(Input::Frame(json!({"id":server_next,"result":{"data":[{"name":"later","runtimeStatus":"connected"}],"nextCursor":"same"}}))).unwrap();
+    p.apply(Input::Frame(json!({"id":app_next,"result":{"data":[]}})))
+        .unwrap();
+    assert!(
+        !p.events
+            .iter()
+            .any(|e| matches!(e, Event::Probed | Event::NativeInventory(_)))
+    );
+    p.apply(Input::Frame(json!({"id":plugins,"error":{"code":-32000}})))
+        .unwrap();
+    let [.., Event::NativeInventory(rows), Event::Probed] = &p.events[..] else {
+        panic!()
+    };
+    assert!(
+        rows.iter()
+            .any(|r| r.id == "app:active" && r.accessible == Some(false))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.name == "later" && r.accessible == Some(true))
+    );
+    assert_eq!(
+        p.sent
+            .iter()
+            .filter(|r| r["method"] == "mcpServerStatus/list")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn enterprise_pages_skip_large_schemas_and_preserve_all_tool_names() {
+    let mut p = discovery();
+    let mut server = p
+        .sent
+        .iter()
+        .find(|r| r["method"] == "mcpServerStatus/list")
+        .unwrap()["id"]
+        .clone();
+    let mut total = 0;
+    for count in [10, 100, 500, 1200] {
+        let mut tools = serde_json::Map::new();
+        for i in 0..count {
+            let name = format!("read_{count}_{i}");
+            let mut tool = json!({"name":name,"_meta":{"connector_id":"docs"}});
+            if count == 1200 {
+                tool["inputSchema"] = json!({"description":"large omitted payload".repeat(365)});
+            }
+            tools.insert(name, tool);
+        }
+        let raw = serde_json::to_vec(&json!({"id":server,"result":{"data":[
+            {"name":format!("source_{count}"),"runtimeStatus":"connected","tools":tools},
+            {"name":"broken","runtimeStatus":"failed","toolsError":"private details"}
+        ],"nextCursor":format!("page_{count}")}}))
+        .unwrap();
+        let frame = if count == 1200 {
+            assert!(raw.len() > 8 * 1024 * 1024);
+            let compact = p.adapter.large_frame(&raw).unwrap();
+            assert!(compact.to_string().len() < 256);
+            compact
+        } else {
+            serde_json::from_slice(&raw).unwrap()
+        };
+        p.apply(Input::Frame(frame)).unwrap();
+        let Some(Event::NativePreview(rows)) = p.events.last() else {
+            panic!()
+        };
+        assert_eq!(rows.iter().filter(|r| r.kind == "tool").count(), count);
+        assert_eq!(p.current()["params"]["cursor"], format!("page_{count}"));
+        server = p.current()["id"].clone();
+        total += count;
+    }
+    p.result(empty()).unwrap();
+    p.result(empty()).unwrap();
+    p.result(json!({"apps":[]})).unwrap();
+    p.result(json!({"marketplaces":[]})).unwrap();
+    p.result(defaults("skills/list", false)).unwrap();
+    let [.., Event::NativeInventory(rows), Event::Probed] = &p.events[..] else {
+        panic!()
+    };
+    let tools: Vec<_> = rows.iter().filter(|r| r.kind == "tool").collect();
+    assert_eq!(tools.len(), total);
+    assert!(
+        tools
+            .iter()
+            .all(|r| r.parents.contains(&"app:docs".to_string()) && r.accessible == Some(true))
+    );
+    let public = serde_json::to_string(rows).unwrap();
+    assert!(!public.contains("private details") && !public.contains("large omitted payload"));
+}
+
+#[test]
+fn configured_labels_wait_for_identity_and_do_not_claim_connectivity() {
+    let mut p = init(Config {
+        probe: true,
+        usage_only: true,
+        discovery: true,
+        ..native()
+    });
+    let mut configuration = policy();
+    configuration["config"]["mcp_servers"] =
+        json!({"configured":{"enabled":true,"url":"https://private.invalid"}});
+    p.result(configuration).unwrap();
+    p.result(json!({"requirements":null})).unwrap();
+    p.result(auth()).unwrap();
+    assert!(
+        !p.events
+            .iter()
+            .any(|event| matches!(event, Event::NativePreview(_)))
+    );
+    p.result(session()).unwrap();
+    let [Event::Account(_), Event::NativePreview(rows)] = &p.events[..] else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "mcp:configured");
+    assert!(rows[0].partial && !rows[0].selectable && rows[0].accessible.is_none());
+    assert!(
+        !serde_json::to_string(rows)
+            .unwrap()
+            .contains("private.invalid")
+    );
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    p.result(empty()).unwrap();
+    p.result(json!({"apps":[]})).unwrap();
+    p.result(json!({"marketplaces":[]})).unwrap();
+    p.result(json!({"data":[{"name":"configured","runtimeStatus":"connected","tools":{}}]}))
+        .unwrap();
+    p.result(defaults("skills/list", false)).unwrap();
+    let [.., Event::NativeInventory(rows), Event::Probed] = &p.events[..] else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "mcp:configured");
+    assert!(!rows[0].partial && rows[0].excludable && rows[0].accessible == Some(true));
 }

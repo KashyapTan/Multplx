@@ -358,6 +358,7 @@ impl Tree {
             }
             return Ok(previous.slots.clone());
         }
+        self.check_reporting_route(parent, |_| false)?;
         if items.is_empty()
             || items.len()
                 + self

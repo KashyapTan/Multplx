@@ -131,16 +131,12 @@ pub(in crate::providers::registry) fn discover(
         result: Detection::default(),
     };
     for dir in path.take(MAX_ENTRIES).filter(|dir| safe_path(dir)) {
-        scan.alias(&dir.join(name));
-        if provider == "cursor" {
-            scan.alias(&dir.join("agent"));
-            scan.dispatcher(&dir.join("grok"));
-        }
+        scan.commands(&dir, name);
     }
     // Preserve shell resolution order. Rank only the fallback locations.
     let on_path = scan.result.alternatives.len();
     for prefix in prefixes {
-        scan.alias(&prefix.join("bin").join(name));
+        scan.commands(&prefix.join("bin"), name);
         if provider == "cursor" {
             scan.versions(
                 &prefix.join("Caskroom/cursor-cli"),
@@ -168,13 +164,11 @@ pub(in crate::providers::registry) fn discover(
             ".local/share/mise/shims",
             "Library/pnpm",
         ] {
-            scan.alias(&home.join(dir).join(name));
+            scan.commands(&home.join(dir), name);
         }
         // Both 'agent' and 'cursor-agent' can now be Grok dispatchers.
         // Inspect the fixed vendor tree even when the links are shadowed.
         if provider == "cursor" {
-            scan.alias(&home.join(".local/bin/agent"));
-            scan.dispatcher(&home.join(".local/bin/grok"));
             scan.dispatcher(&home.join(".grok/bin/agent-host"));
             scan.versions(&home.join(".local/share/cursor-agent/versions"), name);
         } else if provider == "claude" {
@@ -267,6 +261,14 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    fn commands(&mut self, dir: &Path, name: &str) {
+        self.alias(&dir.join(name));
+        if self.provider == "cursor" {
+            self.alias(&dir.join("agent"));
+            self.dispatcher(&dir.join("grok"));
+        }
+    }
+
     fn versions(&mut self, root: &Path, entry: &str) {
         if root.canonicalize().as_deref().ok() != Some(root) {
             return;

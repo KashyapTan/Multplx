@@ -4,6 +4,7 @@ use super::{Budget, Duration, Instant, Server, Value};
 
 #[derive(Default, Clone)]
 pub(crate) struct Options {
+    pub(crate) approvals: crate::providers::policy::SourceApprovals,
     pub(super) startup: Option<Duration>,
     pub(super) tool: Option<Duration>,
     pub(super) initialization: Option<Value>,
@@ -68,6 +69,7 @@ impl Options {
             _ => return Err(INITIAL.into()),
         };
         Ok(Self {
+            approvals: crate::providers::policy::SourceApprovals::from_entry(entry),
             startup,
             tool,
             initialization,

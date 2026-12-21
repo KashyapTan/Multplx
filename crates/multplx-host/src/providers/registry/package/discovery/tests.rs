@@ -462,3 +462,46 @@ fn unusable_path_falls_back_to_the_vendor_without_running_or_downloading_anythin
     );
     assert!(!home.join(".cursor").exists());
 }
+
+#[test]
+fn cursor_aliases_use_the_resolved_package_in_each_search_location() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let prefix = home.join("prefix");
+    let bin = home.join("custom");
+    let package = home.join("cli/2027.01.14-release");
+    for name in [
+        "cursor-agent",
+        "node",
+        "index.js",
+        "cursor-agent-worker-sea",
+    ] {
+        sparse(&package.join(name), 32);
+    }
+    let entry = package.join("cursor-agent");
+    let dispatcher = home.join("alternate/agent-host-2.1");
+    sparse(&dispatcher, 16);
+    for dir in [&bin, &prefix.join("bin"), &home.join("bin")] {
+        fs::create_dir_all(dir).unwrap();
+        for (good, redirected) in [("agent", "cursor-agent"), ("cursor-agent", "agent")] {
+            let alias = dir.join(good);
+            symlink(&entry, &alias).unwrap();
+            symlink(&dispatcher, dir.join(redirected)).unwrap();
+            let result = discover(
+                "cursor",
+                Some(&home),
+                &[&prefix],
+                [bin.clone()].into_iter(),
+                None,
+            );
+            assert_eq!(
+                result.alias(&entry, "2027.01.14-release"),
+                Some(alias.clone())
+            );
+            assert!(result.rejected.iter().any(|r| r.reason == "grok"));
+            assert!(result.alternatives.is_empty());
+            fs::remove_file(alias).unwrap();
+            fs::remove_file(dir.join(redirected)).unwrap();
+        }
+    }
+}

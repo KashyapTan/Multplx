@@ -151,12 +151,12 @@ pub fn schemas(role: &str) -> Vec<Value> {
         ),
         tool(
             "mx_list_mcp_tools",
-            "Start or connect to one enabled MCP server and list available tools with their inputSchema and schema_digest. Use only when needed.",
-            object(json!({"id":id}), &["id"]),
+            "Start or connect to one enabled MCP server and list tools with inputSchema and schema_digest. Optionally filter by name substring using query. For more results pass next_cursor as cursor with the same id and query. Use only when needed.",
+            object(json!({"id":id,"query":text(128),"cursor":text(80)}), &["id"]),
         ),
         tool(
             "mx_call_mcp",
-            "Request approval for one listed MCP tool by name and schema_digest. Encode arguments as one JSON object string, e.g. {}. Never send credentials or retry an uncertain operation.",
+            "Call one listed MCP tool by name and schema_digest. Session permissions and source approval rules apply. Encode arguments as one JSON object string, e.g. {}. Never send credentials or retry an uncertain operation.",
             object(json!({"id":id,"tool":text(128),"arguments":text(4096),"schema_digest":{"type":"string","minLength":64,"maxLength":64}}),
                 &["id", "tool", "arguments", "schema_digest"]),
         ),

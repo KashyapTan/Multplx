@@ -110,6 +110,15 @@ struct Pending {
 }
 
 impl Pending {
+    fn unsent_route(&self, routed: &BTreeSet<String>, requests: &BTreeMap<String, String>) -> bool {
+        !self.held
+            && self.mode == Mode::Queue
+            && self.replaces.is_none()
+            && self.message.attachments.is_empty()
+            && routed.contains(&self.message.id)
+            && requests.contains_key(&format!("routed:{}", self.message.id))
+    }
+
     fn token(&self) -> String {
         format!("{}@{}", self.message.id, self.revision)
     }
@@ -192,6 +201,10 @@ pub struct QueueState {
     // retains the original outer receipt, including the acceptance cursor.
     requests: BTreeMap<String, String>,
     message_ids: BTreeSet<String>,
+    // Store only the request IDs of applied composer edits. The normal
+    // request digest remains authoritative for exact replay.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    edit_ids: BTreeSet<String>,
 }
 
 impl QueueState {
@@ -204,6 +217,7 @@ impl QueueState {
             serial: 0,
             requests: BTreeMap::new(),
             message_ids: BTreeSet::new(),
+            edit_ids: BTreeSet::new(),
         }
     }
 
@@ -254,10 +268,26 @@ impl QueueState {
         }
     }
 
+    /// Both indexes outlive removal. A command receipt alone might be for
+    /// an edit or stop, while a message ID alone could be an internal route.
+    pub(crate) fn accepted_send(&self, id: &str) -> bool {
+        self.message_ids.contains(id) && self.routed(id) == Some(false)
+    }
+
+    pub(crate) fn accepted_edit(&self, id: &str) -> bool {
+        self.edit_ids.contains(id) && self.requests.contains_key(&format!("command:{id}"))
+    }
+
+    pub(crate) fn outstanding(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.message.id == id)
+            || self.pending.iter().any(|p| p.message.id == id)
+    }
+
     pub fn items(&self) -> Vec<QueueItem> {
         self.pending
             .iter()
             .map(|p| QueueItem {
+                client_message_id: None,
                 routed: None,
                 id: p.token(),
                 text: p.message.text.clone(),
@@ -320,6 +350,12 @@ impl QueueState {
         Ok(())
     }
 
+    pub(crate) fn hold_for_archive(&mut self) {
+        if self.active.is_none() && !self.paused() && !self.pending.is_empty() {
+            self.pause(false, "Review saved messages and resume when ready.");
+        }
+    }
+
     pub(crate) fn hold_for_account(&mut self) {
         if self.active.is_none() && !self.paused() && !self.pending.is_empty() {
             self.pause(false, "Review the provider account and resume saved work.");
@@ -379,21 +415,23 @@ impl QueueState {
         });
     }
 
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(crate) fn only_unsent_routes(&self, routed: &BTreeSet<String>) -> bool {
+        self.pending
+            .iter()
+            .all(|p| p.unsent_route(routed, &self.requests))
+    }
+
     /// An assignment may close with an unsent brief, decision or notice.
     /// Move only proven internal queue entries into history. Neither the
     /// active ticket nor user drafts, edits and retry receipts are consumed.
     pub(crate) fn take_unsent_routes(&mut self, routed: &BTreeSet<String>) -> Vec<Message> {
         let mut history = Vec::new();
         self.pending.retain(|p| {
-            if !p.held
-                && p.mode == Mode::Queue
-                && p.replaces.is_none()
-                && p.message.attachments.is_empty()
-                && routed.contains(&p.message.id)
-                && self
-                    .requests
-                    .contains_key(&format!("routed:{}", p.message.id))
-            {
+            if p.unsent_route(routed, &self.requests) {
                 history.push(p.message.clone());
                 false
             } else {
@@ -530,7 +568,11 @@ impl QueueState {
                 Err("Conflicting request ID".into())
             };
         }
+        let edit = matches!(command, QueueCommand::Edit { .. });
         let effect = self.mutate(command)?;
+        if edit && let Some(id) = request_id.strip_prefix("command:") {
+            self.edit_ids.insert(id.into());
+        }
         self.requests.insert(request_id.to_owned(), digest);
         Ok(effect)
     }

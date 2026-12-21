@@ -89,7 +89,7 @@ fn filter(entry: &Value, codex: bool, allow: bool) -> Result<Option<Vec<String>>
 
 // Arguments and the resolved path are public review information. Keep
 // credentials in the provider's environment / header tables instead.
-fn sensitive(s: &str) -> bool {
+pub(crate) fn sensitive(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     matches!(
         s,
@@ -217,7 +217,7 @@ fn settings(entry: &Value, local: bool, codex: bool, source: &str) -> Result<boo
             "type" | "transport" if !local && value == "sse" => (),
             "type" | "transport" => return Err("Unsupported shared transport. Use the original provider or configure stdio, Streamable HTTP or SSE.".into()),
             "enabled_tools" | "disabled_tools" if codex => (),
-            // The bridge requests human approval even for read-only tools.
+            // Options retains these restrictions for the reviewed bridge.
             "default_tools_approval_mode" if codex && approval(value) => (),
             "tools" if codex && tool_approvals(value) => (),
             "tools" | "default_tools_approval_mode" => return Err(
@@ -263,7 +263,10 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
     let deny = filter(entry, codex, false)?.unwrap_or_default();
     let mut warnings = vec![];
     if entry.get("tools").is_some() || entry.get("default_tools_approval_mode").is_some() {
-        warnings.push("Multplx asks before every tool call, including read-only tools.".into());
+        warnings.push(
+            "Source approval rules apply. Multplx asks when it cannot verify a tool’s effect."
+                .into(),
+        );
     }
     if entry["required"] == true || entry.get("startup_readiness").is_some() {
         warnings.push("Server readiness does not block Multplx startup. Configure automatic start separately.".into());

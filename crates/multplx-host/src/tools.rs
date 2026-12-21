@@ -50,6 +50,8 @@ pub enum LibraryAction {
     },
     List {
         id: String,
+        query: Option<String>,
+        cursor: Option<String>,
     },
     Call {
         id: String,
@@ -343,6 +345,8 @@ pub(crate) fn dispatch_with_repair(
         }),
         "mx_list_mcp_tools" => Action::Library(LibraryAction::List {
             id: required("id")?,
+            query: string("query"),
+            cursor: string("cursor"),
         }),
         "mx_call_mcp" => {
             let arguments: Value = serde_json::from_str(&required("arguments")?)

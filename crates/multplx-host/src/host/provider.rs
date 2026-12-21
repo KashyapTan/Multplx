@@ -45,6 +45,7 @@ pub(super) struct Dispatch {
 }
 
 pub(super) struct Run {
+    pub started: Instant,
     pub target: Target,
     pub provider: String,
     pub execution: Execution,
@@ -216,6 +217,7 @@ impl State {
     // Recheck after the provider handshake but before recording submission.
     // An intervening change must follow the verified non-submission path.
     pub(super) fn check_submission_workspace(&self, target: &Target) -> Result<(), String> {
+        self.check_reporting_route(target)?;
         self.ledger
             .verify_dependencies(&self.tree, &self.projects, target)?;
         let checkout = self.projects.checkout(target)?;
@@ -470,6 +472,8 @@ impl Host {
             None
         };
         let cursor_profile = crate::upgrade::CursorProfile::capture(&config, worktree.as_ref());
+        let started = Instant::now();
+        let catalog = probe.as_ref().and_then(|p| p.catalog.clone());
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -478,15 +482,33 @@ impl Host {
             worktree.map(|c| c.lease),
             identity,
             move |observation| {
+                let observation = if let Some(feed) = &catalog {
+                    let Some(event) = feed.observe(observation) else {
+                        return true;
+                    };
+                    event
+                } else {
+                    observation
+                };
                 updates
                     .send(Update::Observed(key.clone(), observation))
                     .is_ok()
             },
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|error| {
+            let failure = if let Some(probe) = &probe {
+                probe.failure(&error)
+            } else {
+                diagnostics::Failure::execution(&error)
+            };
+            self.last_failure
+                .insert(provider.clone(), failure.measured("launch", started));
+            error.to_string()
+        })?;
         self.runs.insert(
             id,
             Run {
+                started,
                 target,
                 provider,
                 execution,
@@ -534,6 +556,8 @@ impl Host {
             .filter(|chat| {
                 let a = &chat.agent;
                 chat.queue.ready()
+                    && !a.archived
+                    && state.check_reporting_route(&a.target).is_ok()
                     && !state.setup_pending(&a.provider, true)
                     && state.upgrades.blocked(&a.provider).is_none()
                     && chat.execution.is_none()
@@ -805,7 +829,7 @@ impl Host {
             Observation::Failure(error) => {
                 self.last_failure.insert(
                     run.provider.clone(),
-                    diagnostics::Failure::execution(&error),
+                    diagnostics::Failure::execution(&error).measured("driver", run.started),
                 );
                 let chat = state.chat(&target)?;
                 if chat.record()?.proof.is_none() {
@@ -865,7 +889,10 @@ impl Host {
                         .message
                         .clone();
                     let attachments = state.turn_attachments(&self.home, &target, &message);
-                    let servers_ready = chat.execution.as_ref().is_some_and(|d| d.servers.ready());
+                    let servers_verified = chat
+                        .execution
+                        .as_ref()
+                        .is_some_and(|d| d.servers.permits_chat());
                     let workspace = state.check_submission_workspace(&target);
                     let admission = chat.launch_account(&state).err().map(str::to_owned)
                         .or_else(|| state.upgrades.blocked(&run.provider))
@@ -878,7 +905,7 @@ impl Host {
                             .map(|_| "The CLI returned a different model. Review the selection before resuming.".into()));
                     if self.quitting
                         || workspace.is_err()
-                        || !servers_ready
+                        || !servers_verified
                         || attachments.is_err()
                         || chat.queue.state() == "stopping"
                         || admission.is_some()
@@ -892,8 +919,8 @@ impl Host {
                         let _ = run.execution.send(&transport_target, Control::Shutdown);
                         state.chat(&target)?.record()?.failure =
                             Some(attachments.err().or_else(|| workspace.err()).or(admission).unwrap_or_else(|| {
-                                if !servers_ready {
-                                    "Review changed or unavailable MCP servers before resuming."
+                                if !servers_verified {
+                                    "Review changed or unverified MCP server settings before resuming."
                                         .into()
                                 } else {
                                     "Provider continuity or admission changed before submission."
@@ -922,20 +949,8 @@ impl Host {
                         let execution = chat.record()?;
                         execution.actual_model = Some(model);
                         execution.submitted = true;
-                        chat.agent.messages.push(Message {
-                            timestamp_ms: Some(now()),
-                            actual_model: None,
-                            id: message.id.clone(),
-                            role: if chat.routed.contains(&message.id) {
-                                "system"
-                            } else {
-                                "user"
-                            }
-                            .into(),
-                            text: message.text.clone(),
-                            status: "sent".into(),
-                            attachments: message.attachments,
-                        });
+                        let row = chat.submission_row(&message, "sent", Some(now()));
+                        chat.agent.messages.push(row);
                         control = Some(if attachments.is_empty() {
                             Control::Start {
                                 id: message.id,
@@ -1043,8 +1058,15 @@ impl Host {
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
-                    } else {
-                        tools.remove(&id);
+                    } else if tools.remove(&id)
+                        && let Some(source) = activity.integration
+                    {
+                        state.observe_integration(
+                            &target,
+                            run.seen_account.as_deref(),
+                            &source,
+                            None,
+                        );
                     }
                 }
                 Event::Ended { turn, status } => {
@@ -1064,13 +1086,15 @@ impl Host {
                     chat.record()?.terminal = Some(outcome);
                 }
                 Event::Blocked(e) => {
-                    self.last_failure
-                        .insert(run.provider.clone(), diagnostics::Failure::execution(&e));
+                    self.last_failure.insert(
+                        run.provider.clone(),
+                        diagnostics::Failure::execution(&e).measured("provider", run.started),
+                    );
                     let dispatch = state.chat(&target)?.record()?;
-                    dispatch.failure = Some(if dispatch.servers.ready() {
+                    dispatch.failure = Some(if dispatch.servers.permits_chat() {
                         e.to_string()
                     } else {
-                        "Review unavailable or changed MCP servers before resuming.".into()
+                        "Review changed or unverified MCP server settings before resuming.".into()
                     });
                 }
                 Event::SignedOut => {
@@ -1078,6 +1102,14 @@ impl Host {
                 }
                 _ => return Ok(()),
             },
+        }
+        if remove
+            || state.chats[cid]
+                .execution
+                .as_ref()
+                .is_some_and(|dispatch| dispatch.failure.is_some() || dispatch.terminal.is_some())
+        {
+            state.expire_integration_uses(&target);
         }
         let current = state.chats[cid].agent.target.clone();
         state.tree.update_target(&current)?;
@@ -1131,7 +1163,7 @@ impl Host {
     }
 
     pub(super) fn pump(&mut self) -> Result<(), Fault> {
-        self.expire_change_reads(Instant::now());
+        self.expire_change_reads(Instant::now())?;
         // Adjacent text chunks often arrive together. A single commit keeps
         // input responsive while preserving order across calls and turn edges.
         let mut pending = None;

@@ -80,7 +80,13 @@ const OPERATIONS: &[Operation] = &[
     op(
         "library_add_local",
         "server choices",
-        "Add one on-demand workspace server. Listing tools can start this program. Calls still require approval.",
+        "Add one on-demand workspace server. Listing tools can start this program. Session permissions and source approval rules apply.",
+        Settings,
+    ),
+    op(
+        "library_edit_local",
+        "id revision server choices",
+        "Replace a workspace command and disable it. Startup and service access reset. Review again before enabling.",
         Settings,
     ),
     op(
@@ -147,6 +153,24 @@ const OPERATIONS: &[Operation] = &[
         Conversation,
     ),
     op(
+        "hide_from_graph",
+        "conversation_id",
+        "Hide this node from the graph. Work, Tasks, Inbox and history stay available.",
+        Conversation,
+    ),
+    op(
+        "restore_to_graph",
+        "conversation_id",
+        "Restore this node under the current graph filters.",
+        Conversation,
+    ),
+    op(
+        "complete",
+        "conversation_id",
+        "Accept a reviewed result in assignment history. A closed coordinator requires an existing verified report.",
+        Conversation,
+    ),
+    op(
         "archive",
         "conversation_id",
         "Archive this conversation.",
@@ -173,7 +197,7 @@ const OPERATIONS: &[Operation] = &[
     op(
         "retire",
         "conversation_id",
-        "Retire this agent.",
+        "Permanently end this assignment and preserve history. To remove only the graph node, use hide_from_graph.",
         Conversation,
     ),
     op(
@@ -222,6 +246,12 @@ const OPERATIONS: &[Operation] = &[
         "add_mcp",
         "server",
         "Add a workspace MCP server. Check the endpoint and any executable and arguments.",
+        Settings,
+    ),
+    op(
+        "edit_mcp",
+        "name revision server",
+        "Replace a managed MCP configuration. This clears Codex approval and does not start the server.",
         Settings,
     ),
     op(
@@ -379,8 +409,96 @@ fn operation(name: &str) -> Result<&'static Operation, String> {
         .ok_or_else(|| "Unavailable application operation. Use discover.".into())
 }
 
+pub(super) fn lifecycle(name: &str) -> bool {
+    matches!(
+        name,
+        "archive"
+            | "open"
+            | "complete"
+            | "cancel"
+            | "retire"
+            | "hide_from_graph"
+            | "restore_to_graph"
+    )
+}
+
+pub(super) fn unavailable(state: &State, operation: &str, args: &Values, reason: String) -> Value {
+    let mut response = json!({"status":"unavailable","operation":operation,"reason":reason});
+    if let Some(chat) = args
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .and_then(|id| state.chats.get(id))
+        && chat.agent.parent_id.is_some()
+    {
+        response["pending_queue_count"] = json!(chat.queue.pending_count());
+        let alternatives = ["hide_from_graph", "complete", "cancel", "open"]
+            .into_iter()
+            .filter(|&candidate| {
+                candidate != operation
+                    && (candidate != "open" || chat.agent.archived)
+                    && (candidate != "hide_from_graph" || !chat.agent.graph_hidden)
+                    && state.validate_assignment_operation(candidate, args).is_ok()
+            })
+            .collect::<Vec<_>>();
+        response["alternatives"] = json!(alternatives);
+    }
+    response
+}
+
+pub(super) fn current_conversation_binding(
+    state: &State,
+    operation: &str,
+    args: &Values,
+) -> Option<String> {
+    if !lifecycle(operation) {
+        return None;
+    }
+    let chat = state.chats.get(args.get("conversation_id")?.as_str()?)?;
+    let target = &state.chats[MAIN].agent.target;
+    let mut binding = json!({"request":[operation,args,target.home_id,target.generation,target.revision],
+        "conversation": digest(&chat.agent.target)});
+    if operation == "cancel" {
+        binding["queue"] = json!(digest(&chat.queue));
+    }
+    if matches!(operation, "cancel" | "complete") {
+        binding["evidence"] = json!(state.tree.completion(&chat.agent.target).ok()?);
+        binding["reporting"] = json!(state.check_reporting_route(&chat.agent.target).is_ok());
+    }
+    Some(digest(&binding))
+}
+
+impl State {
+    pub(in crate::host) fn validate_assignment_operation(
+        &self,
+        operation: &str,
+        arguments: &Values,
+    ) -> Result<(), String> {
+        if !lifecycle(operation) {
+            return Ok(());
+        }
+        let target = &self
+            .chats
+            .get(
+                arguments
+                    .get("conversation_id")
+                    .and_then(Value::as_str)
+                    .ok_or(CHANGED)?,
+            )
+            .ok_or(CHANGED)?
+            .agent
+            .target;
+        let command = serde_json::from_value(json!({"op": operation, "target": target}))
+            .map_err(|_| CHANGED)?;
+        self.check_assignment_action(&command)
+    }
+}
+
 pub(super) fn summary(name: &str) -> Result<String, String> {
     Ok(operation(name)?.summary.into())
+}
+
+pub(super) fn registration(name: &str) -> bool {
+    matches!(name, "add_mcp" | "library_add_local")
 }
 
 pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
@@ -396,18 +514,19 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
         "preview":"Pass operation and arguments. Use set/reset/undo or one of the write operations.",
         "validate":"Same parameters as preview. No write or approval.",
     }});
-    if !caller.worker() {
+    if !caller.worker() || config.worker_mcp() {
         view["actions"]["inspect"] =
             json!("Pass operation from inspections and optional arguments.");
         view["actions"]["invoke"] = json!(
             "Propose operation from operations with arguments object. Fields ending in ? are optional. Check read for approval status."
         );
         view["inspections"] = json!({"models":"","permissions":"","concurrency":"","providers":"","usage":"",
-            "diagnostics":"provider?","detect_provider":"provider","library_preview_local":"server","projects":"","agents":"","updates":"","library_list":"project_id? offset? page_revision?",
-            "library_scan":"project_id? offset? page_revision?", "native_page":"project_id? cursor offset? page_revision?", "mcp":"offset? page_revision?","skills":"offset? page_revision?"});
+            "diagnostics":"provider?","detect_provider":"provider","library_preview_local":"server","library_preview_edit_local":"id revision server","projects":"","agents":"","updates":"","library_list":"project_id? offset? page_revision?",
+            "library_scan":"project_id? offset? page_revision?", "native_page":"project_id? cursor offset? page_revision?", "mcp":"offset? page_revision?","mcp_page":"cursor offset? page_revision?","skills":"offset? page_revision?"});
         view["operations"] = json!(
             OPERATIONS
                 .iter()
+                .filter(|op| caller.can_propose(config, op.name))
                 .map(|op| json!({"operation":op.name,
             "fields":op.fields.split_whitespace().collect::<Vec<_>>(),"summary":op.summary}))
                 .collect::<Vec<_>>()
@@ -418,12 +537,22 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
             "conversation_id":"Inspect agents for the ID and current preference revision.",
             "choices":"Array of {id,revision,providers:[...],roles:[...],enabled:bool,conversation_id?:string} from library_scan. Use native_apply for native entries. Preserve saved roles, providers and conversation when revoking a selection. Use enabled:false with remove:true to remove an assignment and restore inherited availability. Disable without remove to apply a supported exclusion. Refresh native inventory with refresh_integrations, then inspect library_list.",
             "library_add_local":"Inspect library_preview_local with server {name,command,args?:[string],cwd?:string}. Then propose the same server with exactly one enabled entry in choices using the returned id and revision. Configure credentials, environment and startup separately in the app.",
-            "server":"For add_mcp use {name,targets:[providers],transport:http|stdio,url? or command?,args?:[string]}. No secrets or automatic activation.",
+            "library_edit_local":"Use library_list for the saved workspace command id and revision. Inspect library_preview_edit_local with those fields and the complete replacement server as for library_add_local, keeping its name. Propose the same arguments plus one choice with the preview id and revision, saved providers, roles and conversation, and enabled:false. Edit protected inputs in Settings.",
+            "server":"For add_mcp and edit_mcp use {name,targets:[providers],transport:http|stdio,url? or command?,args?:[string]}. No secrets or automatic activation. For edit_mcp use the managed name and revision from mcp, keep the same name and supply the complete replacement.",
             "defaults":"Use the complete object from models for expected. Update primary, worker or researcher with {harness,model,effort,options?:{control:value}}. Inspect providers first.",
             "pin_read_only":"Pass true with read_only to explicitly cap future delegations, even on an already read-only agent.",
             "permission":["read_only","workspace_edit","full_access"], "member":"boolean","limit":"integer",
             "ids":"Use the exact registered project/group IDs, revisions and update bindings from inspect."
         });
+        if caller.worker() {
+            view["permissions"]["scope"] = json!("preferences and reviewed MCP additions");
+            view["inspections"] = json!({"library_preview_local":"server"});
+            view["parameters"] = json!({
+                "library_add_local":view["parameters"]["library_add_local"],
+                "choices":"One choice with preview id and revision, providers, roles, optional conversation_id and enabled:true. Only propose an audience the user requested.",
+                "server":"For add_mcp use {name,targets:[providers],transport:http|stdio,url? or command?,args?:[string]}. No secrets or automatic activation."
+            });
+        }
     }
     view
 }
@@ -493,7 +622,7 @@ impl Host {
         let invalid = "Check the argument types and required fields in discover.";
         let command = match op.route {
             Settings => {
-                if name == "library_add_local" {
+                if matches!(name, "library_add_local" | "library_edit_local") {
                     let choices = input
                         .as_object_mut()
                         .and_then(|obj| obj.remove("choices"))
@@ -543,9 +672,16 @@ impl Host {
                         settings::validate_mcp_add(server)?;
                         multplx_core::mcp::validate_add(server)?;
                     }
-                    SettingsAction::LibraryAddLocal { server, choice } => {
+                    SettingsAction::EditMcp { server, .. } => {
+                        settings::validate_mcp_edit(server)?;
+                        multplx_core::mcp::validate_add(server)?;
+                        binding["accounts"] = json!(account_bindings(state));
+                    }
+                    SettingsAction::LibraryAddLocal { server, choice }
+                    | SettingsAction::LibraryEditLocal { server, choice, .. } => {
                         local_definition(server)?;
-                        if !choice.enabled
+                        if choice.enabled
+                            != matches!(&action, SettingsAction::LibraryAddLocal { .. })
                             || choice.approve_environment
                             || choice.approve_env_file.is_some()
                             || choice.autostart
@@ -634,6 +770,16 @@ impl Host {
                 Command::Update { target, action }
             }
         };
+        self.validate_assignment_action(state, &command)
+            .map_err(|e| e.1)?;
+        match &command {
+            Command::Retire { target } => state.projects.check_retirement(target)
+                .map_err(|_| "Review worktree ownership, open files and local changes in Tasks before retiring. You can hide this agent from the graph instead.")?,
+            Command::Complete { target } if state.tree.completion(target)?.is_some() =>
+                state.ledger.verify_completion(&state.tree, &state.projects, target)
+                    .map_err(|_| "The result changed. Ask for current evidence before completing.")?,
+            _ => {}
+        }
         let mut request = Request {
             v: VERSION,
             id: id.into(),
@@ -646,7 +792,9 @@ impl Host {
             binding["projects"] = json!(digest(&state.projects.list()));
             request.validate()?;
         }
-        Ok((request, digest(&binding), review))
+        let fingerprint =
+            current_conversation_binding(state, name, args).unwrap_or_else(|| digest(&binding));
+        Ok((request, fingerprint, review))
     }
 
     pub(super) fn inspect_application(
@@ -660,41 +808,16 @@ impl Host {
         }
         let state = self.store.state();
         let fields = match name {
-            "detect_provider" => "provider",
             "diagnostics" => "provider?",
-            "library_preview_local" => "server",
-            "library_list" | "library_scan" => "project_id? offset? page_revision?",
-            "native_page" => "project_id? cursor offset? page_revision?",
-            "skills" | "mcp" => "offset? page_revision?",
             _ => "",
         };
         check_fields(fields, args)?;
         match name {
-            "models" => Ok(json!(settings::defaults(&self.home)?)),
             "permissions" => Ok(json!({"permission":state.default_permission})),
             "concurrency" => Ok(
                 json!({"limit":state.tree.concurrency(),"active":state.tree.active(),
                 "min":MIN_ACTIVE_TURNS,"max":MAX_ACTIVE_TURNS}),
             ),
-            "library_preview_local" => {
-                let server: Box<LocalServer> = serde_json::from_value(args["server"].clone())
-                    .map_err(|_| "Check the local server fields.")?;
-                local_definition(&server)?;
-                let preview = inspection::Settings::capture(self)
-                    .execute(&SettingsAction::LibraryPreviewLocal { server }, "local")
-                    .map_err(|_| "Review the server name and definition in Tool Library.")?;
-                project_inventory(preview, 0)
-            }
-            "detect_provider" => {
-                let provider = provider_key(&args["provider"])?;
-                let result = inspection::Settings::capture(self).execute(
-                    &SettingsAction::DetectProvider {
-                        provider: provider.into(),
-                    },
-                    "detect",
-                )?;
-                Ok(public_detection(provider, &result))
-            }
             "diagnostics" => {
                 let selection = args.get("provider").map(provider_key).transpose()?;
                 let mut rows = vec![];
@@ -744,85 +867,154 @@ impl Host {
             "agents" => Ok(
                 json!({"agents":self.snapshot().agents.into_iter().map(|agent|json!({"id":agent.target.conversation_id,
                 "provider":agent.provider,"model":agent.requested_model,"role":agent.role,"state":agent.state,
+                "name":agent.name,"graph_hidden":agent.graph_hidden,"archived":agent.archived,"parent_delivered":agent.parent_delivered,
+                "retirement_blocker":agent.retirement_blocker,"completion_blocker":agent.completion_blocker,"cancellation_blocker":agent.cancellation_blocker,
                 "preferences":agent.preferences.map(|p|json!({"revision":p.revision,"permission":p.permission,"permissions":p.permissions,
                  "worker_permission":p.worker_permission,"worker_permission_limit":p.worker_permission_limit,
                   "providers":p.providers,"model":p.model,"effort":p.effort,"options":p.options,"editable":p.editable}))
                 })).collect::<Vec<_>>()}),
             ),
             "updates" => Ok(state.upgrades.status()),
-            "library_list" | "library_scan" | "native_page" | "skills" | "mcp" => {
-                let mut args = args.clone();
-                let offset = args
-                    .remove("offset")
-                    .map(|n| n.as_u64().ok_or("Use a nonnegative offset."))
-                    .transpose()?
-                    .unwrap_or_default();
-                let expected = args.remove("page_revision");
-                let mut continuation = args.clone();
-                args.insert("kind".into(), json!(name));
-                let action: SettingsAction = serde_json::from_value(json!(args))
-                    .map_err(|_| "Invalid inventory parameters.")?;
-                let req = Request {
-                    v: VERSION,
-                    id: "inventory".into(),
-                    command: Command::Settings {
-                        target: state.chats[MAIN].agent.target.clone(),
-                        action: action.clone(),
-                    },
-                };
-                req.validate()?;
-                let mut result = inspection::Settings::capture(self)
-                    .execute(&action, "inventory")
-                    .map_err(|_|"Inventory unavailable. Check the source and account scope in Settings.")?;
-                // Keep the provider order within each tier. A large file scan
-                // must not hide usable native integrations behind inactive files.
-                if let Some(rows) = result["items"].as_array_mut() {
-                    rows.sort_by_key(|row| {
-                        if row["enabled"] == true || row["imported"] == true {
-                            0
-                        } else if row["native"]["accessible"] == true && row["blocked"].is_null() {
-                            1
-                        } else {
-                            2
-                        }
-                    });
-                }
-                // A new discovery or changed assignment can reorder rows
-                // inside the same host frame. Do not silently skip entries.
-                let handles = ["items", "servers", "skills"]
-                    .iter()
-                    .find_map(|field| result[*field].as_array())
-                    .into_iter()
-                    .flatten()
-                    .map(|row| (&row["id"], &row["revision"], &row["name"]))
-                    .collect::<Vec<_>>();
-                let revision = digest(&(&result["native_stamp"], handles));
-                if expected.is_some_and(|value| value.as_str() != Some(revision.as_str())) {
-                    return Err("Inventory changed. Restart this inspection.".into());
-                }
-                let mut page = project_inventory(
-                    result,
-                    usize::try_from(offset).map_err(|_| "Invalid page offset.")?,
-                )?;
-                let next = if let Some(offset) = page.get("next_offset") {
-                    continuation.insert("offset".into(), offset.clone());
-                    continuation.insert("page_revision".into(), json!(revision));
-                    Some(name)
-                } else if let Some(cursor) = page.get("native_cursor") {
-                    continuation.insert("cursor".into(), cursor.clone());
-                    Some("native_page")
-                } else {
-                    None
-                };
-                if let Some(operation) = next {
-                    page["next_request"] =
-                        json!({"action":"inspect","operation":operation,"arguments":continuation});
-                }
-                Ok(page)
-            }
             _ => Err("Unknown inspection. Use discover.".into()),
         }
     }
+}
+
+// Only these explicitly projected reads may cross the application boundary.
+// Never accept an arbitrary SettingsAction from an agent or the local CLI.
+pub(super) fn inspection_command(
+    target: &Target,
+    name: &str,
+    args: &Values,
+) -> Result<Option<Command>, String> {
+    let fields = match name {
+        "detect_provider" => "provider",
+        "library_preview_local" => "server",
+        "library_preview_edit_local" => "id revision server",
+        "library_list" | "library_scan" => "project_id? offset? page_revision?",
+        "native_page" => "project_id? cursor offset? page_revision?",
+        "skills" | "mcp" => "offset? page_revision?",
+        "mcp_page" => "cursor offset? page_revision?",
+        "models" => "",
+        _ => return Ok(None),
+    };
+    check_fields(fields, args)?;
+    let mut input = args.clone();
+    input.remove("offset");
+    input.remove("page_revision");
+    input.insert("kind".into(), json!(name));
+    let action: SettingsAction =
+        serde_json::from_value(json!(input)).map_err(|_| "Invalid inventory parameters.")?;
+    match &action {
+        SettingsAction::LibraryPreviewLocal { server }
+        | SettingsAction::LibraryPreviewEditLocal { server, .. } => local_definition(server)?,
+        SettingsAction::DetectProvider { provider } => {
+            provider_key(&json!(provider))?;
+        }
+        _ => {}
+    }
+    if target.conversation_id != MAIN {
+        if !matches!(&action, SettingsAction::LibraryPreviewLocal { .. }) {
+            return Err(FORBIDDEN.into());
+        }
+        // start_application_read already verified the worker and both grants.
+        // This typed, screened preview is only classified for read admission.
+        // A public Settings request must still come from the main conversation.
+        target.validate()?;
+        return Ok(Some(Command::Settings {
+            target: target.clone(),
+            action,
+        }));
+    }
+    let req = Request {
+        v: VERSION,
+        id: "inventory".into(),
+        command: Command::Settings {
+            target: target.clone(),
+            action,
+        },
+    };
+    req.validate()?;
+    Ok(Some(req.command))
+}
+
+pub(super) fn inspect_settings(
+    settings: inspection::Settings,
+    action: &SettingsAction,
+    name: &str,
+    mut args: Values,
+) -> Result<Value, String> {
+    let result = settings.execute(action, "inventory");
+    match action {
+        SettingsAction::LibraryPreviewLocal { .. }
+        | SettingsAction::LibraryPreviewEditLocal { .. } => {
+            let preview =
+                result.map_err(|_| "Review the server name and definition in Tool Library.")?;
+            return project_inventory(preview, 0);
+        }
+        SettingsAction::DetectProvider { provider } => {
+            return Ok(public_detection(provider, &result?));
+        }
+        SettingsAction::Models => return result,
+        _ => {}
+    }
+    let offset = args
+        .remove("offset")
+        .map(|n| n.as_u64().ok_or("Use a nonnegative offset."))
+        .transpose()?
+        .unwrap_or_default();
+    let expected = args.remove("page_revision");
+    let mut continuation = args;
+    let mut result = result
+        .map_err(|_| "Inventory unavailable. Check the source and account scope in Settings.")?;
+    // Keep the provider order within each tier. A large file scan
+    // must not hide usable native integrations behind inactive files.
+    if let Some(rows) = result["items"].as_array_mut() {
+        rows.sort_by_key(|row| {
+            if row["enabled"] == true || row["imported"] == true {
+                0
+            } else if row["native"]["accessible"] == true && row["blocked"].is_null() {
+                1
+            } else {
+                2
+            }
+        });
+    }
+    // A new discovery or changed assignment can reorder rows
+    // inside the same host frame. Do not silently skip entries.
+    let handles = ["items", "servers", "skills"]
+        .iter()
+        .find_map(|field| result[*field].as_array())
+        .into_iter()
+        .flatten()
+        .map(|row| (&row["id"], &row["revision"], &row["name"]))
+        .collect::<Vec<_>>();
+    let revision = digest(&(&result["native_stamp"], handles));
+    if expected.is_some_and(|value| value.as_str() != Some(revision.as_str())) {
+        return Err("Inventory changed. Restart this inspection.".into());
+    }
+    let mut page = project_inventory(
+        result,
+        usize::try_from(offset).map_err(|_| "Invalid page offset.")?,
+    )?;
+    let next = if let Some(offset) = page.get("next_offset") {
+        continuation.insert("offset".into(), offset.clone());
+        continuation.insert("page_revision".into(), json!(revision));
+        Some(name)
+    } else if let Some(cursor) = page.get("native_cursor") {
+        continuation.insert("cursor".into(), cursor.clone());
+        Some("native_page")
+    } else if let Some(cursor) = page.get("mcp_cursor") {
+        continuation.insert("cursor".into(), cursor.clone());
+        Some("mcp_page")
+    } else {
+        None
+    };
+    if let Some(operation) = next {
+        page["next_request"] =
+            json!({"action":"inspect","operation":operation,"arguments":continuation});
+    }
+    Ok(page)
 }
 
 fn account_bindings(state: &State) -> String {
@@ -875,6 +1067,9 @@ fn project_inventory(source: Value, offset: usize) -> Result<Value, String> {
             "skill_id",
             "managed",
             "codexEnabled",
+            "origin",
+            "library_id",
+            "tool_count",
             "local_stdio",
             "autostart",
             "saved_enabled",
@@ -916,6 +1111,11 @@ fn project_inventory(source: Value, offset: usize) -> Result<Value, String> {
         && let Some(cursor) = source["native_cursor"].as_str()
     {
         result["native_cursor"] = json!(cursor);
+    }
+    if result.get("next_offset").is_none()
+        && let Some(cursor) = source["cursor"].as_str()
+    {
+        result["mcp_cursor"] = json!(cursor);
     }
     if source["warnings"]
         .as_array()

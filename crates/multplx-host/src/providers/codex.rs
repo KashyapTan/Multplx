@@ -139,6 +139,7 @@ pub struct Adapter {
     hooks: hooks::Policy,
     session: String,
     mcp: Vec<McpStatus>,
+    mcp_pending: BTreeMap<u64, mcp::Pending>,
     provider: String,
     login_methods: Option<Vec<String>>,
     tiers: BTreeMap<String, Vec<String>>,
@@ -157,7 +158,8 @@ pub struct Adapter {
     end: Option<End>,
     requests: requests::Requests,
     tools: BTreeMap<String, String>,
-    mcp_sources: BTreeMap<String, (String, Value)>,
+    mcp_sources: BTreeMap<String, requests::ActiveMcp>,
+    mcp_integrations: BTreeMap<String, Integration>,
     finals: BTreeSet<String>,
 }
 
@@ -173,6 +175,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         hooks: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
         mcp: vec![],
+        mcp_pending: BTreeMap::new(),
         provider: "openai".into(),
         login_methods: None,
         tiers: BTreeMap::new(),
@@ -196,11 +199,20 @@ pub fn new(config: &Config) -> Result<Adapter> {
         requests: Default::default(),
         tools: BTreeMap::new(),
         mcp_sources: BTreeMap::new(),
+        mcp_integrations: BTreeMap::new(),
         finals: BTreeSet::new(),
     })
 }
 
 impl AdapterProtocol for Adapter {
+    fn discovery_tick(&mut self, now: std::time::Instant) -> Vec<Output> {
+        if self.config.discovery {
+            self.expire_discovery(now)
+        } else {
+            self.expire_mcp(now)
+        }
+    }
+
     fn frame_limit(&self) -> usize {
         self.catalog_limit()
     }
@@ -220,6 +232,9 @@ impl AdapterProtocol for Adapter {
         match input {
             Input::Open if self.phase == Phase::New => {
                 self.phase = Phase::Opening;
+                if self.config.discovery {
+                    self.discovery.opened = Some(std::time::Instant::now());
+                }
                 Ok(vec![self.request(Rpc::Init,json!({
                     "clientInfo":{"name":"multplx","title":"Multplx","version":env!("CARGO_PKG_VERSION")},
                     "capabilities":{"experimentalApi":true,"requiredHumanApproval":true}
@@ -338,7 +353,46 @@ impl Adapter {
             return self.notify(method, &frame["params"]);
         }
         let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
+        if self.discovery.expired.remove(&id).is_some() {
+            if frame.get("params").is_some()
+                || frame.get("result").is_some() == frame.get("error").is_some()
+            {
+                return Err(Error::Protocol);
+            }
+            // Discard exactly one reply to this retired request. All other
+            // unsolicited IDs remain fatal protocol conflicts.
+            return Ok(vec![]);
+        }
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
+        self.discovery.deadlines.remove(&id);
+        if rpc == Rpc::Mcp {
+            if frame.get("params").is_some()
+                || frame.get("error").is_some() == frame.get("result").is_some()
+            {
+                return Err(Error::Protocol);
+            }
+            // Only structured Codex errors identify provider-wide restrictions.
+            // An HTTP 401 from an individual server does not invalidate the CLI account.
+            if let Some(error) = frame.get("error") {
+                match error
+                    .get("codexErrorInfo")
+                    .unwrap_or(&error["data"]["codexErrorInfo"])
+                    .as_str()
+                {
+                    Some("inferenceHookDenied") => return Err(Error::OrganizationPolicy),
+                    Some("unauthorized") => return Err(Error::InvalidAuth),
+                    _ => {}
+                }
+                let reason =
+                    if error["code"] == 401 || provider_error(error) == Some(Error::InvalidAuth) {
+                        "auth_required"
+                    } else {
+                        "unavailable"
+                    };
+                return self.mcp_status(id, Err(reason));
+            }
+            return self.mcp_status(id, Ok(&frame["result"]));
+        }
         if rpc == Rpc::InstalledPlugins
             && !self.config.installed_only
             && frame["error"]["code"] == -32601
@@ -383,9 +437,6 @@ impl Adapter {
                 // supply the complete user/workspace pair via account/read.
                 self.identity.missing_catalog()?;
                 return self.authenticated();
-            }
-            if rpc == Rpc::Mcp {
-                return self.status(&Value::Null);
             }
             if let Some(error) = provider_error(&frame["error"]) {
                 if rpc == Rpc::Quota && error == Error::Quota {
@@ -441,7 +492,6 @@ impl Adapter {
             | Rpc::ConfirmLogout
             | Rpc::Models
             | Rpc::Quota => self.setup(rpc, result),
-            Rpc::Mcp => self.status(result),
             Rpc::Turn => self.started(&result["turn"], false),
             Rpc::Interrupt => Ok(vec![]),
             _ => self.session_response(rpc, result),

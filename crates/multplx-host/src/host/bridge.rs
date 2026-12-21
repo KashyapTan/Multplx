@@ -52,10 +52,32 @@ impl Grant {
 #[derive(Clone, Default)]
 pub(super) struct Listed {
     grant: Grant,
-    schemas: BTreeMap<String, String>,
+    catalog: String,
+    schemas: Arc<BTreeMap<String, String>>,
 }
 
 impl Listed {
+    // Retain only the schemas actually shown to this execution. A failed
+    // refresh, edited catalog or account change drops all previous pages.
+    fn page(previous: Option<Self>, grant: Grant, view: &Value) -> Option<Self> {
+        let catalog = view["catalog_digest"].as_str()?;
+        let mut listing = previous
+            .filter(|p| p.grant == grant && p.catalog == catalog)
+            .unwrap_or_else(|| Self {
+                grant,
+                catalog: catalog.into(),
+                schemas: Default::default(),
+            });
+        let schemas = Arc::make_mut(&mut listing.schemas);
+        for tool in view["tools"].as_array()? {
+            schemas.insert(
+                tool["name"].as_str()?.into(),
+                tool["schema_digest"].as_str()?.into(),
+            );
+        }
+        Some(listing)
+    }
+
     fn authorize(&self, home: &Path, tool: &str, digest: &str) -> Result<Grant, Fault> {
         if !self.grant.current(home) || self.schemas.get(tool).map(String::as_str) != Some(digest) {
             return Err(Fault(
@@ -76,6 +98,7 @@ struct Review {
 }
 
 struct Job {
+    integration: Option<crate::providers::common::Integration>,
     reads_skill: bool,
     grant: Option<Grant>,
     target: Target,
@@ -245,8 +268,15 @@ impl Host {
                     )
                 })?
                 .authorize(&self.home, tool, schema_digest)?;
-            let preview =
-                access.review(&state.chat(target)?.agent.name, server, tool, arguments)?;
+            let Some(preview) =
+                access.review(&state.chat(target)?.agent.name, server, tool, arguments)?
+            else {
+                // Authorization comes from this execution's effective grant.
+                // Commit the same durable receipt and revalidate the listing,
+                // credentials, checkout, source and schema before dispatch.
+                self.store.accept(&key, intent, state, "library", "")?;
+                return self.run_library(target, call, action, Some(grant));
+            };
             let prompt = format!("{PREFIX}{id}");
             if !state.request_permission(Question {
                 id: prompt.clone(),
@@ -334,8 +364,9 @@ impl Host {
         let updates = self.updates.clone();
         let id = tools::request_id(target, call);
         let item = access.original(&action)?.map(str::to_owned);
+        let integration = access.integration(&action);
         let (listing, grant) = match &action {
-            LibraryAction::List { id } => (Some(id.clone()), Some(access.grant(&home, id)?)),
+            LibraryAction::List { id, .. } => (Some(id.clone()), Some(access.grant(&home, id)?)),
             LibraryAction::Call { id, .. } => {
                 let grant = access.grant(&home, id)?;
                 if approved.as_ref() != Some(&grant) {
@@ -377,6 +408,7 @@ impl Host {
         self.bridge.running.insert(
             id,
             Job {
+                integration,
                 reads_skill,
                 grant,
                 target: target.clone(),
@@ -423,6 +455,23 @@ impl Host {
             return Ok(());
         }
         let response = job.result(&self.home, self.access(&job.target).is_ok(), result);
+        if let (Some(source), Some(grant), Ok(value)) = (&job.integration, &job.grant, &response)
+            && value["isError"] == false
+        {
+            let mut state = self.store.state().clone();
+            let account = self.runs[&job.target.execution_id].seen_account.as_deref();
+            state.observe_integration(
+                &job.target,
+                account,
+                source,
+                Some(observations::LibraryUse {
+                    id: grant.id.clone(),
+                    revision: grant.revision.clone(),
+                    credentials: (grant.oauth, grant.environment),
+                }),
+            );
+            self.store.commit(state)?;
+        }
         if job.reads_skill {
             let mut state = self.store.state().clone();
             let chat = state.chat(&job.target)?;
@@ -451,23 +500,12 @@ impl Host {
         if let Some(server) = &job.listing {
             let mut state = self.store.state().clone();
             if let Some(dispatch) = state.chat(&job.target)?.execution.as_mut() {
-                dispatch.listed.remove(server);
+                let previous = dispatch.listed.remove(server);
                 if let Ok(view) = &response
                     && let Some(grant) = job.grant.clone()
-                    && let Some(list) = view["tools"].as_array()
+                    && let Some(listing) = Listed::page(previous, grant, view)
                 {
-                    let schemas = list
-                        .iter()
-                        .filter_map(|item| {
-                            Some((
-                                item["name"].as_str()?.into(),
-                                item["schema_digest"].as_str()?.into(),
-                            ))
-                        })
-                        .collect();
-                    dispatch
-                        .listed
-                        .insert(server.clone(), Listed { grant, schemas });
+                    dispatch.listed.insert(server.clone(), listing);
                 }
                 self.store.commit(state)?;
             }
@@ -481,7 +519,8 @@ impl Host {
                 SettingsAction::LibraryApply { choices, .. } => {
                     choices.iter().any(|choice| &choice.id == item)
                 }
-                SettingsAction::LibraryRemove { id, .. }
+                SettingsAction::LibraryEditLocal { id, .. }
+                | SettingsAction::LibraryRemove { id, .. }
                 | SettingsAction::LibraryForgetEnvironment { id, .. } => id == item,
                 _ => false,
             });

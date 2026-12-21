@@ -551,3 +551,139 @@ fn pending_forms_leave_room_to_retire_the_call_without_blocking_another_server()
         &json!({"id":164,"result":{"action":"accept","content":{"team":"still valid"}}})
     );
 }
+
+fn full_tool_turn(app: Option<&str>) -> Peer {
+    let c = Config {
+        account: Some(binding(existing())),
+        probe: false,
+        full_access: true,
+        writable: false,
+        ..existing()
+    };
+    let mut p = init(c);
+    let mut settings = policy();
+    for field in [
+        "approval_policy",
+        "approvals_reviewer",
+        "permissions",
+        "default_permissions",
+    ] {
+        settings["config"][field] = Value::Null;
+    }
+    p.result(settings).unwrap();
+    p.result(json!({"requirements":null})).unwrap();
+    p.result(auth()).unwrap();
+    p.result(session()).unwrap();
+    p.until("thread/start");
+    let mut opened = defaults("thread/start", true);
+    opened["activePermissionProfile"] = Value::Null;
+    opened["approvalPolicy"] = json!({"granular":{"mcp_elicitations":true,"request_permissions":false,"rules":false,"sandbox_approval":false,"skill_approval":false}});
+    opened["sandbox"] = json!({"type":"dangerFullAccess"});
+    p.result(opened).unwrap();
+    p.result(auth()).unwrap();
+    p.result(session()).unwrap();
+    p.apply(start()).unwrap();
+    let turn = json!({"id":"t","status":"inProgress"});
+    p.result(json!({"turn":turn})).unwrap();
+    p.notify("turn/started", json!({"threadId":"thread","turn":turn}))
+        .unwrap();
+    let context = app.map(|id| json!({"connectorId":id,"linkId":"account-a"}));
+    p.notify("item/started",json!({"threadId":"thread","turnId":"t","item":{
+        "id":"one","type":"mcpToolCall","server":"fixture","tool":"search","status":"inProgress",
+        "appContext":context,"arguments":{"term":"private"}
+    }})).unwrap();
+    p
+}
+
+#[test]
+fn only_codex_offered_session_scope_for_the_live_tool_is_returned_after_human_consent() {
+    for app in [None, Some("directory")] {
+        let mut p = full_tool_turn(app);
+        let mut meta = json!({"codex_approval_kind":"mcp_tool_call","tool_name":"search","persist":["session","always"],"tool_params":{"term":"private"}});
+        if let Some(id) = app {
+            meta["connector_id"] = json!(id);
+            meta["source"] = json!("connector");
+            meta["link_id"] = json!("account-a");
+        }
+        for (i, (patch, session, allow)) in [
+            (json!({"tool_name":"different"}), false, true),
+            (json!({"connector_id":"different"}), false, true),
+            (json!({"link_id":"account-b"}), false, true),
+            (json!({"tool_params":{"term":"different"}}), false, true),
+            (json!({"persist":"always"}), false, true),
+            (json!({"persist":["session",null]}), false, true),
+            (json!({"codex_requires_user_input":true}), false, true),
+            (json!({"codex_sensitive_action":true}), false, true),
+            (json!({"codex_strict_auto_review":true}), false, true),
+            (json!({"codex_approval_kind":"browser_auth"}), false, true),
+            (json!({}), true, false),
+            (json!({"persist":"session"}), true, true),
+            (json!({}), true, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Input::Frame(mut f) = form(json!(300 + i), json!({})) else {
+                unreachable!()
+            };
+            f["params"]["_meta"] = meta.clone();
+            f["params"]["_meta"]
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let sent = p.sent.len();
+            p.apply(Input::Frame(f)).unwrap();
+            let id = prompt(&p, "Full Access");
+            assert_eq!(p.sent.len(), sent);
+            assert_eq!(id.starts_with("codex-input.mcp-scope."), session);
+            let Event::Permission { summary, .. } = p.events.last().unwrap() else {
+                unreachable!()
+            };
+            assert!(!summary.contains("private"));
+            assert_eq!(summary.contains("rest of this Codex session"), session);
+            let decision = if session && allow {
+                assert_eq!(p.apply(approve(&id)), Err(Error::Stale));
+                answer(&id, "session")
+            } else {
+                Input::Decide { id, allow }
+            };
+            p.apply(decision.clone()).unwrap();
+            let expected = if !allow {
+                json!({"action":"decline"})
+            } else if session {
+                json!({"action":"accept","content":{},"_meta":{"persist":"session"}})
+            } else {
+                json!({"action":"accept","content":{}})
+            };
+            assert_eq!(p.current()["result"], expected);
+            assert_eq!(p.apply(decision), Err(Error::Stale));
+        }
+        let Input::Frame(mut f) = form(json!(399), json!({})) else {
+            unreachable!()
+        };
+        f["params"]["_meta"] = meta.clone();
+        p.apply(Input::Frame(f)).unwrap();
+        let id = prompt(&p, "rest of this Codex session");
+        let sent = p.sent.len();
+        p.apply(answer(&id, "always")).unwrap();
+        assert_eq!(sent, p.sent.len());
+        let id = prompt(&p, "rest of this Codex session");
+        p.apply(answer(&id, "once")).unwrap();
+        assert_eq!(
+            p.current()["result"],
+            json!({"action":"accept","content":{}})
+        );
+        let Input::Frame(mut f) = form(json!(400), json!({"team":{"type":"string"}})) else {
+            unreachable!()
+        };
+        f["params"]["_meta"] = meta;
+        p.apply(Input::Frame(f)).unwrap();
+        let id = prompt(&p, "requires your input");
+        assert_eq!(p.apply(approve(&id)), Err(Error::Stale));
+        p.apply(answer(&id, "example")).unwrap();
+        assert_eq!(
+            p.current()["result"],
+            json!({"action":"accept","content":{"team":"example"}})
+        );
+    }
+}

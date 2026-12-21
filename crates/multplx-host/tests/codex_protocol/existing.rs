@@ -119,7 +119,7 @@ fn profile_and_workspace_are_bound_before_use_on_each_pin() {
     assert!(p.sent.iter().all(|v| v["method"] != "turn/start"));
     c.existing_codex = Some("b".repeat(64));
     let mut other = account(c.clone());
-    assert_eq!(other.result(session()), Err(Error::Auth));
+    assert_eq!(other.result(session()), Err(Error::AccountChanged));
     assert!(other.events.is_empty());
     c.existing_codex = None;
     assert!(matches!(codex::new(&c), Err(Error::Auth)));
@@ -130,6 +130,13 @@ fn changed_or_unknown_identity_never_becomes_a_session() {
     let mut c = existing();
     c.account = Some(binding(c.clone()));
     c.probe = false;
+    let assert_no_session = |p: &Peer| {
+        assert!(p.events.is_empty());
+        assert!(p.sent.iter().all(|frame| !matches!(
+            frame["method"].as_str(),
+            Some("thread/start" | "thread/resume" | "turn/start" | "account/login/start")
+        )));
+    };
     for (field, changed) in [
         ("userId", json!("same-org-other-user")),
         ("selectedWorkspaceAccountId", json!("other-workspace")),
@@ -139,6 +146,7 @@ fn changed_or_unknown_identity_never_becomes_a_session() {
             let mut info = session();
             info["sessions"][0][field] = value;
             assert_eq!(p.result(info), Err(Error::Auth));
+            assert_no_session(&p);
         }
         let mut p = open(c.clone());
         let mut info = session();
@@ -147,8 +155,15 @@ fn changed_or_unknown_identity_never_becomes_a_session() {
         unknown["userId"] = Value::Null;
         unknown["workspaceRouting"] = Value::Null;
         p.result(unknown).unwrap();
-        assert_eq!(p.result(info), Err(Error::Auth));
-        assert!(p.events.is_empty());
+        // A valid different user proves a binding change. A workspace
+        // missing from the returned catalog is still unverifiable.
+        let error = if field == "userId" {
+            Error::AccountChanged
+        } else {
+            Error::Auth
+        };
+        assert_eq!(p.result(info), Err(error));
+        assert_no_session(&p);
     }
     let mut usage = c;
     usage.probe = true;
@@ -373,7 +388,7 @@ fn message_waits_for_same_personal_owner_before_submission() {
                 let error = if case == "organization" {
                     Error::CodexWorkspace
                 } else {
-                    Error::Auth
+                    Error::AccountChanged
                 };
                 assert_eq!(p.result(details), Err(error));
             }
@@ -644,7 +659,10 @@ fn active_cli_workspace_requires_consent_and_is_bound_before_every_submission() 
     };
     assert_ne!(id, &personal);
     c.account = Some(personal);
-    assert_eq!(account(c.clone()).result(org.clone()), Err(Error::Auth));
+    assert_eq!(
+        account(c.clone()).result(org.clone()),
+        Err(Error::AccountChanged)
+    );
     c.probe = false;
     c.codex_hooks_approved = true;
     c.account = Some(id.clone());
@@ -681,7 +699,7 @@ fn active_cli_workspace_requires_consent_and_is_bound_before_every_submission() 
         p.result(info).unwrap();
         assert_eq!(p.current()["params"]["refreshWorkspaceMetadata"], true);
         if change != "none" {
-            assert_eq!(p.result(details), Err(Error::Auth));
+            assert_eq!(p.result(details), Err(Error::AccountChanged));
             assert!(p.apply(start()).is_err());
             assert!(p.sent.iter().all(|m| m["method"] != "turn/start"));
             continue;

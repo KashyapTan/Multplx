@@ -11,6 +11,16 @@ pub(super) struct Link {
     standalone: bool,
 }
 
+// Keep package failures distinct from an invalid account profile. Preserve
+// more specific failures (runtime state, redirected aliases, network, etc.).
+fn package_error(id: &str, error: Error) -> Error {
+    if id == "cursor" && error == Error::InvalidConfig {
+        Error::CursorPackage
+    } else {
+        error
+    }
+}
+
 impl Link {
     fn id(&self, release: &Package) -> &'static str {
         match release.layout {
@@ -55,9 +65,29 @@ impl Link {
 
     // Recheck the alias as well as the target. A Homebrew update may
     // keep the previous keg untouched while redirecting its public link.
-    pub(super) fn scan(&self, release: &Package, hash: bool) -> Result<[u8; 32], Error> {
+    fn check_alias(&self, id: &str) -> Result<(), Error> {
+        ensure(resolve_alias(id, &self.alias).as_ref() == Some(&self.source)).map_err(|error| {
+            if id == "cursor" {
+                Error::CursorAlias
+            } else {
+                error
+            }
+        })
+    }
+
+    pub(super) fn check(&self, release: &Package, expected: [u8; 32]) -> Result<(), Error> {
+        ensure(self.scan(release, false)? == expected)
+            .map_err(|error| package_error(self.id(release), error))
+    }
+
+    fn scan(&self, release: &Package, hash: bool) -> Result<[u8; 32], Error> {
+        self.scan_files(release, hash)
+            .map_err(|error| package_error(self.id(release), error))
+    }
+
+    fn scan_files(&self, release: &Package, hash: bool) -> Result<[u8; 32], Error> {
         let id = self.id(release);
-        ensure(resolve_alias(id, &self.alias).as_ref() == Some(&self.source))?;
+        self.check_alias(id)?;
         let directory = self.directory(id)?;
         if release.layout == Layout::Cursor {
             ensure(native::cursor_files(directory)? == release.files().trim_end())?;
@@ -101,8 +131,9 @@ impl Link {
 
     fn authenticate(&self, package: &Package) -> Result<[u8; 32], Error> {
         let stamp = self.scan(package, true)?;
-        self.signatures(package)?;
-        ensure(self.scan(package, false)? == stamp)?;
+        self.signatures(package)
+            .map_err(|error| package_error(self.id(package), error))?;
+        self.check(package, stamp)?;
         Ok(stamp)
     }
 }
@@ -128,7 +159,7 @@ impl Installed {
                 && !link.source.starts_with(base)
                 && crate::providers::version::supported(id, &s.version),
         )?;
-        ensure(resolve_alias(id, &link.alias).as_ref() == Some(&link.source))?;
+        link.check_alias(id)?;
         let release = if link.standalone {
             ensure(
                 id == "codex" && Release::hint(id, &link.source).as_deref() == Some("unversioned"),
@@ -144,7 +175,8 @@ impl Installed {
                 &s.sha256,
                 s.tree.as_deref(),
                 link.directory(id)?,
-            )?
+            )
+            .map_err(|error| package_error(id, error))?
         };
         ensure(link.id(&release) == id && (cfg!(test) || release.order != 0))?;
         let stamp = link.authenticate(&release)?;
@@ -185,7 +217,7 @@ impl Installed {
         let mut package = if standalone {
             Package::standalone_codex(&link.source)?
         } else {
-            Package::resolve(id, &link.source)?
+            Package::resolve(id, &link.source).map_err(|error| package_error(id, error))?
         };
         ensure(cfg!(test) || package.order != 0)?;
         let stamp = link.authenticate(&package)?;
@@ -206,7 +238,7 @@ impl Installed {
                 return Err(Error::Resume);
             }
         }
-        ensure(link.scan(&package, false)? == stamp)?;
+        link.check(&package, stamp)?;
         let current = Selection {
             directory: "native".into(),
             version: package.version.clone(),

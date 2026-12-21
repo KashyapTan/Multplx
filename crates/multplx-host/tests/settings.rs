@@ -548,3 +548,34 @@ fn new_imports_must_fit_a_chat_selection_and_can_be_saved_at_the_limit() {
     f.run(edit_skill(row, &"y".repeat(limit))).unwrap();
     assert_ne!(&f.read("skills")["skills"][0], row);
 }
+
+#[test]
+fn managed_catalog_counts_omitted_names_without_overflowing_the_reply() {
+    let mut inventory = json!({"servers":[], "warnings":[]});
+    let mut observations = vec![];
+    for index in 0..4 {
+        let name = format!("server_{index}");
+        inventory["servers"].as_array_mut().unwrap().push(json!({
+            "name":name, "revision":"approved", "managed":true, "codexEnabled":true,
+            "harnesses":[{"harness":"codex","status":"configured"}]
+        }));
+        observations.push(multplx_host::providers::McpStatus {
+            name,
+            revision: "approved".into(),
+            status: "active".into(),
+            tools: (0..6000).map(|i| format!("query_{i:055}")).collect(),
+        });
+    }
+    settings::apply_mcp_status(&mut inventory, &observations);
+    assert!(inventory.to_string().len() < multplx_host::protocol::MAX_FRAME_BYTES - 4096);
+    let rows = inventory["servers"].as_array().unwrap();
+    assert_eq!(rows[0]["tools"].as_array().unwrap().len(), 6000);
+    assert!(
+        rows.iter()
+            .any(|r| r["tools"].as_array().unwrap().len() < 6000)
+    );
+    for row in rows {
+        assert_eq!(row["tool_count"], 6000);
+        assert_eq!(row["harnesses"][0]["status"], "connected");
+    }
+}

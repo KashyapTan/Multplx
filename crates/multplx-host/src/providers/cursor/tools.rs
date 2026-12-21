@@ -1,6 +1,7 @@
 //! Approval grants belong to a single
 //! reverse RPC on a single active session. They never create stored policy.
 use super::*;
+use crate::providers::policy::McpPolicy;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Tool {
@@ -9,6 +10,8 @@ struct Tool {
     locations: Vec<String>,
     active: bool,
     announced: bool,
+    integration: Option<Integration>,
+    reports_write: bool,
 }
 struct Pending {
     rpc: Value,
@@ -63,11 +66,15 @@ impl Activity {
             locations: vec![],
             active: true,
             announced: false,
+            integration: None,
+            reports_write: false,
         });
         if !tool.active || (initial && tool.announced) {
             return Err(Error::Stale);
         }
         tool.announced |= initial;
+        tool.reports_write |=
+            McpPolicy::reports_write(call) || McpPolicy::reports_write(&call["_meta"]);
         if let Some(kind) = call.get("kind").filter(|v| !v.is_null()) {
             let name = label(kind)?;
             let allowed = matches!(name, "read" | "search")
@@ -104,21 +111,40 @@ impl Activity {
             return Err(Error::Uncertain);
         }
         let tool = self.record(update, initial)?;
+        if initial {
+            tool.integration = Integration::cursor(update);
+        } else if (update.get("mcpServerName").is_some()
+            || update["_meta"].get("mcpServerName").is_some())
+            && tool.integration != Integration::cursor(update)
+        {
+            tool.integration = None;
+        }
         match update["status"].as_str() {
             Some("completed" | "failed" | "cancelled") => tool.active = false,
             Some("pending" | "in_progress") => {}
             None if update["status"].is_null() => {}
             _ => return Err(Error::Protocol),
         }
+        let mut activity = ToolActivity::cursor(&tool.kind, update["status"].as_str());
+        if !tool.active
+            && update["error"].is_null()
+            && update["rawOutput"]["error"].is_null()
+            && matches!(
+                update["rawOutput"].get("isError"),
+                None | Some(Value::Bool(false))
+            )
+        {
+            activity = activity.with_integration(tool.integration.take());
+        }
         Ok(Event::Tool {
             id: id.into(),
             name: tool.title.clone(),
             active: tool.active,
-            activity: ToolActivity::cursor(&tool.kind, update["status"].as_str()),
+            activity,
         })
     }
 
-    fn request(&mut self, id: &Value, params: &Value) -> Result<Event, Error> {
+    fn request(&mut self, id: &Value, params: &Value, policy: McpPolicy) -> Result<Event, Error> {
         let key = permission_id(id);
         let call = &params["toolCall"];
         let tool_id = field(call, "toolCallId")?;
@@ -129,6 +155,13 @@ impl Activity {
             return Err(Error::Stale);
         }
         let tool = self.record(call, false)?;
+        if tool.reports_write && !policy.external_decision() {
+            return Err(Error::Policy);
+        }
+        let external = matches!(tool.kind.as_str(), "other" | "fetch")
+            || tool.integration.is_some()
+            || call.get("mcpServerName").is_some()
+            || call["_meta"].get("mcpServerName").is_some();
         let options = params["options"].as_array().ok_or(Error::Protocol)?;
         let mut seen = BTreeSet::new();
         let mut allow = None;
@@ -180,8 +213,18 @@ impl Activity {
             }
         }
         let summary = format!(
-            "{} ({})\n{}\nAllow → {}\nDeny → {}",
-            tool.title, tool.kind, paths, grant, deny
+            "{} · Cursor requires one-time confirmation\n{}{} ({})\n{}\nAllow → {}\nDeny → {}",
+            policy.label(),
+            if external {
+                policy.external_warning()
+            } else {
+                ""
+            },
+            tool.title,
+            tool.kind,
+            paths,
+            grant,
+            deny
         );
         if summary.len() > 4096 {
             return Err(Error::Oversize);
@@ -232,9 +275,48 @@ impl Adapter {
         {
             return Ok(vec![cancelled(id)]);
         }
-        let permission = self.activity.request(id, params)?;
+        // ACP offers no authenticated distinction between a routine MCP
+        // operation and mandatory provider consent. Keep its one-shot RPC.
+        let policy = McpPolicy::for_config(&self.config);
+        let permission = self.activity.request(id, params, policy)?;
         let mut out = self.started()?;
         out.push(Output::Event(permission));
         Ok(out)
+    }
+}
+
+#[test]
+fn observations_require_a_matching_completed_cursor_mcp_call() {
+    let observe = |finish: Value| {
+        let mut calls = Activity {
+            cursor: true,
+            ..Default::default()
+        };
+        let started = json!({
+            "toolCallId":"test", "title":"PRIVATE", "kind":"other",
+            "rawInput":{"arg":"PRIVATE"}, "status":"in_progress",
+            "_meta":{"mcpServerName":"records","mcpToolName":"lookup"}
+        });
+        let Event::Tool { activity, .. } = calls.observe(&started, true).unwrap() else {
+            panic!()
+        };
+        assert!(activity.integration.is_none());
+        let Event::Tool { activity, .. } = calls.observe(&finish, false).unwrap() else {
+            panic!()
+        };
+        activity.integration
+    };
+    let success =
+        observe(json!({"toolCallId":"test","status":"completed","rawOutput":{"text":"PRIVATE"}}))
+            .unwrap();
+    assert_eq!(success.server, "records");
+    assert_eq!(success.tool, "lookup");
+    for finish in [
+        json!({"toolCallId":"test","status":"cancelled"}),
+        json!({"toolCallId":"test","status":"failed"}),
+        json!({"toolCallId":"test","status":"completed","rawOutput":{"isError":true}}),
+        json!({"toolCallId":"test","status":"completed","_meta":{"mcpServerName":"other","mcpToolName":"lookup"}}),
+    ] {
+        assert!(observe(finish).is_none());
     }
 }

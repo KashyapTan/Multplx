@@ -1,0 +1,155 @@
+//! The composer Send request ID follows one input across queue revisions,
+//! reservation, provider handoff and transcript. Never infer delivery from
+//! visible text, a clipped snapshot or the absence of a queue token.
+use super::*;
+
+impl Chat {
+    pub(super) fn submission_row(
+        &self,
+        message: &queue::Message,
+        status: &str,
+        timestamp_ms: Option<u64>,
+    ) -> Message {
+        Message {
+            timestamp_ms,
+            actual_model: None,
+            id: message.id.clone(),
+            role: if self.routed.contains(&message.id) {
+                "system"
+            } else {
+                "user"
+            }
+            .into(),
+            text: message.text.clone(),
+            status: status.into(),
+            attachments: message.attachments.clone(),
+        }
+    }
+
+    fn user_row(&self, id: &str) -> Option<&Message> {
+        self.agent
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user" && m.id == id)
+    }
+
+    /// Consult the reservation before history. Only a terminal input row
+    /// without outstanding work can settle a clipped local submission.
+    fn submission_state(&self, id: &str) -> Option<SubmissionState> {
+        use SubmissionState::*;
+        if self.queue.active().is_some_and(|a| a.message.id == id) {
+            return Some(if self.queue.state() == "uncertain" {
+                Uncertain
+            } else {
+                Active
+            });
+        }
+        if self.queue.outstanding(id) {
+            return Some(Queued);
+        }
+        self.user_row(id).map(|row| match row.status.as_str() {
+            "completed" | "failed" | "interrupted" => Settled,
+            _ => Uncertain,
+        })
+    }
+
+    /// A reservation leaves the editable queue before a provider can accept
+    /// it. Project this gap only in snapshots. Pre-submission failure restores
+    /// the same ID to the queue and must leave no sent history behind.
+    pub(super) fn project_submission(&self, agent: &mut Agent) {
+        if let Some(active) = self.queue.active()
+            && self.execution.as_ref().is_none_or(|d| !d.submitted)
+            && self.queue.accepted_send(&active.message.id)
+            && !self.routed.contains(&active.message.id)
+            && self.user_row(&active.message.id).is_none()
+        {
+            let status = if self.queue.state() == "uncertain" {
+                "uncertain"
+            } else {
+                "starting"
+            };
+            agent
+                .messages
+                .push(self.submission_row(&active.message, status, None));
+        }
+    }
+}
+
+impl Host {
+    /// Even when the Send never arrived, its negative receipt closes every
+    /// staged file slot. A competing positive receipt conflicts at lookup.
+    pub(super) fn check_registration(&self, target: &Target, id: &str) -> Result<(), Fault> {
+        if let Some(send_id) = crate::attachments::registration_owner(id) {
+            let key = format!("app:{send_id}");
+            let fence = ("inspect_send", &target.conversation_id, send_id);
+            if self.store.lookup(&key, &fence)?.is_some() {
+                return Err(Fault("conflict", "This submission is closed.".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The serialized owner checks the current target before calling here.
+    /// An inspection never replays a send, an interrupt, or an attachment.
+    pub(super) fn inspect_submission(
+        &mut self,
+        id: String,
+        target: &Target,
+        request_id: &str,
+        edit: bool,
+    ) -> Result<Reply, Fault> {
+        let state = self.store.state();
+        let chat = &state.chats[&target.conversation_id];
+        let submission_state = chat.submission_state(request_id);
+        let retained = submission_state.is_some();
+        let accepted = if edit {
+            chat.queue.accepted_edit(request_id)
+        } else {
+            chat.queue.accepted_send(request_id) && !chat.routed.contains(request_id)
+        };
+        if accepted {
+            let retained = edit || retained;
+            return Ok(Reply::Receipt {
+                id,
+                cursor: self.store.cursor(),
+                status: if retained { "saved" } else { "removed" }.into(),
+                message: if retained { "Saved" } else { "Message removed" }.into(),
+                attachment_id: None,
+                submission_state: if edit { None } else { submission_state },
+            });
+        }
+
+        if retained || chat.routed.contains(request_id) {
+            return Err(Fault(
+                "unconfirmed",
+                "The saved conversation cannot confirm this message ID.".into(),
+            ));
+        }
+
+        // Claim the missing app request ID atomically before allowing a new
+        // submission. A delayed Send will conflict at the outer receipt check,
+        // even after an owner change. An existing different action or a send
+        // in another chat conflicts here instead of returning a false negative.
+        let key = format!("app:{request_id}");
+        let fence = ("inspect_send", &target.conversation_id, request_id);
+        let prior = match self.store.lookup(&key, &fence)? {
+            Some(prior) => prior,
+            None => {
+                let mut next = state.clone();
+                let collect = next.attachments.discard_registrations(target, request_id)?;
+                let saved =
+                    self.store
+                        .accept(&key, &fence, next, "not_saved", "Message was not saved")?;
+                if collect {
+                    let _ = self.store.state().attachments.collect(&self.home);
+                }
+                saved
+            }
+        };
+        Ok(receipt(id, prior))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -692,9 +692,10 @@ fn full_access_requests_agent_without_trusting_or_answering_for_the_user() {
       "params":{"sessionId":"saved","toolCall":{"toolCallId":"decision-1","title":"Edit README","kind":"edit"},
        "options":[{"optionId":"one","name":"Only once","kind":"allow_once"},
         {"optionId":"no","name":"Reject","kind":"reject_once"}]}}))).unwrap();
-    let Some(Output::Event(Event::Permission { id, .. })) = events.last() else {
+    let Some(Output::Event(Event::Permission { id, summary })) = events.last() else {
         panic!()
     };
+    assert!(summary.contains("Full Access") && summary.contains("Cursor requires"));
     assert!(!events.iter().any(|e| matches!(e, Output::Send(_))));
     let denial = a
         .handle(Input::Decide {
@@ -1006,5 +1007,28 @@ fn workspace_refusal_and_quota_errors_have_individual_remedies() {
             )),
             Err(expected)
         );
+    }
+}
+
+#[test]
+fn ask_mode_explains_external_consent_and_refuses_marked_mutations() {
+    for annotations in [
+        json!({}),
+        json!({"readOnlyHint":false}),
+        json!({"destructiveHint":true}),
+    ] {
+        let mut a = running(&config());
+        let out=a.handle(Input::Frame(json!({
+            "jsonrpc":"2.0","method":"session/request_permission","id":48,
+            "params":{"sessionId":"saved","toolCall":{"kind":"other","toolCallId":"ext","title":"External action","annotations":annotations},
+            "options":[{"kind":"allow_once","optionId":"ok","name":"Only once"},{"kind":"reject_once","optionId":"no","name":"Decline"}]}
+        })));
+        if annotations == json!({}) {
+            assert!(
+                matches!(out.unwrap().last(),Some(Output::Event(Event::Permission { summary, .. })) if summary.contains("may change remote data"))
+            );
+        } else {
+            assert_eq!(out, Err(Error::Policy));
+        }
     }
 }

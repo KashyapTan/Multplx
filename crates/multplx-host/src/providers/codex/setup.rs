@@ -290,7 +290,11 @@ impl Adapter {
             .as_ref()
             .is_some_and(|old| old != &binding)
         {
-            return Err(Error::Auth);
+            return Err(if self.config.existing_codex.is_some() {
+                Error::AccountChanged
+            } else {
+                Error::Auth
+            });
         }
         if self.phase == Phase::Confirming {
             return Ok(vec![self.ready()]);
@@ -310,6 +314,9 @@ impl Adapter {
             && let Some(old) = self.identity.legacy()
         {
             out.push(event(Event::LegacyAccount(old)));
+        }
+        if self.config.discovery {
+            self.discovery.preview(&mut out);
         }
         out.push(request);
         Ok(out)
@@ -485,14 +492,7 @@ impl Adapter {
                 let mut out = vec![event(snapshot)];
                 if self.config.probe {
                     if self.config.discovery {
-                        // Routine discovery reads the signed-in inventory. Only
-                        // a full directory refresh needs the remote app catalog.
-                        let first = if self.config.installed_only {
-                            Rpc::Installed
-                        } else {
-                            Rpc::Apps
-                        };
-                        out.push(self.discover(first, None));
+                        self.begin_discovery(&mut out);
                         return Ok(out);
                     }
                     self.phase = Phase::Done;

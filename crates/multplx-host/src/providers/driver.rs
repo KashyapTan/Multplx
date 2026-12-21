@@ -37,6 +37,12 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
 fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
     for path in [&config.executable, &config.home, &config.cwd] {
         if !path.is_absolute() || path.canonicalize().as_ref().ok() != Some(path) {
+            if path == &config.executable
+                && config.provider == "cursor"
+                && config.installation_pin.is_some()
+            {
+                return Err(Error::CursorPackage);
+            }
             return Err(Error::InvalidConfig);
         }
     }
@@ -421,7 +427,7 @@ impl Session {
             }
             Event::LegacyAccount(binding)
                 if opening && self.config.probe && self.account.is_some() && id(binding) => {}
-            Event::NativeInventory(_)
+            Event::NativePreview(_) | Event::NativeInventory(_)
                 if opening
                     && self.config.probe
                     && self.config.discovery
@@ -627,7 +633,17 @@ impl Driver {
         if matches!(self.state.phase, Phase::New | Phase::Terminal) {
             return Err(Error::Stale);
         }
-        let result = self.read_frame(timeout);
+        let result = self.read_frame(timeout).and_then(|mut events| {
+            if self.state.phase == Phase::Opening
+                && (self.state.config.discovery || !self.state.config.mcp_servers.is_empty())
+            {
+                let outputs = self.adapter.discovery_tick(std::time::Instant::now());
+                if !outputs.is_empty() {
+                    events.extend(self.apply_outputs(outputs)?);
+                }
+            }
+            Ok(events)
+        });
         if result.is_err() {
             self.state.phase = Phase::Terminal;
         }
@@ -683,7 +699,6 @@ impl Driver {
     }
 
     fn exchange(&mut self, input: Input) -> Result<Vec<Event>, Error> {
-        let mut events = Vec::new();
         if let Some(bridge) = &mut self.bridge
             && let Input::Decide { id, allow } = &input
         {
@@ -694,9 +709,14 @@ impl Driver {
             && id.starts_with("mcp.")
         {
             bridge.result(id, result.clone(), *error)?;
-            return Ok(events);
+            return Ok(vec![]);
         }
         let outputs = self.adapter.handle(input)?;
+        self.apply_outputs(outputs)
+    }
+
+    fn apply_outputs(&mut self, outputs: Vec<Output>) -> Result<Vec<Event>, Error> {
+        let mut events = Vec::new();
         self.state.check_batch(&outputs)?;
         if self.adapter.recheck_status() {
             let c = &self.state.config;
@@ -865,10 +885,13 @@ mod tests {
         probe
             .observe(&Event::LegacyAccount("prior".into()))
             .unwrap();
+        let preview = Event::NativePreview(vec![]);
+        assert_eq!(probe.observe(&preview), Err(Error::Protocol));
         let inventory = Event::NativeInventory(vec![]);
         assert_eq!(probe.observe(&inventory), Err(Error::Protocol));
         probe.config.usage_only = true;
         probe.config.discovery = true;
+        probe.observe(&preview).unwrap();
         probe.observe(&inventory).unwrap();
         probe.observe(&Event::Models(vec![])).unwrap();
         probe.observe(&Event::Probed).unwrap();

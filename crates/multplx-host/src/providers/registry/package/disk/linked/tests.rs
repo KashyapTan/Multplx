@@ -97,6 +97,20 @@ fn standalone_receipts_bind_the_digest_and_never_authorize_unsigned_code() {
 fn script_changes_and_unexpected_files_invalidate_a_linked_cursor_runtime() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
+    let (link, package) = cursor_fixture(&dir);
+    assert_eq!(link.executable(&package), dir.join("node"));
+    let verified = link.scan(&package, true).unwrap();
+    assert_eq!(link.scan(&package, false).unwrap(), verified);
+    fs::write(dir.join("index.js"), b"unverified script").unwrap();
+    assert_ne!(link.scan(&package, false).unwrap(), verified);
+    assert_eq!(link.check(&package, verified), Err(Error::CursorPackage));
+    assert_eq!(link.scan(&package, true), Err(Error::CursorPackage));
+    fs::write(dir.join("index.js"), b"index.js").unwrap();
+    fs::write(dir.join("unknown.js"), b"extra").unwrap();
+    assert_eq!(link.scan(&package, false), Err(Error::CursorPackage));
+}
+
+fn cursor_fixture(dir: &Path) -> (Link, Package) {
     let source = dir.join("cursor-agent");
     let link = Link {
         alias: source.clone(),
@@ -113,15 +127,7 @@ fn script_changes_and_unexpected_files_invalidate_a_linked_cursor_runtime() {
     }
     package.sha256 = files["node"].clone();
     package.tree = native::tree_digest(files);
-    assert_eq!(link.executable(&package), dir.join("node"));
-    let verified = link.scan(&package, true).unwrap();
-    assert_eq!(link.scan(&package, false).unwrap(), verified);
-    fs::write(dir.join("index.js"), b"unverified script").unwrap();
-    assert_ne!(link.scan(&package, false).unwrap(), verified);
-    assert!(link.scan(&package, true).is_err());
-    fs::write(dir.join("index.js"), b"index.js").unwrap();
-    fs::write(dir.join("unknown.js"), b"extra").unwrap();
-    assert!(link.scan(&package, false).is_err());
+    (link, package)
 }
 
 #[test]
@@ -145,4 +151,78 @@ fn claude_named_version_files_are_checked_in_place_before_execution() {
     assert!(link.authenticate(&package).is_err());
     fs::set_permissions(&source, fs::Permissions::from_mode(0o777)).unwrap();
     assert!(link.scan(&package, false).is_err());
+}
+
+#[test]
+fn cursor_workers_recheck_the_same_package_during_marker_churn_and_repair() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let dir = root.join("version");
+    let (mut link, package) = cursor_fixture(&dir);
+    link.alias = root.join("agent");
+    symlink(&link.source, &link.alias).unwrap();
+    let stamp = link.scan(&package, true).unwrap();
+    let running = dir.join(".running");
+    private_directory(&running).unwrap();
+    for name in ["41", "87"] {
+        fs::write(running.join(name), []).unwrap();
+    }
+    assert_eq!(link.scan(&package, true).unwrap(), stamp);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for pid in 100..400 {
+                let path = running.join(pid.to_string());
+                fs::write(&path, []).unwrap();
+                fs::remove_file(path).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..4 {
+                    link.check(&package, stamp).unwrap();
+                }
+            });
+        }
+    });
+    fs::write(running.join("41"), b"code").unwrap();
+    assert_eq!(link.check(&package, stamp), Err(Error::CursorRuntime));
+    fs::remove_file(running.join("41")).unwrap();
+    link.check(&package, stamp).unwrap();
+
+    let nested = dir.join("nested/.running");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("42"), []).unwrap();
+    assert_eq!(link.check(&package, stamp), Err(Error::CursorPackage));
+    fs::remove_file(nested.join("42")).unwrap();
+    fs::remove_dir(nested).unwrap();
+    fs::remove_dir(dir.join("nested")).unwrap();
+    link.check(&package, stamp).unwrap();
+
+    let dispatcher = root.join("agent-host");
+    executable(&dispatcher, b"unrelated");
+    fs::remove_file(&link.alias).unwrap();
+    symlink(dispatcher, &link.alias).unwrap();
+    assert_eq!(link.check(&package, stamp), Err(Error::CursorAlias));
+    fs::remove_file(&link.alias).unwrap();
+    symlink(&link.source, &link.alias).unwrap();
+    link.check(&package, stamp).unwrap();
+
+    for name in [
+        "node",
+        "cursor-agent",
+        "cursor-agent-worker-sea",
+        "index.js",
+    ] {
+        let path = dir.join(name);
+        let before = link.scan(&package, true).unwrap();
+        fs::write(&path, b"tamper").unwrap();
+        assert_eq!(link.check(&package, before), Err(Error::CursorPackage));
+        assert_eq!(link.scan(&package, true), Err(Error::CursorPackage));
+        fs::write(path, name).unwrap();
+    }
+    let repaired = link.scan(&package, true).unwrap();
+    fs::remove_file(running.join("87")).unwrap();
+    fs::remove_dir(running).unwrap();
+    link.check(&package, repaired).unwrap();
 }

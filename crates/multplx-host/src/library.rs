@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 mod catalog;
 mod disk;
 mod envfile;
+mod integrations;
 mod local;
+pub(crate) use integrations::IntegrationCache;
 mod review;
 #[cfg(test)]
 mod tests;

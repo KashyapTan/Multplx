@@ -1,6 +1,7 @@
 //! Outbound, tools-only MCP. Only explicit startup consent can initialize
 //! an idle program. The bridge authorizes every list and call separately.
 //! Re-list before every call. Never replay an operation on transport failure.
+mod catalog;
 mod http;
 mod options;
 mod pin;
@@ -12,7 +13,6 @@ mod tests;
 
 use super::{Server, secrets::credentials};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -294,8 +294,12 @@ fn secret_parts(value: &str) -> impl Iterator<Item = &str> {
 // The server is untrusted. In particular, credential echoes in either keys
 // or values of its schemas/results must never become model or receipt text.
 fn checked(value: Value, secrets: &[&String]) -> Result<Value, String> {
+    checked_limit(value, secrets, LIMIT)
+}
+
+fn checked_limit(value: Value, secrets: &[&String], limit: usize) -> Result<Value, String> {
     let encoded = serde_json::to_string(&value).map_err(|_| INVALID)?;
-    if encoded.len() > LIMIT {
+    if encoded.len() > limit {
         return Err(TOO_LARGE.into());
     }
     for secret in secrets.iter().flat_map(|value| secret_parts(value)) {
@@ -309,11 +313,20 @@ fn checked(value: Value, secrets: &[&String]) -> Result<Value, String> {
     Ok(value)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Request<'a> {
+    List {
+        query: Option<&'a str>,
+        cursor: Option<&'a str>,
+    },
+    Call(&'a str, &'a Value, &'a str),
+}
+
 pub(crate) fn invoke(
     home: &Path,
     (id, revision, recipient): (&str, &str, Option<&str>),
     server: &Server,
-    call: Option<(&str, &Value, &str)>,
+    call: Request<'_>,
     cancelled: &dyn Fn() -> bool,
     revalidate: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
@@ -323,7 +336,7 @@ pub(crate) fn invoke(
     };
     budget.check()?;
     validate(server)?;
-    if let Some((name, args, digest)) = call
+    if let Request::Call(name, args, digest) = call
         && (!valid_name(name)
             || !allowed(server, name)
             || digest.len() != 64
@@ -485,7 +498,7 @@ fn initialize(session: &mut dyn Transport, budget: &Budget, server: &Server) -> 
 fn run(
     session: &mut dyn Transport,
     server: &Server,
-    call: Option<(&str, &Value, &str)>,
+    call: Request<'_>,
     budget: &Budget,
     secrets: &[&String],
     revalidate: &dyn Fn() -> Result<(), String>,
@@ -493,61 +506,16 @@ fn run(
     if !session.ready() {
         initialize(session, budget, server)?;
     }
-    let mut cursor = json!({});
-    let mut names = BTreeSet::new();
-    let mut tools = vec![];
-    let mut unavailable = vec![];
-    for id in 2..=9 {
-        let page = session.exchange(
-            json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":cursor}),
-            budget,
-        )?;
-        for tool in page["tools"].as_array().ok_or(INVALID)? {
-            let name = tool["name"]
-                .as_str()
-                .filter(|s| valid_name(s))
-                .ok_or(INVALID)?;
-            if !names.insert(name.to_owned()) || names.len() > 256 {
-                return Err("The MCP server returned duplicate or too many tools.".into());
-            }
-            if !allowed(server, name) {
-                continue;
-            }
-            let input = &tool["inputSchema"];
-            if tool["execution"]["taskSupport"] == "required" {
-                unavailable.push(json!({"name":name,"reason":"Requires asynchronous MCP tasks."}));
-                continue;
-            }
-            if !schema::supported(input) {
-                unavailable.push(json!({"name":name,"reason":"Unsupported input schema."}));
-                continue;
-            }
-            let mut pinned = tool.clone();
-            pinned.sort_all_objects();
-            let digest = format!("{:x}", Sha256::digest(pinned.to_string()));
-            tools.push(
-                json!({"name":name,"description":tool["description"].as_str().unwrap_or_default(),
-                "inputSchema":input,"schema_digest":digest}),
-            );
-        }
-        if page["nextCursor"].is_null() {
-            break;
-        }
-        let next = page["nextCursor"].as_str().ok_or(INVALID)?;
-        if id == 9 || next.len() > 4096 || next.is_empty() {
-            return Err(TOO_LARGE.into());
-        }
-        cursor = json!({"cursor":next});
-    }
-    budget.check()?;
-    let inventory = checked(json!({"tools":tools,"unavailable":unavailable}), secrets)?;
-    let Some((name, args, digest)) = call else {
+    let (inventory, next_id) = catalog::read(session, server, call, budget, secrets)?;
+    let Request::Call(name, args, digest) = call else {
+        revalidate()?;
+        budget.check()?;
         return Ok(inventory);
     };
-    let tool = tools
-        .iter()
-        .find(|t| t["name"] == name && t["schema_digest"] == digest)
-        .ok_or(CHANGED)?;
+    let tool = &inventory["tools"][0];
+    if tool["name"] != name || tool["schema_digest"] != digest {
+        return Err(CHANGED.into());
+    }
     if !schema::accepts(&tool["inputSchema"], args) {
         return Err("The arguments do not match the MCP tool’s input schema.".into());
     }
@@ -555,7 +523,7 @@ fn run(
     // Check the grant at the last boundary before disclosing arguments.
     revalidate()?;
     budget.check()?;
-    let msg = json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let msg = json!({"jsonrpc":"2.0","id":next_id,"method":"tools/call","params":{"name":name,"arguments":args}});
     let budget = &budget.phase(server.options().tool);
     session
         .exchange(msg, budget)

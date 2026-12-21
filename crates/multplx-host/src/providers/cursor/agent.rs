@@ -253,10 +253,7 @@ impl Adapter {
             return Err(Error::Auth);
         }
         if native {
-            if let Some(error) = v["message"]
-                .as_str()
-                .and_then(crate::providers::driver::environment::failure)
-            {
+            if let Some(error) = v["message"].as_str().and_then(super::failure) {
                 return Err(error);
             }
             if v["hasApiKey"] == true
@@ -346,7 +343,11 @@ impl Adapter {
             .as_ref()
             .is_some_and(|expected| expected != &self.binding)
         {
-            return Err(Error::Auth);
+            return Err(if native {
+                Error::AccountChanged
+            } else {
+                Error::Auth
+            });
         }
         if reconfirm {
             if agent.usage.spend_limit_reached == Some(true)

@@ -92,6 +92,37 @@ fn options(mode: &str, session: &str, controls: &[Value]) -> Value {
     json!({"sessionId":session,"configOptions":options})
 }
 
+// Only Trace::new's disposable adopted node may opt in to marker churn.
+struct Running(std::path::PathBuf);
+
+impl Running {
+    fn start(trace: &Trace) -> Self {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = env::current_exe().unwrap().with_file_name(".running");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        assert!(dir.symlink_metadata().unwrap().is_dir());
+        let file = dir.join(process::id().to_string());
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&file)
+            .unwrap();
+        trace.record("marker", json!(file));
+        Self(file)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        fs::remove_file(&self.0).unwrap();
+    }
+}
+
 fn main() {
     let mut trace = Trace::new("cursor");
     assert!(Path::new(&env::var_os("HOME").unwrap()).ends_with("cli-profile"));
@@ -135,6 +166,11 @@ fn main() {
         return;
     }
     assert_eq!(args.last().unwrap(), "acp");
+    let _running = trace
+        .controls
+        .join("runtime-markers")
+        .exists()
+        .then(|| Running::start(&trace));
     let verify = trace.controls.join("verify-cursor-checkpoint").exists();
     let mode = if args.windows(2).any(|w| w == ["--mode", "ask"]) {
         "ask"

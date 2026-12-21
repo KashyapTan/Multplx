@@ -176,9 +176,19 @@ mod tests {
         let mut resumed = new(&c).unwrap();
         resumed.status(0, signed.clone()).unwrap();
         assert!(resumed.login_args().is_none());
+        let mut unknown = signed.clone();
+        unknown["email"] = Value::Null;
         let mut wrong_org = signed;
         wrong_org["orgId"] = json!("org002");
-        assert_eq!(new(&c).unwrap().status(0, wrong_org), Err(Error::Auth));
+        for (response, error) in [
+            (unknown, Error::AccountMetadata),
+            (wrong_org, Error::AccountChanged),
+        ] {
+            let mut rejected = new(&c).unwrap();
+            assert_eq!(rejected.status(0, response), Err(error));
+            assert!(rejected.login_args().is_none());
+            assert!(rejected.handle(Input::Open).is_err());
+        }
         c.private_login = true;
         assert!(matches!(new(&c), Err(Error::Unsupported)));
         c.private_login = false;

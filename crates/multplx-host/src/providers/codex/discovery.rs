@@ -1,6 +1,10 @@
 //! Optional, account-bound discovery. Never serialize a provider object or
 //! promote an inventory observation to a Multplx permission.
 use super::*;
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod tests;
 use crate::protocol::NativeCapability as Capability;
 
 const LIMIT: usize = Capability::MAX_ITEMS;
@@ -8,6 +12,12 @@ const LIMIT: usize = Capability::MAX_ITEMS;
 // saturated directory. Only the highest-priority LIMIT records are emitted.
 const ACTIVE_RESERVE: usize = 8192;
 const APP_PAGE: usize = 6000;
+const SERVER_PAGE: usize = 20;
+const MAX_PAGES: usize = 256;
+const INSTALLED_IDLE: Duration = Duration::from_secs(12);
+const FULL_IDLE: Duration = Duration::from_secs(65);
+// Leave room within the guarded process deadline to validate and close.
+const TOTAL: Duration = Duration::from_secs(80);
 
 // Restrict overrides to a single provider key. Never permit wildcards,
 // provider-wide defaults, secrets or arbitrary configuration fragments.
@@ -35,12 +45,25 @@ pub(super) fn exclusion(key: &str) -> Option<(&'static str, &str)> {
 pub(super) struct Inventory {
     rows: BTreeMap<String, Capability>,
     configured: BTreeSet<String>,
-    cursors: BTreeSet<String>,
+    // Keep saved keys stable, but never combine permissions from two
+    // different sources under a shared server name or legacy digest.
+    sources: BTreeMap<String, [u8; 32]>,
+    ambiguous: BTreeSet<String>,
+    unpublished: Vec<String>,
+    cursors: BTreeMap<&'static str, BTreeSet<String>>,
     pub(super) partial: bool,
+    pub(super) opened: Option<Instant>,
+    pub(super) deadlines: BTreeMap<u64, Instant>,
+    pub(super) expired: BTreeMap<u64, Rpc>,
+    missing: BTreeSet<&'static str>,
 }
 
 fn name(v: &Value) -> Option<&str> {
-    v.as_str().filter(|s| {
+    public_name(v.as_str()?)
+}
+
+fn public_name(value: &str) -> Option<&str> {
+    Some(value).filter(|s| {
         !s.trim().is_empty()
             && s.len() <= 160
             && !crate::settings::sensitive(s)
@@ -96,7 +119,21 @@ fn rows(v: &Value) -> Result<&[Value]> {
 impl Inventory {
     pub(super) fn configured(&mut self, v: &Value) {
         if let Some(servers) = v["mcp_servers"].as_object() {
-            self.configured.extend(servers.keys().cloned());
+            for (id, config) in servers {
+                let Some(title) = public_name(id) else {
+                    self.partial = true;
+                    continue;
+                };
+                let Some(entry) = self.add("mcp", id, title, "Configured in Codex", true) else {
+                    continue;
+                };
+                // A configuration is useful while the status request is in
+                // flight, but cannot attest connectivity or authentication.
+                entry.enabled = config["enabled"].as_bool();
+                entry.installed = Some(true);
+                entry.partial = true;
+                self.configured.insert(title.to_owned());
+            }
         }
     }
 
@@ -122,12 +159,17 @@ impl Inventory {
             self.partial = true;
             return None;
         }
-        Some(self.rows.entry(id.clone()).or_insert_with(|| Capability {
-            id,
-            kind: kind.into(),
-            name: title.into(),
-            description: description.into(),
-            ..Default::default()
+        Some(self.rows.entry(id.clone()).or_insert_with(|| {
+            // The host only stages labels. Repeated app pushes and later
+            // updates to the same ID must not exhaust its preview budget.
+            self.unpublished.push(id.clone());
+            Capability {
+                id,
+                kind: kind.into(),
+                name: title.into(),
+                description: description.into(),
+                ..Default::default()
+            }
         }))
     }
 
@@ -161,7 +203,10 @@ impl Inventory {
                 row.name = title.into();
                 // app/installed carries the account-bound callable state. A
                 // late directory notification must not overwrite that answer.
-                if row.installed != Some(true) {
+                if row.installed == Some(true) {
+                    row.enabled = row.enabled.or_else(|| app["isEnabled"].as_bool());
+                    row.accessible = row.accessible.or_else(|| app["isAccessible"].as_bool());
+                } else {
                     row.installed = app["isInstalled"].as_bool().or(row.installed);
                     row.enabled = app["isEnabled"].as_bool();
                     row.accessible = app["isAccessible"].as_bool();
@@ -205,7 +250,7 @@ impl Inventory {
         Ok(())
     }
 
-    fn servers(&mut self, v: &Value) -> Result<()> {
+    pub(super) fn servers(&mut self, v: &Value) -> Result<()> {
         for server in rows(&v["data"])? {
             let Some(title) = name(&server["name"]) else {
                 self.partial = true;
@@ -229,6 +274,19 @@ impl Inventory {
             ) else {
                 break;
             };
+            row.project_scoped = matches!(server["source"].as_str(), Some("project" | "repo"));
+            row.organization = matches!(
+                server["source"].as_str(),
+                Some("managed" | "policy" | "organization")
+            );
+            row.description = if row.organization {
+                "Organization-managed MCP server"
+            } else if !server["pluginId"].is_null() {
+                "Codex plugin MCP server"
+            } else {
+                "Codex MCP server"
+            }
+            .into();
             row.excludable = configurable && exclusion(&row.id).is_some();
             row.parents = [
                 parent("plugin", &server["pluginId"]),
@@ -246,14 +304,28 @@ impl Inventory {
                 Some("notLoggedIn") => Some(false),
                 _ => None,
             };
-            row.partial = !server["toolsError"].is_null();
+            row.restricted = matches!(
+                server["runtimeStatus"].as_str(),
+                Some("blocked" | "restricted")
+            );
+            row.partial = !server["toolsError"].is_null()
+                || (!server["tools"].is_null() && !server["tools"].is_object());
             row.accessible = match server["runtimeStatus"].as_str() {
-                _ if row.partial || row.authenticated == Some(false) => Some(false),
+                _ if row.partial || row.restricted || row.authenticated == Some(false) => {
+                    Some(false)
+                }
                 Some("connected") => Some(true),
                 Some("failed" | "disabled" | "cancelled") => Some(false),
                 _ => None,
             };
             let server_row = row.clone();
+            let source: [u8; 32] =
+                Sha256::digest(json!([id, server["connectorId"], server["source"]]).to_string())
+                    .into();
+            let previous = self.sources.entry(server_row.id.clone()).or_insert(source);
+            if *previous != source {
+                self.ambiguous.insert(server_row.id.clone());
+            }
             if let Some(tools) = server["tools"].as_object() {
                 for (tool, info) in tools {
                     if name(&info["name"]) != Some(tool.as_str()) {
@@ -284,6 +356,9 @@ impl Inventory {
                     {
                         entry.parents.push(app);
                     }
+                    entry.project_scoped = server_row.project_scoped;
+                    entry.organization = server_row.organization;
+                    entry.restricted = server_row.restricted;
                     entry.installed = server_row.installed;
                     entry.enabled = server_row.enabled;
                     entry.authenticated = server_row.authenticated;
@@ -295,14 +370,18 @@ impl Inventory {
         Ok(())
     }
 
-    fn skills(&mut self, v: &Value, cwd: &std::path::Path) -> Result<()> {
+    pub(super) fn skills(&mut self, v: &Value, cwd: &std::path::Path) -> Result<()> {
         for entry in rows(&v["data"])? {
             if entry["cwd"] != json!(cwd) {
                 self.partial = true;
                 continue;
             }
             self.partial |= entry["errors"].as_array().is_some_and(|a| !a.is_empty());
-            for skill in rows(&entry["skills"])? {
+            let Ok(skills) = rows(&entry["skills"]) else {
+                self.partial = true;
+                continue;
+            };
+            for skill in skills {
                 let Some(title) = skill_name(&skill["name"]) else {
                     self.partial = true;
                     continue;
@@ -327,6 +406,8 @@ impl Inventory {
                 };
                 row.parents = parent("plugin", &skill["pluginId"]).into_iter().collect();
                 row.installed = Some(true);
+                row.organization = scope == "Managed";
+                row.project_scoped = scope == "Project";
                 row.enabled = skill["enabled"].as_bool();
                 row.accessible = row.enabled;
                 if row.enabled == Some(true) && skill_mention(&skill["name"]).is_some() {
@@ -336,9 +417,104 @@ impl Inventory {
         }
         Ok(())
     }
+
+    pub(super) fn preview(&mut self, out: &mut Vec<Output>) {
+        let changed = std::mem::take(&mut self.unpublished);
+        if !changed.is_empty() {
+            let rows = changed
+                .into_iter()
+                .take(LIMIT)
+                .filter_map(|key| self.rows.get(&key).cloned())
+                .collect();
+            out.push(event(Event::NativePreview(rows)));
+        }
+    }
+
+    fn finish(&mut self) -> Output {
+        let mut records: Vec<_> = std::mem::take(&mut self.rows).into_values().collect();
+        // The conflicting page can arrive after all of an earlier source's
+        // tools. Resolve the whole relationship once, including those tools.
+        if !self.ambiguous.is_empty() {
+            for row in &mut records {
+                if self.ambiguous.contains(&row.id)
+                    || row
+                        .parents
+                        .iter()
+                        .any(|parent| self.ambiguous.contains(parent))
+                {
+                    row.partial = true;
+                    row.restricted = true;
+                    row.excludable = false;
+                    row.accessible = Some(false);
+                    row.enabled = None;
+                    row.authenticated = None;
+                    row.organization = false;
+                    row.project_scoped = false;
+                    row.parents.retain(|parent| self.ambiguous.contains(parent));
+                    row.description =
+                        "Multiple Codex sources returned the same server. Review them in Codex."
+                            .into();
+                }
+            }
+        }
+        records.sort_by_key(|row| {
+            let installed = row.installed == Some(true);
+            let available = row.accessible == Some(true);
+            (
+                !installed && !available,
+                !installed,
+                row.enabled == Some(false),
+            )
+        });
+        for row in &mut records {
+            if row.kind == "mcp" && row.partial && row.accessible.is_none() {
+                row.accessible = Some(false);
+            }
+        }
+        if !self.missing.is_empty() {
+            records.truncate(LIMIT - self.missing.len());
+            records.extend(self.missing.iter().map(|&category| Capability {
+                kind: "partial".into(),
+                id: category.into(),
+                partial: true,
+                ..Default::default()
+            }));
+        }
+        if records.len() > LIMIT {
+            self.partial = true;
+            records.truncate(LIMIT);
+        }
+        if self.partial && !records.iter().any(|row| row.partial) {
+            if records.len() == LIMIT {
+                records[LIMIT - 1].partial = true;
+            } else {
+                records.push(Capability {
+                    partial: true,
+                    ..Default::default()
+                });
+            }
+        }
+        event(Event::NativeInventory(records))
+    }
 }
 
 impl Adapter {
+    // At most one in-flight request per independent source, with a shared
+    // authenticated process. Only an explicit refresh needs the app directory.
+    pub(super) fn begin_discovery(&mut self, out: &mut Vec<Output>) {
+        for rpc in [
+            Rpc::NativeSkills,
+            Rpc::Servers,
+            Rpc::InstalledPlugins,
+            Rpc::Installed,
+        ] {
+            out.push(self.discover(rpc, None));
+        }
+        if !self.config.installed_only {
+            out.push(self.discover(Rpc::Apps, None));
+        }
+    }
+
     pub(super) fn discover(&mut self, rpc: Rpc, cursor: Option<&str>) -> Output {
         let params = match rpc {
             // Codex may push the entire app directory before *each* page.
@@ -347,80 +523,109 @@ impl Adapter {
             Rpc::Apps => json!({"limit":APP_PAGE,"cursor":cursor,"forceRefetch":false}),
             Rpc::Installed => json!({"forceRefresh":false}),
             Rpc::Plugins | Rpc::InstalledPlugins => json!({"cwds":[self.config.cwd]}),
-            Rpc::Servers => json!({"limit":1,"cursor":cursor,"detail":"toolsAndAuthOnly"}),
+            Rpc::Servers => {
+                json!({"limit":SERVER_PAGE,"cursor":cursor,"detail":"toolsAndAuthOnly"})
+            }
             Rpc::NativeSkills => json!({"cwds":[self.config.cwd],"forceReload":true}),
             _ => unreachable!(),
         };
-        self.request(rpc, params)
+        let idle = if self.config.installed_only {
+            INSTALLED_IDLE
+        } else {
+            FULL_IDLE
+        };
+        let deadline = Instant::now() + idle;
+        let output = self.request(rpc, params);
+        self.discovery.deadlines.insert(self.next, deadline);
+        output
+    }
+
+    pub(super) fn expire_discovery(&mut self, now: Instant) -> Vec<Output> {
+        let inventory = &mut self.discovery;
+        if !self.config.discovery || self.phase != Phase::Opening || inventory.deadlines.is_empty()
+        {
+            return vec![];
+        }
+        let total = inventory
+            .opened
+            .is_some_and(|start| now.saturating_duration_since(start) >= TOTAL);
+        // Never convert an empty scan or local configuration alone to a
+        // verified inventory. Leave those to the normal provider deadline.
+        if !(total || inventory.deadlines.values().any(|&end| now >= end))
+            || !inventory.rows.values().any(|item| {
+                !item.partial && (item.installed == Some(true) || item.accessible == Some(true))
+            })
+        {
+            return vec![];
+        }
+        inventory.deadlines.retain(|&id, end| {
+            if !total && now < *end {
+                return true;
+            }
+            let Some(rpc) = self.waiting.get(&id).copied() else {
+                return false;
+            };
+            let category = match rpc {
+                Rpc::Apps => "apps",
+                Rpc::Installed => "installed",
+                Rpc::Plugins | Rpc::InstalledPlugins => "plugins",
+                Rpc::Servers => "mcp",
+                Rpc::NativeSkills => "skills",
+                _ => return true,
+            };
+            self.waiting.remove(&id);
+            inventory.expired.insert(id, rpc);
+            inventory.missing.insert(category);
+            inventory.partial = true;
+            false
+        });
+        if self.waiting.is_empty() {
+            self.finish_discovery()
+        } else {
+            vec![]
+        }
+    }
+
+    fn finish_discovery(&mut self) -> Vec<Output> {
+        self.phase = Phase::Done;
+        vec![self.discovery.finish(), event(Event::Probed)]
     }
 
     pub(super) fn discovered(&mut self, rpc: Rpc, v: &Value) -> Outputs {
         let inventory = &mut self.discovery;
-        let next = match rpc {
-            Rpc::Apps => {
-                inventory.apps(&v["data"], false);
-                Rpc::Installed
-            }
-            Rpc::Installed => {
-                inventory.apps(&v["apps"], true);
-                Rpc::InstalledPlugins
-            }
+
+        match rpc {
+            Rpc::Apps => inventory.apps(&v["data"], false),
+            Rpc::Installed => inventory.apps(&v["apps"], true),
             Rpc::Plugins | Rpc::InstalledPlugins => {
-                inventory.partial |= inventory.plugins(v).is_err();
-                Rpc::Servers
+                inventory.partial |= inventory.plugins(v).is_err()
             }
-            Rpc::Servers => {
-                inventory.partial |= inventory.servers(v).is_err();
-                Rpc::NativeSkills
-            }
+            Rpc::Servers => inventory.partial |= inventory.servers(v).is_err(),
             Rpc::NativeSkills => {
-                inventory.partial |= inventory.skills(v, &self.config.cwd).is_err();
-                let mut records: Vec<_> =
-                    std::mem::take(&mut inventory.rows).into_values().collect();
-                records.sort_by_key(|row| {
-                    let installed = row.installed == Some(true);
-                    let available = row.accessible == Some(true);
-                    (
-                        !installed && !available,
-                        !installed,
-                        row.enabled == Some(false),
-                    )
-                });
-                if records.len() > LIMIT {
-                    inventory.partial = true;
-                    records.truncate(LIMIT);
-                }
-                if inventory.partial {
-                    if let Some(first) = records.first_mut() {
-                        first.partial = true;
-                    } else {
-                        records.push(Capability {
-                            partial: true,
-                            ..Default::default()
-                        });
-                    }
-                }
-                self.phase = Phase::Done;
-                return Ok(vec![
-                    event(Event::NativeInventory(records)),
-                    event(Event::Probed),
-                ]);
+                inventory.partial |= inventory.skills(v, &self.config.cwd).is_err()
             }
             _ => return Err(Error::Protocol),
-        };
+        }
+        let mut out = vec![];
         if !v["nextCursor"].is_null() {
+            let cursors = inventory.cursors.entry(rpc.name()).or_default();
             if matches!(rpc, Rpc::Apps | Rpc::Servers)
                 && let Some(cursor) = v["nextCursor"].as_str()
                 && !cursor.is_empty()
                 && cursor.len() <= 4096
-                && inventory.cursors.len() < 256
-                && inventory.cursors.insert(cursor.into())
+                && cursors.len() < MAX_PAGES
+                && cursors.insert(cursor.into())
             {
-                return Ok(vec![self.discover(rpc, Some(cursor))]);
+                out.push(self.discover(rpc, Some(cursor)));
+            } else {
+                inventory.partial = true;
             }
-            inventory.partial = true;
         }
-        inventory.cursors.clear();
-        Ok(vec![self.discover(next, None)])
+        if self.waiting.is_empty() {
+            return Ok(self.finish_discovery());
+        } else {
+            self.discovery.preview(&mut out);
+        }
+        Ok(out)
     }
 }

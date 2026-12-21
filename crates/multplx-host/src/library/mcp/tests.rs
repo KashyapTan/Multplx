@@ -1,3 +1,4 @@
+mod catalog;
 mod legacy;
 mod validation;
 
@@ -40,6 +41,26 @@ for line in sys.stdin:
         initialized = True
     elif method == 'tools/list':
         assert initialized
+        if '--large' in sys.argv:
+            batch = int(sys.argv[2])
+            count = int(sys.argv[3]) if len(sys.argv) > 3 else 1001
+            start = int(req['params'].get('cursor','0'))
+            tools = [dict(name=f'read_{n}', description='read' * 88, inputSchema={
+                'type':'object','properties':{'word':{'type':'string'}},'required':['word']
+            }) for n in range(start, min(start + batch, count))]
+            result = dict(tools=tools)
+            if start + batch < count:
+                result['nextCursor'] = str(start + batch)
+            else:
+                if (folder / 'duplicate').exists():
+                    tools.append(dict(name='read_0', inputSchema=dict(type='object')))
+                if (folder / 'changed').exists():
+                    tools[-1]['annotations'] = dict(readOnlyHint=False)
+                tools.append(dict(name='off', inputSchema=dict(type='object')))
+                tools.append(dict(name='huge', description='x'*140000, inputSchema=dict(type='object')))
+                tools.append(dict(name='unsupported',inputSchema={'type':'object','$ref':'https://invalid/'}))
+            reply(result)
+            continue
         if '--endless' in sys.argv:
             reply(dict(tools=[], nextCursor='more'))
             continue
@@ -107,7 +128,13 @@ fn run_test(
         tmp.path(),
         ("id", "rev", None),
         server,
-        call,
+        call.map_or(
+            Request::List {
+                query: None,
+                cursor: None,
+            },
+            |(name, args, digest)| Request::Call(name, args, digest),
+        ),
         &|| false,
         &|| Ok(()),
     )
@@ -187,7 +214,10 @@ fn stdio_cancellation_reaps_hanging_peer() {
         tmp.path(),
         ("id", "rev", None),
         &server,
-        None,
+        Request::List {
+            query: None,
+            cursor: None,
+        },
         &cancel,
         &|| Ok(()),
     )
@@ -334,7 +364,10 @@ fn http_peer(listen: TcpListener, path: &str) {
                 write_http(stream, "202 Accepted", "", "");
                 continue;
             }
-            "tools/list" => json!({"tools":[{"name":"read","inputSchema":{"type":"object"}}]}),
+            // A large listing is accepted even on a session-bound SSE
+            // response. Only the selected definition reaches the bridge.
+            "tools/list" => json!({"tools":[{"name":"read","inputSchema":{"type":"object"}},
+                {"name":"oversize","description":"x".repeat(FRAME),"inputSchema":{"type":"object"}}]}),
             "tools/call" => json!({"content":[{"type":"text","text":"fixture-http"}]}),
             _ => unreachable!(),
         };
@@ -378,6 +411,7 @@ fn streamable_http_json_and_sse_round_trip() {
     assert!(!item.detail.contains("features"));
     let peer = std::thread::spawn(move || http_peer(listen, &target));
     let inventory = run_test(&tmp, &server, None).unwrap();
+    assert_eq!(inventory["unavailable"][0]["name"], "oversize");
     let digest = inventory["tools"][0]["schema_digest"].as_str().unwrap();
     let result = run_test(&tmp, &server, Some(("read", &json!({}), digest))).unwrap();
     assert_eq!(result["content"][0]["text"], "fixture-http");
@@ -446,7 +480,10 @@ fn http_cancellation_interrupts_a_blocked_response() {
         tmp.path(),
         ("id", "rev", None),
         &server,
-        None,
+        Request::List {
+            query: None,
+            cursor: None,
+        },
         &|| rx.try_recv().is_ok(),
         &|| Ok(()),
     )
@@ -501,7 +538,18 @@ fn deadline_expires_while_waiting_for_stdio_response() {
         cancelled: &|| false,
     };
     assert_eq!(
-        run(&mut session, &server, None, &budget, &[], &|| Ok(())).unwrap_err(),
+        run(
+            &mut session,
+            &server,
+            Request::List {
+                query: None,
+                cursor: None
+            },
+            &budget,
+            &[],
+            &|| Ok(())
+        )
+        .unwrap_err(),
         EXPIRED
     );
 }
@@ -589,7 +637,7 @@ fn revoke_during_paginated_listing_prevents_calls() {
         tmp.path(),
         ("id", "rev", None),
         &server,
-        Some(("echo", &json!({"word":"ok"}), digest)),
+        Request::Call("echo", &json!({"word":"ok"}), digest),
         &|| false,
         &|| {
             seen.set(seen.get() + 1);
