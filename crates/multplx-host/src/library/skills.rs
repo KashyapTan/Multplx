@@ -1,11 +1,12 @@
 //! Read-only inspection of reviewed skill bundles. Only an approved provider
 //! execution may request a temporary working copy, outside provider search paths.
 mod delivery;
+mod links;
 mod privacy;
 use super::{Approved, Candidate, Payload, Skill, discovery};
 pub(crate) use delivery::{Bundles, Delivery, attachment, read, selected};
 use multplx_core::mcp::visible;
-pub(crate) use privacy::{private_file, private_header, sensitive};
+pub(crate) use privacy::{private_file, private_header, sensitive, sensitive_arguments};
 use rustix::fs::Dir;
 use serde::{Deserialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
@@ -28,7 +29,7 @@ const RESTRICTED: &str =
     "Remove hidden settings, plugin manifests and automatic hooks. Helpers can be kept in scripts.";
 const HEADER: &str =
     "Use valid YAML frontmatter with a name and description, followed by instructions.";
-pub(crate) const PRIVACY: &str = "Keep credentials and .env files outside the skill. Use a path in the helper or placeholders in .env.example.";
+pub(crate) const PRIVACY: &str = "Keep credentials and .env files outside the skill. Replace embedded values with environment variable or Keychain references. Use placeholders in .env.example, then rescan.";
 const UNAVAILABLE: &str = "This skill or reference is unavailable for this request.";
 
 type Check<T> = Result<T, &'static str>;
@@ -115,6 +116,8 @@ fn asset(path: &str, bytes: &[u8]) -> bool {
 }
 
 struct Bundle {
+    inspecting: Option<String>,
+    links: BTreeMap<String, String>,
     assets: BTreeMap<String, String>,
     asset_bytes: BTreeMap<String, Vec<u8>>,
     total: u64,
@@ -146,6 +149,7 @@ impl Bundle {
             if matches!(name, ".DS_Store" | "__pycache__" | ".gitignore") {
                 continue;
             }
+            self.inspecting = None;
             if private_file(name) {
                 return Err(PRIVACY);
             }
@@ -167,6 +171,11 @@ impl Bundle {
             if key.len() > 256 {
                 return Err(UNSAFE);
             }
+            if let Some(target) = links::target(&dir, name, &key)? {
+                self.links.insert(key, target);
+                continue;
+            }
+            self.inspecting = Some(key.clone());
             let path = Path::new(&key);
             if discovery::open_relative(root, path, true).is_ok() {
                 self.collect(root, &format!("{key}/"), depth + 1)?;
@@ -232,6 +241,7 @@ impl Bundle {
     }
 
     fn parse(mut self, item: &mut Candidate) -> Check<()> {
+        item.detail = "Check SKILL.md and its frontmatter.".into();
         let raw = self.files.remove(DOC).ok_or("Missing SKILL.md.")?;
         let mut lines = raw.trim_start_matches('\u{feff}').lines();
         if lines.next() != Some("---") {
@@ -312,13 +322,15 @@ impl Bundle {
                 "This skill does not allow user invocation. Leave it in the original provider.",
             );
         }
-        if let Some(policy) = self.files.remove(POLICY) {
-            let config: Config = serde_saphyr::from_str(&policy).map_err(
-                |_| "Unsupported skill policy or tool dependencies in agents/openai.yaml.",
+        let policy = self.files.remove(POLICY);
+        if let Some(policy) = &policy {
+            let config: Config = serde_saphyr::from_str(policy).map_err(
+                |_| "Check policy and tool dependencies in agents/openai.yaml. Keep provider-specific rules with the original provider.",
             )?;
             item.manual |= config.policy.is_some_and(|p| !p.allow_implicit_invocation);
         }
-        let bundled = extended
+        let bundled = !self.links.is_empty()
+            || extended
             || !self.assets.is_empty()
             || !self.executable.is_empty()
             || self.files.keys().any(|key| !inline_text(key))
@@ -348,10 +360,25 @@ impl Bundle {
         if extended {
             item.warnings.push("Additional frontmatter is kept as metadata. It does not change the destination’s settings.".into());
         }
+        if !self.links.is_empty() {
+            item.warnings.push(format!("{} internal file link(s) will be materialized from the reviewed files in this skill.", self.links.len()));
+        }
+        let scripts = files
+            .iter()
+            .filter(|s| s.starts_with("scripts/") || s.ends_with(" (executable)"))
+            .count();
+        let sql = files
+            .iter()
+            .filter(|s| s.to_ascii_lowercase().ends_with(".sql"))
+            .count();
+        if scripts > 0 || sql > 0 {
+            item.warnings.push(format!("Review {scripts} script or executable file(s) and {sql} SQL reference(s). Verify any external dependencies and credential references in the source before enabling."));
+        }
         if bundled && !files.is_empty() {
             item.warnings.push("Files are copied to a temporary folder at use. Import never runs helpers. Provider permissions still apply.".into());
         }
         item.payload = Some(Payload::Skill(Skill {
+            policy,
             assets: self.assets,
             asset_bytes: self.asset_bytes,
             instructions,
@@ -385,6 +412,8 @@ pub(crate) fn inspect_at(dir: &Path, pinned: &File) -> Candidate {
         ..Default::default()
     };
     let mut bundle = Bundle {
+        inspecting: None,
+        links: BTreeMap::new(),
         total: TOTAL_BYTES,
         assets: BTreeMap::new(),
         asset_bytes: BTreeMap::new(),
@@ -393,17 +422,35 @@ pub(crate) fn inspect_at(dir: &Path, pinned: &File) -> Candidate {
         executable: Vec::new(),
         remaining: BUNDLE_BYTES,
     };
-    let result = bundle.collect(pinned, "", 0).and_then(|()| {
-        bundle.executable.sort_unstable();
-        // Keep prior fingerprints byte-for-byte for plain text imports.
-        item.fingerprint = if bundle.executable.is_empty() && bundle.assets.is_empty() {
-            super::digest(&bundle.files)
-        } else {
-            super::digest(&(&bundle.files, &bundle.executable, &bundle.assets))
-        }
-        .map_err(|_| UNSAFE)?;
-        bundle.parse(&mut item)
-    });
+    let result = bundle
+        .collect(pinned, "", 0)
+        .inspect_err(|reason| {
+            if let Some(path) = &bundle.inspecting {
+                if *reason == PRIVACY {
+                    item.recovery_file = Some(path.clone());
+                }
+                item.detail = format!("Check {path} in the source skill folder.");
+            }
+        })
+        .and_then(|()| {
+            bundle.materialize_links()?;
+            bundle.executable.sort_unstable();
+            // Keep prior fingerprints byte-for-byte for plain text imports.
+            item.fingerprint = if !bundle.links.is_empty() {
+                super::digest(&(
+                    &bundle.files,
+                    &bundle.executable,
+                    &bundle.assets,
+                    &bundle.links,
+                ))
+            } else if bundle.executable.is_empty() && bundle.assets.is_empty() {
+                super::digest(&bundle.files)
+            } else {
+                super::digest(&(&bundle.files, &bundle.executable, &bundle.assets))
+            }
+            .map_err(|_| UNSAFE)?;
+            bundle.parse(&mut item)
+        });
     item.blocked = result.err().map(str::to_owned);
     item
 }

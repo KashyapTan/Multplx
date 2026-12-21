@@ -184,7 +184,7 @@ fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
     assert!(events.contains(&Output::Event(Event::AccountDisplay("a…@e…".into()))));
     assert!(events.contains(&Output::Event(Event::Efforts {
         model: "composer".into(),
-        efforts: vec!["high".into(), "low".into()]
+        efforts: vec!["low".into(), "high".into()]
     })));
     assert_eq!(events.last(), Some(&Output::Event(Event::Probed)));
     c.private_login = false;
@@ -664,13 +664,7 @@ fn full_access_requests_agent_without_trusting_or_answering_for_the_user() {
     let adapter = cursor::new(&c).unwrap();
     assert_eq!(
         adapter.args(),
-        [
-            "/isolated/bin/index.js",
-            "--sandbox",
-            "disabled",
-            "--force",
-            "acp"
-        ]
+        ["/isolated/bin/index.js", "--sandbox", "disabled", "acp"]
     );
     assert_eq!(adapter.env(), cursor::new(&config()).unwrap().env());
     assert_eq!(
@@ -753,4 +747,264 @@ fn full_checkpoint_only_verifies_saved_agent_mode_and_never_requests_run_everyth
         }),
         Err(Error::Policy)
     );
+}
+
+fn dynamic_model(thinking: &str, effort: &str, fast: bool) -> Value {
+    json!({"value":"composer","configOptions":[
+        {"id":"thinking","category":"thought_level","name":"Thinking","type":"select","currentValue":thinking,
+            "options":[{"group":"options","name":"Thinking","options":[{"group":"usage","name":"Usage","options":["false","true"]}]}]},
+        {"id":"effort","category":"thought_level","name":"Effort","type":"select","currentValue":effort,"options":["low","high"]},
+        {"id":"fast","type":"boolean","category":"speed","currentValue":fast},
+        {"id":"future","type":"slider","category":"thought_level","currentValue":12}
+    ]})
+}
+
+fn dynamic_session(thinking: &str, effort: &str, fast: bool) -> Value {
+    let mut state = options("ask", "composer", "low");
+    let controls = state["configOptions"].as_array_mut().unwrap();
+    controls.pop();
+    controls.extend(
+        dynamic_model(thinking, effort, fast)["configOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned(),
+    );
+    state
+}
+
+#[test]
+fn catalog_keeps_independent_controls_and_degrades_only_an_incompatible_entry() {
+    let c = Config {
+        probe: true,
+        ..config()
+    };
+    let (mut adapter, _) = init(&c, status());
+    let models = json!({"models":[
+        {"value":"bad model ID"},
+        {"value":"other","configOptions":[{"id":"future","type":"select","options":[]}]},
+        {"value":"duplicate"},{"value":"duplicate"},
+        dynamic_model("true","high",false)
+    ]});
+    let out = adapter.handle(reply(2, models)).unwrap();
+    assert!(out.contains(&Output::Event(Event::Models(vec![
+        "other".into(),
+        "composer".into()
+    ]))));
+    assert!(out.contains(&Output::Event(Event::Efforts {
+        model: "composer".into(),
+        efforts: vec!["low".into(), "high".into()]
+    })));
+    let controls = out
+        .iter()
+        .find_map(|o| match o {
+            Output::Event(Event::Controls { model, controls }) if model == "composer" => {
+                Some(controls)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(controls.len(), 3);
+    assert_eq!(controls[0].id, "thinking");
+    assert_eq!(controls[0].current.as_deref(), Some("true"));
+    assert_eq!(controls[0].groups["false"], ["Thinking", "Usage"]);
+    assert_eq!(controls[1].values, ["false", "true"]);
+    assert!(controls[2].values.is_empty());
+    assert_eq!(out.last(), Some(&Output::Event(Event::Probed)));
+}
+
+#[test]
+fn independent_options_are_set_by_id_then_verified_on_new_and_resumed_sessions() {
+    for resume in [false, true] {
+        let c = Config {
+            resume: resume.then(|| "saved".into()),
+            apply_preferences: true,
+            effort: Some("high".into()),
+            options: [
+                ("thinking".into(), "true".into()),
+                ("fast".into(), "true".into()),
+            ]
+            .into(),
+            ..config()
+        };
+        let (mut adapter, _) = init(&c, status());
+        let mut out = adapter
+            .handle(reply(
+                2,
+                json!({"models":[dynamic_model("false","low",false)]}),
+            ))
+            .unwrap();
+        let mut seq = 3;
+        if resume {
+            assert_eq!(send(&out)["method"], "session/list");
+            out = adapter
+                .handle(reply(seq, json!({"sessions":[],"nextCursor":"opaque=="})))
+                .unwrap();
+            assert_eq!(send(&out)["params"]["cursor"], "opaque==");
+            seq += 1;
+            out = adapter
+                .handle(reply(
+                    seq,
+                    json!({"sessions":[{"sessionId":"saved","cwd":c.cwd}]}),
+                ))
+                .unwrap();
+            seq += 1;
+            assert_eq!(send(&out)["method"], "session/load");
+        } else {
+            assert_eq!(send(&out)["method"], "session/new");
+        }
+        for (state, id, value) in [
+            (
+                dynamic_session("false", "low", false),
+                "thinking",
+                json!("true"),
+            ),
+            (
+                dynamic_session("true", "low", false),
+                "effort",
+                json!("high"),
+            ),
+            (dynamic_session("true", "high", false), "fast", json!(true)),
+        ] {
+            out = adapter.handle(reply(seq, state)).unwrap();
+            let request = send(&out);
+            assert_eq!(request["method"], "session/set_config_option");
+            assert_eq!(request["params"]["configId"], id);
+            assert_eq!(request["params"]["value"], value);
+            if value.is_boolean() {
+                assert_eq!(request["params"]["type"], "boolean");
+            }
+            seq += 1;
+        }
+        out = adapter
+            .handle(reply(seq, dynamic_session("true", "high", true)))
+            .unwrap();
+        assert!(matches!(
+            out.last(),
+            Some(Output::Event(Event::Ready { .. }))
+        ));
+        let mut update = dynamic_session("false", "high", true);
+        update["sessionUpdate"] = json!("config_option_update");
+        assert_eq!(adapter.handle(Input::Frame(json!({"method":"session/update","jsonrpc":"2.0","params":{"sessionId":"saved","update":update}}))),Err(Error::Model));
+    }
+}
+
+#[test]
+fn unknown_controls_keep_provider_defaults_and_cannot_change_permissions() {
+    for id in ["future", "mode", "model", "effort", "absent"] {
+        let c = Config {
+            options: [(id.into(), "agent".into())].into(),
+            ..config()
+        };
+        let (mut adapter, _) = init(&c, status());
+        assert_eq!(
+            adapter.handle(reply(
+                2,
+                json!({"models":[dynamic_model("true","high",true)]})
+            )),
+            Err(Error::Model)
+        );
+    }
+    let (mut adapter, _) = init(&config(), status());
+    adapter
+        .handle(reply(
+            2,
+            json!({"models":[dynamic_model("true","high",true)]}),
+        ))
+        .unwrap();
+    let out = adapter
+        .handle(reply(3, dynamic_session("true", "high", true)))
+        .unwrap();
+    assert!(matches!(
+        out.last(),
+        Some(Output::Event(Event::Ready { .. }))
+    ));
+    assert!(!out.iter().any(|o| matches!(o, Output::Send(_))));
+}
+
+#[test]
+fn an_updated_control_must_not_reuse_a_selected_id_for_privileged_settings() {
+    for category in ["auth", "mode", "model"] {
+        let c = Config {
+            options: [("thinking".into(), "true".into())].into(),
+            ..config()
+        };
+        let (mut adapter, _) = init(&c, status());
+        adapter
+            .handle(reply(
+                2,
+                json!({"models":[dynamic_model("false","low",false)]}),
+            ))
+            .unwrap();
+        let mut state = dynamic_session("false", "low", false);
+        assert_eq!(state["configOptions"][2]["id"], "thinking");
+        state["configOptions"][2]["category"] = json!(category);
+        assert_eq!(adapter.handle(reply(3, state)), Err(Error::Model));
+    }
+}
+
+#[test]
+fn native_fetch_and_workspace_diff_preserve_individual_tool_approval() {
+    for (kind, title, content, expected) in [
+        (
+            "fetch",
+            "Fetch https://example.invalid",
+            Value::Null,
+            "example.invalid",
+        ),
+        (
+            "edit",
+            "Update README",
+            json!([{"type":"diff","path":"README","oldText":"example","newText":"current"}]),
+            "current",
+        ),
+    ] {
+        let c = Config {
+            role: "implementer".into(),
+            writable: kind == "edit",
+            ..config()
+        };
+        let mut a = running(&c);
+        let out=a.handle(Input::Frame(json!({
+            "jsonrpc":"2.0","method":"session/request_permission","id":22,
+            "params":{"sessionId":"saved","toolCall":{"kind":kind,"toolCallId":"one","title":title,"content":content},
+            "options":[{"kind":"allow_always","optionId":"persist","name":"Allow always"},
+                       {"kind":"allow_once","optionId":"ok","name":"Only once"},
+                       {"kind":"reject_once","optionId":"no","name":"Deny"}]}
+        }))).unwrap();
+        let Some(Output::Event(Event::Permission { id, summary })) = out.last() else {
+            panic!()
+        };
+        assert!(summary.contains(expected));
+        let answer = a
+            .handle(Input::Decide {
+                id: id.clone(),
+                allow: false,
+            })
+            .unwrap();
+        assert_eq!(send(&answer)["result"]["outcome"]["optionId"], "no");
+    }
+}
+
+#[test]
+fn workspace_refusal_and_quota_errors_have_individual_remedies() {
+    for (message, expected) in [
+        (
+            "Workspace Trust Required: selected directory",
+            Error::CursorWorkspace,
+        ),
+        (
+            "Organization policy does not permit the operation",
+            Error::OrganizationPolicy,
+        ),
+        ("Spending limit reached", Error::Quota),
+    ] {
+        let (mut adapter, _) = session(&config());
+        assert_eq!(
+            adapter.handle(Input::Frame(
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32600,"message":message}})
+            )),
+            Err(expected)
+        );
+    }
 }

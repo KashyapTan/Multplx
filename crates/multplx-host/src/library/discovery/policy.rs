@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(in crate::library) struct Policy {
     disabled: BTreeSet<String>,
+    plugins: BTreeSet<(&'static str, String)>,
     paths: BTreeSet<PathBuf>,
     manual: BTreeSet<String>,
     servers: BTreeSet<(&'static str, String)>,
@@ -22,6 +23,22 @@ impl Policy {
     }
 
     pub(super) fn load(&mut self, source: &'static str, file: &Path, home: &Path, data: &Value) {
+        for field in ["plugins", "enabledPlugins"] {
+            if let Some(table) = data[field].as_object() {
+                for (name, value) in table {
+                    if value == false || value["enabled"] == false || value["disabled"] == true {
+                        self.plugins
+                            .insert((source, name.split('@').next().unwrap_or(name).to_owned()));
+                    }
+                }
+            }
+        }
+        if let Some(plugins) = data["disabledPlugins"].as_array() {
+            for name in plugins.iter().filter_map(Value::as_str) {
+                self.plugins
+                    .insert((source, name.split('@').next().unwrap_or(name).to_owned()));
+            }
+        }
         if self.skill_settings(file, home, data).is_none() || self.skill_permissions(data).is_none()
         {
             self.unsafe_skills.insert(source);
@@ -208,6 +225,17 @@ impl Policy {
             return None;
         }
         Some(())
+    }
+
+    pub(super) fn plugin_disabled(
+        &self,
+        source: &'static str,
+        plugin: &str,
+        item: &Candidate,
+    ) -> bool {
+        self.plugins.contains(&(source, plugin.to_owned()))
+            || self.disabled.contains(&format!("{plugin}:{}", item.name))
+            || self.server_disabled(source, &format!("plugin_{plugin}_{}", item.name))
     }
 
     pub(super) fn server_disabled(&self, source: &'static str, name: &str) -> bool {

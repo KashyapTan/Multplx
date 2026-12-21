@@ -77,21 +77,24 @@ extension NativeSessionTests {
         let home = try WelcomeHome()
         defer { home.remove() }
         let peer = SettingsPeer("missing")
+        await peer.supportsCLI(true)
         await peer.setCandidate(["origin": "homebrew", "version": "0.174.0",
                                  "path": "/opt/homebrew/Caskroom/codex/0.174.0/bin/codex"])
         let workspace = await home.open(peer)
         let view = home.mount(workspace)
         defer { view.close() }
-        try await view.wait(for: "passive package detection") {
-            workspace.providerConnections.setup.phase == .package && !view.views(NSScrollView.self).isEmpty
+        try await view.wait(for: "native account preview") {
+            workspace.providerConnections.setup.offers(.connect) && !view.views(NSScrollView.self).isEmpty
         }
         #expect(workspace.setupHomeID == "home")
         #expect(workspace.sheet == nil)
-        #expect(workspace.providerConnections.setup.title.contains("0.174.0"))
+        #expect(workspace.providerConnections.setup.title.contains("te…@ex…"))
         await workspace.reconcile()
         #expect(await peer.detections == 1)
-        #expect(await peer.changes.isEmpty)
-        #expect(await peer.adoptions.isEmpty)
+        #expect(await peer.changes == ["adopt_provider"])
+        #expect(await peer.adoptions.first?.expected == "0.174.0")
+        #expect(await peer.previews == 1)
+        #expect(await peer.connectSources.isEmpty)
 
         view.window.displayIfNeeded()
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -103,7 +106,7 @@ extension NativeSessionTests {
         }
         #expect(workspace.sheet == nil)
         #expect(await peer.detections == 1)
-        #expect(await peer.changes.isEmpty)
+        #expect(await peer.changes == ["adopt_provider"])
         let reopened = await home.open(SettingsPeer("installed"))
         #expect(reopened.setupHomeID == nil)
         let different = await home.open(WelcomePeer(home.snapshot("other")))
@@ -116,15 +119,17 @@ extension NativeSessionTests {
         let home = try WelcomeHome()
         defer { home.remove() }
         let peer = SettingsPeer("installed")
+        await peer.supportsCLI(true)
         let workspace = await home.open(peer)
         let view = home.mount(workspace)
         defer { view.close() }
         try await view.wait(for: "initial setup") {
-            workspace.setupHomeID != nil && !view.views(NSScrollView.self).isEmpty
+            workspace.setupHomeID != nil && workspace.providerConnections.setup.offers(.connect) && !view.views(NSScrollView.self).isEmpty
         }
         #expect(workspace.providerConnections.setup.phase == .account)
         #expect(await peer.detections == 0)
         await peer.setUsageMode("no-models")
+        await peer.supportsCLI(true, source: "cli")
         await peer.finish()
         await workspace.reconcile()
         #expect(workspace.setupHomeID == "home")

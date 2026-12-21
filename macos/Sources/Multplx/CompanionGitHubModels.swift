@@ -2,17 +2,22 @@ import Foundation
 
 enum GitHubError: Error, Equatable, LocalizedError {
     case configuration, device, expired, denied, signIn, keychain, server, missing, sso
+    case cliMissing, cliLogin, cliFailed, selection
     case privileges, installation, invalid, offline, moved, rate(Date)
 
     var errorDescription: String? {
         switch self {
+        case .cliMissing: "Install GitHub CLI, then retry. Your organization can also provide a GitHub App."
+        case .cliLogin: "GitHub CLI needs a sign-in for this host. Check your active account or continue in the browser."
+        case .cliFailed: "GitHub CLI couldn’t complete sign-in. Check your network and organization policy, then retry."
+        case .selection: "Select this repository in the GitHub panel to allow pull request reads."
         case .configuration: "Enter the registered client ID and an exact HTTPS GitHub origin."
         case .device: "Ask your administrator to enable device authorization for the read-only GitHub App."
         case .expired: "The device code expired. Start sign-in again."
         case .denied: "GitHub denied access. Check organization approval and repository access."
         case .signIn: "Authorization expired or changed. Sign in again."
         case .keychain: "Couldn’t access the private Keychain. Check app signing and unlock your Mac."
-        case .server: "This reader requires Enterprise Server 3.23 and its own GitHub App registration."
+        case .server: "Check your Enterprise Server version and API availability with your administrator."
         case .missing: "Resource missing or private. Check your installation, permissions and SSO."
         case .sso: "Start a SAML session with your organization and reauthorize the app."
         case .privileges: "Use a GitHub App limited to read-only Metadata, Pull requests, Checks and Commit statuses."
@@ -71,9 +76,25 @@ struct GitHubRegistration: Hashable, Sendable {
     let site: GitHubSite
     let client: String
 
+    // CLI sessions have no client ID. They never use the app device or Keychain routes.
+    var usesCLI: Bool { client.isEmpty }
+
+    init(cli site: GitHubSite) {
+        self.site = site
+        client = ""
+    }
+
+    static func standard(_ site: GitHubSite, bundledClient: String?) -> Self {
+        if site.kind == .cloud, let bundledClient, let app = try? Self(site: site, client: bundledClient) {
+            return app
+        }
+        return Self(cli: site)
+    }
+
     init(site: GitHubSite, client: String) throws {
         guard client.range(of: #"^[a-zA-Z0-9._-]{6,128}$"#, options: .regularExpression) != nil,
-              !client.hasPrefix("gh") else { throw GitHubError.configuration }
+              !client.hasPrefix("gh"), !client.hasPrefix("github_pat_"),
+              client.rangeOfCharacter(from: .newlines) == nil else { throw GitHubError.configuration }
         self.site = site
         self.client = client
     }
@@ -167,7 +188,7 @@ struct GitHubSnapshot: Equatable, Sendable {
 }
 
 /// Only a normalized, credential-free host/owner/repository from the checkout.
-struct GitHubRepository: Equatable, Sendable {
+struct GitHubRepository: Hashable, Sendable {
     let site: GitHubSite
     let name: String
 
@@ -198,4 +219,29 @@ struct GitHubOpenPulls: Sendable {
     let items: [Item]
     let more: Bool
     let observed: Date
+}
+
+struct GitHubAccess: Equatable, Sendable {
+    var organizations: [String] = []
+    var repositories: [GitHubRepository] = []
+    var warnings: [String] = []
+}
+
+/// Keep GH_TOKEN, GH_HOST, browser overrides, debug logs and unrelated provider
+/// settings out of the CLI. Sign-in is always scoped to the chosen host.
+struct GitHubCLIProfile {
+    let home: URL
+    let environment: [String: String]
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         source: [String: String] = ProcessInfo.processInfo.environment) {
+        self.home = home
+        var env = ["HOME": home.path, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "LANG": "en_US.UTF-8",
+                   "GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1"]
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+                     "SSL_CERT_FILE", "SSL_CERT_DIR", "XDG_CONFIG_HOME", "GH_CONFIG_DIR"] {
+            env[name] = source[name]
+        }
+        environment = env
+    }
 }

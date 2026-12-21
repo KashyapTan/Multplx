@@ -11,7 +11,7 @@ const CODEX_TOOLS: &str =
 const MAX_FILES: usize = 4096;
 const PACKAGE_LIMIT: u64 = 2 * LIMIT;
 // Complete tree digest of the first-install archive after stripping dist-package/.
-const CURSOR_INSTALL: &str = "2026.12.15-99da7c2";
+pub(super) const CURSOR_INSTALL: &str = "2026.12.15-99da7c2";
 const CURSOR_TREE: &str = "f4e6875cefb428aea973df471b74ed1615706fc46418101200579a66e88748df";
 
 #[derive(PartialEq, Eq)]
@@ -74,21 +74,19 @@ impl Package {
         Ok(())
     }
 
-    /// Never run an unverified candidate. The signed, staged copy may
-    /// report its own version only after an explicit import, in a disposable
-    /// profile with no inherited credentials, startup files or user PATH.
-    /// Cursor and reviewed packages already have complete vendor tree pins.
     pub(super) fn confirm_version(&mut self, dir: &Path) -> Result<(), Error> {
+        self.probe(&dir.join(self.entry()))
+    }
+
+    /// Check a signed executable only after authentication. No personal
+    /// credentials or startup files are needed to obtain the version.
+    pub(super) fn probe(&mut self, executable: &Path) -> Result<(), Error> {
         if !self.external || !matches!(self.layout, Layout::Codex | Layout::Claude) {
             return Ok(());
         }
         let scratch = tempfile::tempdir().map_err(io_error)?;
         let home = scratch.path().canonicalize().map_err(io_error)?;
-        let mut command = Command::new(dir.join(self.entry()));
-        command.arg("--version").env_clear().current_dir(&home);
-        for key in ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
-            command.env(key, &home);
-        }
+        let command = self.version_command(executable, &home)?;
         #[cfg(not(test))]
         let guard = std::env::current_exe().map_err(io_error)?;
         #[cfg(test)]
@@ -102,8 +100,66 @@ impl Package {
         if proof.code != Some(0) {
             return Err(Error::Protocol);
         }
-        if self.layout == Layout::Claude && self.version == "unversioned" {
-            let version = std::str::from_utf8(&bytes)
+        self.accept_version(&bytes)
+    }
+
+    fn version_command(&self, executable: &Path, home: &Path) -> Result<Command, Error> {
+        let mut command = Command::new(executable);
+        let provider = if self.layout == Layout::Claude {
+            "claude"
+        } else {
+            "codex"
+        };
+        crate::providers::driver::environment::configure_native(&mut command, provider, home)?;
+        // A version check runs before any account consent. Preserve the
+        // resolved identity and networking but isolate all profile paths.
+        let probe_environment: Vec<_> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                matches!(
+                    key.to_str()?,
+                    "USER"
+                        | "LOGNAME"
+                        | "LANG"
+                        | "PATH"
+                        | "NODE_EXTRA_CA_CERTS"
+                        | "SSL_CERT_FILE"
+                        | "SSL_CERT_DIR"
+                        | "NODE_USE_SYSTEM_CA"
+                        | "NODE_USE_ENV_PROXY"
+                        | "HTTPS_PROXY"
+                        | "HTTP_PROXY"
+                        | "NO_PROXY"
+                        | "ALL_PROXY"
+                        | "https_proxy"
+                        | "http_proxy"
+                        | "no_proxy"
+                        | "all_proxy"
+                )
+                .then_some((key.to_owned(), value?.to_owned()))
+            })
+            .collect();
+        command
+            .arg("--version")
+            .env_clear()
+            .envs(probe_environment)
+            .current_dir(home);
+        for key in ["HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            command.env(key, home);
+        }
+        Ok(command)
+    }
+
+    fn accept_version(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if self.layout == Layout::Codex && self.version == "unversioned" {
+            let version = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|line| line.trim().strip_prefix("codex-cli "))
+                .ok_or(Error::Protocol)?;
+            ensure(version::supported("codex", version))?;
+            self.version = version.into();
+        } else if self.layout == Layout::Claude && self.version == "unversioned" {
+            let version = std::str::from_utf8(bytes)
                 .ok()
                 .and_then(|line| line.trim().strip_suffix(" (Claude Code)"))
                 .ok_or(Error::Protocol)?;
@@ -116,10 +172,23 @@ impl Package {
             } else {
                 self.version = version.to_owned();
             }
-        } else if !agrees(self.layout, &self.version, &bytes) {
+        } else if !agrees(self.layout, &self.version, bytes) {
             return Err(Error::Protocol);
         }
         Ok(())
+    }
+
+    pub(super) fn standalone_codex(source: &Path) -> Result<Self, Error> {
+        let mut release = Self::from(CODEX[0]);
+        release.files = release.entry().into();
+        release.version = "unversioned".into();
+        release.external = true;
+        release.sha256 = digest(&mut checked_file(source)?)?;
+        release.tree = tree_digest(BTreeMap::from([(
+            release.entry().into(),
+            release.sha256.clone(),
+        )]));
+        Ok(release)
     }
 
     pub(in crate::providers::registry) fn resolve(id: &str, source: &Path) -> Result<Self, Error> {
@@ -240,7 +309,7 @@ fn agrees(layout: Layout, version: &str, bytes: &[u8]) -> bool {
     }
 }
 
-fn tree_digest(files: BTreeMap<String, String>) -> String {
+pub(super) fn tree_digest(files: BTreeMap<String, String>) -> String {
     let mut hash = Sha256::new();
     for (name, sha) in files {
         hash.update(format!("{name} {sha}\n"));
@@ -261,7 +330,7 @@ fn file_name(name: &Path) -> Result<&str, Error> {
     Ok(name)
 }
 
-fn cursor_files(root: &Path) -> Result<String, Error> {
+pub(super) fn cursor_files(root: &Path) -> Result<String, Error> {
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
     let mut budget = MAX_FILES;
@@ -372,6 +441,85 @@ mod tests {
                 .unwrap();
         }
         archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn version_command_preserves_identity_but_isolates_profile_and_working_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let source = home.join("inert");
+        for release in [CODEX[0], CLAUDE] {
+            let command = Package::from(release)
+                .version_command(&source, &home)
+                .unwrap();
+            assert_eq!(command.get_program(), source.as_os_str());
+            assert_eq!(command.get_current_dir(), Some(home.as_path()));
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--version"]);
+            let vars: BTreeMap<_, _> = command
+                .get_envs()
+                .map(|(k, v)| (k.to_str().unwrap(), v.unwrap()))
+                .collect();
+            for key in ["HOME", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+                assert_eq!(vars[key], home.as_os_str());
+            }
+            assert_eq!(vars["USER"], vars["LOGNAME"]);
+            assert!(!vars["USER"].is_empty() && !vars["PATH"].is_empty());
+            for key in [
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "AWS_PROFILE",
+                "AWS_SHARED_CREDENTIALS_FILE",
+                "XDG_CONFIG_HOME",
+            ] {
+                assert!(!vars.contains_key(key));
+            }
+        }
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn standalone_version_answers_require_the_expected_product_and_a_supported_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().canonicalize().unwrap().join("codex");
+        fs::write(&source, b"inert").unwrap();
+        let mut codex = Package::standalone_codex(&source).unwrap();
+        for response in [
+            "codex-cli 0.173.99",
+            "wrong 1.0.0",
+            "codex-cli 1.2.3\nextra",
+        ] {
+            assert!(codex.accept_version(response.as_bytes()).is_err());
+            assert_eq!(codex.version, "unversioned");
+        }
+        codex
+            .accept_version(b"codex-cli 0.179.0-alpha.5.1\n")
+            .unwrap();
+        assert_eq!(codex.version, "0.179.0-alpha.5.1");
+        assert_eq!(
+            codex.accept_version(b"codex-cli 0.180.0"),
+            Err(Error::Protocol)
+        );
+        let mut claude = Package::from(CLAUDE);
+        claude.version = "unversioned".into();
+        claude.external = true;
+        assert_eq!(
+            claude.accept_version(b"2.1.331 (Claude Code)"),
+            Err(Error::Unsupported)
+        );
+        claude.sha256 = "0".repeat(64);
+        assert_eq!(
+            claude.accept_version(b"2.1.332 (Claude Code)"),
+            Err(Error::InvalidConfig)
+        );
+        assert_eq!(claude.version, "unversioned");
+        claude.sha256 = CLAUDE.sha256.into();
+        claude.accept_version(b"2.1.332 (Claude Code)").unwrap();
+        assert!(!claude.external);
+        claude.version = "unversioned".into();
+        claude.external = true;
+        claude.accept_version(b"20.7.4 (Claude Code)").unwrap();
+        assert_eq!(claude.version, "20.7.4");
+        assert!(claude.external);
     }
 
     #[test]

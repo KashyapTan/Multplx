@@ -3,6 +3,37 @@
 //! the wire. The peers have no need for the source profiles or the catalog.
 use serde_json::{Value, json};
 
+pub fn check_environment(controls: &std::path::Path, provider: &str) {
+    use std::env;
+    let user = env::var("USER").unwrap();
+    assert!(!user.is_empty() && env::var("LOGNAME").unwrap() == user);
+    assert_eq!(
+        std::path::PathBuf::from(env::var_os("HOME").unwrap()),
+        controls
+            .parent()
+            .unwrap()
+            .join("Workspace/artifacts/providers")
+            .join(provider)
+            .join("cli-profile")
+    );
+    for key in [
+        "MX_UNRELATED_SECRET",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CURSOR_API_KEY",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+    ] {
+        assert!(env::var_os(key).is_none());
+    }
+    if controls.join("network").exists() {
+        assert_eq!(
+            env::var_os("NODE_EXTRA_CA_CERTS").unwrap(),
+            controls.join("fixture.pem")
+        );
+        assert_eq!(env::var("HTTPS_PROXY").unwrap(), "https://proxy.invalid");
+    }
+}
+
 pub fn check_tools(tools: &Value) {
     for expected in [
         "mx_list_capabilities",
@@ -58,6 +89,14 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    if text == "Choose models for three reviews." {
+        let jobs = ["alpha","beta","gamma"].map(|id| json!({
+            "id":id,"name":format!("Review {id}"),"role":"researcher","text":"wait","task_route":"ask"
+        }));
+        let (success, result) = rpc("mx_delegate", json!({"items":jobs}));
+        assert!(success, "delegation rejected: {result}");
+        return Some("Requested three reviews".into());
+    }
     let stage = text.strip_prefix("library ")?;
     let replay = stage.strip_prefix("replay ");
     if let Some(id) = replay {

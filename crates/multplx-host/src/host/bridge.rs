@@ -76,6 +76,7 @@ struct Review {
 }
 
 struct Job {
+    reads_skill: bool,
     grant: Option<Grant>,
     target: Target,
     call: String,
@@ -116,6 +117,28 @@ impl Drop for Job {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
+}
+
+// Only a checked instruction read is evidence of automatic skill use.
+// Never copy references, arguments, paths or returned instructions into chat.
+fn skill_activity(response: &Result<Value, Fault>, selected: bool) -> (String, &'static str) {
+    let Ok(value) = response else {
+        return ("Skill read".into(), "failed");
+    };
+    let label = if selected {
+        "Selected skill read"
+    } else {
+        "Automatic skill read"
+    };
+    let name = value["name"].as_str().filter(|name| {
+        (1..=128).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._-".contains(c))
+            && !crate::library::skills::sensitive(name)
+    });
+    let text = name.map_or_else(|| label.to_owned(), |name| format!("{label} · {name}"));
+    (text, "completed")
 }
 
 impl Host {
@@ -326,6 +349,8 @@ impl Host {
             }
             _ => (None, None),
         };
+        let reads_skill = matches!(&action, LibraryAction::Read { reference, .. }
+            if reference.as_deref().is_none_or(|path| path == "SKILL.md"));
         let binding = grant.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let signal = cancelled.clone();
@@ -352,6 +377,7 @@ impl Host {
         self.bridge.running.insert(
             id,
             Job {
+                reads_skill,
                 grant,
                 target: target.clone(),
                 call: call.into(),
@@ -397,6 +423,31 @@ impl Host {
             return Ok(());
         }
         let response = job.result(&self.home, self.access(&job.target).is_ok(), result);
+        if job.reads_skill {
+            let mut state = self.store.state().clone();
+            let chat = state.chat(&job.target)?;
+            if let Some(active) = chat.queue.active() {
+                let selected = job.item.as_ref().is_some_and(|item| {
+                    let prefix = format!("skill_{item}_");
+                    active
+                        .message
+                        .attachments
+                        .iter()
+                        .any(|r| r.starts_with(&prefix))
+                });
+                let (text, status) = skill_activity(&response, selected);
+                chat.agent.messages.push(Message {
+                    id: format!("{}:tool:skill-read:{id}", job.target.execution_id),
+                    timestamp_ms: Some(now()),
+                    actual_model: None,
+                    role: "system".into(),
+                    text,
+                    status: status.into(),
+                    attachments: vec![],
+                });
+                self.store.commit(state)?;
+            }
+        }
         if let Some(server) = &job.listing {
             let mut state = self.store.state().clone();
             if let Some(dispatch) = state.chat(&job.target)?.execution.as_mut() {

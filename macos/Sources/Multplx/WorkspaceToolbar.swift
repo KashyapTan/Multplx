@@ -85,6 +85,11 @@ struct SidebarHeading: View {
 }
 
 struct WorkspaceZoom {
+    static let levels = Array(stride(from: 80, through: 130, by: 10))
+
+    mutating func set(_ value: Int) {
+        if Self.levels.contains(value) { percent = value }
+    }
     private(set) var percent = 100
     var scale: CGFloat { CGFloat(percent) / 100 }
     var canIncrease: Bool { percent < 130 }

@@ -83,7 +83,7 @@ struct ChatQueueComposer: View {
                     }
                     return canSend
                 },
-                retainedDraft: message, onDraftStateChanged: onDraftStateChanged
+                retainedDraft: message, recipient: agent, compact: compact, onDraftStateChanged: onDraftStateChanged
             ) { text, files in
                 guard let target = agent?.target, let id = message.deliveryID, !drafts.managing,
                       (compact ? drafts.draft : drafts.current) === message,
@@ -108,6 +108,7 @@ struct ChatQueueComposer: View {
 
 /// Only the writable, scoped transcript can expose queue operations.
 struct ChatPendingMessages: View {
+    @Environment(\.openModelSettings) private var openModelSettings
     @ObservedObject var controller: ChatController
     let agent: NativeAgent
 
@@ -185,6 +186,19 @@ struct ChatPendingMessages: View {
             .help(drafts.expanded ? "Hide queued messages" : "Show queued messages")
             .accessibilityValue(drafts.expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("queue-toggle")
+            if agent.paused {
+                Text("Queued messages are saved on this Mac. They have not been sent.")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("queue-saved-local")
+                if agent.provider == "cursor", agent.reason?.contains("workspace trust") == true {
+                    if let openModelSettings {
+                        Button("Review Cursor workspace trust") { openModelSettings() }
+                            .accessibilityIdentifier("queue-cursor-trust")
+                    } else {
+                        Text("Open Models and review Workspace trust under Cursor.")
+                    }
+                }
+            }
             if drafts.expanded {
                 AstraScrollView {
                     LazyVStack(spacing: 4) {

@@ -13,10 +13,10 @@ struct HistoryImportButton: View {
         } label: { AstraLabel("Imported chats…", icon: "history") }
         .disabled(ExtensionSettings.current(workspace.host) == nil)
         .accessibilityIdentifier("history-import-open")
-        .sheet(item: $model) { HistorySheet(model: $0, historyHome: historyHome) }
+        .sheet(item: $model) { HistorySheet(model: $0, historyHome: Self.historyHome(workspace)) }
     }
 
-    private var historyHome: URL? {
+    static func historyHome(_ workspace: Workspace) -> URL? {
         #if MULTPLX_UI_TESTS
         guard let profile = NativeUITestHome.libraryProfile(for: workspace.host.home) else { return nil }
         return URL(fileURLWithPath: profile, isDirectory: true)

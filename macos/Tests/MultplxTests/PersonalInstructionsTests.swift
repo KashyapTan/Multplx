@@ -31,11 +31,16 @@ struct PersonalInstructionsTests {
         #expect(model.saved && !model.editing && model.draft.isEmpty)
     }
 
-    @Test func privateProfileCreatesAndClearsFileOnlyOnRequest() async {
+    @Test func disconnectedAccountHasNoPrivateEditorAndConnectedCLIHandlesEmptyFile() async {
         let peer = SettingsPeer("installed")
         await peer.supportsCLI(true)
-        let model = PersonalInstructions(host: await settingsHost(peer), demo: false)
-        #expect(model.profile?.source == .workspace)
+        let host = await settingsHost(peer)
+        let model = PersonalInstructions(host: host, demo: false)
+        #expect(model.profile == nil && !model.canOpen)
+        await peer.finish()
+        await peer.supportsCLI(true, source: "cli")
+        await peer.setInstructions(.init(approved: true))
+        await host.refresh()
         await model.open()
         #expect(model.newFile && model.draft.isEmpty && !model.canSave)
         model.draft = String(repeating: "é", count: 32_769)
@@ -59,30 +64,13 @@ struct PersonalInstructionsTests {
         #expect(await peer.connectSources.isEmpty)
     }
 
-    @Test func privateApprovalDistinguishesAnEmptyFileFromNoFile() async {
-        let peer = SettingsPeer("connected")
+    @Test func migrationRequiresVerificationBeforeReadingPersonalFiles() async {
+        let peer = SettingsPeer("verification_required")
         await peer.supportsCLI(true, source: "private")
         let model = PersonalInstructions(host: await settingsHost(peer), demo: false)
+        #expect(model.profile == nil)
         await model.open()
-        #expect(model.newFile && !model.needsPrivateApproval && !model.canSave)
-        await model.save()
-        #expect(await peer.instructions.writes == 0)
-        model.cancel()
-
-        await peer.setInstructions(.init(text: ""))
-        await model.open()
-        #expect(!model.newFile && model.draft.isEmpty)
-        #expect(model.needsPrivateApproval && model.canSave)
-        model.cancel()
-        #expect(await peer.instructions.writes == 0)
-        #expect(await peer.instructions.approved == false)
-
-        await model.open()
-        await model.save()
-        let file = await peer.instructions
-        #expect(model.saved && file.approved && file.writes == 1 && file.text == "")
-        await model.open()
-        #expect(!model.needsPrivateApproval && !model.canSave)
+        #expect(await peer.instructions.reads == 0)
     }
 
     @Test func existingProfilesNeedConsentAndDemoNeverReads() async {
@@ -99,11 +87,8 @@ struct PersonalInstructionsTests {
         await demo.open()
         #expect(await peer.instructions.reads == 0)
         await model.open()
-        #expect(model.canSave)
-        await model.save()
-        #expect(await peer.instructions.approved)
-        await model.open()
         #expect(!model.canSave)
+        #expect(await peer.instructions.reads == 0)
     }
 
     @Test func unsafeUnavailableAndReadOnlyFilesStayClosed() async {
@@ -160,8 +145,7 @@ struct PersonalInstructionsTests {
     }
 
     @Test func privacyNoticeAndCachedSnapshotNeverExposeTheDocument() async throws {
-        let prompt = ProviderPrompt(provider: .codex, acquire: false, update: false, candidate: nil, lookupFailed: false)
-        #expect(prompt.detail.contains("AGENTS.md") && prompt.detail.contains("Private sign-in"))
+        #expect(ProviderSetup.consent(.codex).contains("AGENTS.md"))
         #expect(SetupSection.navigation.filter { $0 == .preferences }.count == 1)
         #expect(SetupSection.preferences.label == "User Preferences")
         let peer = SettingsPeer("connected")
@@ -178,7 +162,7 @@ struct PersonalInstructionsTests {
 
     @Test func editorIsPlainTextAccessibleAndHiddenOnAccountChange() async throws {
         let peer = SettingsPeer("connected")
-        await peer.supportsCLI(true, source: "private")
+        await peer.supportsCLI(true, source: "cli")
         await peer.setInstructions(.init(text: "Outline", approved: true))
         let host = await settingsHost(peer)
         let model = PersonalInstructions(host: host, demo: false)

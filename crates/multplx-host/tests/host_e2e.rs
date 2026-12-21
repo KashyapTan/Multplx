@@ -54,6 +54,12 @@ impl Lab {
             .env("HOME", self.path.join("home"))
             .env("MULTPLX_LIBRARY_FIXTURE_HOME", self.path.join("home"))
             .env("PATH", self.tool_dir())
+            .env(
+                "MULTPLX_TEST_PROVIDER_NODE_EXTRA_CA_CERTS",
+                self.controls.join("fixture.pem"),
+            )
+            .env("MULTPLX_TEST_PROVIDER_HTTPS_PROXY", "https://proxy.invalid")
+            .env("MX_UNRELATED_SECRET", "fixture-only")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.path)
             .arg("--home")
@@ -239,6 +245,40 @@ fn simultaneous_launchers_admit_a_single_writer() {
     owner.quit();
 }
 
+// A controlled build can have all peers, only Codex (UI), or none.
+// Advertising their capabilities must not require the production OS.
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+#[test]
+fn controlled_fixture_login_capabilities_follow_only_compile_time_pins() {
+    let lab = Lab::new();
+    let mut host = lab.launch();
+    let snapshot = host.read("hello");
+    let providers = snapshot["providers"].as_array().unwrap();
+    for (id, pin) in [
+        ("codex", option_env!("MULTPLX_TEST_CODEX_SHA256")),
+        ("claude", option_env!("MULTPLX_TEST_CLAUDE_SHA256")),
+        ("cursor", option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256")),
+    ] {
+        let expected = option_env!("MULTPLX_TEST_CLI_PROFILE") == Some("1")
+            && pin.is_some_and(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+        let provider = providers.iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(
+            provider["supports_cli_login"] == true,
+            expected,
+            "{id} {provider}"
+        );
+        assert_ne!(provider["supports_private_login"], true);
+        assert!(provider["account"].is_null());
+        if !expected {
+            let refusal = host.reject(json!({"op":"connect","provider":id,
+                "auth_source":"cli","target":main_target(&snapshot)}));
+            assert_eq!(refusal["code"], "unsupported", "{id}");
+        }
+    }
+    assert!(lab.controls.read_dir().unwrap().next().is_none());
+    host.quit();
+}
+
 #[cfg(not(all(feature = "host-fixtures", debug_assertions)))]
 #[test]
 fn regular_host_does_not_adopt_a_controlled_peer() {
@@ -247,17 +287,15 @@ fn regular_host_does_not_adopt_a_controlled_peer() {
     let snapshot = host.read("hello");
     for provider in snapshot["providers"].as_array().unwrap() {
         let eligible = provider["supports_cli_login"] == true;
-        if provider["id"] == "cursor" {
-            assert!(!eligible);
-        }
-        if provider["id"] == "codex" {
+        assert_ne!(provider["supports_private_login"], true);
+        if matches!(provider["id"].as_str(), Some("codex" | "cursor" | "claude")) {
             assert_eq!(
                 eligible,
                 cfg!(all(target_os = "macos", target_arch = "aarch64"))
             );
         }
-        let error=host.reject(json!({"op":"connect","provider":provider["id"],"auth_source":"cli","target":main_target(&snapshot)}));
         if !eligible {
+            let error=host.reject(json!({"op":"connect","provider":provider["id"],"auth_source":"cli","target":main_target(&snapshot)}));
             assert_eq!(error["code"], "unsupported");
         }
     }
@@ -267,7 +305,14 @@ fn regular_host_does_not_adopt_a_controlled_peer() {
     let error = host.reject(json!({"op":"adopt_provider","provider":"codex",
         "path":candidate,"target":main_target(&snapshot)}));
     assert_ne!(error["code"], "invalid_request");
-    host.reject(json!({"op":"connect","provider":"codex","target":main_target(&snapshot)}));
+    host.reject(json!({"op":"connect","provider":"codex","target":main_target(&snapshot),"auth_source":"private"}));
+    assert!(
+        host.read("snapshot")["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["state"] != "connected")
+    );
     assert!(lab.controls.read_dir().unwrap().next().is_none());
     host.quit();
 }

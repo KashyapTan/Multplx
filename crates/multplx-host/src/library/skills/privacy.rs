@@ -1,16 +1,23 @@
 //! Distinguish literal credentials from documentation and runtime references.
 //! Never expand, evaluate, look up or log matching values.
 use regex::Regex;
+use serde_json::Value;
 use std::sync::LazyLock;
 
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{12,}|ghp_|github_pat_|xox[bp]-|AKIA[0-9A-Z]{12}|eyJ[A-Za-z0-9_-]{8,}\.|://[^/\s:@]+:[^/\s@]+@").unwrap()
 });
+// A credential can be assigned with a separator or passed as the next
+// command argument. Match complete flag names, not paths or flag suffixes.
 static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-        (?: (?: secret | token | password | passwd | api[_-]?key | authorization | access[_-]?key )
+        (?: (?: secret | token | password | passwd | api[_-]?key | authorization | access[_-]?key | private[_-]?key | client[_-]?secret | cookie )
              ["']? [\t\ ]* [:=] [\t\ ]*
+          | (?: ^ | [\s"'\x60(\[,] ) -{1,2} (?: [a-z0-9]+ [_-] )*
+            (?: secret | clientsecret | (?: api | access | auth | refresh )? token | password | passwd
+              | api[_-]?key | authorization | access[_-]?key | private[_-]?key | cookie )
+            ["']? (?: [\t\ ]+ (?: [:=] [\t\ ]* )? | , [\t\ ]* )
           | \bbearer [\t\ ]+ )
         "#,
     )
@@ -18,14 +25,16 @@ static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?ix)^
-       (?:  \$ (?: \{[\w.]+\} | [\w.]+ )
+       (?:  \$ (?: \{(?:env:)?[\w.]+\} | [\w.]+ )
           | < [\w.\ -]+ > | \{\{ \s*[\w.-]+ \s*\}\}
           | (?:your|replace|insert|example|placeholder|dummy)[_-](?:api[_-]?)?(?:key|password|token|secret|value|me)(?:[_-]here)?
           | (?:example|placeholder|changeme|redacted|x{3,}|\*{3,}|\.\.\.)
           | (?:process\.env\.|env\.)\w+
+          | \$\(security\s+find-(?:generic|internet)-password(?:\s+(?:-[asw]|["']?[\w.@/-]+["']?))+\)
+          | (?:keyring\.)?get_password\(\s*["'][\w.-]+["']\s*,\s*["'][\w.-]+["']\s*\)
           | (?:os\.getenv|os\.environ\.get|os\.environ) [(\[] ["'][\w]+["'] [)\]]
           | \$\(cat\s+["']?(?:/|~/|\$)[\w./{}$-]+["']?\)
-       ) ["']? (?:$|[\s,;}\)\x60])
+       ) (?:(?P<quote>["']) (?:$|[\s,;}\)\x60]|\]$) | (?:$|[\s,;}\)\x60]))
        "#).unwrap()
 });
 
@@ -81,7 +90,8 @@ fn credential_or_assignment(text: &str, helper: bool) -> bool {
                 {
                     return false;
                 }
-                let value = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+                let opening = rest.get(..1).filter(|s| matches!(*s, "\"" | "'"));
+                let value = opening.map_or(rest, |_| &rest[1..]);
                 let value = if value
                     .get(..7)
                     .is_some_and(|s| s.eq_ignore_ascii_case("bearer "))
@@ -90,7 +100,12 @@ fn credential_or_assignment(text: &str, helper: bool) -> bool {
                 } else {
                     value
                 };
-                !matches!(value.trim(), "\"" | "'") && !PLACEHOLDER.is_match(value)
+                // A quoted reference must fill the argument. Reject literal
+                // suffixes both inside the quotes and immediately after them.
+                !matches!(value.trim(), "\"" | "'")
+                    && PLACEHOLDER.captures(value).is_none_or(|reference| {
+                        opening.is_some() && opening != reference.name("quote").map(|m| m.as_str())
+                    })
             })
         })
 }
@@ -126,4 +141,31 @@ pub(crate) fn private_file(name: &str) -> bool {
             name.rsplit('.').next(),
             Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx")
         )
+}
+
+/// Reject credential-bearing arguments before rendering a permission prompt.
+pub(crate) fn sensitive_arguments(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+            matches!(
+                key.as_str(),
+                "apikey"
+                    | "password"
+                    | "secret"
+                    | "clientsecret"
+                    | "authorization"
+                    | "token"
+                    | "accesstoken"
+                    | "refreshtoken"
+                    | "cookie"
+                    | "privatekey"
+            ) || sensitive_arguments(value)
+        }),
+        Value::Array(items) => items.iter().any(sensitive_arguments),
+        Value::String(text) => {
+            crate::settings::sensitive(text) || sensitive(text) || text.contains("PRIVATE KEY-----")
+        }
+        _ => false,
+    }
 }

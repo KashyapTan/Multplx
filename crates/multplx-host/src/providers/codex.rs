@@ -7,17 +7,20 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
+mod catalog;
+mod discovery;
 mod hooks;
-pub(crate) use mcp::validate_inactive;
-pub(crate) use setup::{app_preferences, skill_preferences, suppressed_feature};
 mod mcp;
 mod patch;
 mod requests;
+pub(crate) use requests::INTERACTIVE_REFUSAL;
 mod session;
 mod shell;
 pub use shell::ShellPolicy;
 mod setup;
 mod stream;
+
+pub const MAX_EXCLUSIONS: usize = 256;
 
 type Result<T> = std::result::Result<T, Error>;
 type Outputs = Result<Vec<Output>>;
@@ -73,6 +76,12 @@ enum Rpc {
     Cancel,
     Models,
     Quota,
+    Apps,
+    Installed,
+    Plugins,
+    InstalledPlugins,
+    Servers,
+    NativeSkills,
     Skills,
     Mcp,
     NewThread,
@@ -99,6 +108,12 @@ impl Rpc {
             Self::Cancel => "account/login/cancel",
             Self::Models => "model/list",
             Self::Quota => "account/rateLimits/read",
+            Self::Apps => "app/list",
+            Self::Installed => "app/installed",
+            Self::Plugins => "plugin/list",
+            Self::InstalledPlugins => "plugin/installed",
+            Self::Servers => "mcpServerStatus/list",
+            Self::NativeSkills => "skills/list",
             Self::Skills => "skills/list",
             Self::Mcp => "mcpServerStatus/list",
             Self::NewThread => "thread/start",
@@ -124,7 +139,15 @@ pub struct Adapter {
     hooks: hooks::Policy,
     session: String,
     mcp: Vec<McpStatus>,
+    provider: String,
+    login_methods: Option<Vec<String>>,
+    tiers: BTreeMap<String, Vec<String>>,
+    skills: BTreeMap<String, Option<String>>,
+    discovery: discovery::Inventory,
     model: String,
+    catalog_default: Option<String>,
+    profile_default: bool,
+    ambiguous_default: bool,
     models: BTreeMap<String, Vec<String>>,
     images: BTreeSet<String>,
     history: session::History,
@@ -134,6 +157,7 @@ pub struct Adapter {
     end: Option<End>,
     requests: requests::Requests,
     tools: BTreeMap<String, String>,
+    mcp_sources: BTreeMap<String, (String, Value)>,
     finals: BTreeSet<String>,
 }
 
@@ -149,7 +173,19 @@ pub fn new(config: &Config) -> Result<Adapter> {
         hooks: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
         mcp: vec![],
-        model: config.model.clone().unwrap_or_default(),
+        provider: "openai".into(),
+        login_methods: None,
+        tiers: BTreeMap::new(),
+        skills: BTreeMap::new(),
+        discovery: discovery::Inventory::default(),
+        model: if config.implicit_model {
+            String::new()
+        } else {
+            config.model.clone().unwrap_or_default()
+        },
+        profile_default: false,
+        ambiguous_default: false,
+        catalog_default: None,
         models: BTreeMap::new(),
         images: BTreeSet::new(),
         history: Default::default(),
@@ -159,11 +195,18 @@ pub fn new(config: &Config) -> Result<Adapter> {
         end: None,
         requests: Default::default(),
         tools: BTreeMap::new(),
+        mcp_sources: BTreeMap::new(),
         finals: BTreeSet::new(),
     })
 }
 
 impl AdapterProtocol for Adapter {
+    fn frame_limit(&self) -> usize {
+        self.catalog_limit()
+    }
+    fn large_frame(&mut self, bytes: &[u8]) -> Result<Value> {
+        self.catalog_frame(bytes)
+    }
     fn args(&self) -> Vec<String> {
         setup::args(&self.config)
     }
@@ -183,7 +226,8 @@ impl AdapterProtocol for Adapter {
                 }))])
             }
             Input::Login
-                if self.phase == Phase::SignedOut && self.config.existing_codex.is_none() =>
+                if self.phase == Phase::SignedOut
+                    && (self.config.existing_codex.is_none() || self.config.native_login) =>
             {
                 self.phase = Phase::Login;
                 Ok(vec![self.request(Rpc::Login, json!({"type":"chatgpt"}))])
@@ -205,6 +249,9 @@ impl AdapterProtocol for Adapter {
                 )])
             }
             Input::ToolResult { id, result, error } => self.tool_reply(&id, result, error),
+            Input::AnswerPrompt { id, text } if self.phase == Phase::Active => {
+                self.answer_prompt(&id, &text)
+            }
             Input::Decide { id, allow } if self.phase == Phase::Active => self.decide(&id, allow),
             Input::Frame(frame) if !matches!(self.phase, Phase::New | Phase::Done) => {
                 let result = self.frame(frame);
@@ -217,6 +264,62 @@ impl AdapterProtocol for Adapter {
             }
             _ => Err(Error::Stale),
         }
+    }
+}
+
+// Codex reports macOS sandbox startup failures as an internal RPC error.
+// Keep raw provider text (including local paths) out of diagnostics.
+fn sandbox_denied(error: &Value) -> bool {
+    if error["code"] != -32603 {
+        return false;
+    }
+    let Some(message) = error["message"].as_str() else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    (message.contains("failed to load agents.md instructions")
+        || message.contains("fs sandbox helper failed")
+        || message.contains("sandbox-exec: sandbox_apply:"))
+        && (message.contains("operation not permitted") || message.contains("permission denied"))
+}
+
+fn provider_error(v: &Value) -> Option<Error> {
+    let detail = v
+        .get("codexErrorInfo")
+        .unwrap_or(&v["data"]["codexErrorInfo"]);
+    let message = v["message"].as_str().unwrap_or_default();
+    if matches!(v["code"].as_i64(), Some(429 | 402))
+        || matches!(
+            detail.as_str(),
+            Some(
+                "usageLimitExceeded"
+                    | "rateLimitExceeded"
+                    | "creditsExhausted"
+                    | "sessionBudgetExceeded"
+                    | "apiKeySpendLimitExceeded"
+                    | "projectSpendLimitExceeded"
+                    | "organizationSpendLimitExceeded"
+                    | "gatewaySpendLimitExceeded"
+            )
+        )
+        || matches!(
+            v["data"]["code"].as_str(),
+            Some(
+                "insufficient_quota"
+                    | "rate_limit_exceeded"
+                    | "usage_limit_reached"
+                    | "spend_control_reached"
+            )
+        )
+    {
+        return Some(Error::Quota);
+    }
+    match detail.as_str() {
+        Some("serverOverloaded") => Some(Error::Outage),
+        Some("unauthorized") => Some(Error::InvalidAuth),
+        Some("inferenceHookDenied") => Some(Error::OrganizationPolicy),
+        Some("modelNotFound") => Some(Error::Model),
+        _ => crate::providers::driver::environment::failure(message),
     }
 }
 
@@ -236,19 +339,71 @@ impl Adapter {
         }
         let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
+        if rpc == Rpc::InstalledPlugins
+            && !self.config.installed_only
+            && frame["error"]["code"] == -32601
+        {
+            return Ok(vec![self.discover(Rpc::Plugins, None)]);
+        }
+        if matches!(
+            rpc,
+            Rpc::Apps
+                | Rpc::Installed
+                | Rpc::Plugins
+                | Rpc::InstalledPlugins
+                | Rpc::Servers
+                | Rpc::NativeSkills
+        ) {
+            let page = if frame.get("error").is_some() {
+                &Value::Null
+            } else {
+                &frame["result"]
+            };
+            return self.discovered(rpc, page);
+        }
+        if rpc == Rpc::Skills && self.config.existing_codex.is_some() {
+            let page = if frame.get("error").is_some() {
+                &Value::Null
+            } else {
+                &frame["result"]
+            };
+            return self.session_response(rpc, page);
+        }
         if frame.get("error").is_some() {
             // A completion can win the interrupt race. The acknowledgement
             // itself never proves idle and never permits another send.
             if rpc == Rpc::Interrupt && self.phase == Phase::Settling {
                 return Ok(vec![]);
             }
+            if rpc == Rpc::Sessions
+                && frame["error"]["code"] == -32601
+                && (self.config.codex_workspace_approved || setup::preview(&self.config))
+            {
+                // A server without the optional session catalog must still
+                // supply the complete user/workspace pair via account/read.
+                self.identity.missing_catalog()?;
+                return self.authenticated();
+            }
             if rpc == Rpc::Mcp {
                 return self.status(&Value::Null);
+            }
+            if let Some(error) = provider_error(&frame["error"]) {
+                if rpc == Rpc::Quota && error == Error::Quota {
+                    return self.setup(rpc, &json!({"ordinaryUsageAllowed":false}));
+                }
+                if rpc != Rpc::Quota
+                    || matches!(error, Error::OrganizationPolicy | Error::InvalidAuth)
+                {
+                    return Err(error);
+                }
             }
             if rpc == Rpc::Quota {
                 // A failed refresh is unavailable evidence, never proof of
                 // exhaustion or permission to bill another funding source.
                 return self.setup(rpc, &Value::Null);
+            }
+            if matches!(rpc, Rpc::NewThread | Rpc::Resume) && sandbox_denied(&frame["error"]) {
+                return Err(Error::CodexSandboxLaunch);
             }
             return Err(match rpc {
                 // An unavailable identity check stops dispatch, but does not

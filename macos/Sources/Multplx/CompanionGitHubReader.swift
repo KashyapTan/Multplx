@@ -19,6 +19,12 @@ final class CompanionGitHubReader {
     private let vault: any GitHubVault
     private let transport: any GitHubTransport
     private let defaults: UserDefaults
+    private let cli: (GitHubSite) throws -> GitHubCLI
+    private let bundledClient: String?
+    private(set) var cliExecutable: URL?
+    private(set) var access: GitHubAccess?
+    private(set) var allowed = Set<GitHubRepository>()
+    private(set) var checkingAccess = false
     private var api: GitHubAPI?
     private var pendingTokens: GitHubTokens?
     private(set) var operation: Task<Void, Never>?
@@ -39,10 +45,18 @@ final class CompanionGitHubReader {
     var busy: Bool { operation != nil }
 
     init(vault: any GitHubVault = GitHubKeychain(), transport: any GitHubTransport = GitHubTransportSession(),
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         bundledClient: String? = Bundle.main.object(forInfoDictionaryKey: "MultplxGitHubClientID") as? String,
+         cli: @escaping (GitHubSite) throws -> GitHubCLI = GitHubCLI.installed) {
+        self.bundledClient = bundledClient
+        self.cli = cli
         self.vault = vault
         self.transport = transport
         self.defaults = defaults
+    }
+
+    func standard(_ site: GitHubSite) -> GitHubRegistration {
+        .standard(site, bundledClient: bundledClient)
     }
 
     private func index(_ registration: GitHubRegistration) -> String {
@@ -50,7 +64,7 @@ final class CompanionGitHubReader {
     }
 
     func saved(_ registration: GitHubRegistration) -> GitHubAccount? {
-        guard let value = defaults.string(forKey: index(registration)), let id = UInt64(value) else { return nil }
+        guard !registration.usesCLI, let value = defaults.string(forKey: index(registration)), let id = UInt64(value) else { return nil }
         return .init(registration: registration, id: id)
     }
 
@@ -64,7 +78,7 @@ final class CompanionGitHubReader {
         let current = epoch
         operation = Task {
             defer {
-                if epoch == current { operation = nil; device = nil; refreshing = nil }
+                if epoch == current { operation = nil; device = nil; refreshing = nil; checkingAccess = false }
             }
             do { try await work() }
             catch {
@@ -74,12 +88,15 @@ final class CompanionGitHubReader {
                 switch failure {
                 case .signIn, .privileges:
                     clearDetails()
+                    candidate = nil
+                    pendingTokens = nil
                     if let account = connection?.account {
                         connection = nil
                         api = nil
                         do { try await forget(account) }
                         catch { issue = .keychain }
                     }
+                case .selection: break
                 case .offline, .rate:
                     stale.formUnion(cache.keys.map(\.pull))
                 case .moved:
@@ -92,8 +109,29 @@ final class CompanionGitHubReader {
         }
     }
 
-    func signIn(_ registration: GitHubRegistration, resume: Bool = false) {
+    func signIn(_ registration: GitHubRegistration, resume: Bool = false, login: Bool = false) {
         guard !busy, connection == nil, removal == nil, candidate == nil else { return }
+        cliExecutable = nil
+        if registration.usesCLI {
+            start { [self] in
+                let command = try cli(registration.site)
+                guard command.site == registration.site else { throw GitHubError.configuration }
+                cliExecutable = command.executable
+                if login {
+                    try await command.login { [weak self] code, url in
+                        await self?.present(code, url)
+                    }
+                }
+                let client = GitHubAPI(registration, transport: command)
+                let identity: GitHubAPI.Identity
+                do { identity = try await client.verify(nil) }
+                catch GitHubError.signIn { throw GitHubError.cliLogin }
+                try Task.checkCancellation()
+                api = client
+                candidate = Connection(account: .init(registration: registration, id: identity.user.id), identity: identity)
+            }
+            return
+        }
         let client = GitHubAPI(registration, transport: transport)
         api = client
         start { [self] in
@@ -118,16 +156,60 @@ final class CompanionGitHubReader {
         if !Task.isCancelled { device = (code, url) }
     }
 
-    func confirm() {
-        guard !busy, let candidate, let tokens = pendingTokens else { return }
+    func confirm(discoverAccess: Bool = false) {
+        guard !busy, let candidate, let api else { return }
         start { [self] in
-            try await vault.replace(tokens, for: candidate.account)
+            if candidate.account.registration.usesCLI {
+                guard try await api.verify(nil, expected: candidate.account) == candidate.identity else {
+                    throw GitHubError.signIn
+                }
+            } else {
+                guard let tokens = pendingTokens else { throw GitHubError.signIn }
+                try await vault.replace(tokens, for: candidate.account)
+                try Task.checkCancellation()
+                defaults.set(String(candidate.account.id), forKey: index(candidate.account.registration))
+            }
             try Task.checkCancellation()
-            defaults.set(String(candidate.account.id), forKey: index(candidate.account.registration))
             connection = candidate
             self.candidate = nil
             pendingTokens = nil
+            if discoverAccess { try await loadAccess(candidate, api) }
         }
+    }
+
+    func refreshAccess() {
+        guard let connection, let api else { return }
+        start { [self] in try await loadAccess(connection, api) }
+    }
+
+    private func loadAccess(_ connection: Connection, _ api: GitHubAPI) async throws {
+        checkingAccess = true
+        let token = try await accessToken(connection.account, api)
+        let result = try await api.access(connection.account, identity: connection.identity, token: token)
+        try Task.checkCancellation()
+        guard self.connection == connection else { return }
+        for repo in allowed.subtracting(result.repositories) { allow(repo, enabled: false) }
+        access = result
+    }
+
+    func allow(_ repository: GitHubRepository, enabled: Bool) {
+        guard let connection, connection.account.registration.usesCLI, access?.repositories.contains(repository) == true else { return }
+        if enabled {
+            if issue == .selection { issue = nil }
+            allowed.insert(repository)
+        } else {
+            allowed.remove(repository)
+            if discovery?.repository == repository { discovery = nil }
+            for key in Array(cache.keys) where key.pull.repo == repository.name { discard(key.pull) }
+        }
+    }
+
+    private func accessToken(_ account: GitHubAccount, _ api: GitHubAPI, repo: String? = nil) async throws -> String? {
+        if account.registration.usesCLI {
+            if let repo, !allowed.contains(where: { $0.name == repo }) { throw GitHubError.selection }
+            return nil
+        }
+        return try await credentials(account, api).access
     }
 
     private func credentials(_ account: GitHubAccount, _ client: GitHubAPI) async throws -> GitHubTokens {
@@ -142,6 +224,8 @@ final class CompanionGitHubReader {
     }
 
     private func clearDetails() {
+        access = nil
+        allowed.removeAll()
         discovery = nil
         cache.removeAll()
         stale.removeAll()
@@ -155,6 +239,7 @@ final class CompanionGitHubReader {
         epoch = UUID()
         operation?.cancel()
         operation = nil
+        cliExecutable = nil
         device = nil
         candidate = nil
         pendingTokens = nil
@@ -168,8 +253,10 @@ final class CompanionGitHubReader {
         operation?.cancel()
         operation = nil
         connection = nil
+        cliExecutable = nil
         removal = account
         refreshing = nil
+        checkingAccess = false
         clearDetails()
         api = nil
         selected = nil
@@ -177,6 +264,10 @@ final class CompanionGitHubReader {
     }
 
     private func forget(_ account: GitHubAccount) async throws {
+        if account.registration.usesCLI {
+            removal = nil
+            return
+        }
         removal = account
         try await vault.remove(account)
         try Task.checkCancellation()
@@ -198,9 +289,9 @@ final class CompanionGitHubReader {
         guard !busy, let connection, let api, repository.site == connection.account.registration.site else { return }
         discovery = nil
         start { [self] in
-            let tokens = try await credentials(connection.account, api)
+            let token = try await accessToken(connection.account, api, repo: repository.name)
             let result = try await api.openPulls(repository, account: connection.account,
-                                                 identity: connection.identity, token: tokens.access)
+                                                 identity: connection.identity, token: token)
             try Task.checkCancellation()
             guard self.connection == connection else { return }
             discovery = result
@@ -211,8 +302,8 @@ final class CompanionGitHubReader {
         guard !busy, let connection, let api, connection.account.registration.site == pull.site else { return }
         refreshing = pull
         start { [self] in
-            let tokens = try await credentials(connection.account, api)
-            let result = try await api.read(pull, account: connection.account, identity: connection.identity, token: tokens.access)
+            let token = try await accessToken(connection.account, api, repo: pull.repo)
+            let result = try await api.read(pull, account: connection.account, identity: connection.identity, token: token)
             try Task.checkCancellation()
             cache = cache.filter { $0.key.pull != pull }
             if cache.count >= 32, let oldest = cache.values.min(by: { $0.observed < $1.observed }) {

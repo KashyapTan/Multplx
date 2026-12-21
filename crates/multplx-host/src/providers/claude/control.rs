@@ -20,6 +20,26 @@ fn denial(id: &str) -> Output {
     )
 }
 
+fn native_tool(name: &str) -> bool {
+    name == "Skill" || name.starts_with("mcp__") && !name.starts_with("mcp__multplx__")
+}
+
+// Native approval summaries are retained in the conversation. Check the
+// decoded fields before producing any event, including nested header values.
+// The shared detector recognizes placeholders and unexpanded references.
+fn sensitive_input(key: &str, value: &Value) -> bool {
+    use crate::library::skills::sensitive;
+    match value {
+        Value::Object(fields) => fields.iter().any(|(name, field)| {
+            sensitive(name) || sensitive_input(&name.replace(['-', '_'], ""), field)
+        }),
+        Value::Array(items) => items.iter().any(|item| sensitive_input(key, item)),
+        Value::String(text) => sensitive(text) || sensitive(&format!("{key}={text}")),
+        Value::Null => false,
+        other => sensitive(&format!("{key}={other}")),
+    }
+}
+
 impl Adapter {
     pub(super) fn inventory_request(&mut self) -> Option<Output> {
         if !self.listed || self.phase != Phase::Listing {
@@ -31,16 +51,30 @@ impl Adapter {
 
     fn inventory(&mut self, r: &Value, attempt: u8) -> Reply {
         let servers = r["mcpServers"].as_array().ok_or(Error::ClaudeInventory)?;
-        // The CLI may publish the completed list one event later. Only an
-        // empty snapshot can be transient. Never accept another source.
-        if servers.is_empty() && attempt < 3 {
+        if self.config.discovery {
+            self.native.servers(servers, &[]);
+            return Ok(self.probed());
+        }
+        if self.config.tools.is_empty() {
+            self.native
+                .servers(servers, &self.config.native_capabilities);
+            return Ok(self.ready());
+        }
+        // Native servers may already be present while the SDK server connects.
+        let sdk: Vec<_> = servers
+            .iter()
+            .filter(|server| server["name"] == "multplx")
+            .collect();
+        if (servers.is_empty() || sdk.is_empty() && servers.iter().all(|s| s["source"] != "sdk"))
+            && attempt < 3
+        {
             self.phase = Phase::Inventory(attempt + 1);
             return Ok(vec![rpc(
                 &format!("inventory-{}", attempt + 1),
                 json!({"subtype":"mcp_status"}),
             )]);
         }
-        let [server] = servers.as_slice() else {
+        let [server] = sdk.as_slice() else {
             return Err(Error::ClaudeInventory);
         };
         let tools = server["tools"].as_array().ok_or(Error::ClaudeInventory)?;
@@ -62,6 +96,8 @@ impl Adapter {
         {
             return Err(Error::ClaudeInventory);
         }
+        self.native
+            .servers(servers, &self.config.native_capabilities);
         Ok(self.ready())
     }
 
@@ -71,9 +107,6 @@ impl Adapter {
         if self.seen.contains(&format!("rpc:{id}")) {
             return Ok(vec![]);
         }
-        if v["subtype"] != "success" {
-            return Err(Error::Protocol);
-        }
         if [
             "pending_permission_requests",
             "pending_user_dialog_requests",
@@ -82,6 +115,37 @@ impl Adapter {
         .any(|k| v[k].as_array().is_some_and(|a| !a.is_empty()))
         {
             return Err(Error::Uncertain);
+        }
+        if v["subtype"] == "error" {
+            let message = v["error"].as_str().unwrap_or_default();
+            let error = super::super::driver::environment::failure(message);
+            if id == "usage" && self.phase == Phase::Usage {
+                if matches!(
+                    message,
+                    "rate_limit" | "spend_limit_reached" | "billing_error" | "account_on_hold"
+                ) {
+                    return self.usage(v);
+                }
+                if !matches!(error, Some(Error::InvalidAuth | Error::OrganizationPolicy)) {
+                    return self.usage(&Value::Null);
+                }
+            }
+            if self.config.probe && id == "settings" && self.phase == Phase::Checking {
+                self.native.partial = true;
+                return self.settings(&Value::Null);
+            }
+            if id == "hooks" && self.phase == Phase::Hooks {
+                self.native.partial = true;
+                return self.hooks(&Value::Null);
+            }
+            if self.config.discovery && id == "inventory-0" && self.phase == Phase::Inventory(0) {
+                self.native.partial = true;
+                return Ok(self.probed());
+            }
+            return Err(error.unwrap_or(Error::Protocol));
+        }
+        if v["subtype"] != "success" {
+            return Err(Error::Protocol);
         }
         let r = &v["response"];
         if let Phase::Inventory(attempt) = self.phase
@@ -142,6 +206,21 @@ impl Adapter {
                 // A real prompt always supersedes native permission. Pending,
                 // cancelled, oversized or declined prompts cannot authorize MCP.
                 tool.decision = Some(false);
+                if native_tool(&tool.name) && !self.native.authorized(&tool.name, &tool.input) {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"This native capability is not assigned to this conversation"}),
+                    )]);
+                }
+                if native_tool(&tool.name) && sensitive_input("", &tool.input) {
+                    return Ok(vec![response(
+                        id,
+                        json!({
+                            "behavior":"deny",
+                            "message":"Remove credential values and use provider-managed authentication or a credential reference."
+                        }),
+                    )]);
+                }
                 // Do not show a truncated operation and then approve the hidden remainder.
                 let summary = format!("Allow {} once?\n{}", tool.name, tool.input);
                 if summary.len() > 8192 {
@@ -233,7 +312,11 @@ impl Adapter {
         let id = token(&block["id"])?;
         let name = token(&block["name"])?;
         let input = &block["input"];
-        if !self.permitted(name) || !input.is_object() || !self.seen.insert(format!("tool:{id}")) {
+        if !self.permitted(name)
+            || native_tool(name) && crate::library::skills::sensitive(name)
+            || !input.is_object()
+            || !self.seen.insert(format!("tool:{id}"))
+        {
             return Err(Error::Policy);
         }
         self.tools.insert(
@@ -255,6 +338,9 @@ impl Adapter {
 
     pub(super) fn permitted(&self, name: &str) -> bool {
         self.file_tools().contains(&name)
+            || (name == "Skill" && self.skills_selected())
+            || (native_tool(name) && name.starts_with("mcp__"))
+            || name == "ToolSearch"
             || name
                 .strip_prefix("mcp__multplx__")
                 .is_some_and(|n| self.config.tools.iter().any(|s| s["name"] == n))
@@ -277,6 +363,9 @@ impl Adapter {
                 return Err(Error::Uncertain);
             }
             let tool = self.tools.remove(id).ok_or(Error::Stale)?;
+            if native_tool(&tool.name) && tool.decision != Some(true) && block["is_error"] != true {
+                return Err(Error::Policy);
+            }
             out.push(event(Event::Tool {
                 id: id.into(),
                 activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool()),

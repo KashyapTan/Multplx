@@ -189,12 +189,20 @@ fn compare_and_switch_only_an_unused_generation_with_a_retained_release() {
     // Registry's unit-test pin is inert and cannot launch.
     std::fs::write(&source, b"inert test data").unwrap();
     let mut state = Upgrades::default();
-    let runtime = Runtime::current();
+    // Rebuilding the host concurrently must not replace the app image
+    // midway through this provider-only rollback test.
+    let verify = |state: &mut Upgrades| {
+        state.inspect(
+            Some((None, identity("host"))),
+            |id| registry.installation(id),
+            &[],
+        )
+    };
     registry.adopt("codex", &source).unwrap();
-    state.verify(&runtime, &registry, &[]);
+    verify(&mut state);
     let first = registry.installation("codex").unwrap();
     registry.adopt("codex", &source).unwrap();
-    assert!(state.verify(&runtime, &registry, &[]));
+    assert!(verify(&mut state));
     let expected = state.expected("codex");
     let mut busy = agent("codex");
     busy.state = "busy".into();
@@ -210,7 +218,7 @@ fn compare_and_switch_only_an_unused_generation_with_a_retained_release() {
     assert_eq!(registry.installation("codex").unwrap(), first);
     // Lost reply after the pointer switch doesn't authorize a second switch.
     assert!(crash.rollback(&registry, "codex", &expected, &[]).is_err());
-    crash.verify(&runtime, &registry, &[]);
+    verify(&mut crash);
     assert!(crash.blocked("codex").is_some());
     assert!(state.rollback(&registry, "codex", &expected, &[]).is_err());
     assert!(state.blocked("codex").is_none());
@@ -662,4 +670,218 @@ fn a_policy_retry_requires_a_clean_exact_first_exit_and_unchanged_work() {
             .reserve("codex", &after.expected("codex"), &work, "retry")
             .is_err()
     );
+}
+
+#[test]
+fn native_session_revalidation_requires_an_eligible_release_and_fresh_pins() {
+    for (id, version) in [("claude", "2.1.333"), ("cursor", "2026.10.02-next")] {
+        let old = native(id);
+        let mut new = old.clone();
+        new.version = version.into();
+        new.sha256 = digest("updated CLI");
+        new.resolved = "/verified/new".into();
+        let supported = |a: &Installation, b: &Installation, native| {
+            continuity::supported_profile(id, Some(a), Some(b), native)
+        };
+        assert!(supported(&old, &new, true));
+        assert!(!supported(&old, &new, false));
+        assert!(!supported(&new, &old, true));
+        let mut other = old.clone();
+        other.sha256 = new.sha256.clone();
+        assert!(!supported(&old, &other, true));
+        other = new.clone();
+        other.protocol = "wrong".into();
+        assert!(!supported(&old, &other, true));
+
+        let mut state = Upgrades::default();
+        let mut work = [agent(id)];
+        observe(&mut state, id, Some(old.clone()), &[]);
+        work[0].target.session_id = Some("saved".into());
+        observe(&mut state, id, None, &work);
+        assert!(state.can_adopt(id, &work).is_ok());
+        assert!(!state.provider_change(id));
+        observe(&mut state, id, Some(new.clone()), &work);
+        assert!(state.provider_change(id));
+        assert!(!state.accepts_digest(id, &new.sha256));
+        state.pin_migration(id).unwrap();
+        assert!(state.accepts_digest(id, &new.sha256));
+        assert!(!state.components[id].can_rollback(id));
+        let mut state = restart(&state);
+        state.inspect_profiles(
+            Some((None, identity("host"))),
+            |key| (key == id).then(|| new.clone()),
+            &work,
+            |key| key == id,
+        );
+        // Cursor also needs its exact saved workspace and settings.
+        assert_eq!(state.requires_resume(id), id == "claude");
+        observe(&mut state, id, Some(old), &work);
+        assert!(!state.accepts_digest(id, &new.sha256));
+        assert_eq!(state.components[id].phase, Phase::Blocked);
+    }
+}
+
+#[test]
+fn native_cursor_checks_options_and_profile_even_after_failed_starts() {
+    use crate::providers::Config;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let old = native("cursor");
+    let mut new = old.clone();
+    new.version = "2026.11.01-new".into();
+    new.sha256 = digest("next");
+    let mut config = Config {
+        provider: "cursor".into(),
+        version: old.version.clone(),
+        sha256: old.sha256.clone(),
+        home: path.clone(),
+        cwd: path,
+        role: "worker".into(),
+        account: Some(format!("cli:cursor-{}", digest("account"))),
+        existing_native: Some(digest("profile")),
+        cursor_home: Some(dir.path().canonicalize().unwrap()),
+        model: Some("chosen".into()),
+        options: BTreeMap::from([("reasoning".into(), "high".into())]),
+        ..Config::default()
+    };
+    let mut state = Upgrades::default();
+    observe(&mut state, "cursor", Some(old), &[]);
+    let mut agent = agent("cursor");
+    state.cursor_ready(
+        CursorProfile::capture(&config, None),
+        &agent.target,
+        "saved",
+        "chosen",
+        &[],
+    );
+    agent.target.session_id = Some("saved".into());
+    agent.actual_model = config.model.clone();
+    for attempt in ["first-failure", "second-failure"] {
+        state.preserve_session(&agent.target, attempt);
+        agent.target.execution_id = attempt.into();
+        assert_eq!(state.session_execution(&agent.target), "x");
+    }
+    let mut state = restart(&state);
+    let work = std::slice::from_ref(&agent);
+    state.inspect_profiles(
+        Some((None, identity("host"))),
+        |id| (id == "cursor").then(|| new.clone()),
+        work,
+        |id| id == "cursor",
+    );
+    assert!(state.requires_resume("cursor"));
+    config.options.clear();
+    config.home = config.home.join("new-process");
+    config.resume.clone_from(&agent.target.session_id);
+    config.version = new.version;
+    config.sha256 = new.sha256;
+    state.verify_cursor(&agent, &mut config, None).unwrap();
+    assert_eq!(config.options["reasoning"], "high");
+    config.existing_native = Some(digest("another profile"));
+    assert!(state.verify_cursor(&agent, &mut config, None).is_err());
+    state.submitted(&agent.target.conversation_id);
+    assert_eq!(state.session_execution(&agent.target), "second-failure");
+    assert!(!state.cursor_proven(work));
+}
+
+#[test]
+fn recoverable_probe_blocker_needs_exact_exit_and_explicit_recovery() {
+    let old = native("claude");
+    let mut new = old.clone();
+    new.version = "2.1.333".into();
+    new.sha256 = digest("new");
+    let mut state = Upgrades::default();
+    observe(&mut state, "claude", Some(old), &[]);
+    let mut work = [agent("claude")];
+    work[0].target.session_id = Some("thread".into());
+    state.inspect_profiles(
+        Some((None, identity("host"))),
+        |id| (id == "claude").then(|| new.clone()),
+        &work,
+        |id| id == "claude",
+    );
+    state
+        .reserve("claude", &state.expected("claude"), &work, "probe")
+        .unwrap();
+    let exit = probe_exit(&new, 0);
+    let r = state.recovery.as_mut().unwrap();
+    r.proof = Some(exit.process.clone());
+    r.retryable = Some("Certificate unavailable".into());
+    for i in 0..5 {
+        let mut invalid = restart(&state);
+        let mut other = exit.clone();
+        match i {
+            0 => other.code = Some(1),
+            1 => other.output_closed = false,
+            2 => other.escalated = true,
+            3 => other.process.launch_id = "other".into(),
+            _ => invalid.recovery.as_mut().unwrap().ready = true,
+        }
+        assert!(!invalid.defer_check(Some(&other), "Certificate unavailable"));
+        assert!(invalid.recovery.is_some());
+    }
+    assert!(!state.defer_check(None, "Certificate unavailable"));
+    assert!(state.defer_check(Some(&exit), "Certificate unavailable"));
+    let mut next = restart(&state);
+    assert!(next.hold_required("claude"));
+    assert!(!next.components["claude"].can_rollback("claude"));
+    assert!(next.recovery.is_none());
+    next.reserve("claude", &next.expected("claude"), &work, "fresh")
+        .unwrap();
+    assert_eq!(next.recovery.unwrap().target(), &work[0].target);
+}
+
+#[test]
+fn replacing_after_failed_check_needs_the_same_session_and_absent_process() {
+    use std::{os::unix::process::CommandExt, process::Command};
+    let old = native("claude");
+    let mut next = old.clone();
+    next.version = "2.1.400".into();
+    next.sha256 = digest("forward");
+    let mut state = Upgrades::default();
+    observe(&mut state, "claude", Some(old), &[]);
+    let mut work = [agent("claude")];
+    work[0].target.session_id = Some("thread".into());
+    state.inspect_profiles(
+        Some((None, identity("host"))),
+        |id| (id == "claude").then(|| next.clone()),
+        &work,
+        |id| id == "claude",
+    );
+    state
+        .reserve("claude", &state.expected("claude"), &work, "request")
+        .unwrap();
+    let target = work[0].target.clone();
+    state.fail_recovery("Cannot open saved thread".into());
+    assert!(state.isolate_check("claude", &target).is_err());
+    let mut proof = probe_exit(&next, 0).process;
+    let mut guard = Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut child = Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    guard.wait().unwrap();
+    child.wait().unwrap();
+    proof.guard_pid = guard.id();
+    proof.session = guard.id();
+    proof.child_pid = child.id();
+    proof.group = child.id();
+    state.recovery.as_mut().unwrap().proof = Some(proof);
+    let mut changed = target.clone();
+    changed.session_id = Some("other".into());
+    assert!(state.isolate_check("claude", &changed).is_err());
+    let mut live = restart(&state);
+    let proof = live.recovery.as_mut().unwrap().proof.as_mut().unwrap();
+    proof.guard_pid = std::process::id();
+    proof.session = proof.guard_pid;
+    assert!(live.isolate_check("claude", &target).is_err());
+    assert!(live.recovery.is_some());
+    state.isolate_check("claude", &target).unwrap();
+    assert!(state.recovery.is_none());
+    observe(&mut state, "claude", Some(next), &[]);
+    assert!(!state.components["claude"].can_rollback("claude"));
+    assert!(state.hold_required("claude"));
 }

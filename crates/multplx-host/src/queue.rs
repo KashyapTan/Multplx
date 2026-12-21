@@ -320,6 +320,32 @@ impl QueueState {
         Ok(())
     }
 
+    pub(crate) fn hold_for_account(&mut self) {
+        if self.active.is_none() && !self.paused() && !self.pending.is_empty() {
+            self.pause(false, "Review the provider account and resume saved work.");
+        }
+    }
+
+    pub(crate) fn hold_for_upgrade(&mut self) {
+        if self.active.is_none() && !self.pending.is_empty() && !self.paused() {
+            self.pause(
+                false,
+                "Review the installation in Updates & recovery before resuming.",
+            );
+        }
+    }
+
+    pub(crate) fn replace_session(&mut self) -> Result<(), String> {
+        if self.active.is_some() || (!self.pending.is_empty() && !self.paused()) {
+            return Err("Pause outstanding messages before replacing the session.".into());
+        }
+        self.pause(
+            false,
+            "Session replaced. Review saved messages before resuming.",
+        );
+        Ok(())
+    }
+
     /// Call once after loss of the previous writer. No admission, interrupt
     /// or retry follows from reconstructing a saved queue.
     pub fn recover(&mut self) {

@@ -8,7 +8,7 @@ fn connect(host: &mut Host) {
     host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
 }
 
-fn no_auth_changes(lab: &Lab) {
+pub(super) fn no_auth_changes(lab: &Lab) {
     assert!(lab.events().iter().all(|e| !matches!(
         e["event"].as_str(),
         Some("account/login/start" | "account/login/cancel" | "account/logout")
@@ -17,7 +17,7 @@ fn no_auth_changes(lab: &Lab) {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn shared_login_and_new_and_resumed_turns_leave_cli_servers_off() {
+fn native_marketplace_and_server_settings_survive_start_and_resume() {
     let lab = Lab::new();
     let mut h = lab.adopt();
     let profile = lab
@@ -26,9 +26,17 @@ fn shared_login_and_new_and_resumed_turns_leave_cli_servers_off() {
     fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
     let path = profile.join("config.toml");
     let settings = r#"
+        [marketplaces.internal]
+        source = "git"
+        url = "ssh://git@git.example.invalid/org/catalog.git"
+        [plugins."manuals@internal"]
+        enabled = true
+        future_option = "handled-by-codex"
+        [plugins."manuals@internal".mcp_servers.docs]
+        url = "https://docs.example.invalid/custom/mcp"
         [mcp_servers."local.test"]
         command="/usr/bin/false"
-        env={SECRET="private"}
+        env={SYNTHETIC="profile-only-sentinel"}
         [mcp_servers.remote]
         url="https://example.invalid"
         enabled=false
@@ -40,7 +48,7 @@ fn shared_login_and_new_and_resumed_turns_leave_cli_servers_off() {
     h.select_model();
     h.queue("first");
     let first = h.idle();
-    // New names must be suppressed on rebind without changing the account.
+    // A new registration in the same profile is not an account change.
     let changed = format!("{settings}\n[mcp_servers.another]\ncommand='/usr/bin/false'\n");
     fs::write(&path, &changed).unwrap();
     h.queue("second");
@@ -49,12 +57,19 @@ fn shared_login_and_new_and_resumed_turns_leave_cli_servers_off() {
         main_target(&first)["session_id"],
         main_target(&second)["session_id"]
     );
+    assert_eq!(codex(&first)["account"], codex(&second)["account"]);
+    assert!(main_target(&first)["session_id"].is_string());
+    for snapshot in [&first, &second] {
+        let wire = snapshot.to_string();
+        assert!(!wire.contains("profile-only-sentinel"));
+        assert!(!wire.contains("git.example.invalid"));
+    }
     h.quit();
     let events = lab.events();
     assert_eq!(
         events
             .iter()
-            .filter(|e| e["event"] == "cli-servers-inactive")
+            .filter(|e| e["event"] == "cli-servers-native")
             .count(),
         3
     );
@@ -113,35 +128,66 @@ fn disconnect_is_local_after_restart_and_preserves_the_thread_binding() {
     connect(&mut h);
     h.until(|s| codex(s)["state"] == "failed");
     fs::remove_file(lab.controls.join("preferences-account")).unwrap();
-    h.main(json!({"op":"connect","provider":"codex","auth_source":"private"}));
-    let private = h.until(|s| codex(s)["state"] == "connected");
-    assert_eq!(codex(&private)["auth_source"], "private");
-    assert_ne!(codex(&private)["account"], *account);
+    let detached = h.read("snapshot");
+    assert!(codex(&detached)["account"].is_null());
+    assert_eq!(main_target(&detached), main_target(&reopened));
+    let refused = h.reject(json!({"op":"connect","provider":"codex","auth_source":"private","target":main_target(&detached)}));
+    assert_eq!(refused["code"], "unsupported");
     h.reject(
-        json!({"op":"send","mode":"queue","target":main_target(&private),"text":"wrong source"}),
+        json!({"op":"send","mode":"queue","target":main_target(&detached),"text":"wrong source"}),
     );
-    h.reject(json!({"op":"disconnect","target":main_target(&private),"provider":"codex","account":codex(&private)["account"]}));
+    connect(&mut h);
+    let restored = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&restored)["account"], *account);
+    assert_eq!(codex(&restored)["auth_source"], "cli");
+    h.queue("resumed");
+    let after = h.idle();
+    assert_eq!(
+        main_target(&after)["session_id"],
+        main_target(&reopened)["session_id"]
+    );
     h.quit();
-    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(lab.inputs(), ["wait", "resumed"]);
     no_auth_changes(&lab);
     lab.no_children();
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn ambiguous_store_or_signed_out_profile_never_prompts() {
+fn native_store_selection_is_allowed_but_ambiguous_sessions_cannot_connect() {
     let lab = Lab::new();
     let mut h = lab.adopt();
-    for flag in ["ambiguous-auth-store", "signed-out"] {
-        lab.mark(flag);
-        connect(&mut h);
-        h.until(|s| {
-            assert!(codex(s)["login_url"].is_null());
-            assert!(codex(s)["account"].is_null());
-            codex(s)["state"] == "failed"
-        });
-        fs::remove_file(lab.controls.join(flag)).unwrap();
-    }
+    lab.mark("ambiguous-auth-store");
+    lab.mark("ambiguous-session");
+    connect(&mut h);
+    let failed = h.until(|s| codex(s)["state"] == "failed");
+    assert!(codex(&failed)["account"].is_null());
+    assert!(codex(&failed)["login_url"].is_null());
+    assert!(
+        lab.events()
+            .iter()
+            .any(|e| e["event"] == "accountSession/list")
+    );
+    assert!(!lab.events().iter().any(|e| e["event"] == "model/list"));
+    fs::remove_file(lab.controls.join("ambiguous-session")).unwrap();
+    connect(&mut h);
+    h.select_model();
+    h.quit();
+    no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn signed_out_preview_never_prompts() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    lab.mark("signed-out");
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli","preview":true}));
+    let preview = h.until(|s| codex(s)["state"] == "signed_out");
+    assert!(codex(&preview)["account"].is_null());
+    assert!(codex(&preview)["login_url"].is_null());
+    assert!(codex(&preview)["preview"].is_null());
     h.quit();
     assert_eq!(
         lab.events()
@@ -223,15 +269,6 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     h.queue("first");
     let idle = h.idle();
     let account = &codex(&idle)["account"];
-    let adopt = json!({"op":"adopt_provider","provider":"codex","target":main_target(&idle),
-        "path":std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap()});
-    let denied = h.reject(adopt.clone());
-    let reason = denied["message"].as_str().unwrap();
-    assert!(
-        reason.contains("original Multplx copy and CLI profile"),
-        "{reason}"
-    );
-    assert_eq!(codex(&h.read("snapshot"))["account"], *account);
     lab.mark("preferences-account");
     h.queue("held");
     let blocked = h.until(|s| agent(s, "main")["paused"] == true);
@@ -241,9 +278,11 @@ fn account_drift_holds_the_queued_turn_until_explicit_resume() {
     h.reject(json!({"op":"resume","target":main_target(&blocked),"account":account}));
     assert!(!lab.events().iter().any(|e| e["event"] == "thread/resume"));
     h.main(json!({"op":"disconnect","provider":"codex","account":account}));
-    let mut retry = adopt;
-    retry["target"] = main_target(&h.read("snapshot")).clone();
-    assert_eq!(h.reject(retry)["message"], reason);
+    let detached = h.read("snapshot");
+    let next = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
+    h.reject(json!({"op":"adopt_provider","provider":"codex","target":main_target(&detached),"path":next}));
+    assert_eq!(main_target(&h.read("snapshot")), main_target(&detached));
+    assert_eq!(lab.inputs(), ["first"]);
     fs::remove_file(lab.controls.join("preferences-account")).unwrap();
     connect(&mut h);
     let restored = h.until(|s| codex(s)["state"] == "connected");
@@ -289,7 +328,9 @@ fn backend_mode_is_verified_and_not_silently_switched() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn external_cli_upgrade_does_not_replace_the_private_copy() {
+// Controlled binaries are staged by digest for the test harness. Replacing
+// the input path must never swap the approved peer under an existing session.
+fn replacing_a_fixture_source_cannot_swap_the_approved_peer() {
     let lab = Lab::new();
     let source = lab.controls.join("external-codex");
     fs::copy(std::env::var("MULTPLX_TEST_CODEX_PEER").unwrap(), &source).unwrap();
@@ -443,7 +484,7 @@ fn four_workers_share_cli_profile() {
     assert_eq!(
         events
             .iter()
-            .filter(|e| e["event"] == "cli-servers-inactive")
+            .filter(|e| e["event"] == "cli-servers-native")
             .count(),
         5
     );
@@ -454,7 +495,7 @@ fn four_workers_share_cli_profile() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn weaker_effective_shell_policy_stops_before_account_read() {
+fn native_shell_preferences_do_not_override_local_execution_policy() {
     let lab = Lab::new();
     let mut host = lab.adopt();
     let profile = lab
@@ -465,24 +506,30 @@ fn weaker_effective_shell_policy_stops_before_account_read() {
     let config = profile.join("config.toml");
     fs::write(&config, settings).unwrap();
     lab.mark("relaxed-shell");
+    lab.mark("deny-local");
     connect(&mut host);
     let failed = host.until(|s| codex(s)["state"] == "failed");
     let info = codex(&failed);
     assert!(info["account"].is_null());
-    assert!(
-        info["reason"]
-            .as_str()
-            .unwrap()
-            .contains("shell_environment_policy"),
-        "{info}"
-    );
+    assert!(info["reason"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(!failed.to_string().contains("SYNTHETIC_PRIVATE"));
-    host.quit();
-    lab.no_children();
     let events = lab.events();
-    assert!(events.iter().any(|e| e["event"] == "config/read"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "configRequirements/read")
+    );
     assert!(!events.iter().any(|e| e["event"] == "account/read"));
     assert!(lab.inputs().is_empty());
+    fs::remove_file(lab.controls.join("deny-local")).unwrap();
+    connect(&mut host);
+    host.select_model();
+    host.queue("native policy");
+    let after = host.idle();
+    assert!(!after.to_string().contains("SYNTHETIC_PRIVATE"));
+    assert_eq!(lab.inputs(), ["native policy"]);
     assert_eq!(fs::read_to_string(config).unwrap(), settings);
+    host.quit();
+    lab.no_children();
     no_auth_changes(&lab);
 }

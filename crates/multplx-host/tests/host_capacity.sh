@@ -16,6 +16,7 @@ unset MULTPLX_TEST_CODEX_SHA256 MULTPLX_TEST_CLAUDE_SHA256 MULTPLX_TEST_CURSOR_S
 unset MULTPLX_TEST_CLI_PROFILE MULTPLX_TEST_CURSOR_NODE_SHA256
 cargo build --locked --release -p multplx-host --bin multplx-host
 paths="$(bash crates/multplx-host/tests/host_e2e.sh --build-only)"
+export MULTPLX_TEST_CLI_PROFILE=1
 export MULTPLX_TEST_CODEX_PEER="${paths##*$'\n'}"
 pin="$(shasum -a 256 "$MULTPLX_TEST_CODEX_PEER")"
 export MULTPLX_TEST_CODEX_SHA256="${pin%% *}"

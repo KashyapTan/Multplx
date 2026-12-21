@@ -286,6 +286,7 @@ mod tests {
             cwd: None,
             literals: Default::default(),
             automatic: false,
+            options: Default::default(),
             command: "/test/mcp".into(),
             args: vec![],
             sha256: "0".repeat(64),

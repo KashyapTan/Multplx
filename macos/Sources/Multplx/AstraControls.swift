@@ -175,3 +175,45 @@ struct AstraDisclosure<Content: View>: View {
         }
     }
 }
+
+extension NSWindow {
+    // Keep the window key for Escape and Tab. On a pointer open, let the
+    // window receive keys until the user navigates to a particular button.
+    func resolveInitialFocus(_ activation: NSEvent.EventType?, assistiveNavigation: Bool) {
+        guard !assistiveNavigation, !(firstResponder is NSText), !(firstResponder is NSTextField) else { return }
+        switch activation {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            makeFirstResponder(nil)
+        default: break
+        }
+    }
+}
+
+/// Resolve only the initial automatic selection on a pointer presentation.
+/// Leave the key-view loop and focus indicators intact for subsequent navigation.
+struct AstraPresentationFocus: NSViewRepresentable {
+    var activation: NSEvent.EventType?
+
+    final class Anchor: NSView {
+        var activation: NSEvent.EventType?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            let event = activation ?? NSApp.currentEvent?.type
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let window, self?.window === window, NSApp.currentEvent?.type != .keyDown else { return }
+                window.resolveInitialFocus(event, assistiveNavigation: NSWorkspace.shared.isVoiceOverEnabled
+                                           || NSWorkspace.shared.isSwitchControlEnabled)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.activation = activation
+        return anchor
+    }
+
+    func updateNSView(_ view: Anchor, context: Context) {}
+}

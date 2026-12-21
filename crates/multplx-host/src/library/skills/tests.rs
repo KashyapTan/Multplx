@@ -230,6 +230,7 @@ fn reviewed_project_skill_supersedes_legacy_handles_and_launch_hints() {
         &SettingsAction::LibraryApply {
             project_id: Some("repo".into()),
             choices: vec![LibraryChoice {
+                conversation_id: None,
                 id: item["id"].as_str().unwrap().into(),
                 revision: item["revision"].as_str().unwrap().into(),
                 providers: vec!["codex".into()],
@@ -460,6 +461,11 @@ fn illustrative_values_are_not_permission_to_copy_credentials() {
         "password: '{{password}}'",
         "TOKEN=$(cat \"$INPUT_FILE\")",
         "secret = os.getenv('AUTH')",
+        r#"/tools/api-key-helper --api-key "$MY_API_KEY" --token '<placeholder>'"#,
+        "run --api_key ${env:API_KEY} --client-secret \"{{secret}}\"",
+        "run --access-token $(security find-generic-password -s service -w)",
+        "run --api-key-file /tools/api-key-helper",
+        r#"["run", "--api-key", "$MY_API_KEY"]"#,
     ] {
         fs::write(&file, format!("{doc}\n{example}")).unwrap();
         assert_eq!(inspect(&dir).blocked, None, "{example}");
@@ -474,6 +480,16 @@ fn illustrative_values_are_not_permission_to_copy_credentials() {
         "Authorization: Bearer forbidden",
         "ghp_forbidden",
         "https://user:forbidden@host",
+        "run --api-key forbidden",
+        "run --apiToken forbidden",
+        "run --api-key $MY_API_KEY]forbidden",
+        r#"["run", "--api-key", "forbidden"]"#,
+        "run --api_key 'forbidden'",
+        "run --API-KEY\t\"forbidden\"",
+        "run --auth-token ${env:API_KEY:-forbidden}",
+        "run --api-key $MY_API_KEY --client-secret forbidden",
+        r#"run --api-key "$MY_API_KEY"forbidden"#,
+        r#"run --api-key "$MY_API_KEY forbidden""#,
     ] {
         fs::write(&file, format!("{doc}\n{example}")).unwrap();
         let candidate = inspect(&dir);
@@ -550,6 +566,7 @@ fn binary_assets_are_hashed_in_review_and_recovered_only_for_an_approved_read() 
         &SettingsAction::LibraryApply {
             project_id: None,
             choices: vec![LibraryChoice {
+                conversation_id: None,
                 id: id.into(),
                 revision: row["revision"].as_str().unwrap().into(),
                 providers: vec!["codex".into(), "cursor".into(), "claude".into()],
@@ -702,4 +719,57 @@ fn executable_positions_disambiguate_literal_permission_suffixes() {
     );
     assert_eq!(row["skill_executable_indices"], json!([0]));
     assert_ne!(row["revision"], plain["items"][0]["revision"]);
+}
+
+#[test]
+fn internal_aliases_copy_only_reviewed_resources_and_keep_policy_metadata() {
+    let (_tmp, dir) = fixture("metadata:\n  environment: local\n");
+    fs::create_dir(dir.join("agents")).unwrap();
+    let policy = "interface:\n  display_name: Example\n";
+    fs::write(dir.join(POLICY), policy).unwrap();
+    fs::create_dir(dir.join("scripts")).unwrap();
+    fs::write(dir.join("scripts/query.py"), "print('ok')").unwrap();
+    let alias = dir.join("scripts/read.py");
+    symlink("query.py", &alias).unwrap();
+    symlink("references/results.md", dir.join("guide.md")).unwrap();
+    let item = approved(inspect(&dir));
+    let bundles = Bundles::default();
+    let response = read(&bundles, &item, None).unwrap();
+    let staged = PathBuf::from(response["skill_directory"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(staged.join("guide.md")).unwrap(),
+        "Reviewed value."
+    );
+    assert_eq!(fs::read_to_string(staged.join(POLICY)).unwrap(), policy);
+    assert_eq!(
+        fs::read_to_string(staged.join("scripts/read.py")).unwrap(),
+        "print('ok')"
+    );
+    assert!(read(&bundles, &item, None).is_ok());
+    fs::remove_file(&alias).unwrap();
+    for invalid in [
+        "read.py",
+        "../../private",
+        "../SKILL.md",
+        "../agents/openai.yaml",
+    ] {
+        symlink(invalid, &alias).unwrap();
+        assert!(inspect(&dir).payload.is_none(), "{invalid}");
+        fs::remove_file(&alias).unwrap();
+    }
+}
+
+#[test]
+fn keychain_and_environment_lookups_are_references_not_secret_values() {
+    for example in [
+        "API_KEY=${env:API_KEY}",
+        "password = keyring.get_password('service','name')",
+        "TOKEN=$(security find-generic-password -s service -w)",
+    ] {
+        assert!(!sensitive(example), "{example}");
+    }
+    assert!(sensitive("TOKEN=${env:API_KEY:-private}"));
+    assert!(sensitive(
+        "password = keyring.get_password('service','name','private')"
+    ));
 }

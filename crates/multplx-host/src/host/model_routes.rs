@@ -69,6 +69,36 @@ impl Chat {
 }
 
 impl State {
+    pub(super) fn assignment_account(
+        &self,
+        item: &mut BatchItem,
+        assigned: Option<&AssignedEffort>,
+        binding: Option<&str>,
+    ) -> Result<Option<&setup::Account>, String> {
+        self.require_plan(&item.provider)?;
+        let account = self.verified_account(&item.provider);
+        if let Some(account) = account {
+            account.check_usage()?;
+            account.check_model_binding(binding)?;
+        }
+        if item.model.is_empty() {
+            item.model = account
+                .ok_or("Connect the selected provider to use its default model.")?
+                .models
+                .first()
+                .filter(|model| !model.is_empty())
+                .ok_or("Choose a verified model for the selected provider.")?
+                .clone();
+        }
+        if let Some(selection) = assigned {
+            let verified =
+                account.ok_or("Connect the provider saved for this role before delegating.")?;
+            preferences::verify_choice(verified, &item.model, selection.effort.as_ref())?;
+            preferences::verify_options(verified, &item.model, &selection.options)?;
+        }
+        Ok(account)
+    }
+
     pub(super) fn capture_routes(&mut self, target: &Target) {
         let chat = &self.chats[&target.conversation_id];
         let Some(active) = chat.queue.active() else {

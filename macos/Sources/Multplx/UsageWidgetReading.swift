@@ -5,24 +5,26 @@ import Foundation
 struct UsageWidgetAccount: Equatable {
     private let home, owner, account: String
     private let source: ProviderSignIn
+    private let provider: ChatHarness
     private let version: String?
     let sample: NativeAccountUsage?
 
-    init?(_ snapshot: NativeHostSnapshot) {
-        guard let info = snapshot.providers.first(where: { $0.id == "codex" }),
+    init?(_ snapshot: NativeHostSnapshot, provider: ChatHarness = .codex) {
+        guard let info = snapshot.providers.first(where: { $0.id == provider.rawValue }),
               ProviderAccount(info).status == .connected,
               let account = info.account, let source = info.accountSource else { return nil }
         home = snapshot.homeID
         owner = snapshot.ownerID
         self.account = account
         self.source = source
+        self.provider = provider
         version = info.version
         sample = info.usage
     }
 
     func retaining(_ prior: Self?) -> Self {
         guard sample == nil, let prior, home == prior.home, owner == prior.owner,
-              source == prior.source, version == prior.version, account == prior.account else { return self }
+              source == prior.source, version == prior.version, account == prior.account, provider == prior.provider else { return self }
         return prior
     }
 }
@@ -47,12 +49,11 @@ struct UsageWidgetReading {
     init(snapshot: NativeHostSnapshot, selection: ChatHarness?, choice: Choice? = nil,
          previous: UsageWidgetAccount?,
          stale: Bool, checking: Bool, failure: String?, now: Date) {
-        let current = UsageWidgetAccount(snapshot)?.retaining(previous)
-        let preferred = snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) }
-        let provider = choice?.provider ?? selection ?? (current?.sample != nil ? .codex : preferred ?? .codex)
+        let provider = choice?.provider ?? selection ?? snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) } ?? .codex
         self.provider = provider
+        let current = UsageWidgetAccount(snapshot, provider: provider)?.retaining(previous)
         let info = snapshot.providers.first { $0.id == provider.rawValue }
-        let quota = UsageQuota(info: info, previous: current?.sample, checking: checking && provider == .codex,
+        let quota = UsageQuota(info: info, previous: current?.sample, checking: checking,
                                failure: failure, now: now)
         self.quota = quota
         cached = stale || snapshot.readOnly || snapshot.service == "recovery" || quota.status == .stale
@@ -89,29 +90,31 @@ struct UsageWidgetReading {
     }
 
     var summary: String {
+        if quota.status == .observed(false), !cached { return quota.details?.restriction ?? "Limit reached" }
+        if let balance = quota.details?.balance { return (cached ? "Cached " : "") + balance }
         if let used = quota.windows.compactMap(\.used).first {
             return cached ? "Cached \(used)%" : "\(used)% used"
         }
         switch quota.status {
         case .checking: return "Checking…"
-        case .observed(false) where !cached: return "Limit reached"
         case .observed(true) where !cached: return "Available"
         default: return "No quota data"
         }
     }
 
     var compactSummary: String {
+        if quota.status == .observed(false), !cached { return "At limit" }
+        if let percent = quota.details?.percent { return (cached ? "Last " : "") + "\(percent)% left" }
         if let used = quota.windows.compactMap(\.used).first { return cached ? "Last \(used)%" : "\(used)%" }
         switch quota.status {
         case .checking: return "Checking"
-        case .observed(false) where !cached: return "At limit"
         case .observed(true) where !cached: return "Available"
         default: return "No data"
         }
     }
 
     var spokenSummary: String {
-        guard let window = quota.windows.first(where: { $0.used != nil }) else {
+        guard quota.details?.balance == nil, quota.status != .observed(false), let window = quota.windows.first(where: { $0.used != nil }) else {
             return "\(provider.displayName), \(summary)"
         }
         return "\(provider.displayName), \(window.name), \(summary)"

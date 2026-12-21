@@ -2,16 +2,20 @@
 //! The adapter validates provider-specific wire evidence. This layer enforces
 //! the shared lifecycle before any send and before publishing an observation.
 mod auth;
+pub(crate) mod environment;
 use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};
 use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
+const MAX_MODELS: usize = 4096;
+pub(super) const MAX_BATCH: usize = 128;
+
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
-    if (config.logout
-        || config.usage_only
-        || config.git_scope.is_some()
-        || !config.mcp_servers.is_empty())
+    if config.discovery && !(config.probe && config.usage_only && config.account.is_some()) {
+        return Err(Error::Policy);
+    }
+    if (config.logout || config.git_scope.is_some() || !config.mcp_servers.is_empty())
         && config.provider != "codex"
     {
         return Err(Error::Unsupported);
@@ -51,24 +55,25 @@ fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Comman
     let codex = config.existing_codex.is_some()
         || config.codex_home.is_some()
         || config.codex_store.is_some();
-    let native = config.existing_native.is_some() || config.claude_home.is_some();
-    if config.cursor_home.is_some()
-        || (config.private_login && (!config.probe || config.logout || config.usage_only))
+    let native = config.existing_native.is_some()
+        || config.claude_home.is_some()
+        || config.cursor_home.is_some();
+    if (config.private_login || config.native_login)
+        && (!config.probe || config.logout || config.usage_only)
+        || config.native_login && (!(native || codex) || config.account.is_some())
+        || config.native_home.is_some() && !(native || codex)
+        || codex && config.provider != "codex"
+        || native
+            && (config.existing_native.is_none()
+                || !matches!(config.provider.as_str(), "claude" | "cursor"))
+        || (codex || native) && (config.logout || config.private_login)
     {
         return Err(Error::Policy);
     }
-    if (codex || native)
-        && ((codex && config.provider != "codex")
-            || (native
-                && (config.provider != "claude"
-                    || config.claude_home.is_none()
-                    || config.existing_native.is_none()))
-            || config.logout
-            || config.private_login)
+    if config.installation_pin.is_some()
+        || codex
+        || matches!(config.provider.as_str(), "claude" | "cursor")
     {
-        return Err(Error::Policy);
-    }
-    if codex || matches!(config.provider.as_str(), "claude" | "cursor") {
         super::Registry::check_cli_launch(config)?;
     }
     if config.provider == "codex" && !codex && !config.probe {
@@ -82,16 +87,25 @@ fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Comman
     } else {
         &config.cwd
     };
-    cmd.current_dir(cwd).env_clear().env("HOME", &config.home);
-    if config.provider != "codex" {
-        cmd.env("PATH", "/usr/bin:/bin");
-    }
-    if config.provider == "claude" {
-        cmd.env("DISABLE_AUTOUPDATER", "1")
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    cmd.current_dir(cwd);
+    if let Some(home) = &config.native_home {
+        environment::configure_native(&mut cmd, &config.provider, home)?;
+    } else {
+        // Retained private connections and controlled fixture peers must
+        // never acquire the real user's profile or cloud configuration.
+        cmd.env_clear().env("HOME", &config.home);
+        if config.provider != "codex" {
+            cmd.env("PATH", "/usr/bin:/bin");
+        }
         if let Some(profile) = &config.claude_home {
             cmd.env("HOME", profile.parent().ok_or(Error::Policy)?);
         }
+        if let Some(profile) = &config.cursor_home {
+            cmd.env("CURSOR_CONFIG_DIR", profile);
+        }
+    }
+    if config.provider == "claude" {
+        cmd.env("DISABLE_AUTOUPDATER", "1");
     }
     for (key, value) in adapter.env() {
         let allowed = match (config.provider.as_str(), key.as_str()) {
@@ -99,8 +113,14 @@ fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Comman
                 Path::new(&value) == config.codex_home.as_ref().unwrap_or(&config.home)
             }
             ("claude", "CLAUDE_CONFIG_DIR") => !native && Path::new(&value) == config.home,
-            ("cursor", "CURSOR_CONFIG_DIR") => Path::new(&value) == config.home,
-            ("cursor", "AGENT_CLI_CREDENTIAL_STORE") => value == "file",
+            ("cursor", "CURSOR_CONFIG_DIR") => !native && Path::new(&value) == config.home,
+            ("cursor", "AGENT_CLI_CREDENTIAL_STORE") => {
+                value == "file"
+                    && (!native
+                        || cfg!(all(feature = "host-fixtures", debug_assertions))
+                            && option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256")
+                                == Some(config.launch_sha256()))
+            }
             ("cursor", "CURSOR_INVOKED_AS") => value == "cursor-agent",
             _ => false,
         };
@@ -122,28 +142,35 @@ pub(super) fn git_env(
     if !directory.is_absolute() || directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(Error::InvalidConfig);
     }
-    // Preserve essential system tools without searching caller-controlled
-    // paths. Prefer the assignment's private Git for repository commands.
-    cmd.env(
-        "PATH",
-        format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", directory.display()),
-    )
-    .env("GIT_CONFIG_NOSYSTEM", "1")
-    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-    .env("GIT_CONFIG_COUNT", "2")
-    .env("GIT_CONFIG_KEY_0", "gc.auto")
-    .env("GIT_CONFIG_VALUE_0", "0")
-    .env("GIT_CONFIG_KEY_1", "core.hooksPath")
-    .env("GIT_CONFIG_VALUE_1", "/dev/null");
-    if let Some((name, email)) = identity {
-        if !id(&name)
-            || !id(&email)
+    if let Some((name, email)) = &identity
+        && (!id(name)
+            || !id(email)
             || name.contains(['<', '>'])
             || email.contains(['<', '>'])
-            || !email.contains('@')
-        {
-            return Err(Error::InvalidConfig);
-        }
+            || !email.contains('@'))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    // Keep the verified Git first without losing native tool directories.
+    let path = cmd
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+        .filter(|path| *path != "/usr/bin:/bin")
+        .unwrap_or_else(|| std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin"));
+    let path = std::env::join_paths(
+        std::iter::once(directory.to_path_buf())
+            .chain(std::env::split_paths(path).filter(|p| p != directory)),
+    )
+    .map_err(|_| Error::Environment)?;
+    cmd.env("PATH", path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "gc.auto")
+        .env("GIT_CONFIG_VALUE_0", "0")
+        .env("GIT_CONFIG_KEY_1", "core.hooksPath")
+        .env("GIT_CONFIG_VALUE_1", "/dev/null");
+    if let Some((name, email)) = identity {
         for kind in ["AUTHOR", "COMMITTER"] {
             cmd.env(format!("GIT_{kind}_NAME"), &name);
             cmd.env(format!("GIT_{kind}_EMAIL"), &email);
@@ -227,10 +254,12 @@ impl Session {
             Input::Login
                 if self.config.probe
                     && self.phase == Phase::SignedOut
-                    && self.config.existing_codex.is_none()
-                    && self.config.existing_native.is_none()
-                    && (self.config.provider == "codex"
-                        || (self.config.provider == "cursor" && self.config.private_login)) =>
+                    && (self.config.native_login && self.config.provider == "codex"
+                        || self.config.existing_codex.is_none()
+                            && self.config.existing_native.is_none()
+                            && (self.config.provider == "codex"
+                                || self.config.provider == "cursor"
+                                    && self.config.private_login)) =>
             {
                 self.phase = Phase::Login
             }
@@ -265,6 +294,11 @@ impl Session {
             {
                 self.phase = Phase::Interrupting;
             }
+            Input::AnswerPrompt { id, .. }
+                if self.config.provider == "codex"
+                    && id.starts_with("codex-input.")
+                    && self.phase == Phase::Active
+                    && self.permissions.remove(id) => {}
             Input::Decide { id, .. }
                 if self.phase == Phase::Active && self.permissions.remove(id) => {}
             Input::ToolResult { id, .. }
@@ -288,6 +322,45 @@ impl Session {
             self.permissions.insert(key.into());
         } else {
             self.calls.insert(key.into());
+        }
+        Ok(())
+    }
+
+    // A single model-list reply expands to a catalog, up to one effort
+    // list and one controls list per model, and ordinary setup operations.
+    // Bound the expansion independently so a quota request or Ready event
+    // can accompany the catalog on a probe, a new session or a resume.
+    fn check_batch(&self, outputs: &[Output]) -> Result<(), Error> {
+        if outputs.len() <= MAX_BATCH {
+            return Ok(());
+        }
+        if !matches!(self.phase, Phase::Opening | Phase::Login)
+            || outputs.len() > MAX_BATCH + 1 + 2 * MAX_MODELS
+        {
+            return Err(Error::Oversize);
+        }
+        let mut catalogs = outputs.iter().filter_map(|output| match output {
+            Output::Event(Event::Models(models)) => Some(models),
+            _ => None,
+        });
+        let models = catalogs.next().ok_or(Error::Oversize)?;
+        if models.len() > MAX_MODELS || catalogs.next().is_some() {
+            return Err(Error::Oversize);
+        }
+        let names: HashSet<_> = models.iter().collect();
+        let mut seen = HashSet::new();
+        for output in outputs {
+            let (model, controls) = match output {
+                Output::Event(Event::Efforts { model, .. }) => (model, false),
+                Output::Event(Event::Controls { model, .. }) => (model, true),
+                _ => continue,
+            };
+            if !names.contains(model) || !seen.insert((model, controls)) {
+                return Err(Error::Model);
+            }
+        }
+        if outputs.len() - 1 - seen.len() > MAX_BATCH {
+            return Err(Error::Oversize);
         }
         Ok(())
     }
@@ -346,13 +419,25 @@ impl Session {
                 }
                 self.account = Some(account.clone());
             }
+            Event::LegacyAccount(binding)
+                if opening && self.config.probe && self.account.is_some() && id(binding) => {}
+            Event::NativeInventory(_)
+                if opening
+                    && self.config.probe
+                    && self.config.discovery
+                    && self.account.is_some() => {}
+            Event::Controls { model, controls }
+                if opening && id(model) && controls.len() <= 128 => {}
             Event::Efforts { model, efforts }
                 if opening
                     && id(model)
                     && efforts.len() <= 128
                     && efforts.iter().all(|e| id(e)) => {}
             Event::Models(models) if opening => {
-                if models.is_empty() || models.len() > 4096 || !models.iter().all(|m| id(m)) {
+                if (models.is_empty() && !self.config.usage_only)
+                    || models.len() > MAX_MODELS
+                    || !models.iter().all(|m| id(m))
+                {
                     return Err(Error::Model);
                 }
                 self.models = Some(models.clone());
@@ -502,6 +587,9 @@ impl Driver {
         } else if git_identity.is_some() {
             return Err(Error::Policy);
         }
+        if config.provider == "cursor" {
+            cursor::check_credentials(&config, &command)?;
+        }
         let guard = Guard::spawn_verified(guard_exe, command, config.launch_sha256())
             .map_err(|_| Error::Transport)?;
         Ok(Self {
@@ -558,20 +646,24 @@ impl Driver {
             self.state.observe(&event)?;
             return Ok(vec![event]);
         }
-        let Some(line) = self.guard.recv(timeout).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::FileTooLarge {
-                Error::Oversize
-            } else {
-                Error::Transport
-            }
-        })?
+        let Some(line) = self
+            .guard
+            .recv_bounded(timeout, self.adapter.frame_limit())
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::FileTooLarge {
+                    Error::Oversize
+                } else {
+                    Error::Transport
+                }
+            })?
         else {
             return Ok(vec![]);
         };
-        if line.len() > MAX_FRAME_BYTES {
-            return Err(Error::Oversize);
-        }
-        let frame = serde_json::from_slice(&line).map_err(|_| Error::Protocol)?;
+        let frame = if line.len() > MAX_FRAME_BYTES {
+            self.adapter.large_frame(&line)?
+        } else {
+            serde_json::from_slice(&line).map_err(|_| Error::Protocol)?
+        };
         if let Some(bridge) = &mut self.bridge
             && matches!(self.state.phase, Phase::Submitted | Phase::Active)
         {
@@ -605,17 +697,20 @@ impl Driver {
             return Ok(events);
         }
         let outputs = self.adapter.handle(input)?;
+        self.state.check_batch(&outputs)?;
         if self.adapter.recheck_status() {
-            if self.state.phase != Phase::Login
-                || self.state.config.provider != "cursor"
-                || !self.state.config.private_login
-            {
+            let c = &self.state.config;
+            let after_login = self.state.phase == Phase::Login && c.private_login;
+            let before_session = self.state.phase == Phase::Opening
+                && !c.probe
+                && c.existing_native.is_some()
+                && c.account.is_some();
+            if c.provider != "cursor" || !(after_login || before_session) {
                 return Err(Error::Policy);
             }
-            auth::status(&self.guard_exe, &self.state.config, self.adapter.as_mut())?;
-        }
-        if outputs.len() > 128 {
-            return Err(Error::Oversize);
+            // Hold session/new or session/load until a fresh status confirms
+            // the same Cursor user and team after catalog discovery.
+            auth::status(&self.guard_exe, c, self.adapter.as_mut())?;
         }
         for output in outputs {
             if self.state.phase == Phase::Terminal {
@@ -754,6 +849,115 @@ mod tests {
     }
 
     #[test]
+    fn native_probes_gate_login_and_inventory_independently() {
+        let mut probe = opening();
+        probe.config.probe = true;
+        probe.config.provider = "codex".into();
+        probe.config.existing_codex = Some("profile".into());
+        probe.config.account = None;
+        probe.observe(&Event::SignedOut).unwrap();
+        assert_eq!(probe.request(&Input::Login), Err(Error::Stale));
+        probe.config.native_login = true;
+        probe.request(&Input::Login).unwrap();
+        probe
+            .observe(&Event::Account("cli:verified".into()))
+            .unwrap();
+        probe
+            .observe(&Event::LegacyAccount("prior".into()))
+            .unwrap();
+        let inventory = Event::NativeInventory(vec![]);
+        assert_eq!(probe.observe(&inventory), Err(Error::Protocol));
+        probe.config.usage_only = true;
+        probe.config.discovery = true;
+        probe.observe(&inventory).unwrap();
+        probe.observe(&Event::Models(vec![])).unwrap();
+        probe.observe(&Event::Probed).unwrap();
+        assert_eq!(probe.phase, Phase::Terminal);
+    }
+
+    fn catalog(count: usize, controls: bool) -> Vec<Output> {
+        let names: Vec<_> = (0..count).map(|i| format!("model-{i}")).collect();
+        let mut outputs = vec![Output::Event(Event::Models(names.clone()))];
+        for model in names {
+            outputs.push(Output::Event(Event::Efforts {
+                model: model.clone(),
+                efforts: vec!["high".into()],
+            }));
+            if controls {
+                outputs.push(Output::Event(Event::Controls {
+                    model,
+                    controls: vec![crate::protocol::ModelControl {
+                        id: "serviceTier".into(),
+                        name: "Service tier".into(),
+                        category: None,
+                        current: None,
+                        values: vec!["fast".into()],
+                        groups: Default::default(),
+                    }],
+                }));
+            }
+        }
+        outputs
+    }
+
+    #[test]
+    fn large_catalogs_allow_setup_commands_and_terminal_events_on_probe_and_turn() {
+        for probe in [true, false] {
+            let mut session = opening();
+            session.config.probe = probe;
+            let mut codex = catalog(64, true);
+            codex.push(Output::Send(json!({"method":"account/rateLimits/read"})));
+            assert_eq!(codex.len(), 130);
+            session.check_batch(&codex).unwrap();
+            let mut claude = vec![Output::Event(Event::Account("a".into()))];
+            claude.extend(catalog(126, false));
+            claude.push(Output::Event(if probe {
+                Event::Probed
+            } else {
+                Event::Ready {
+                    session: "s".into(),
+                    model: "model-0".into(),
+                }
+            }));
+            assert_eq!(claude.len(), 129);
+            session.check_batch(&claude).unwrap();
+            session.config.model = Some("model-0".into());
+            for output in claude {
+                if let Output::Event(event) = output {
+                    session.observe(&event).unwrap();
+                }
+            }
+            assert_eq!(
+                session.phase,
+                if probe { Phase::Terminal } else { Phase::Ready }
+            );
+        }
+    }
+
+    #[test]
+    fn only_bounded_catalog_expansion_gets_extra_space_during_opening() {
+        let session = opening();
+        let ordinary = Output::Event(Event::Progress("progress".into()));
+        assert_eq!(
+            session.check_batch(&vec![ordinary; MAX_BATCH + 1]),
+            Err(Error::Oversize)
+        );
+        let mut mixed = catalog(MAX_MODELS, true);
+        mixed.extend(vec![Output::Send(json!({})); MAX_BATCH]);
+        session.check_batch(&mixed).unwrap();
+        assert_eq!(active().check_batch(&mixed), Err(Error::Oversize));
+        mixed.push(Output::CloseStdin);
+        assert_eq!(session.check_batch(&mixed), Err(Error::Oversize));
+        let mut duplicate = catalog(64, true);
+        duplicate.push(duplicate[1].clone());
+        assert_eq!(session.check_batch(&duplicate), Err(Error::Model));
+        assert_eq!(
+            session.check_batch(&catalog(MAX_MODELS + 1, false)),
+            Err(Error::Oversize)
+        );
+    }
+
+    #[test]
     fn refusal_note_is_only_valid_on_an_active_codex_turn() {
         let note = Event::CommandRefused(crate::providers::CommandRefusal::ReadOnly);
         let mut other = active();
@@ -875,6 +1079,8 @@ mod tests {
             ),
             Err(Error::InvalidConfig)
         );
+        assert_eq!(child.get_envs().count(), 0);
+        git_env(&mut child, Path::new("/test"), identity.clone()).unwrap();
         git_env(&mut child, Path::new("/test"), identity).unwrap();
         let env: std::collections::HashMap<_, _> = child
             .get_envs()

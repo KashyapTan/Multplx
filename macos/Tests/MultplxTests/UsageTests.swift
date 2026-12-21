@@ -294,13 +294,13 @@ actor UsageFixture: NativeHostTransport {
         #expect(quota().windows.first?.name == "45-minute window")
         #expect(quota().windows.first?.used == 17)
         #expect(quota().windows.compactMap(\.summary) == ["45 min · 17% used", "2 days · 34% used"])
-        #expect(!filters.quotaExpanded)
+        #expect(!filters.quotaExpanded[.codex, default: false])
         try await captureUsage("quota-current", host: view.host)
         let compact = HostedView(page, width: 475, height: 380)
         defer { compact.close() }
         try await compact.wait(for: "compact account usage") { !compact.views(NSScrollView.self).isEmpty }
         try await captureUsage("quota-compact", host: compact.host)
-        filters.quotaExpanded = true
+        filters.quotaExpanded[.codex] = true
         try await captureUsage("quota-expanded", host: view.host)
         await fixture.failQuota()
         try view.click(refresh)

@@ -96,13 +96,31 @@ impl<F: AsFd> Lines<F> {
     }
 
     pub(crate) fn next(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
+        self.next_bounded(until, self.limit)
+    }
+
+    pub(super) fn next_bounded(
+        &mut self,
+        until: Instant,
+        limit: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
         let mut buf = [0; 8192];
         let mut scanned = self.offset;
         loop {
             if let Some(pos) = self.pending[scanned..].iter().position(|b| *b == b'\n') {
                 let end = scanned + pos;
-                if end - self.offset > self.limit {
+                if end - self.offset > limit {
                     return Err(ErrorKind::FileTooLarge.into());
+                }
+                if end - self.offset > MAX {
+                    // Hand off the large frame allocation, retaining only
+                    // the unread suffix for the next (possibly small) line.
+                    let rest = self.pending.split_off(end + 1);
+                    let mut line = std::mem::replace(&mut self.pending, rest);
+                    line.truncate(end);
+                    line.drain(..self.offset);
+                    self.offset = 0;
+                    return Ok(Some(line));
                 }
                 let line = self.pending[self.offset..end].to_vec();
                 self.offset = end + 1;
@@ -113,7 +131,7 @@ impl<F: AsFd> Lines<F> {
                 self.offset = 0;
             }
             scanned = self.pending.len();
-            if scanned > self.limit {
+            if scanned > limit {
                 return Err(ErrorKind::FileTooLarge.into());
             }
             match read(&self.fd, &mut buf) {

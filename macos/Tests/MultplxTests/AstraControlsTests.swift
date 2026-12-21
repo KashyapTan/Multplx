@@ -119,3 +119,55 @@ import Testing
     try escape(in: owner)
     #expect(dismissed == 1)
 }
+
+@MainActor private final class PopupFocusTarget: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+@Test @MainActor func statusPopupPointerOpenPreservesKeyboardAccessibilityAndTextFocus() throws {
+    _ = NSApplication.shared
+    let panel = StatusPopupWindow()
+    defer { panel.close() }
+    let target = PopupFocusTarget()
+    panel.contentView = target
+    try #require(panel.makeFirstResponder(target))
+    for event in [NSEvent.EventType.keyDown, .keyUp, nil] {
+        panel.resolveInitialFocus(event, assistiveNavigation: false)
+        #expect(panel.firstResponder === target)
+    }
+    panel.resolveInitialFocus(.leftMouseUp, assistiveNavigation: true)
+    #expect(panel.firstResponder === target)
+    panel.resolveInitialFocus(.leftMouseUp, assistiveNavigation: false)
+    #expect(panel.firstResponder === panel)
+    #expect(panel.canBecomeKey && !panel.isVisible)
+    try #require(panel.makeFirstResponder(target))
+    #expect(panel.firstResponder === target)
+
+    let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+    target.addSubview(text)
+    try #require(panel.makeFirstResponder(text))
+    panel.resolveInitialFocus(.leftMouseDown, assistiveNavigation: false)
+    #expect(panel.firstResponder === text)
+}
+
+@Test @MainActor func pointerPresentationResetsOnceAndDoesNotInterceptLaterFocus() async throws {
+    _ = NSApplication.shared
+    let panel = StatusPopupWindow()
+    defer { panel.close() }
+    let target = PopupFocusTarget()
+    panel.contentView = target
+    try #require(panel.makeFirstResponder(target))
+    let anchor = AstraPresentationFocus.Anchor()
+    anchor.activation = .leftMouseUp
+    target.addSubview(anchor)
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+    if !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+        && NSApp.currentEvent?.type != .keyDown {
+        #expect(panel.firstResponder === panel)
+    }
+    try #require(panel.makeFirstResponder(target))
+    target.layoutSubtreeIfNeeded()
+    #expect(panel.firstResponder === target)
+}

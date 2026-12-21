@@ -5,27 +5,29 @@ use setup::Account;
 
 pub(super) const VERIFY: &str = "Verify the original account and profile before continuing, or disconnect it from this workspace.";
 const CONNECT: &str = "Connect a verified provider before resuming saved work.";
+const RENEW: &str = "The provider rejected your sign-in. Renew the original account’s CLI login, then verify it in Multplx before resuming.";
 const REVIEW: &str = "Review the connected account before resuming saved work.";
 const ORIGINAL: &str = "Reconnect the original provider account to resume saved work.";
 const DENIED: &str = "This account has no available usage. Check usage before continuing.";
 
 impl Account {
-    // The Cursor adapter's account digest already covers the private
-    // profile, user and team. Also bind the exact verified package.
+    // The native identity covers the authenticated user and team. Keep
+    // consent across upgrades, but never transfer it across profiles.
     fn cursor_plan(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
-        let id = self.identity.strip_prefix("cursor-")?;
-        if self.source() != AuthSource::Private
-            || self.digest.is_empty()
-            || id.len() != 64
-            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        let id = self.identity.strip_prefix("cli:cursor-")?;
+        let profile = self.cli_profile.as_ref()?;
+        if self.digest.is_empty()
+            || [id, profile.as_str()]
+                .iter()
+                .any(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return None;
         }
         let mut h = Sha256::new();
-        h.update(b"cursor-private-plan-v1\0");
+        h.update(b"cursor-cli-plan-v1\0");
         h.update(id.as_bytes());
-        h.update(self.digest.as_bytes());
+        h.update(profile.as_bytes());
         Some(format!("{:x}", h.finalize()))
     }
 
@@ -60,11 +62,30 @@ impl Account {
         match self.source() {
             AuthSource::Private => !self.identity.is_empty(),
             AuthSource::Cli => {
-                Registry::supports_cli_login(provider)
-                    && self.cli_profile.is_some()
-                    && self.identity.starts_with("cli:")
+                matches!(provider, "codex" | "claude" | "cursor")
+                    && self.cli_profile.as_ref().is_some_and(|v| !v.is_empty())
+                    && self
+                        .identity
+                        .strip_prefix("cli:")
+                        .is_some_and(|id| !id.is_empty())
             }
         }
+    }
+
+    pub(super) fn login_advice(&self) -> Option<&'static str> {
+        (self.verification_required && self.login_rejected && self.source() == AuthSource::Cli)
+            .then_some(RENEW)
+    }
+
+    pub(super) fn hold_login(&mut self, event: &crate::providers::Observation) {
+        use crate::providers::{Error, Event, Observation};
+        self.login_rejected = matches!(
+            event,
+            Observation::Failure(Error::InvalidAuth)
+                | Observation::Event(Event::Blocked(Error::InvalidAuth))
+        );
+        self.verification_required = true;
+        self.usage = None;
     }
 
     pub(super) fn fence_identity(
@@ -73,37 +94,60 @@ impl Account {
         event: &crate::providers::Observation,
     ) -> bool {
         use crate::providers::{Error, Event, Observation};
-        if !(provider == "claude" || provider == "codex" && self.source() == AuthSource::Cli) {
+        if !matches!(provider, "claude" | "codex" | "cursor") {
             return false;
         }
         let invalid = match event {
             // A turn blocked for unknown allowance (including an unavailable
             // quota RPC) is not evidence that the account changed.
-            Observation::Failure(
-                Error::Auth | Error::Billing | Error::ClaudePlan | Error::CodexWorkspace,
-            )
+            Observation::Failure(Error::Auth | Error::InvalidAuth)
             | Observation::Event(
-                Event::Blocked(Error::Auth | Error::ClaudePlan) | Event::SignedOut,
+                Event::Blocked(Error::Auth | Error::InvalidAuth) | Event::SignedOut,
             ) => true,
             Observation::Event(Event::Account(id)) => id != &self.identity,
             _ => false,
         };
         if invalid {
-            self.verification_required = true;
-            self.usage = None;
+            self.hold_login(event);
         }
         invalid
     }
 
     pub(super) fn check_usage(&self) -> Result<(), &'static str> {
-        if usage::current(self.usage.as_ref()).and_then(|u| u.allowed) == Some(false) {
-            return Err(DENIED);
+        if let Some(u) = usage::current(self.usage.as_ref()) {
+            if u.details.spend_limit_reached == Some(true) {
+                return Err(
+                    "The provider reports a spending limit. Check the account budget and refresh usage.",
+                );
+            }
+            if u.details.rate_limit_reached == Some(true) {
+                return Err(
+                    "The provider reports a rate limit. Wait for the reset and refresh usage.",
+                );
+            }
+            if u.allowed == Some(false) {
+                return Err(DENIED);
+            }
         }
         Ok(())
     }
 }
 
 impl State {
+    /// Historical account records remain available for comparison, but
+    /// cannot launch a private session or authorize its native replacement.
+    pub(super) fn hold_legacy_profiles(&mut self) {
+        for account in self
+            .providers
+            .values_mut()
+            .filter(|a| a.source() == AuthSource::Private)
+        {
+            account.verification_required = true;
+            account.usage = None;
+            account.plan_approval = None;
+        }
+    }
+
     pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
         self.providers.get(provider).filter(|a| {
             !a.verification_required && a.matches_source(provider) && !a.digest.is_empty()
@@ -222,7 +266,14 @@ impl Chat {
                 agent.paused = true;
                 agent.state = "interrupted".into();
             }
-            if reason != CONNECT || agent.paused {
+            if reason == CONNECT
+                && agent.paused
+                && let Some(saved) = state.providers.get(&agent.provider)
+                && self.account.as_ref() == Some(&saved.identity)
+                && let Some(advice) = saved.login_advice()
+            {
+                agent.reason = Some(advice.into());
+            } else if reason != CONNECT || agent.paused {
                 agent.reason = Some(reason.into());
             }
         }

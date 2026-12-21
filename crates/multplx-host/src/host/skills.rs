@@ -19,12 +19,13 @@ fn resolve_draft(
         .and_then(|s| s.split_once('_'))
         .map(|(id, _)| id)
         .ok_or("Choose a valid skill.")?;
-    let approved = library::approved_in_checkout(
+    let approved = library::approved_for_conversation(
         home,
         project,
         checkout,
         &agent.provider,
         &agent.role,
+        Some(&agent.target.conversation_id),
         Some(id),
     );
     if let Ok(items) = approved
@@ -263,6 +264,7 @@ fn manual_library_copy_requires_current_approval_for_the_actual_recipient() {
     let choice = |row: &serde_json::Value, enabled| SettingsAction::LibraryApply {
         project_id: None,
         choices: vec![LibraryChoice {
+            conversation_id: None,
             id: row["id"].as_str().unwrap().into(),
             revision: row["revision"].as_str().unwrap().into(),
             providers: vec!["cursor".into()],

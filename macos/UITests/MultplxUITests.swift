@@ -770,6 +770,9 @@ class WorkspaceUITestCase: XCTestCase {
                 reviewFirstSetup: Bool = false) async throws -> XCUIApplication {
         continueAfterFailure = false
         try await peer(profile)
+        if connectedChat || profile == "signed-out" || profile == "enterprise" {
+            try await peer("discover-codex")
+        }
         let path = try fixtureValue("ApplicationPath")
         let fixture = try fixtureValue("FixturePath")
         let root = try settingsRoot()
@@ -878,15 +881,14 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func codexOptions(_ app: XCUIApplication) throws -> XCUIElement {
         // The signed host-fixtures build cannot inspect a user's installation.
-        // Wait for the passive no-match state. Never invoke the download action.
+        // Wait for the passive no-match state. Never open an external installer.
         let window = app.windows["Multplx"]
-        #if arch(arm64)
         let primary = window.buttons.matching(identifier: "chat-connect")
-            .matching(NSPredicate(format: "label == %@ OR title == %@", "Download and Connect", "Download and Connect"))
+            .matching(NSPredicate(format: "label == %@ OR title == %@", "Installation instructions", "Installation instructions"))
         try requireSetup(primary.firstMatch.existsOrWait(timeout: 18), "Expected no detected installation")
         try requireSetup(primary.element.isEnabled, "Connect button disabled")
-        #endif
-        let inlinePicker = window.descendants(matching: .any).matching(identifier: "provider-choose-existing")
+        XCTAssertFalse(window.buttons["provider-private-sign-in"].exists)
+        let inlinePicker = window.descendants(matching: .any).matching(identifier: "provider-choose-cli")
         try requireSetup(!inlinePicker.firstMatch.exists, "Picker must be inside More options")
         let check = window.links["provider-check-again"]
         try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled, "Missing installation rescan")
@@ -905,11 +907,11 @@ class WorkspaceUITestCase: XCTestCase {
         options.click()
         let choose = app.menuItems.matching(NSPredicate(
             format: "identifier == %@ OR label == %@ OR title == %@",
-            "provider-choose-existing", "Choose Existing…", "Choose Existing…")).firstMatch
-        try requireSetup(choose.existsOrWait(timeout: 8), "Missing local package option")
-        try requireSetup(choose.label == "Choose Existing…" || choose.title == "Choose Existing…",
-                         "Unexpected package action")
-        try requireSetup(choose.isEnabled && choose.isHittable, "Local package option unavailable")
+            "provider-choose-cli", "Choose CLI…", "Choose CLI…")).firstMatch
+        try requireSetup(choose.existsOrWait(timeout: 8), "Missing local CLI option")
+        try requireSetup(choose.label == "Choose CLI…" || choose.title == "Choose CLI…",
+                         "Unexpected CLI action")
+        try requireSetup(choose.isEnabled && choose.isHittable, "Local CLI option unavailable")
         return choose
     }
 
@@ -930,9 +932,31 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
-    func connect(_ app: XCUIApplication) async throws {
-        try await observed([])
-        try chooseExistingCodex(app)
+    func acceptCodex(_ app: XCUIApplication, action: String = "Connect Codex") async throws {
+        // The action identifier is shared with installation help and rescans.
+        // Do not follow a link or click through a changed account action.
+        let window = app.windows["Multplx"]
+        let connect = window.buttons.matching(identifier: "chat-connect")
+            .matching(NSPredicate(format: "label == %@ OR title == %@", action, action)).element
+        try requireSetup(connect.existsOrWait(timeout: 18), "Missing reviewed account action " + action)
+        try requireSetup(connect.isEnabled && connect.isHittable, "Account action is unavailable")
+        let terms = window.staticTexts.matching(identifier: "provider-setup-detail")
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@",
+                                  "existing billing settings", "existing billing settings")).firstMatch
+        try requireSetup(terms.exists, "Missing CLI and billing consent")
+        XCTAssertFalse(window.buttons["provider-private-sign-in"].exists)
+        XCTAssertFalse(window.buttons["provider-open-login"].exists)
+        try await waitForEvent("account/read")
+        let before = try await observed([])
+        XCTAssertFalse(before.contains { ["account/login/start", "account/logout", "thread/start"].contains($0.name) })
+        try requireSetup(ownsForeground(app), "Lost foreground before account consent")
+        connect.click()
+    }
+
+    @MainActor
+    func connect(_ app: XCUIApplication, chooseFile: Bool = false) async throws {
+        if chooseFile { try chooseExistingCodex(app) }
+        try await acceptCodex(app)
         try await chooseCurrentModel(app)
     }
 

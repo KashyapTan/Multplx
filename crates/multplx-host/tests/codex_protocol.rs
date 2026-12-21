@@ -315,7 +315,7 @@ fn fail_closed_on_policy_auth_model_and_binding_mismatch() {
             "account/read",
             "/account/type",
             json!("apiKey"),
-            Error::Billing,
+            Error::CodexLoginPolicy,
         ),
         (
             "model/list",
@@ -1044,7 +1044,7 @@ fn usage_must_belong_to_selected_workspace_and_allow_included_usage() {
     p.result(defaults("account/rateLimits/read", false))
         .unwrap();
     assert!(p.events.contains(&Event::AccountDisplay(
-        "ChatGPT · Workspace · unknown".into()
+        "ChatGPT · Workspace · private name".into()
     )));
 }
 
@@ -1116,7 +1116,7 @@ fn usage_refresh_is_read_only_bound_and_never_opens_a_login_or_turn() {
         matches!(p.events.as_slice(),[Event::Account(_),Event::AccountUsage{
         account,observed_at_ms,allowed:Some(true),primary:Some(13),secondary:Some(47),
         primary_minutes:Some(306),secondary_minutes:Some(9000),primary_reset_at:Some(1797290100),
-        secondary_reset_at:Some(1797299988)
+        secondary_reset_at:Some(1797299988),..
     },Event::Probed] if account==pin && *observed_at_ms>0)
     );
     assert!(!p.sent.iter().any(|v| matches!(

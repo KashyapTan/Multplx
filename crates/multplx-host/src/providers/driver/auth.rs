@@ -1,25 +1,11 @@
-//! Only fixed vendor status commands, and one explicit private browser
+//! Only fixed vendor status commands, and an explicitly authorized browser
 //! login, may run before opening the interactive provider protocol.
-use super::{AdapterProtocol, Config, Error, Guard, Path, command_base};
+use super::{AdapterProtocol, Config, Error, Guard, Path, command_base, environment};
 use crate::providers::{Control, Event, HANDSHAKE, LOGIN, Observation, Target, Worker};
 use std::time::Duration;
 
-const CLAUDE_STATUS: [&str; 6] = [
-    "--safe-mode",
-    "--setting-sources",
-    "",
-    "auth",
-    "status",
-    "--json",
-];
-const CLAUDE_LOGIN: [&str; 6] = [
-    "--safe-mode",
-    "--setting-sources",
-    "",
-    "auth",
-    "login",
-    "--claudeai",
-];
+const CLAUDE_STATUS: [&str; 3] = ["auth", "status", "--json"];
+const CLAUDE_LOGIN: [&str; 2] = ["auth", "login"];
 
 fn spawn(
     guard: &Path,
@@ -29,6 +15,9 @@ fn spawn(
 ) -> Result<Guard, Error> {
     let mut cmd = command_base(c, adapter)?;
     cmd.current_dir(&c.home).args(args);
+    if c.provider == "cursor" {
+        crate::providers::cursor::check_credentials(c, &cmd)?;
+    }
     if input_free(c, args) {
         Guard::spawn_verified_probe(guard, cmd, c.launch_sha256())
     } else {
@@ -50,12 +39,30 @@ fn input_free(c: &Config, args: &[String]) -> bool {
     valid_status(c, args)
 }
 
+fn cursor_command(c: &Config, args: &[String], operation: &[&str]) -> bool {
+    if let [script, rest @ ..] = args
+        && Path::new(script) == c.executable.with_file_name("index.js")
+    {
+        return rest == operation;
+    }
+    c.existing_native.is_some() && c.executable_sha256.is_none() && args == operation
+}
+
 fn valid_status(c: &Config, args: &[String]) -> bool {
     match c.provider.as_str() {
         "claude" => args == CLAUDE_STATUS,
-        "cursor" => {
-            matches!(args,[script,operation,format,json] if Path::new(script)==c.executable.with_file_name("index.js") && operation=="status" && format=="--format" && json=="json")
-        }
+        "cursor" => cursor_command(c, args, &["status", "--format", "json"]),
+        _ => false,
+    }
+}
+
+fn valid_login(c: &Config, args: &[String]) -> bool {
+    if !c.probe || c.logout || c.usage_only {
+        return false;
+    }
+    match c.provider.as_str() {
+        "claude" => args == CLAUDE_LOGIN && (c.native_login || c.private_login),
+        "cursor" => c.native_login && cursor_command(c, args, &["login"]),
         _ => false,
     }
 }
@@ -71,7 +78,10 @@ pub(super) fn status(
     }
     let (proof, bytes) = spawn(guard, c, adapter, &args)?
         .finish_probe(Duration::from_secs(15), || false)
-        .map_err(|_| Error::Transport)?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::TimedOut => Error::Timeout,
+            _ => Error::Transport,
+        })?;
     let code = proof.code.ok_or(Error::Transport)?;
     adapter.status(code, status_value(&c.provider, code, &bytes)?)
 }
@@ -79,10 +89,23 @@ pub(super) fn status(
 fn status_value(provider: &str, code: i32, bytes: &[u8]) -> Result<serde_json::Value, Error> {
     // Claude uses exit 1 for a signed-out JSON status. Other nonzero
     // exits are failed probes and cannot justify opening a browser.
+    let value = serde_json::from_slice::<serde_json::Value>(bytes);
+    if let Ok(v) = &value {
+        for field in [&v["error"]["message"], &v["error"]["code"], &v["error"]] {
+            if let Some(error) = field.as_str().and_then(environment::failure) {
+                return Err(error);
+            }
+        }
+    } else if let Some(error) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(environment::failure)
+    {
+        return Err(error);
+    }
     if code != 0 && !(provider == "claude" && code == 1) {
         return Err(Error::Transport);
     }
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+    let value = value.map_err(|_| Error::Protocol)?;
     if !value.is_object() {
         return Err(Error::Protocol);
     }
@@ -116,15 +139,10 @@ pub(super) fn prepare(
     let Some(args) = adapter.login_args() else {
         return Ok(());
     };
-    if args != CLAUDE_LOGIN
-        || c.provider != "claude"
-        || !c.private_login
-        || !c.probe
-        || c.logout
-        || c.usage_only
-        || c.existing_native.is_some()
-        || c.claude_home.is_some()
-    {
+    if !c.native_login && !c.private_login {
+        return Err(Error::Auth);
+    }
+    if !valid_login(c, &args) {
         return Err(Error::Policy);
     }
     // The host can decline when setup was cancelled or is draining. A
@@ -150,9 +168,12 @@ pub(super) fn prepare(
     }
     worker.publish(Observation::AuthExited(exit))?;
     // Closing a local browser handoff does not establish remote cancellation.
-    let (proof, _) = result.map_err(|_| Error::Uncertain)?;
+    let (proof, bytes) = result.map_err(|_| Error::Uncertain)?;
     if proof.code != Some(0) {
-        return Err(Error::Auth);
+        return Err(std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(environment::failure)
+            .unwrap_or(Error::Auth));
     }
     if interrupted(worker, target) {
         return Err(Error::Uncertain);
@@ -199,5 +220,38 @@ mod tests {
         assert!(valid_status(&c, &args));
         args[0] = "/other/index.js".into();
         assert!(!valid_status(&c, &args));
+    }
+
+    #[test]
+    fn native_browser_requires_an_explicit_probe_and_fixed_arguments() {
+        let mut c = Config {
+            provider: "claude".into(),
+            executable: "/bin/node".into(),
+            probe: true,
+            existing_native: Some("selected".into()),
+            ..Config::default()
+        };
+        let login = CLAUDE_LOGIN.map(String::from);
+        assert!(!valid_login(&c, &login));
+        c.native_login = true;
+        assert!(valid_login(&c, &login));
+        c.provider = "cursor".into();
+        let args = ["/bin/index.js", "login"].map(String::from);
+        assert!(valid_login(&c, &args));
+        assert!(!valid_login(
+            &c,
+            &["/other/index.js".into(), "login".into()]
+        ));
+        c.usage_only = true;
+        assert!(!valid_login(&c, &args));
+        assert_eq!(
+            status_value(
+                "cursor",
+                1,
+                br#"{"error":{"message":"certificate verification failed"}}"#
+            ),
+            Err(Error::Certificate)
+        );
+        assert_eq!(status_value("claude", 1, b"Proxy error"), Err(Error::Proxy));
     }
 }

@@ -9,6 +9,7 @@ struct ExtensionSettingsTests {}
 actor ExtensionSettingsPeer: NativeHostTransport {
     enum Response: Sendable {
         case catalog(String), saved, uncertain, rejected, lost
+        case heldDiscovery(AsyncStream<Void>.Continuation, AsyncStream<Void>)
     }
 
     private var replies: [Response]
@@ -19,13 +20,23 @@ actor ExtensionSettingsPeer: NativeHostTransport {
     private var readOnly = false
     private var ids = Set<String>()
 
-    init(_ replies: [Response]) { self.replies = replies }
+    private var discoveryAccount: String?
+
+    init(_ replies: [Response], discoveryAccount: String? = nil) {
+        self.replies = replies
+        self.discoveryAccount = discoveryAccount
+    }
 
     @MainActor func connect() async -> NativeHostStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let host = NativeHostStore(home: root, transport: self)
         await host.refresh()
         return host
+    }
+
+    func switchAccount(_ account: String) {
+        discoveryAccount = account
+        cursor += 1
     }
 
     func advance(readOnly: Bool = false) {
@@ -54,16 +65,27 @@ actor ExtensionSettingsPeer: NativeHostTransport {
             target["home_id"] = "child-home"
             let worker: [String: Any] = ["name": "Worker", "provider": "codex", "role": "worker",
                                           "state": "busy", "target": target]
+            let providers = discoveryAccount.map {
+                [["id": "codex", "state": "connected", "account": $0]]
+            } ?? []
             response["type"] = "snapshot"
             response["snapshot"] = ["owner_id": "owner", "home_id": "root", "cursor": cursor, "service": "foreground",
-                                    "read_only": readOnly, "observed_at_ms": 123, "agents": [worker, main]]
+                                    "read_only": readOnly, "observed_at_ms": 123, "agents": [worker, main], "providers": providers]
         } else {
-            try #require(op == "settings")
+            try #require(op == "settings" || (op == "refresh_usage" && discoveryAccount != nil))
             try #require(!readOnly)
             let recipient = try #require(frame["target"] as? NSDictionary)
             try #require(recipient.isEqual(to: target))
-            let action = try #require(frame["action"] as? [String: Any])
-            let kind = try #require(action["kind"] as? String)
+            let kind: String
+            if op == "refresh_usage" {
+                #expect(frame["provider"] as? String == "codex")
+                #expect(frame["account"] as? String == discoveryAccount)
+                #expect(frame["discovery"] as? Bool == true)
+                kind = "discovery"
+            } else {
+                let action = try #require(frame["action"] as? [String: Any])
+                kind = try #require(action["kind"] as? String)
+            }
             kinds.append(kind)
             calls.append(request)
             try #require(!replies.isEmpty)
@@ -72,10 +94,19 @@ actor ExtensionSettingsPeer: NativeHostTransport {
             case .catalog(let json):
                 #expect(["mcp", "skills", "review_mcp", "review_skill", "library_scan", "library_auth",
                          "library_environment", "library_forget_environment",
-                         "library_preview_local", "library_list",
+                         "library_preview_local", "library_list", "native_page",
                          "history_review", "history_list", "history_read"].contains(kind))
                 response["type"] = "settings"
                 response["value"] = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            case .heldDiscovery(let began, let resume):
+                began.yield()
+                began.finish()
+                for await _ in resume { break }
+                cursor += 1
+                response["type"] = "receipt"
+                response["cursor"] = cursor
+                response["message"] = "Fixture"
+                response["status"] = "saved"
             case .saved, .uncertain:
                 cursor += 1
                 response["type"] = "receipt"

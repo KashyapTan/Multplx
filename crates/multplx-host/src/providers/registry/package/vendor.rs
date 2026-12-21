@@ -112,7 +112,7 @@ impl Release {
     }
 }
 
-fn verify(dir: &Path, name: &str, identifier: &str, team: &str) -> Result<(), Error> {
+pub(super) fn verify(dir: &Path, name: &str, identifier: &str, team: &str) -> Result<(), Error> {
     let requirement = format!(
         r#"-R=anchor apple generic and identifier "{identifier}" and certificate leaf[subject.OU] = "{team}" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"#
     );

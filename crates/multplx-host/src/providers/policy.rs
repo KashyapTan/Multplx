@@ -212,7 +212,7 @@ pub(super) fn validate(c: &Config) -> Result<(), Error> {
 
 pub(super) fn shell_path(c: &Config) -> Option<String> {
     // Never reintroduce a path after a CLI policy has restricted inheritance.
-    if c.codex_shell.is_some() {
+    if c.existing_codex.is_some() || c.codex_shell.is_some() {
         return None;
     }
     let scope = c.git_scope.as_ref()?;
@@ -269,7 +269,13 @@ pub(super) fn effective(c: &Config, v: &Value) -> bool {
     files.remove("glob_scan_max_depth");
     v["approval_policy"] == "on-request"
         && v["approvals_reviewer"] == "user"
-        && v["sandbox_mode"].is_null()
+        && (v["sandbox_mode"].is_null()
+            || c.existing_codex.is_some()
+                && match v["sandbox_mode"].as_str() {
+                    Some("workspace-write" | "danger-full-access") => true,
+                    Some("read-only") => !c.writable,
+                    _ => false,
+                })
         && v["default_permissions"] == name
         && p["extends"].is_null()
         && p["workspace_roots"].is_null()

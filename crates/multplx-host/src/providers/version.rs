@@ -1,4 +1,4 @@
-//! Eligibility only. The registry authenticates each private package and
+//! Eligibility only. The registry authenticates the selected CLI and
 //! the adapter verifies protocol, identity and capabilities before use.
 use semver::Version;
 use std::cmp::Ordering;

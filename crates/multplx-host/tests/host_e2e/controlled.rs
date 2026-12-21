@@ -1085,3 +1085,6 @@ fn verified_command_denial_pauses_worker_and_informs_parent_without_a_turn() {
 
 #[path = "controlled/model_choices.rs"]
 mod model_choices;
+
+#[path = "controlled/enterprise.rs"]
+mod enterprise;

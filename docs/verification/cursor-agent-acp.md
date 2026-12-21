@@ -1,7 +1,7 @@
 # Cursor Agent in the native host
 
 The native host uses the Cursor Agent CLI on Apple silicon.
-See [Packages and sign-in](../mac-app.md#packages-and-sign-in) for current compatibility and download options.
+See [Packages and sign-in](../mac-app.md#packages-and-sign-in) for current compatibility and installation options.
 
 The December 14, 2026 checks used a static review of **Cursor Agent 2026.10.01-e373342** and synthetic peers.
 Those checks made no login, account inspection or inference request against a real provider.
@@ -11,27 +11,17 @@ On December 18, 2026, the [2026.12.15-99da7c2 release](https://downloads.cursor.
 With `--sandbox enabled acp`, the `initialize` response advertised protocol version 1 and `cursor_login`.
 On December 19, the same version initialized with a disposable signed-out profile and rejected both `session/new` and `session/load` with code `-32000` before the test MCP command ran.
 In a separate check, `mcp list` did run a personal server command.
-Use [local library discovery](../mac-app.md#skills-and-mcp) to inspect definitions without starting a server.
+The [Cursor inventory](../../crates/multplx-host/src/providers/cursor/agent/inventory.rs) checks local names without running `mcp list`.
+Other providers can start servers during [discovery](../mac-app.md#skills-and-mcp).
 Live subscription access and production tool discovery remain unverified.
 
-## Choosing a connection
+## Native login and credential safety
 
-Choose **Continue with Cursor** to reuse a workspace login.
-If the profile is signed out or has an access token without a refresh token, the explicit connection can open Cursor’s browser sign-in once.
-A failed status check or missing user details cannot start a browser login.
-Cursor manages and can refresh this login and save preferences and conversation history in its own persistent app profile.
-Later executions reuse the profile.
-Disconnecting removes the Multplx connection and leaves the vendor login and history in place.
-Cancelling an in-progress login stops the local execution.
-This ACP version cannot confirm cancellation in the browser.
-
-Do not assume that signing in or seeing a model establishes included usage.
-Cursor may charge for work.
-The host must require explicit approval of possible charges for the verified account and source before dispatch.
-Keep dispatch blocked when policy requires guaranteed no-charge operation.
-The adapter supplies no usage allowance, account plan, or spending-cap receipt.
-
-### Why the external login is unavailable
+Only an explicit connection can start the Cursor CLI browser login.
+The host checks the CLI's status again before starting ACP.
+Missing account metadata blocks identity verification without initiating sign-in.
+Disconnect leaves the CLI login and history in place.
+See [costs and limits](../mac-app.md#costs-and-limits) for the separate Cursor spending decision.
 
 The [2026.10.01-e373342 release archive](https://downloads.cursor.com/lab/2026.10.01-e373342/darwin/arm64/agent-cli-package.tar.gz) has SHA-256 `629e51de43a0b7fb3b86f5ebc7e579f7df7df941b39f29e82945cde750145afc`.
 The executable names `agent` and `cursor-agent` can point to the same installation.
@@ -52,25 +42,23 @@ These checks used no real accounts, browser authentication, model calls or tools
   Neither can rule out that mutation.
 - In 2026.12.15-99da7c2, `6661.index.js` still checks login at startup and `index.js` can still clear authentication.
   The status command in `3023.index.js` omits the credential source.
-  The adapter refuses borrowed profiles before launching a child and never reads their credential stores.
-- The private process uses the package's Node entrypoint with an isolated HOME, CURSOR_CONFIG_DIR, and file credential store.
-  It receives no inherited API keys or auth tokens.
-  Cursor writes its own credential files.
-  A display label derives from a masked email only.
-- Discovery can follow an `agent` alias to a `cursor-agent` installation, but the alias alone cannot establish the package identity.
-  The alternative SDK uses a different authentication contract, so its login cannot establish the required Cursor identity.
-  A unified 2.x cached-token probe cannot qualify a Cursor account.
-  The adapter never switches to SDK billing, API keys or cloud execution on failure.
+
+Offline comparisons with synthetic OAuth token pairs left the file unchanged on both releases.
+A mixed store containing an API key and a pair was cleared on 2026.10.01-e373342.
+A successful OAuth status is insufficient evidence of safety.
+
+The [credential check](../../crates/multplx-host/src/providers/cursor/agent/credentials.rs) runs before each native status, login and ACP launch.
+It checks Keychain metadata without requesting a password or uses file type queries against the selected file store.
+A stored API key or uncertain result blocks the launch.
+Cursor owns the credentials.
+These checks cannot prevent concurrent external changes to the store.
+A different vendor's CLI reached through an `agent` alias cannot establish a Cursor login.
 
 ## Verification and recovery
 
-1. The guarded driver checks `status --format json` before every launch and again after successful explicit `cursor_login`.
-   It requires a verified user identifier.
-   The account binding includes the private profile path, user ID and optional team ID.
-   Partial authentication, missing user details and an unexpected binding block work.
-   An identity failure during a turn revokes plan approval and requires verification of the original account.
-   If the login expired, disconnect and reconnect with the original account and team.
-   A new approval is required before dispatch.
+1. The driver verifies the profile directory, user and optional team.
+   It rechecks identity before starting or loading a session.
+   Restore the original account after a change and review spending approval before resuming.
 2. The authenticated Cursor extension `cursor/list_available_models` returns the catalog.
    Setup opens no conversation and sends no prompt.
    Before work, the adapter verifies the [negotiated mode, model and requested effort](https://agentclientprotocol.com/protocol/v1/session-config-options).
@@ -81,12 +69,12 @@ These checks used no real accounts, browser authentication, model calls or tools
    History replay cannot generate fresh actions.
    Missing or ambiguous matches block recovery.
    A no-turn check cannot change the saved model or mode.
-4. The CLI runs with its sandbox enabled.
-   Read-only assignments require Ask mode.
-   Workspace edits use Agent mode under host control.
-   The adapter accepts empty native hook and MCP maps and rejects known ambient project hook, plugin and MCP launch sources.
-   It sends no blanket trust or automatic approval option.
-   This check does not constitute an independent OS sandbox.
+4. Full access can disable the CLI sandbox.
+   Restricted sessions use the sandbox and read-only assignments request Ask mode.
+   Native hooks and settings remain subject to provider policy.
+   An explicit [workspace trust decision](../mac-app.md#session-permissions) can authorize `--trust` for the reviewed directory.
+   The CLI can persist trust across accounts and apply it to descendants and similarly normalized folder paths.
+   This flag does not provide blanket tool approval.
 5. Main and worker assignments use the host's role-scoped MCP bridge.
    Cursor task notices are progress observations only.
    A Cursor question becomes a durable `mx_ask` when that action is available.

@@ -121,13 +121,13 @@ struct MCPDraft {
     var arguments: [Argument] = []
     var targets = Set(ChatHarness.allCases)
     var enableCodex = false
-    var privateProfiles = false
+    var workspaceSettings = false
     var cwd = ""
     var environment = ""
     var audience = LibraryAudience()
     var autostart = false
 
-    var usesLibrary: Bool { !remote && !privateProfiles }
+    var usesLibrary: Bool { !remote && !workspaceSettings }
 
     var providers: [ChatHarness] { ChatHarness.allCases.filter { targets.contains($0) } }
 

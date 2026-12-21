@@ -164,7 +164,7 @@ fn import(h: &mut Host) {
     );
 }
 
-fn session(lab: &Lab, destination: &str, auth: &str) -> Host {
+fn session(lab: &Lab, destination: &str, configured: bool) -> Host {
     let mut h = if destination == "codex" {
         lab.adopt()
     } else {
@@ -172,28 +172,20 @@ fn session(lab: &Lab, destination: &str, auth: &str) -> Host {
     };
     import(&mut h);
     assert!(lab.events().is_empty() && events(lab).is_empty());
-    let state = if auth == "cli" {
-        // The fixture registry uses a sibling CLI profile instead of the
-        // operator's account. Give it the same active server definitions.
-        let profile = lab.path.join(format!(
-            "Workspace/artifacts/providers/{destination}/cli-profile"
-        ));
-        let (source, target) = if destination == "claude" {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(profile.join(".claude"))
-                .unwrap();
-            (".claude.json", ".claude.json")
-        } else {
-            (".codex/config.toml", "config.toml")
-        };
+    let profile = lab.path.join(format!(
+        "Workspace/artifacts/providers/{destination}/cli-profile"
+    ));
+    let (source, target) = match destination {
+        "claude" => (".claude.json", ".claude.json"),
+        "cursor" => (".cursor/mcp.json", ".cursor/mcp.json"),
+        "codex" => (".codex/config.toml", "config.toml"),
+        _ => unreachable!(),
+    };
+    if configured {
         let source = fs::read_to_string(lab.path.join("home").join(source)).unwrap();
         write(&profile.join(target), &source);
-        accounts::connect(&mut h, lab, destination, auth)
-    } else {
-        accounts::verified(&mut h, lab, destination)
-    };
+    }
+    let state = accounts::verified(&mut h, lab, destination);
     let mut select = accounts::select(&state, destination);
     select["permission"] = json!("full_access");
     h.accept(select);
@@ -266,10 +258,10 @@ fn send(h: &mut Host, task: &str, text: &str) {
     h.accept(json!({"op":"send","target":agent(&s,task)["target"],"mode":"queue","text":text}));
 }
 
-fn matrix(destination: &str, auth: &str) {
+fn matrix(destination: &str, configured: bool) {
     let lab = Lab::new();
     let profiles = compatibility::seed(&lab);
-    let mut h = session(&lab, destination, auth);
+    let mut h = session(&lab, destination, configured);
     compatibility::supply(&mut h, &lab);
     assert!(!lab.controls.join("helper-events").exists());
     let mut helpers = String::new();
@@ -334,17 +326,30 @@ fn matrix(destination: &str, auth: &str) {
     }
     assert_ne!(sessions["main"], sessions["reader"]);
     compatibility::verify(&mut h, &lab, profiles);
-    if destination == "codex" && auth == "cli" {
-        assert!(
-            lab.events()
-                .iter()
-                .any(|e| e["event"] == "cli-servers-inactive")
+    if configured {
+        let file = match destination {
+            "codex" => "config.toml",
+            "claude" => ".claude.json",
+            "cursor" => ".cursor/mcp.json",
+            _ => unreachable!(),
+        };
+        let path = lab.path.join(format!(
+            "Workspace/artifacts/providers/{destination}/cli-profile/{file}"
+        ));
+        let original = lab.path.join("home").join(if destination == "codex" {
+            ".codex/config.toml"
+        } else {
+            file
+        });
+        assert_eq!(fs::read(path).unwrap(), fs::read(original).unwrap());
+    }
+    if destination == "codex" {
+        let trace = lab.events();
+        assert_eq!(
+            trace.iter().any(|e| e["event"] == "cli-servers-native"),
+            configured
         );
-        assert!(
-            !lab.events()
-                .iter()
-                .any(|e| e["event"] == "mcpServerStatus/list")
-        );
+        assert!(!trace.iter().any(|e| e["event"] == "cli-servers-inactive"));
     }
     assert_eq!(events(&lab), log);
     assert_eq!(
@@ -362,33 +367,38 @@ fn matrix(destination: &str, auth: &str) {
 
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
-fn codex_private() {
-    matrix("codex", "private");
+fn codex_clean_cli() {
+    matrix("codex", false);
 }
 
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn codex_cli() {
-    matrix("codex", "cli");
+    matrix("codex", true);
 }
 
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
-fn claude_private() {
-    matrix("claude", "private");
+fn claude_clean_cli() {
+    matrix("claude", false);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn claude_cli() {
-    matrix("claude", "cli");
+    matrix("claude", true);
 }
 
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
-fn cursor_private() {
-    matrix("cursor", "private");
+fn cursor_clean_cli() {
+    matrix("cursor", false);
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn cursor_cli() {
+    matrix("cursor", true);
 }
 
 fn reject_apply(h: &mut Host, choices: &[Value]) {
@@ -436,6 +446,20 @@ fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
         "Inventory [guide-claude,guide-cursor] [lookup-codex]",
     );
 
+    // Limit one approved skill to a single conversation. Another worker
+    // with the same provider and role must not inherit that permission.
+    let leaf = agent(&h.read("snapshot"), "leaf")["target"]["conversation_id"].clone();
+    let view = saved(&mut h);
+    let mut first_only = choice(item(&view, "guide-claude"));
+    first_only["roles"] = json!(["researcher"]);
+    first_only["conversation_id"] = leaf.clone();
+    apply(&mut h, &[first_only]);
+    let mut sibling = batch("library inventory");
+    sibling["items"][0]["id"] = json!("sibling");
+    sibling["items"][0]["name"] = json!("Sibling");
+    h.main(sibling);
+    answer(&mut h, "sibling", "Inventory [guide-cursor] [lookup-codex]");
+
     let view = saved(&mut h);
     let mut server = choice(item(&view, "lookup-codex"));
     server["enabled"] = json!(false);
@@ -451,6 +475,11 @@ fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
     assert_eq!(item(&view, "lookup-codex")["enabled"], false);
     assert_eq!(view["items"].as_array().unwrap().len(), 3);
     inventory(&mut h, "Inventory [] []");
+    assert_eq!(item(&view, "guide-claude")["conversation_id"], leaf);
+    send(&mut h, "leaf", "library inventory");
+    answer(&mut h, "leaf", "Inventory [guide-claude] []");
+    send(&mut h, "sibling", "library inventory");
+    answer(&mut h, "sibling", "Inventory [] []");
     h.quit();
     lab.no_children();
     assert!(events(&lab).is_empty());
@@ -461,7 +490,7 @@ fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
 fn denied_and_changed_while_pending_never_execute() {
     let lab = Lab::new();
     seed(&lab);
-    let mut h = session(&lab, "codex", "private");
+    let mut h = session(&lab, "codex", false);
     let original = saved(&mut h);
     let listed = ["lookup-codex start", "lookup-codex list"];
     h.main(batch("library deny"));
@@ -552,7 +581,7 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
         &original.join(".claude/settings.local.json"),
         r#"{"skillOverrides":{"guide-cursor":"off"}}"#,
     );
-    let mut h = session(&lab, "codex", "private");
+    let mut h = session(&lab, "codex", false);
     h.main(json!({"op":"add_project","path":original}));
     let project = h.read("snapshot")["projects"][0]["id"].clone();
     let mut request = batch("library checkout");

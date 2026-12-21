@@ -1,6 +1,7 @@
 //! One replaceable private pointer, no execution via a symlink. A release
 //! that loses the publication race is inert. Never delete old releases or
 //! credentials to recover a malformed or interrupted selection.
+mod linked;
 use super::{Error, LIMIT, Package, Staged, private_directory};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,8 @@ pub(super) fn scan(dir: &Path, release: &Package, hash: bool) -> Result<[u8; 32]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Selection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<linked::Link>,
     directory: String,
     sha256: String,
     version: String,
@@ -167,9 +170,9 @@ impl Pointer {
             meta.nlink() == 1
                 && meta.uid() == rustix::process::geteuid().as_raw()
                 && meta.mode() & 0o7777 == 0o600
-                && meta.len() <= 4096,
+                && meta.len() <= 20480,
         )?;
-        serde_json::from_reader(file.take(4097)).map_err(io_error)
+        serde_json::from_reader(file.take(20481)).map_err(io_error)
     }
 
     fn publish(&self, base: &Path) -> Result<(), Error> {
@@ -183,7 +186,7 @@ impl Pointer {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(in crate::providers::registry) struct Installed {
     base: PathBuf,
     pointer: Pointer,
@@ -193,17 +196,27 @@ pub(in crate::providers::registry) struct Installed {
 
 impl Installed {
     pub fn profile(&self) -> PathBuf {
-        self.base.join("profile")
+        self.base.join(if self.direct() {
+            "cli-process"
+        } else {
+            "profile"
+        })
     }
     fn dir(&self) -> PathBuf {
         self.base.join(&self.pointer.current.directory)
     }
     pub fn executable(&self) -> PathBuf {
-        self.dir().join(self.release.entry())
+        self.pointer.current.link.as_ref().map_or_else(
+            || self.dir().join(self.release.entry()),
+            |link| link.executable(&self.release),
+        )
     }
 
     fn validate(&self) -> Result<(), Error> {
         private(&self.base)?;
+        if let Some(link) = &self.pointer.current.link {
+            return ensure(link.scan(&self.release, false)? == self.stamp);
+        }
         ensure(inode(&private(&self.profile())?) == self.pointer.current.profile)?;
         ensure(inode(&private(&self.dir())?) == self.pointer.current.package)
     }
@@ -212,11 +225,14 @@ impl Installed {
         self.validate()?;
         ensure(
             Pointer::read(&self.base)? == self.pointer
-                && scan(&self.dir(), &self.release, false)? == self.stamp,
+                && (self.direct() || scan(&self.dir(), &self.release, false)? == self.stamp),
         )
     }
 
     fn verify(base: &Path, id: &str, pointer: Pointer) -> Result<Self, Error> {
+        if pointer.current.link.is_some() {
+            return Self::inspect(base, id, pointer);
+        }
         let selection = &pointer.current;
         ensure(
             selection.directory.starts_with("release-")
@@ -286,7 +302,9 @@ impl Installed {
     pub fn restore(&self, previous: &Self) -> Result<(), Error> {
         self.check()?;
         previous.validate()?;
-        ensure(scan(&previous.dir(), &previous.release, false)? == previous.stamp)?;
+        if !previous.direct() {
+            ensure(scan(&previous.dir(), &previous.release, false)? == previous.stamp)?;
+        }
         previous.pointer.publish(&self.base)
     }
 }
@@ -304,6 +322,7 @@ impl Staged {
             .into();
         let pointer = Pointer {
             current: Selection {
+                link: None,
                 directory,
                 profile: inode(&private(&profile)?),
                 package: inode(&private(self.stage.path())?),

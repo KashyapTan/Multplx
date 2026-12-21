@@ -63,6 +63,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
 
     @Published private(set) var enabled: Bool
     @Published private(set) var issue: String?
+    private var authorization = UUID()
     private var deferredRoute: (() -> Void)?
     var navigate: ((String?) -> Void)? {
         didSet {
@@ -86,7 +87,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     init(defaults: UserDefaults, delivery: Delivery) {
         self.defaults = defaults
         self.delivery = delivery
-        enabled = defaults.bool(forKey: "alertsEnabled")
+        enabled = defaults.bool(forKey: MacPreference.alertsEnabled.rawValue)
         delivered = defaults.stringArray(forKey: "deliveredNotices") ?? []
         super.init()
     }
@@ -96,17 +97,23 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     }
 
     func setEnabled(_ value: Bool) async {
+        let token = UUID()
+        authorization = token
         issue = nil
         var allowed = false
         if value {
             guard delivery.available else { issue = "Open the app bundle to enable notifications."; return }
             do {
                 allowed = try await delivery.authorize()
+                guard token == authorization else { return }
                 if !allowed { issue = "Allow Multplx in System Settings → Notifications." }
-            } catch { issue = error.localizedDescription }
+            } catch {
+                guard token == authorization else { return }
+                issue = error.localizedDescription
+            }
         }
         enabled = allowed
-        defaults.set(allowed, forKey: "alertsEnabled")
+        defaults.set(allowed, forKey: MacPreference.alertsEnabled.rawValue)
         reconcile()
     }
 

@@ -22,7 +22,11 @@ fn valid(value: &AccountUsage, at: u64) -> bool {
         ),
     ];
     fresh
-        && (value.allowed.is_some() || value.primary.is_some() || value.secondary.is_some())
+        && (value.allowed.is_some()
+            || value.primary.is_some()
+            || value.secondary.is_some()
+            || value.details != Default::default())
+        && value.details.remaining_percent.is_none_or(|p| p <= 100)
         && windows.iter().all(|(used, minutes, reset)| {
             used.is_none_or(|percent| percent <= 100)
                 && minutes.is_none_or(|duration| duration > 0 && i64::try_from(duration).is_ok())
@@ -43,6 +47,7 @@ pub(super) fn sample(account: &str, event: &Event) -> Result<AccountUsage, Strin
 
 fn observation(account: &str, event: &Event) -> Result<Option<AccountUsage>, String> {
     let Event::AccountUsage {
+        details,
         account: observed,
         observed_at_ms,
         allowed,
@@ -60,6 +65,7 @@ fn observation(account: &str, event: &Event) -> Result<Option<AccountUsage>, Str
         return Err(MISMATCH.into());
     }
     let value = AccountUsage {
+        details: details.as_ref().clone(),
         observed_at_ms: *observed_at_ms,
         allowed: *allowed,
         primary: *primary,
@@ -72,24 +78,36 @@ fn observation(account: &str, event: &Event) -> Result<Option<AccountUsage>, Str
     Ok(valid(&value, now()).then_some(value))
 }
 
+/// An unknown allowance is neither a denial nor evidence that an earlier
+/// explicit denial was lifted. Do not extend the lifetime of old data.
+pub(super) fn merge(slot: &mut Option<AccountUsage>, incoming: AccountUsage) {
+    if let Some(old) = current(slot.as_ref()) {
+        let spend = old.details.spend_limit_reached == Some(true);
+        let rate = old.details.rate_limit_reached == Some(true);
+        let unresolved = spend && incoming.details.spend_limit_reached.is_none()
+            || rate && incoming.details.rate_limit_reached.is_none()
+            || !spend && !rate && old.allowed == Some(false) && incoming.allowed.is_none();
+        if incoming.observed_at_ms <= old.observed_at_ms || unresolved {
+            return;
+        }
+    }
+    *slot = Some(incoming);
+}
+
 impl State {
     /// Called only for an event from the host's current guarded execution.
     /// A late callback cannot overwrite a more recent account observation.
     pub(super) fn record_usage(&mut self, provider: &str, event: &Event) -> Result<(), String> {
-        let account = self
-            .providers
-            .get_mut(provider)
-            .filter(|_| provider == "codex")
-            .ok_or(MISMATCH)?;
+        let account = self.providers.get_mut(provider).ok_or(MISMATCH)?;
+        if account.verification_required {
+            // A concurrent worker observed an account change. Its hold is
+            // authoritative until a new verification completes.
+            return Ok(());
+        }
         // Several healthy workers can observe the same account concurrently.
         // Ignore delayed telemetry without failing the worker that supplied it.
-        if let Some(value) = observation(&account.identity, event)?
-            && account
-                .usage
-                .as_ref()
-                .is_none_or(|old| value.observed_at_ms > old.observed_at_ms)
-        {
-            account.usage = Some(value);
+        if let Some(value) = observation(&account.identity, event)? {
+            merge(&mut account.usage, value);
         }
         Ok(())
     }
@@ -102,6 +120,7 @@ mod tests {
 
     fn event(identity: &str, at: u64, allowed: Option<bool>) -> Event {
         Event::AccountUsage {
+            details: Default::default(),
             account: identity.into(),
             observed_at_ms: at,
             allowed,
@@ -157,6 +176,28 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_budget_is_independent_of_rolling_allowance() {
+        let at = now() - 10;
+        let mut previous = sample("a", &event("a", at, Some(false))).unwrap();
+        previous.details.spend_limit_reached = Some(true);
+        previous.primary = None;
+        let mut slot = Some(previous.clone());
+        let mut latest = previous.clone();
+        latest.allowed = None;
+        latest.observed_at_ms = at + 1;
+        latest.details.spend_limit_reached = None;
+        latest.details.subscription = Some("Organization".into());
+        merge(&mut slot, latest.clone());
+        assert_eq!(slot, Some(previous));
+        latest.details.spend_limit_reached = Some(false);
+        latest.details.remaining_percent = Some(68);
+        latest.details.currency = Some("USD".into());
+        assert!(valid(&latest, now()));
+        merge(&mut slot, latest.clone());
+        assert_eq!(slot, Some(latest));
+    }
+
+    #[test]
     fn callbacks_are_scoped_and_monotonic_and_duplicates_do_not_extend_life() {
         let mut state = State::initial(&Lease {
             root_id: "root".into(),
@@ -168,7 +209,13 @@ mod tests {
             ..Default::default()
         };
         state.providers.insert("codex".into(), account.clone());
-        state.providers.insert("claude".into(), account);
+        state.providers.insert(
+            "claude".into(),
+            Account {
+                identity: "b".into(),
+                ..account
+            },
+        );
         let at = now();
         let first = event("a", at, Some(false));
         assert!(state.record_usage("claude", &first).is_err());

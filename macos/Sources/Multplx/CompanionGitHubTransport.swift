@@ -46,7 +46,8 @@ final class GitHubTransportSession: NSObject, URLSessionTaskDelegate, GitHubTran
 
 /// One connection per explicit registration and login. No caller-provided HTTP method, host or resource path.
 actor GitHubAPI {
-    enum Resource {
+    enum Resource: Sendable {
+        case organizations, accessible
         case repositories(UInt64), open(GitHubRepository)
         case profile, installations, pull(GitHubPull), checks(GitHubPull, String), statuses(GitHubPull, String), reviews(GitHubPull)
         func url(_ site: GitHubSite, page: Int?) throws -> URL {
@@ -63,6 +64,8 @@ actor GitHubAPI {
                 path = "repos/\(repo.name)/pulls"
                 query = [.init(name: "state", value: "open"), .init(name: "per_page", value: "30")]
             case .profile: path = "user"
+            case .organizations: path = "user/orgs"
+            case .accessible: path = "user/repos"
             case .installations: path = "user/installations"
             case .pull(let pr), .reviews(let pr):
                 guard site == pr.site else { throw GitHubError.configuration }
@@ -140,16 +143,17 @@ actor GitHubAPI {
         return decoded
     }
 
-    func get<T: Decodable>(_ resource: Resource, token: String, page: Int? = nil) async throws -> (T, Bool) {
+    func get<T: Decodable>(_ resource: Resource, token: String?, page: Int? = nil) async throws -> (T, Bool) {
         let url = try resource.url(registration.site, page: page)
         var request = URLRequest(url: url)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        guard registration.usesCLI == (token == nil) else { throw GitHubError.configuration }
+        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue(cache[url]?.headers["etag"], forHTTPHeaderField: "If-None-Match")
         var response = try await run(request)
         if registration.site.kind == .server,
-           response.headers["x-github-enterprise-version"]?.hasPrefix("3.23.") != true {
+           response.headers["x-github-enterprise-version"]?.isEmpty != false {
             throw GitHubError.server
         }
         if response.code == 304 {
@@ -176,6 +180,7 @@ actor GitHubAPI {
     }
 
     private func authorize(_ fields: [String: String]) async throws -> Authorization {
+        guard !registration.usesCLI else { throw GitHubError.configuration }
         let route = fields.isEmpty ? "login/device/code" : "login/oauth/access_token"
         var request = URLRequest(url: registration.site.origin.appending(path: route))
         request.httpMethod = "POST"

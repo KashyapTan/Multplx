@@ -71,7 +71,7 @@ impl Activity {
         if let Some(kind) = call.get("kind").filter(|v| !v.is_null()) {
             let name = label(kind)?;
             let allowed = matches!(name, "read" | "search")
-                || self.cursor && matches!(name, "other" | "think")
+                || self.cursor && matches!(name, "other" | "think" | "fetch")
                 || self.writable && matches!(name, "edit" | "move" | "delete" | "execute");
             if !allowed || !tool.kind.is_empty() && name != tool.kind {
                 return Err(Error::Policy);
@@ -151,17 +151,32 @@ impl Activity {
         let mut paths = tool.locations.join("\n");
         if let Some(content) = call.get("content").filter(|v| !v.is_null()) {
             for part in content.as_array().ok_or(Error::Protocol)? {
-                if part["type"] != "content" || part["content"]["type"] != "text" {
-                    return Err(Error::Policy);
-                }
-                let text = part["content"]["text"].as_str().ok_or(Error::Protocol)?;
-                if text.chars().any(|c| c.is_control() && c != '\n')
+                let text = match part["type"].as_str() {
+                    Some("content") if part["content"]["type"] == "text" => part["content"]["text"]
+                        .as_str()
+                        .ok_or(Error::Protocol)?
+                        .to_owned(),
+                    Some("diff") if tool.kind == "edit" => {
+                        let path = label(&part["path"])?;
+                        let before = if part["oldText"].is_null() {
+                            ""
+                        } else {
+                            part["oldText"].as_str().ok_or(Error::Protocol)?
+                        };
+                        let after = part["newText"].as_str().ok_or(Error::Protocol)?;
+                        format!("{path}\nBefore\n{before}\nAfter\n{after}")
+                    }
+                    _ => return Err(Error::Policy),
+                };
+                if text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
                     || paths.len() + text.len() > 3600
                 {
                     return Err(Error::Oversize);
                 }
                 paths.push('\n');
-                paths.push_str(text);
+                paths.push_str(&text);
             }
         }
         let summary = format!(

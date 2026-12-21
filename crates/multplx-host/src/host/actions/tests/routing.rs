@@ -23,7 +23,8 @@ fn configured() -> (TempDir, Host, Target, Value) {
     state.providers.insert(
         "claude".into(),
         setup::Account {
-            identity: "research-account".into(),
+            identity: "cli:research-account".into(),
+            cli_profile: Some("c".repeat(64)),
             digest: "build".into(),
             models: vec!["research-choice".into()],
             efforts: BTreeMap::from([("research-choice".into(), vec!["high".into()])]),
@@ -166,4 +167,165 @@ fn verified_provider_default_and_researcher_inheritance_are_pinned() {
     );
     assert_eq!(receipt["assigned"][0]["model"], "catalog-first");
     assert!(receipt["assigned"][0]["effort"].is_null());
+    let state = host.store.state();
+    let child = &state.tree.children(&main).unwrap()[0];
+    let chat = &state.chats[&child.conversation_id];
+    let changed = settings::Selection {
+        model: Some("worker-choice".into()),
+        ..Default::default()
+    };
+    // The catalog supplied this fallback. Later settings must not silently
+    // convert the fallback into an explicit selection.
+    assert!(chat.implicit_model(&changed));
+    let mut chat = state.chats[MAIN].clone();
+    assert!(chat.implicit_model(&Default::default()));
+    assert!(!chat.implicit_model(&changed));
+    chat.agent.requested_model = Some("catalog-first".into());
+    assert!(!chat.implicit_model(&Default::default()));
+}
+
+#[test]
+fn independent_model_controls_survive_assignment_and_catalog_drift_blocks_launch() {
+    let (_tmp, mut host, main, routes) = configured();
+    let mut state = host.store.state().clone();
+    let mut account = setup::Account {
+        identity: format!("cli:cursor-{}", "a".repeat(64)),
+        cli_profile: Some("b".repeat(64)),
+        digest: "verified".into(),
+        models: vec!["next/v1".into()],
+        efforts: BTreeMap::from([("next/v1".into(), vec!["adaptive".into()])]),
+        ..Default::default()
+    };
+    account.set_plan(true).unwrap_or_else(|e| panic!("{}", e.1));
+    let controls = [
+        ("thinking", vec!["true", "false"]),
+        ("style", vec!["auto", "fixed"]),
+        ("future", vec![]),
+    ]
+    .into_iter()
+    .map(|(id, values)| ModelControl {
+        id: id.into(),
+        name: id.into(),
+        category: Some("thought_level".into()),
+        values: values.into_iter().map(String::from).collect(),
+        current: None,
+        groups: BTreeMap::new(),
+    })
+    .collect();
+    account.controls.insert("next/v1".into(), controls);
+    state.providers.insert("cursor".into(), account);
+    let next = json!({"worker":{"harness":"cursor","model":"next/v1","effort":"adaptive",
+        "options":{"thinking":"false","style":"fixed"}}});
+    state.validate_defaults(&next, &routes).unwrap();
+    for (id, value) in [
+        ("future", "value"),
+        ("thinking", "not-a-value"),
+        ("thought_level", "true"),
+    ] {
+        let mut invalid = next.clone();
+        invalid["worker"]["options"][id] = json!(value);
+        assert!(state.validate_defaults(&invalid, &routes).is_err());
+    }
+    host.store.commit(state).unwrap();
+    save(&host, routes, next.clone());
+    let result = replay(
+        &mut host,
+        &main,
+        "provider-options",
+        "mx_delegate",
+        json!({"items":[item("scope","coordinator")]}),
+    );
+    assert_eq!(result["assigned"][0]["options"], next["worker"]["options"]);
+    save(&host, next, json!({}));
+    let restored: State =
+        serde_json::from_slice(&serde_json::to_vec(host.store.state()).unwrap()).unwrap();
+    let target = restored.tree.children(&main).unwrap().remove(0);
+    let chat = &restored.chats[&target.conversation_id];
+    let mut account = chat.launch_account(&restored).unwrap().clone();
+    let defaults = settings::selection(&host.home, "coordinator", "cursor").unwrap();
+    let assigned = chat.assigned_effort.as_ref();
+    assert_eq!(
+        chat.agent.model_options(&defaults, assigned)["thinking"],
+        "false"
+    );
+    assert_eq!(
+        chat.agent
+            .launch_preferences(&account, &defaults, assigned)
+            .unwrap()
+            .1
+            .as_deref(),
+        Some("adaptive")
+    );
+    account.controls.clear();
+    assert!(
+        chat.agent
+            .launch_preferences(&account, &defaults, assigned)
+            .is_err()
+    );
+}
+
+#[test]
+fn unavailable_role_waits_without_substituting_or_blocking_healthy_siblings() {
+    let (_tmp, mut host, main, _) = configured();
+    let mut state = host.store.state().clone();
+    state.providers.remove("claude");
+    host.store.commit(state).unwrap();
+    let args = json!({"items":[item("facts","researcher"),item("scope","coordinator")]});
+    let result = replay(&mut host, &main, "mixed", "mx_delegate", args);
+    assert_eq!(result["awaiting_model"], json!(["facts"]));
+    assert_eq!(result["assigned"][0]["provider"], "codex");
+    assert_eq!(result["assigned"][0]["task"], "scope");
+    let state = host.store.state();
+    let pending = state.model_requests().remove(0);
+    assert!(pending.items[0].reason.contains("claude"));
+    let targets = state.tree.children(&main).unwrap();
+    let waiting = targets.iter().find(|t| t.task_id == "facts").unwrap();
+    let child = &state.chats[&waiting.conversation_id];
+    assert!(child.account.is_none() && child.execution.is_none());
+    assert_eq!(child.agent.provider, "pending");
+}
+
+#[test]
+fn saved_defaults_bind_the_account_and_allow_explicit_reselection() {
+    let (_tmp, mut host, main, original) = configured();
+    let mut state = host.store.state().clone();
+    let bound = state.bound_defaults(&original, &json!({})).unwrap();
+    assert!(!bound.to_string().contains("research-account"));
+    assert_eq!(bound["researcher"]["binding"].as_str().unwrap().len(), 64);
+    save(&host, original, bound.clone());
+    let account = state.providers.get_mut("claude").unwrap();
+    account.digest = "new-version".into();
+    let choice = settings::selection(&host.home, "researcher", "").unwrap();
+    account
+        .check_model_binding(choice.binding.as_deref())
+        .unwrap();
+    account.identity = "cli:another-team".into();
+    assert!(
+        account
+            .check_model_binding(choice.binding.as_deref())
+            .is_err()
+    );
+    host.store.commit(state.clone()).unwrap();
+    let args = json!({"items":[item("facts","researcher")]});
+    let error = host
+        .call(&main, "changed", "mx_delegate", args.clone())
+        .unwrap_err();
+    assert!(error.1.contains("account or team"));
+    let mut changed = bound.clone();
+    changed["worker"]["effort"] = json!("high");
+    // An unrelated role remains editable, preserving the old binding.
+    let reviewed = state.bound_defaults(&changed, &bound).unwrap();
+    assert_eq!(reviewed["researcher"], bound["researcher"]);
+    changed["researcher"]
+        .as_object_mut()
+        .unwrap()
+        .remove("binding");
+    let updated = state.bound_defaults(&changed, &bound).unwrap();
+    assert_ne!(
+        updated["researcher"]["binding"],
+        bound["researcher"]["binding"]
+    );
+    save(&host, bound, updated);
+    let assigned = call(&mut host, &main, "reviewed", "mx_delegate", args);
+    assert_eq!(assigned["assigned"][0]["provider"], "claude");
 }

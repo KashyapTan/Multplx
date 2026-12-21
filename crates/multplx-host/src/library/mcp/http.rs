@@ -1,6 +1,7 @@
 //! Streamable HTTP by default. Only an explicitly selected legacy SSE
 //! transport opens a GET stream. Never reconnect or replay a request.
 mod legacy;
+mod network;
 
 use super::{
     Budget, EXPIRED, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, checked, response,
@@ -125,6 +126,14 @@ impl Resolver for Addresses {
         // Validate the addresses actually handed to the connector. A preliminary
         // DNS check followed by a second lookup would permit rebinding.
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
+        // The trusted CONNECT proxy may be on a private network. Only
+        // its actual config URI is exempt, never an equal request URL.
+        if config
+            .proxy()
+            .is_some_and(|proxy| std::ptr::eq(proxy.uri(), uri))
+        {
+            return Ok(addresses);
+        }
         if addresses.iter().all(|addr| match uri.scheme_str() {
             Some("https") => public(addr.ip()),
             Some("http") => addr.ip().is_loopback(),
@@ -137,22 +146,28 @@ impl Resolver for Addresses {
     }
 }
 
-pub(crate) fn https_agent() -> Agent {
+pub(crate) fn https_agent() -> Result<Agent, String> {
     agent(true)
 }
 
-fn agent(https: bool) -> Agent {
+fn agent(https: bool) -> Result<Agent, String> {
+    let (proxy, tls) = network::settings(https)?;
     let config = Agent::config_builder()
         .https_only(https)
         .http_status_as_error(false)
         .max_redirects(0)
         .max_response_header_size(16 * 1024)
-        .proxy(None)
+        .proxy(proxy)
+        .tls_config(tls)
         .timeout_resolve(Some(Duration::from_secs(3)))
         .timeout_connect(Some(Duration::from_secs(4)))
         .timeout_global(Some(Duration::from_secs(20)))
         .build();
-    Agent::with_parts(config, DefaultConnector::default(), Addresses)
+    Ok(Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        Addresses,
+    ))
 }
 
 pub(super) struct Session<'a> {
@@ -171,6 +186,12 @@ pub(super) struct Session<'a> {
 fn transport_error(error: ureq::Error) -> &'static str {
     match error {
         ureq::Error::Timeout(_) => EXPIRED,
+        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => {
+            "Check the HTTPS proxy, its credentials and NO_PROXY settings."
+        }
+        ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::TlsRequired => {
+            "TLS verification failed. Check the server certificate, hostname and enterprise CA bundle."
+        }
         _ => UNAVAILABLE,
     }
 }
@@ -215,7 +236,7 @@ impl<'a> Session<'a> {
             return Err(INVALID.into());
         }
         Ok(Self {
-            agent: agent(url.starts_with("https://")),
+            agent: agent(url.starts_with("https://"))?,
             url,
             request_url: url.into(),
             headers,
@@ -552,7 +573,7 @@ mod tests {
         for ip in ["8.8.8.8", "2606:4700:4700::1111"] {
             assert!(public(ip.parse().unwrap()));
         }
-        let agent = https_agent();
+        let agent = https_agent().unwrap();
         assert!(agent.config().https_only());
         assert!(agent.config().proxy().is_none());
         assert_eq!(agent.config().max_redirects(), 0);

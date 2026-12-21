@@ -2,6 +2,7 @@
 //! profile roots. Scanning never probes a server or invokes a provider.
 mod files;
 mod links;
+mod plugins;
 mod policy;
 mod servers;
 #[cfg(test)]
@@ -186,6 +187,17 @@ pub(crate) fn refresh_in_checkout(
     scan
 }
 
+// Only the local desktop review receives the path. Reject ambiguous or
+// credential-looking names, including a malicious project directory name.
+fn display_path(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    (text.len() <= 1024 && !skills::sensitive(text)
+        && !text.contains(['?', '#', '='])
+        && !text.chars().any(|c| c.is_control() ||
+            matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')))
+        .then(|| text.to_owned())
+}
+
 pub(super) fn origin(file: &Path, key: &str, project: Option<&Path>) -> String {
     let mut hash = Sha256::new();
     hash.update(file.as_os_str().as_encoded_bytes());
@@ -301,12 +313,31 @@ impl<'a> Inventory<'a> {
         // Recheck them even when the saved selection contains no project rows.
         for document in documents {
             if self.wants(document.source, "mcp", document.project) {
-                self.servers(document, &personal, &local);
+                self.servers(document, &personal, &local, None);
             }
         }
         for root in &roots {
             if self.wants(root.source, "skill", root.project) {
-                self.skills(root, &roots, &personal, &local);
+                self.skills(root, &roots, &personal, &local, None, "skills");
+                if !root.project {
+                    match root.source {
+                        "codex" => {
+                            self.skills(root, &roots, &personal, &local, None, "skills/.system")
+                        }
+                        "cursor" => {
+                            self.skills(root, &roots, &personal, &local, None, "skills-cursor")
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        for root in &roots {
+            if root.source != "shared"
+                && (self.wants(root.source, "skill", root.project)
+                    || self.wants(root.source, "mcp", root.project))
+            {
+                self.plugins(root, &roots, &personal, &local);
             }
         }
         self.scan
@@ -391,7 +422,15 @@ impl<'a> Inventory<'a> {
             }
             if matches!(
                 path.file_name().and_then(|s| s.to_str()),
-                Some("config.toml" | ".claude.json" | ".mcp.json" | "mcp.json")
+                Some(
+                    "config.toml"
+                        | ".claude.json"
+                        | ".mcp.json"
+                        | "mcp.json"
+                        | "settings.json"
+                        | "settings.local.json"
+                        | "cli-config.json"
+                )
             ) {
                 documents.push(Document {
                     source,
@@ -404,9 +443,17 @@ impl<'a> Inventory<'a> {
         }
     }
 
-    fn servers(&mut self, doc: Document, personal: &Policy, local: &Policy) {
+    fn servers(
+        &mut self,
+        doc: Document,
+        personal: &Policy,
+        local: &Policy,
+        plugin: Option<&plugins::Plugin>,
+    ) {
         let project = doc.project;
-        let key = if doc.source == "codex" {
+        let key = if doc.source == "codex"
+            && (plugin.is_none() || doc.data.get("mcp_servers").is_some())
+        {
             "mcp_servers"
         } else {
             "mcpServers"
@@ -435,6 +482,13 @@ impl<'a> Inventory<'a> {
                 || local.worker_denies(doc.source, name, entry);
             let restricted =
                 personal.server_restricted(doc.source) || local.server_restricted(doc.source);
+            let expanded;
+            let entry = if let Some(plugin) = plugin {
+                expanded = plugin.expand(entry);
+                &expanded
+            } else {
+                entry
+            };
             let mut item = servers::candidate_at(
                 doc.source,
                 name,
@@ -444,6 +498,10 @@ impl<'a> Inventory<'a> {
                 Some(self.home),
                 self.project.filter(|_| project),
             );
+            item.source_path = display_path(&doc.path);
+            if let Some(plugin) = plugin {
+                plugin.bind(&mut item, personal, local);
+            }
             item.project = project;
             item.origin = id;
             if project && doc.path.ends_with(".claude.json") {
@@ -454,10 +512,18 @@ impl<'a> Inventory<'a> {
         }
     }
 
-    fn skills(&mut self, profile: &Root, roots: &[Root], personal: &Policy, local: &Policy) {
+    fn skills(
+        &mut self,
+        profile: &Root,
+        roots: &[Root],
+        personal: &Policy,
+        local: &Policy,
+        plugin: Option<&plugins::Plugin>,
+        folder: &str,
+    ) {
         let source = profile.source;
         let project = profile.project;
-        let root = &profile.dir.join("skills");
+        let root = &profile.dir.join(folder);
         let folder = match self.skill_dir(root, project) {
             Ok(Some(folder)) => folder,
             Ok(None) => return,
@@ -508,9 +574,14 @@ impl<'a> Inventory<'a> {
                 self.warn(links::CHANGED);
                 continue;
             }
+            // Reveal the affected member through the reviewed alias only.
+            // No credential contents or resolved link target leave the host.
+            let member = item.recovery_file.as_deref().unwrap_or("SKILL.md");
+            item.source_path = display_path(&dir.join(member));
             item.source = source.into();
             item.origin = id;
             item.project = project;
+            item.bundle_digest = Some(item.fingerprint.clone());
             skill.bind(&mut item);
             skill.policy(personal, &mut item, self, roots);
             let manual = item.manual;
@@ -519,6 +590,9 @@ impl<'a> Inventory<'a> {
                 item.blocked =
                     Some("This project restricts the personal skill to manual use.".into());
                 item.payload = None;
+            }
+            if let Some(plugin) = plugin {
+                plugin.bind(&mut item, personal, local);
             }
             self.push(item, profile.custom);
         }

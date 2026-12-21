@@ -3,6 +3,39 @@ import XCTest
 
 final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
+    func testWorkspaceThemeAndMenuAttentionPersistWithDraft() async throws {
+        let app = try await launch()
+        draft("Keep my settings draft", in: app)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        button("workspace-setup", app).click()
+        try clickSetting("settings-messages-square", in: sheet)
+        let black = button("settings-theme-black", app)
+        black.click()
+        XCTAssertTrue(black.isSelected)
+        try clickSetting("settings-panel-top", in: sheet)
+        let attention = element("settings-menu-attention", app)
+        try requireSetup(attention.existsOrWait(timeout: 5) && attention.isHittable, "Missing attention dot switch")
+        let before = try XCTUnwrap(attention.value as? NSNumber)
+        attention.click()
+        expect(attention, NSPredicate(format: "value != %@", before))
+        closeSheet(app, "Done")
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep my settings draft")
+        app.typeKey(",", modifierFlags: .command)
+        try clickSetting("settings-panel-top", in: sheet)
+        XCTAssertNotEqual(try XCTUnwrap(attention.value as? NSNumber), before)
+        attention.click()
+        expect(attention, NSPredicate(format: "value == %@", before))
+        try clickSetting("settings-messages-square", in: sheet)
+        XCTAssertTrue(black.isSelected)
+        let orbit = button("settings-theme-orbit", app)
+        orbit.click()
+        XCTAssertTrue(orbit.isSelected)
+        closeSheet(app, "Done")
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep my settings draft")
+        try await observed([])
+    }
+
+    @MainActor @objc
     func testChatAppearanceChangesLayoutAndPersists() async throws {
         let app = try await launch(connectedChat: true, dark: false)
         send("Previous request", in: app)

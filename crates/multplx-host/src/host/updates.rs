@@ -3,6 +3,18 @@
 mod continuity;
 use super::*;
 impl State {
+    fn verify_upgrades(&mut self, host: &Host) -> bool {
+        let agents = self.inventory();
+        self.upgrades
+            .verify_profiles(&host.runtime, &host.registry, &agents, |id| {
+                self.providers.get(id).is_some_and(|a| {
+                    !a.verification_required
+                        && a.matches_source(id)
+                        && a.source() == AuthSource::Cli
+                })
+            })
+    }
+
     pub(super) fn inventory(&self) -> Vec<Agent> {
         self.chats
             .values()
@@ -25,9 +37,7 @@ impl Host {
     pub(super) fn recheck(&mut self) -> Result<(), Fault> {
         self.store.verify()?;
         let mut state = self.store.state().clone();
-        let changed = state
-            .upgrades
-            .verify(&self.runtime, &self.registry, &state.inventory());
+        let changed = state.verify_upgrades(self);
         let mut paused = false;
         for chat in state.chats.values_mut() {
             if state.upgrades.hold_required(&chat.agent.provider)
@@ -35,14 +45,12 @@ impl Host {
                 && !chat.queue.paused()
                 && !chat.queue.items().is_empty()
             {
-                chat.queue.recover();
+                chat.queue.hold_for_upgrade();
                 paused = true;
             }
         }
         if paused {
-            state
-                .upgrades
-                .verify(&self.runtime, &self.registry, &state.inventory());
+            state.verify_upgrades(self);
         }
         if changed || paused {
             self.store.commit(state)?;

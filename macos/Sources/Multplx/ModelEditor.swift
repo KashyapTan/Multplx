@@ -99,9 +99,13 @@ struct ModelEditor: View {
                 Spacer(minLength: 4)
                 Text(role.detail).font(.callout).foregroundStyle(AstraStyle.muted).multilineTextAlignment(.trailing)
             }
-            if scoped, let provider, ProviderAccount(provider).status == .connected {
+            if let provider, ProviderAccount(provider).status == .connected {
                 Text(verbatim: ProviderAccount(provider).display)
                     .font(.callout).foregroundStyle(AstraStyle.muted)
+            }
+            if !scoped, let choice, choice.changedAccount(provider) {
+                Text("The saved account or team changed. Save to use the account shown above for future assignments.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
@@ -161,6 +165,22 @@ struct ModelEditor: View {
                     }
                 }
             }.disabled(saving)
+            if role != .current || scoped, let choice, let provider {
+                if let controls = provider.controls[choice.model], !controls.isEmpty {
+                    optionRows(controls, selection: choice)
+                        .disabled(reductionOnly || saving)
+                    Text("Model options can affect usage and cost.")
+                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                }
+                if !choice.supportsOptions(in: provider) {
+                    Button("Reset unavailable options to provider defaults") {
+                        self.choice?.options = choice.options?.filter { id, value in
+                            ModelControl.supports([id: value], controls: provider.controls[choice.model])
+                        }
+                        if self.choice?.options?.isEmpty == true { self.choice?.options = nil }
+                    }.disabled(reductionOnly || saving)
+                }
+            }
             if scoped, let permission {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(permission == .readOnly ? "This chat can read files but can’t edit them." : permission.detail)
@@ -214,7 +234,34 @@ struct ModelEditor: View {
         }
     }
 
-    private func selector<Content: View>(_ title: String, value: String,
+    private func optionRows(_ controls: [ModelControl], selection: ModelChoice) -> some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                ForEach(controls) { control in
+                    HStack {
+                        Text(verbatim: control.name).lineLimit(2).frame(width: 148, alignment: .leading)
+                        if control.values.isEmpty {
+                            Text("Provider default · editing unavailable")
+                                .font(.callout).foregroundStyle(AstraStyle.muted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            let value = selection.options?[control.id]
+                            selector(control.name, value: value.map(control.title) ?? control.defaultLabel,
+                                     identifier: "models-option-" + control.id) {
+                                ModelOptionItems(control: control, selection: value) { updated in
+                                    self.choice?.setOption(control.id, updated)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: CGFloat(min(controls.count, 3)) * 44)
+    }
+
+    private func selector<Content: View>(_ title: String, value: String, identifier: String? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
         Menu(content: content) {
             Text(verbatim: value).lineLimit(1).truncationMode(.middle)
@@ -224,7 +271,7 @@ struct ModelEditor: View {
         .padding(.horizontal, 10).frame(height: 34)
         .astraCard(radius: 9)
         .accessibilityLabel(title).accessibilityValue(value).help(value)
-        .accessibilityIdentifier("models-" + title.lowercased())
+        .accessibilityIdentifier(identifier ?? "models-" + title.lowercased())
     }
 
     private var saveDetail: String {
@@ -265,6 +312,26 @@ struct ModelEditor: View {
             if scoped {
                 self.error = "Settings couldn’t be confirmed. Reopen this conversation to check the account and current choices."
             } else { self.error = error.localizedDescription }
+        }
+    }
+}
+
+/// Group paths are display labels only. Keep opaque provider values intact.
+struct ModelOptionItems: View {
+    let control: ModelControl
+    let selection: String?
+    let update: @MainActor @Sendable (String?) -> Void
+
+    var body: some View {
+        if control.values.isEmpty {
+            Text("Provider default · editing unavailable")
+        } else {
+            Picker(control.name, selection: Binding<String?>(get: { selection }, set: update)) {
+                Text(verbatim: control.defaultLabel).tag(String?.none)
+                ForEach(control.values, id: \.self) { value in
+                    Text(verbatim: control.title(value)).tag(Optional(value))
+                }
+            }.pickerStyle(.inline)
         }
     }
 }

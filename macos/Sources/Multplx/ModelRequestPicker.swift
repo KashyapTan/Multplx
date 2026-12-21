@@ -151,6 +151,24 @@ struct ModelRequestPicker: View {
             }
             .buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
             .help(title + " · " + item.role.capitalized)
+            if let option, let controls = option.controls, !controls.isEmpty {
+                Menu {
+                    Text("Model options can affect cost.")
+                    ForEach(controls) { control in
+                        Menu(control.name) {
+                            ModelOptionItems(control: control, selection: selected?.options?[control.id]) { value in
+                                guard drafts[item.id]?.optionID == option.id else { return }
+                                drafts[item.id]?.setOption(control.id, value)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Model options for \(title)")
+                .accessibilityIdentifier("model-options-" + item.id)
+            }
             if let option, !option.efforts.isEmpty {
                 Picker("Effort", selection: Binding<String?>(get: { selected?.effort }, set: { effort in
                     guard drafts[item.id]?.optionID == option.id else { return }

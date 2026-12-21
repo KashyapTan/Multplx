@@ -3,39 +3,7 @@ use super::*;
 use crate::attachments::{Attachment, base64};
 use crate::protocol::MAX_ARTIFACT_BYTES;
 
-pub(super) fn selector<'a>(
-    source: &'a Value,
-    category: &str,
-) -> Result<Option<(&'a str, Vec<String>)>, Error> {
-    let Some(options) = source.get("configOptions") else {
-        return Ok(None);
-    };
-    let mut matches =
-        options.as_array().ok_or(Error::Model)?.iter().filter(|o| {
-            o["category"] == category || o["category"].is_null() && o["id"] == category
-        });
-    let Some(selected) = matches.next() else {
-        return Ok(None);
-    };
-    if matches.next().is_some() || selected["type"] != "select" {
-        return Err(Error::Model);
-    }
-    let current = field(selected, "currentValue")?;
-    let mut available = std::collections::BTreeSet::new();
-    for option in selected["options"].as_array().ok_or(Error::Model)? {
-        let values = match option.get("group") {
-            Some(_) => option["options"].as_array().ok_or(Error::Model)?.as_slice(),
-            None => std::slice::from_ref(option),
-        };
-        for value in values {
-            available.insert(field(value, "value")?.to_owned());
-        }
-    }
-    if !available.contains(current) || available.len() > 4096 {
-        return Err(Error::Model);
-    }
-    Ok(Some((current, available.into_iter().collect())))
-}
+use super::controls::selector;
 
 impl Adapter {
     fn system_append(&self) -> bool {
@@ -74,20 +42,19 @@ impl Adapter {
     }
 
     fn verify_model(&self, source: &Value) -> Outputs {
-        let mut selected = selector(source, "model")?;
+        let mut selected =
+            selector(source, "model")?.map(|control| (control.current, control.values));
         // Pre-configOptions ACP implementations report the legacy models
         // object. Never accept a conflict when both forms are present.
         if let Some(models) = source.get("models").filter(|v| !v.is_null()) {
-            let current = field(models, "currentModelId")?;
+            let current = field(models, "currentModelId")?.to_owned();
             let ids = models["availableModels"]
                 .as_array()
                 .ok_or(Error::Model)?
                 .iter()
-                .map(|v| field(v, "modelId").map(String::from))
-                .collect::<Result<Vec<_>, _>>()?;
-            if !ids.iter().any(|id| id == current)
-                || selected.as_ref().is_some_and(|(id, _)| *id != current)
-            {
+                .filter_map(|v| field(v, "modelId").ok().map(String::from))
+                .collect::<Vec<_>>();
+            if !ids.contains(&current) || selected.as_ref().is_some_and(|(id, _)| *id != current) {
                 return Err(Error::Model);
             }
             if selected.is_none() {
@@ -95,22 +62,37 @@ impl Adapter {
             }
         }
         let (current, mut available) = selected.ok_or(Error::Model)?;
-        if self.config.model.as_deref() != Some(current) {
+        if self.config.model.as_deref() != Some(current.as_str()) {
             return Err(Error::Model);
         }
         available.retain(|m| explicit_model(m) || self.agent.is_some() && m == "auto");
         let mut events = vec![Output::Event(Event::Models(available))];
-        match selector(source, "thought_level")? {
-            Some((effort, efforts))
-                if self.config.effort.as_deref().is_none_or(|e| e == effort) =>
+
+        if let Some(effort) = selector(source, "effort")
+            .ok()
+            .flatten()
+            .filter(|s| s.values.len() <= 128)
+        {
+            if self
+                .config
+                .effort
+                .as_ref()
+                .is_some_and(|value| *value != effort.current)
             {
-                events.push(Output::Event(Event::Efforts {
-                    model: current.into(),
-                    efforts,
-                }));
+                return Err(Error::Model);
             }
-            None if self.config.effort.is_none() => {}
-            _ => return Err(Error::Model),
+            events.push(Output::Event(Event::Efforts {
+                model: current,
+                efforts: effort.values,
+            }));
+        } else if self.config.effort.is_some() {
+            return Err(Error::Model);
+        }
+        controls::validate_options(source, &self.config)?;
+        for (id, expected) in &self.config.options {
+            if selector(source, id)?.is_none_or(|option| &option.current != expected) {
+                return Err(Error::Model);
+            }
         }
         Ok(events)
     }
@@ -147,66 +129,70 @@ impl Adapter {
         }
     }
     pub(super) fn configured(&mut self, source: &Value) -> Outputs {
-        let current_mode = selector(source, "mode")?.ok_or(Error::Policy)?.0;
-        let current_model = selector(source, "model")?.ok_or(Error::Model)?.0;
+        let mode = selector(source, "mode")?.ok_or(Error::Policy)?;
+        let model = selector(source, "model")?.ok_or(Error::Model)?;
         if source
             .pointer("/modes/currentModeId")
-            .is_some_and(|id| id != current_mode)
+            .is_some_and(|id| id != &mode.current)
             || source
                 .pointer("/models/currentModelId")
-                .is_some_and(|id| id != current_model)
+                .is_some_and(|id| id != &model.current)
         {
             return Err(Error::Protocol);
         }
-        let model = self.config.model.clone().ok_or(Error::Model)?;
-        let effort = self.config.effort.clone();
-        for (category, expected) in [
-            ("mode", Some(self.mode())),
-            ("model", Some(model.as_str())),
-            ("thought_level", effort.as_deref()),
-        ] {
-            let Some(expected) = expected else {
+        let target = self.config.model.clone().ok_or(Error::Model)?;
+        if mode.current != self.mode() {
+            return self.change(mode, self.mode(), Error::Policy);
+        }
+        if model.current != target {
+            return self.change(model, &target, Error::Model);
+        }
+        // Each reply replaces the whole list. Apply provider parameters in
+        // declared order and re-read dependent choices after every change.
+        let effort = selector(source, "effort").ok().flatten();
+        for raw in source["configOptions"].as_array().ok_or(Error::Model)? {
+            let Some(id) = raw["id"].as_str() else {
                 continue;
             };
-            let (current, available) = selector(source, category)?.ok_or(Error::Model)?;
-            if current == expected {
-                continue;
-            }
-            // A deliberate turn may select an advertised mode/model. Never
-            // mutate preferences for a no-turn recovery verification.
-            let error = if category == "mode" {
-                Error::Policy
+            let desired = if effort.as_ref().is_some_and(|c| c.id == id) {
+                self.config.effort.clone()
             } else {
-                Error::Model
+                self.config.options.get(id).cloned()
             };
-            if (self.config.resume.is_some() && !self.config.apply_preferences)
-                || !available.iter().any(|v| v == expected)
-                || !self
-                    .agent
-                    .as_mut()
-                    .ok_or(Error::Protocol)?
-                    .changes
-                    .insert(category.to_owned())
-            {
-                return Err(error);
+            let Some(expected) = desired else {
+                continue;
+            };
+            let option = selector(source, id)?.ok_or(Error::Model)?;
+            if option.current != expected {
+                return self.change(option, &expected, Error::Model);
             }
-            let selected = source["configOptions"]
-                .as_array()
-                .ok_or(error)?
-                .iter()
-                .find(|o| {
-                    o["category"] == category || o["category"].is_null() && o["id"] == category
-                })
-                .ok_or(error)?;
-            let id = field(selected, "id")?;
-            let params = json!({"sessionId":self.session,"configId":id,"value":expected});
-            return Ok(vec![self.request(
-                Phase::Configuring,
-                "session/set_config_option",
-                params,
-            )]);
         }
         self.ready(source)
+    }
+
+    fn change(&mut self, option: controls::Selector, expected: &str, error: Error) -> Outputs {
+        if self.config.verify_checkpoint
+            || (self.config.resume.is_some() && !self.config.apply_preferences)
+            || !option.values.iter().any(|v| v == expected)
+            || !self
+                .agent
+                .as_mut()
+                .ok_or(Error::Protocol)?
+                .changes
+                .insert(option.id.clone())
+        {
+            return Err(error);
+        }
+        let mut params =
+            json!({"sessionId":self.session,"configId":option.id,"value":option.value(expected)});
+        if params["value"].is_boolean() {
+            params["type"] = json!("boolean");
+        }
+        Ok(vec![self.request(
+            Phase::Configuring,
+            "session/set_config_option",
+            params,
+        )])
     }
 
     fn ready(&mut self, source: &Value) -> Outputs {
@@ -318,8 +304,13 @@ impl Adapter {
                 return Ok(vec![]);
             }
             "config_option_update" => {
+                if self.phase == Phase::Configuring {
+                    // An unsolicited snapshot can precede the RPC reply. It
+                    // cannot authorize a prompt or settle a pending change.
+                    return Ok(vec![]);
+                }
                 if self.agent.is_some()
-                    && selector(update, "mode")?.is_none_or(|(m, _)| m != self.mode())
+                    && selector(update, "mode")?.is_none_or(|mode| mode.current != self.mode())
                 {
                     return Err(Error::Policy);
                 }

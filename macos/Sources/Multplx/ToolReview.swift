@@ -29,15 +29,22 @@ enum ToolArgument: Equatable {
     case literal(String)
     case hidden
 
-    init(_ value: String, previous: String? = nil, executable: Bool = false) {
+    init(_ value: String, previous: String? = nil, executable: Bool = false, serverRequest: Bool = false) {
         let assignment = value.firstRange(of: #/^-{1,2}[\w.-]+=/#)
         let option = assignment.map { String(value[$0].dropLast()) } ?? ""
         let candidate = assignment.map { String(value[$0.upperBound...]) } ?? value
         let previousFlag = previous.flatMap { $0.hasPrefix("-") && !$0.contains("=") ? $0 : nil }
         let rooted = ["/", "./", "../", "~/"].contains(where: candidate.hasPrefix)
-        if Self.privateOption(option) || previousFlag.map(Self.privateOption) == true
+        // In a structured server request, a rooted argv entry may be a POSIX
+        // filename containing "#". Keep URLs and credential options protected.
+        let localFile = serverRequest && rooted && !candidate.hasPrefix("//") && !candidate.contains("://")
+        let privateFlag = [option, previousFlag ?? ""].contains { flag in
+            if serverRequest, flag.wholeMatch(of: #/(?i)--pass[-_]?through/#) != nil { return false }
+            return Self.privateOption(flag)
+        }
+        if privateFlag
             || value.range(of: #"(?i)(bearer\s|(?:key|token|password|secret|auth)\s*[:=])"#, options: .regularExpression) != nil
-            || value.contains("?") || value.contains("#") || (value.contains("://") && value.contains("@")) {
+            || value.contains("?") || (!localFile && value.contains("#")) || (value.contains("://") && value.contains("@")) {
             self = .hidden
         } else if rooted {
             guard !candidate.hasPrefix("//"), !candidate.contains("://"),

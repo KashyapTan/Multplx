@@ -100,11 +100,12 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
             .and_then(|name| name.to_str())
             .filter(|name| display(name));
         let invocation = (row.enabled
+            && row.conversation_id.as_deref().is_none_or(|id| id == "main")
             && row.project.is_none()
             && row.roles.iter().any(|role| role == "orchestrator"))
         .then(|| library::skills::invocation(&row.id, &row.revision, &row.name));
         skills.push(json!({
-            "source":"library", "id":row.id, "name":row.name, "description":row.summary,
+            "source":"library", "conversation_id":row.conversation_id, "revision":row.revision, "roles":row.roles, "id":row.id, "name":row.name, "description":row.summary,
             "path":"", "aliases":[], "providers":row.providers, "nativeProviders":[],
             "enabled":row.enabled, "explicitOnly":row.manual, "available":true,
             "reason":"", "project":project, "invocation":invocation

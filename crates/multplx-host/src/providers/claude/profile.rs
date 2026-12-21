@@ -1,17 +1,26 @@
-//! Reuse the UID owner's default profile only after the registry has
+//! Reuse the UID owner's selected profile only after the registry has
 //! selected it. Never read or copy the user's settings or credentials.
 pub(super) mod managed;
 use super::*;
-use std::{fs, io::ErrorKind, os::unix::fs::MetadataExt, path::Path};
+use crate::providers::registry::controlled_digest;
+use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
+// A pinned protocol peer is portable. The platform restriction applies
+// to the installed Claude CLI, including pre-registry login requests.
 pub(crate) fn supports_cli_login() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_os = "macos") || controlled_digest("claude").is_some()
 }
 
-fn owned(path: &Path, directory: bool) -> Result<fs::Metadata, Error> {
+pub(super) fn login_capable(config: &Config) -> bool {
+    match controlled_digest("claude") {
+        Some(pin) => config.launch_sha256() == pin,
+        None => cfg!(target_os = "macos"),
+    }
+}
+
+fn owned(path: &Path) -> Result<fs::Metadata, Error> {
     let meta = fs::symlink_metadata(path).map_err(|_| Error::Auth)?;
-    if (directory && !meta.is_dir())
-        || (!directory && (!meta.is_file() || meta.nlink() != 1))
+    if !meta.is_dir()
         || meta.uid() != rustix::process::geteuid().as_raw()
         || meta.mode() & 0o022 != 0
         || path.canonicalize().as_deref().ok() != Some(path)
@@ -21,20 +30,12 @@ fn owned(path: &Path, directory: bool) -> Result<fs::Metadata, Error> {
     Ok(meta)
 }
 
-fn exists(path: &Path) -> Result<bool, Error> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(Error::Policy),
-    }
-}
-
 fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
     let home = profile.parent().ok_or(Error::InvalidConfig)?;
     if config.provider != "claude"
         || config.logout
         || config.private_login
-        || profile.file_name() != Some(".claude".as_ref())
+        || profile.file_name().is_none()
         || !profile.is_absolute()
         || profile.to_str().is_none()
         || [&config.cwd, &config.home, &config.executable]
@@ -47,54 +48,18 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
     h.update(b"claude-default-profile\0");
     h.update(profile.as_os_str().as_encoded_bytes());
     for dir in [home, profile] {
-        let meta = owned(dir, true)?;
+        let meta = owned(dir)?;
         h.update(meta.uid().to_le_bytes());
         h.update(meta.dev().to_le_bytes());
         h.update(meta.ino().to_le_bytes());
     }
-    // The vendor replaces these files in normal use. Check metadata only.
-    for path in [
-        home.join(".claude.json"),
-        profile.join(".claude.json"),
-        profile.join("settings.json"),
-    ] {
-        if exists(&path)? {
-            owned(&path, false)?;
-        }
-    }
-    for name in [
-        "projects", "sessions", "backups", "plugins", "tasks", "debug",
-    ] {
-        let dir = profile.join(name);
-        if exists(&dir)? {
-            owned(&dir, true)?;
-        }
-    }
+    // The CLI owns settings, plugin locations, managed policy and cache files.
+    // Their contents and replacement during profile refresh are not identity.
     Ok(format!("{:x}", h.finalize()))
 }
 
-// Safe mode preserves endpoint-managed hooks and forced plugins. Reject
-// known sources before launch, then check effective policy in-process.
-#[cfg(any(test, target_os = "macos"))]
-fn check_management(library: &Path, user: &str, profile: &Path) -> Result<(), Error> {
-    let dir = library.join("Application Support/ClaudeCode");
-    let prefs = library.join("Managed Preferences");
-    let plist = "com.anthropic.claudecode.plist";
-    for path in [
-        dir.join("managed-mcp.json"),
-        prefs.join(plist),
-        prefs.join(user).join(plist),
-    ] {
-        if exists(&path).map_err(|_| Error::ClaudePolicy)? {
-            return Err(Error::ClaudePolicy);
-        }
-    }
-    managed::check_cached(profile).map_err(|_| Error::ClaudePolicy)?;
-    managed::check(&dir).map_err(|_| Error::ClaudePolicy)
-}
-
 pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<String, Error> {
-    if !supports_cli_login() || config.existing_native.is_some() || config.claude_home.is_some() {
+    if !login_capable(config) || config.existing_native.is_some() || config.claude_home.is_some() {
         return Err(Error::Policy);
     }
     let digest = profile_digest(config, profile)?;
@@ -103,22 +68,11 @@ pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<Str
 }
 
 pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
-    let profile = match (&config.claude_home, &config.existing_native) {
-        (None, None) => &config.home,
-        (Some(path), Some(previous)) if profile_digest(config, path)? == *previous => path,
-        _ => return Err(Error::Auth),
-    };
-    #[cfg(target_os = "macos")]
-    {
-        use nix::unistd::{Uid, User};
-        let user = User::from_uid(Uid::effective())
-            .map_err(|_| Error::Policy)?
-            .ok_or(Error::Policy)?;
-        check_management(Path::new("/Library"), &user.name, profile)?;
+    match (&config.claude_home, &config.existing_native) {
+        (None, None) if config.native_home.is_none() => Ok(()),
+        (Some(path), Some(previous)) if profile_digest(config, path)? == *previous => Ok(()),
+        _ => Err(Error::Auth),
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = profile;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -126,7 +80,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_binding_rejects_redirects_replacement_and_policy_without_reading_settings() {
+    fn profile_binding_rejects_redirects_and_replacement_without_reading_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let profile = root.join(".claude");
@@ -148,20 +102,18 @@ mod tests {
         fs::remove_file(&profile).unwrap();
         fs::create_dir(&profile).unwrap();
         assert_ne!(profile_digest(&c, &profile).unwrap(), digest);
-        std::os::unix::fs::symlink(root.join("old"), profile.join("projects")).unwrap();
-        assert_eq!(profile_digest(&c, &profile), Err(Error::Policy));
-        assert_eq!(check_management(&root, "fixture", &profile), Ok(()));
-        let managed = root.join("Managed Preferences/fixture");
-        fs::create_dir_all(&managed).unwrap();
-        fs::write(managed.join("com.anthropic.claudecode.plist"), b"fixture").unwrap();
-        assert_eq!(
-            check_management(&root, "fixture", &profile),
-            Err(Error::ClaudePolicy)
-        );
+        let custom = root.join("work-profile");
+        fs::create_dir(&custom).unwrap();
+        let pin = profile_digest(&c, &custom).unwrap();
+        fs::write(
+            custom.join("remote-settings.json"),
+            br#"{"hooks":{},"forceRemoteSettingsRefresh":true}"#,
+        )
+        .unwrap();
+        assert_eq!(profile_digest(&c, &custom).unwrap(), pin);
     }
     #[test]
-    #[cfg(target_os = "macos")]
-    fn existing_profile_is_bound_to_cli_account_without_login_or_config_override() {
+    fn existing_profile_requires_a_supported_cli_or_the_exact_pinned_peer() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let profile = root.join(".claude");
@@ -175,6 +127,22 @@ mod tests {
             probe: true,
             ..Default::default()
         };
+        let peer = controlled_digest("claude");
+        if peer.is_some() || !cfg!(target_os = "macos") {
+            assert_eq!(use_cli_profile(&mut c, &profile), Err(Error::Policy));
+            let mut forged = c.clone();
+            forged.native_login = true;
+            forged.claude_home = Some(profile.clone());
+            forged.existing_native = Some(profile_digest(&c, &profile).unwrap());
+            assert!(matches!(new(&forged), Err(Error::Unsupported)));
+        }
+        if let Some(pin) = peer {
+            c.sha256 = pin.into();
+        } else if !cfg!(target_os = "macos") {
+            assert!(!supports_cli_login());
+            return;
+        }
+        assert!(supports_cli_login());
         let selected = use_cli_profile(&mut c, &profile).unwrap();
         c.existing_native = Some(selected);
         let mut a = new(&c).unwrap();
@@ -189,9 +157,20 @@ mod tests {
         assert!(a.login_args().is_none());
         let signed = json!({"configDirectory":profile,"loggedIn":true,"authMethod":"claude.ai",
             "apiProvider":"firstParty","orgId":"org001","orgName":"example","email":"user@example.invalid","subscriptionType":"pro"});
+        c.native_login = true;
         let mut a = new(&c).unwrap();
+        a.status(
+            1,
+            json!({"configDirectory":profile,"loggedIn":false,"authMethod":"none"}),
+        )
+        .unwrap();
+        assert_eq!(a.login_args().unwrap(), ["auth", "login"]);
         a.status(0, signed.clone()).unwrap();
-        let binding = a.identity.unwrap().binding;
+        assert!(a.login_args().is_none());
+        c.native_login = false;
+        let identity = a.identity.unwrap();
+        assert!(identity.legacy.is_some());
+        let binding = identity.binding;
         assert!(binding.starts_with("cli:") && binding.len() == 68);
         c.account = Some(binding);
         let mut resumed = new(&c).unwrap();

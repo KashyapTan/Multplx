@@ -981,6 +981,8 @@ fn event_selection_requires_both_keys_and_no_action_fields() {
     assert!(!host.schedule);
 }
 
+mod codex_prompt;
+
 mod outcomes;
 
 mod records;

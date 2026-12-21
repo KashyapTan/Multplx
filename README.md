@@ -10,9 +10,9 @@ Four leads coordinate 16 launch checks for Daylight, a sample calendar app.
 
 ## Get started on Mac
 
-Multplx for Mac requires macOS 14 or later on Apple silicon for the supported provider packages.
-The standalone app includes a private host and needs no terminal setup or Homebrew.
-To build the standalone development app, follow [Native Mac builds](CONTRIBUTING.md#native-mac-builds).
+Use macOS 14 or later on Apple silicon.
+[Install with Homebrew](docs/getting-started.md#install-with-homebrew) and open the app with `multplx --app`, or follow [Native Mac builds](CONTRIBUTING.md#native-mac-builds) for a development build.
+Connect your installed Codex, Claude Code or Cursor Agent CLI to use its login and integrations.
 
 Follow [Your first task](docs/mac-getting-started.md) to connect a provider, send a request and review the outcome.
 See [Multplx for Mac](docs/mac-app.md) for permissions, accounts, background work and recovery.

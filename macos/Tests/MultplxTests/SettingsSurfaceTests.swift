@@ -118,13 +118,14 @@ struct SettingsSurfaceTests {
 
     @Test func missingProviderRequiresConsentBeforeAnyDownloadOrSignIn() async throws {
         let peer = SettingsPeer("missing")
+        await peer.supportsCLI(true)
         let host = await settingsHost(peer)
         var prompts = 0
-        let connections = ProviderConnections(consent: { prompt in
-            #expect(prompt.provider == .codex && prompt.acquire && !prompt.update)
+        let connections = ProviderConnections(open: { url in
+            #expect(url == ChatHarness.codex.installGuide)
             prompts += 1
-            return .cancel
-        }, open: { _ in Issue.record("A cancelled connection opened a browser"); return false })
+            return true
+        })
         let view = models(host, connections: connections)
         defer { view.close() }
         try await view.wait(for: "providers") { connections.setup.primary != nil && !view.views(NSScrollView.self).isEmpty }

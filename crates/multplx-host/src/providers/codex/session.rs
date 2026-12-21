@@ -89,14 +89,46 @@ impl Adapter {
             self.phase = Phase::Resuming;
             return Ok(vec![self.request(Rpc::Inventory, json!({}))]);
         }
-        Ok(vec![self.skill_inventory()])
+        self.prepare_thread()
     }
 
-    fn skill_inventory(&mut self) -> Output {
-        self.request(
+    fn prepare_thread(&mut self) -> Outputs {
+        Ok(vec![self.request(
             Rpc::Skills,
             json!({"cwds":[self.config.cwd],"forceReload":true}),
-        )
+        )])
+    }
+
+    // Only the provider may supply a path. Ambiguous or incomplete metadata
+    // falls back to the CLI's normal text handling, never a host file read.
+    fn native_skills(&mut self, v: &Value) {
+        let Some([entry]) = v["data"].as_array().map(Vec::as_slice) else {
+            return;
+        };
+        if entry["cwd"] != json!(self.config.cwd)
+            || !v["nextCursor"].is_null()
+            || entry["errors"] != json!([])
+        {
+            return;
+        }
+        for skill in entry["skills"].as_array().into_iter().flatten() {
+            let Some(name) = discovery::skill_mention(&skill["name"]) else {
+                continue;
+            };
+            if skill["enabled"] != true {
+                continue;
+            }
+            let path = skill["path"].as_str().filter(|path| {
+                path.len() <= 4096
+                    && !path.contains(char::is_control)
+                    && Path::new(path).is_absolute()
+                    && Path::new(path).ends_with("SKILL.md")
+            });
+            self.skills
+                .entry(name.into())
+                .and_modify(|p| *p = None)
+                .or_insert_with(|| path.map(str::to_owned));
+        }
     }
 
     // Hiding skill descriptions alone still lets a literal $name in user
@@ -104,6 +136,10 @@ impl Adapter {
     // path for this thread only, without rewriting text or the CLI profile.
     // Never override a managed skill or proceed with a partial inventory.
     fn load_thread(&mut self, v: &Value) -> Outputs {
+        if self.config.existing_codex.is_some() {
+            self.native_skills(v);
+            return self.launch_thread(json!({}));
+        }
         let error = Error::CodexSkillIsolation;
         let [inventory] = v["data"].as_array().ok_or(error)?.as_slice() else {
             return Err(error);
@@ -126,9 +162,6 @@ impl Adapter {
             }
             paths.insert(path);
         }
-        if !self.mcp_current() {
-            return self.mcp_changed();
-        }
         let mut config = json!({});
         if !paths.is_empty() {
             let disabled = paths
@@ -137,6 +170,18 @@ impl Adapter {
                 .collect();
             config["skills"]["config"] = Value::Array(disabled);
         }
+        self.launch_thread(config)
+    }
+
+    fn launch_thread(&mut self, mut config: Value) -> Outputs {
+        if !self.mcp_current() {
+            return self.mcp_changed();
+        }
+        if self.config.existing_codex.is_some() {
+            for server in &self.config.mcp_servers {
+                config["mcp_servers"][&server.name] = server.entry.clone();
+            }
+        }
         if let Some(effort) = &self.config.effort {
             config["model_reasoning_effort"] = json!(effort);
         }
@@ -144,7 +189,7 @@ impl Adapter {
             return Ok(vec![self.resume_verified(config)]);
         }
         let mut p = json!({
-            "cwd":self.config.cwd,"model":self.model,"modelProvider":"openai",
+            "cwd":self.config.cwd,"model":self.model,"modelProvider":self.provider,
             "allowProviderModelFallback":false,"developerInstructions":self.config.instructions,
             "dynamicTools":self.config.tools
         });
@@ -158,7 +203,7 @@ impl Adapter {
     pub(super) fn context(&self, t: &Value, expected: &str) -> Result<()> {
         if t["id"] != self.session
             || t["cwd"] != json!(self.config.cwd)
-            || t["modelProvider"] != "openai"
+            || t["modelProvider"] != self.provider
             || t["status"]["type"] != expected
             || t["ephemeral"] == true
             || !t["parentThreadId"].is_null()
@@ -170,7 +215,7 @@ impl Adapter {
     }
 
     pub(super) fn settings(&self, v: &Value, field: &str) -> Result<()> {
-        if v["model"] != self.model || v["modelProvider"] != "openai" {
+        if v["model"] != self.model || v["modelProvider"] != self.provider {
             return Err(Error::Model);
         }
         let effort = if field == "sandbox" {
@@ -194,8 +239,8 @@ impl Adapter {
             || v["approvalPolicy"] != crate::providers::policy::approval(&self.config)
             || v["approvalsReviewer"] != "user"
             || v["multiAgentMode"] == "proactive"
-            || v["reasoningEffort"] == "ultra"
-            || v["effort"] == "ultra"
+            || (self.config.existing_codex.is_none()
+                && (v["reasoningEffort"] == "ultra" || v["effort"] == "ultra"))
         {
             return Err(Error::Policy);
         }
@@ -303,7 +348,7 @@ impl Adapter {
                 if settling || self.history.loaded {
                     self.check_thread(Rpc::Background)
                 } else {
-                    self.skill_inventory()
+                    return self.prepare_thread();
                 }
             }
             Rpc::Resume => {

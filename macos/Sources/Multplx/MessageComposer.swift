@@ -48,6 +48,8 @@ struct MessageComposer: View {
     var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
+    var recipient: NativeAgent? = nil
+    var compact = false
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -82,9 +84,40 @@ struct MessageComposer: View {
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
+    @State private var tools = ComposerTools()
+
+    private struct ToolRequest: Equatable {
+        let target: NativeTarget
+        let provider, role: String
+        let projectID, permission: String?
+        let context: LibraryContext?
+        let presented: Bool
+        let refresh: UUID?
+    }
+
+    private var request: ToolRequest? {
+        guard tools.open, !tools.presented || tools.tab != .history, let recipient else { return nil }
+        return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
+                           projectID: recipient.projectID, permission: recipient.preferences?.permission,
+                           context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if tools.token != nil {
+                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select)
+                    .padding(8)
+                    .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
+            } else if let recipient, let active = ComposerToolHistory.active(recipient) {
+                Button { tools.show(); tools.tab = .history } label: {
+                    AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
+                }
+                .buttonStyle(.plain).font(.caption)
+                .accessibilityIdentifier(editorID + "-active-skill")
+            }
+            if recipient?.provider == "claude" {
+                claudeNotice
+            }
             if !attachments.isEmpty {
                 AttachmentRow(attachments: attachments, onRemove: remove)
                     .disabled(busy || content.unconfirmed)
@@ -93,7 +126,18 @@ struct MessageComposer: View {
             }
 
             HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
-                attachButton
+                if let recipient {
+                    if !compact { attachButton }
+                    toolsButton
+                        .foregroundStyle(AstraStyle.muted)
+                        .disabled(busy || content.unconfirmed)
+                        .popover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
+                                 arrowEdge: .bottom) {
+                            ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
+                        }
+                } else {
+                    attachButton
+                }
                 editor
                 if onCancel == nil {
                     sendButton
@@ -178,9 +222,12 @@ struct MessageComposer: View {
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
+        .task(id: request) { await tools.load(host: host, agent: recipient, draft: content) }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            tools.presented = false
+            tools.update(nil)
             onDraftStateChanged(false)
             if retainedDraft == nil {
                 queuedImports.removeAll()
@@ -189,12 +236,34 @@ struct MessageComposer: View {
         }
     }
 
+    @ViewBuilder private var claudeNotice: some View {
+        let converted = draft.hasPrefix(ComposerInvocation.claudeRequest)
+        if converted || (!attachments.isEmpty && ComposerInvocation.leadingCommand(draft)?.first == "/") {
+            HStack {
+                Text(converted ? "Claude will receive a text request. Skill use is up to the agent."
+                     : "Claude treats slash commands with attachments as text. You can ask the agent to use the skill with these files.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(converted ? Color.secondary : Color.orange)
+                    .accessibilityIdentifier(editorID + "-command-notice")
+                Button(converted ? "Undo" : "Ask with files") {
+                    ComposerInvocation.toggleClaudeRequest(content)
+                    focusRequest += 1
+                }
+                .fixedSize().disabled(busy || content.unconfirmed)
+                .accessibilityIdentifier(editorID + "-command-convert")
+            }
+            .font(.caption)
+        }
+    }
+
     private var editor: some View {
         ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
-                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor)
+                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
+                          onToken: { if recipient != nil { tools.update($0) } },
+                          onCompletion: { tools.handle($0, select: select) })
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(inputHint)
@@ -208,6 +277,33 @@ struct MessageComposer: View {
             }
             .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
             .disabled(content.sending || content.unconfirmed)
+    }
+
+    @ViewBuilder private var toolsButton: some View {
+        if compact {
+            // Home has room for one leading control. Keep file selection
+            // independent of opening the provider inventory.
+            Menu {
+                Button("Attach files…", action: pickFiles)
+                    .accessibilityIdentifier(editorID + "-attach")
+                Button("Skills and tools…", action: tools.show)
+                    .accessibilityIdentifier(editorID + "-tools")
+            } label: {
+                Image(systemName: "plus")
+                    .accessibilityLabel("Add files, skills or tools")
+                    .accessibilityIdentifier(editorID + "-add")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .contentShape(Rectangle())
+            .accessibilityLabel("Add files, skills or tools")
+            .accessibilityIdentifier(editorID + "-add")
+            .help("Add files, skills or tools. Type / or @ in chat to search.")
+        } else {
+            AstraIconButton("Skills and tools", icon: "skill",
+                            help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+                .accessibilityIdentifier(editorID + "-tools")
+        }
     }
 
     private var attachButton: some View {
@@ -251,8 +347,26 @@ struct MessageComposer: View {
         }
     }
 
+    private func select(_ choice: ComposerChoice) {
+        guard isEnabled, visible, choice.enabled, let action = choice.invocation,
+              let recipient, recipient.target == tools.target, let host, tools.context == LibraryContext(host),
+              host.snapshot?.agents.contains(where: {
+                  $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
+                      && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
+              }) == true, tools.results.contains(choice) else { return }
+        do {
+            try action.apply(to: content, replacing: tools.replacement)
+        } catch {
+            content.error = error.localizedDescription
+        }
+        tools.presented = false
+        tools.update(nil)
+        focusRequest += 1
+    }
+
     private func submit() {
         guard isEnabled, ready else { return }
+        tools.update(nil)
         let text = trimmedText
         let draft = content
         let pending = draft.attachments
@@ -530,6 +644,8 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onEscape: (() -> Void)?
     let onStop: (() -> Void)?
     let expands: Bool
+    let onToken: (ComposerToken?) -> Void
+    let onCompletion: (Selector) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -629,11 +745,20 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            if let editor = notification.object as? NSTextView { parent.text = editor.string }
+            guard let editor = notification.object as? NSTextView else { return }
+            parent.text = editor.string
+            parent.onToken(editor.hasMarkedText() ? nil : ComposerToken(editor.string, selection: editor.selectedRange()))
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let editor = notification.object as? NSTextView, editor.string == parent.text,
+                  editor.window?.firstResponder === editor else { return }
+            if ComposerToken(editor.string, selection: editor.selectedRange()) == nil { parent.onToken(nil) }
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
+            if parent.onCompletion(command) { return true }
             if command == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
                 onEscape()
                 return true

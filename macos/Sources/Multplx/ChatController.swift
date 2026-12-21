@@ -130,6 +130,14 @@ extension NativeAgent {
         return matches.first
     }
 
+    func accountReview(for target: NativeTarget) -> ChatHarness? {
+        guard isReady, target.turnID == nil, let agent = queueAgent(target),
+              agent.canResumeQueue, agent.allowsConversation, !agent.queue.isEmpty,
+              let info = provider(agent), info.accountSource == .cli,
+              ProviderAccount(info).status == .verificationRequired else { return nil }
+        return ChatHarness(rawValue: agent.provider)
+    }
+
     func providerReady(_ agent: NativeAgent) -> Bool {
         provider(agent)?.models(for: agent.role).isEmpty == false
     }
@@ -163,6 +171,27 @@ extension NativeAgent {
 
     func canManageQueue(_ target: NativeTarget) -> Bool {
         isReady && canDisplayQueue(target)
+    }
+
+    func canReplaceSession(_ target: NativeTarget) -> Bool {
+        guard isReady, let current = queueAgent(target), target.sessionID != nil,
+              target.turnID == nil, current.queue.isEmpty || current.paused else { return false }
+        return ["idle", "interrupted", "failed", "completed"].contains(current.state)
+    }
+
+    func replaceSession(_ target: NativeTarget) async throws {
+        guard canReplaceSession(target), let previous = agent(for: target) else { throw NativeHostError.stale }
+        try await perform(target) { host in
+            let receipt: NativeReceipt = try await host.request("replace_session", NativeTargetPayload(target: target))
+            guard receipt.status == "saved", host.isReady, let current = self.agent(for: target),
+                  current.target.ownerID == target.ownerID, current.target.epoch == target.epoch,
+                  current.target.executionID == "replaced:" + target.executionID, current.paused,
+                  current.target.sessionID == nil, current.target.turnID == nil,
+                  current.queue == previous.queue, current.provider == previous.provider else {
+                throw ChatFailure.uncertain("Session replacement is unconfirmed. Check the conversation before continuing.")
+            }
+            return receipt
+        }
     }
 
     func canReconcile(_ target: NativeTarget) -> Bool {
@@ -329,9 +358,22 @@ extension NativeAgent {
             let questionID: String
             let allow: Bool
         }
-        guard question.kind == "permission", pendingPrompts.contains(question) else { throw NativeHostError.stale }
+        guard question.kind == "permission", pendingPrompts.contains(question),
+              !allow || !question.isCodexInput else { throw NativeHostError.stale }
         try await perform(question.target) { host in
             try await host.request("decide", Decision(target: question.target, questionID: question.id, allow: allow))
+        }
+    }
+
+    func answerPrompt(_ question: NativeQuestion, text: String) async throws {
+        guard question.isCodexInput, pendingPrompts.contains(question),
+              snapshot?.agents.contains(where: { $0.target == question.target && $0.provider == "codex" }) == true,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 2048 else {
+            throw NativeHostError.stale
+        }
+        let response = AgentAnswers.Answer(target: question.target, questionID: question.id, text: text)
+        try await perform(question.target) { host in
+            try await host.request("answer", response)
         }
     }
 

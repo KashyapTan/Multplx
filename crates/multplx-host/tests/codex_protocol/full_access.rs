@@ -200,7 +200,12 @@ fn profile_and_managed_restrictions_or_readback_drift_stop_before_submission() {
     ] {
         let mut p = open(full());
         p.result(profile()).unwrap();
-        assert_eq!(p.result(json!({"requirements":policy})), Err(Error::Policy));
+        let expected = if policy["allowLocal"] == false {
+            Error::CodexLocalPolicy
+        } else {
+            Error::Policy
+        };
+        assert_eq!(p.result(json!({"requirements":policy})), Err(expected));
         assert_eq!(p.method(), "configRequirements/read");
     }
     for (key, value) in [

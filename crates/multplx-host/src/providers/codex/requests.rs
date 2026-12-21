@@ -2,9 +2,14 @@
 //! A tool's callId, in contrast, is durable and scopes the host receipt.
 use super::*;
 
+mod interactive;
+
+pub(crate) const INTERACTIVE_REFUSAL: &str = "Codex requested input that Multplx cannot safely collect. Use the provider’s own interface for sign-in or verification. Ask for a plain, non-sensitive question for other input.";
+
 #[derive(Default)]
 pub(super) struct Requests {
     seen: BTreeSet<String>,
+    prompts: BTreeMap<String, interactive::Prompt>,
     calls: BTreeMap<String, Value>,
     permissions: BTreeMap<String, Pending>,
     files: BTreeMap<String, patch::Preview>,
@@ -117,18 +122,30 @@ impl Adapter {
                     Err(err) => return Err(err),
                 };
                 let decisions = p["availableDecisions"].as_array();
+                if !p["availableDecisions"].is_null() && decisions.is_none() {
+                    return Err(Error::Policy);
+                }
                 let allows = |value: &str| decisions.is_none_or(|ds| ds.iter().any(|d| d == value));
                 // Never grant a session, network rule, expanded writable root
                 // or other permission hidden behind a binary user decision.
                 let read_only = !(self.config.writable || self.config.full_access);
                 if read_only
+                    || !interactive::safe_command(&item)
                     || !allows("accept")
                     || (!allows("decline") && !allows("cancel"))
                     || !p["grantRoot"].is_null()
                     || !p["networkApprovalContext"].is_null()
                     || !p["additionalPermissions"].is_null()
                     || (command
-                        && (p["cwd"] != json!(self.config.cwd) || p["kind"] == "writeStdin"))
+                        && (p["cwd"] != json!(self.config.cwd)
+                            || !matches!(p.get("kind"), None | Some(Value::String(_)))
+                            || p["kind"]
+                                .as_str()
+                                .is_some_and(|s| !matches!(s, "command" | "humanCommand"))
+                            || (!p["environmentId"].is_null() && p["environmentId"] != "local")
+                            || p["command"].as_str().is_none_or(|s| {
+                                s.trim().is_empty() || !interactive::safe_command(s)
+                            })))
                 {
                     if !allows("decline") && !allows("cancel") {
                         return Err(Error::Policy);
@@ -193,8 +210,8 @@ impl Adapter {
             "item/permissions/requestApproval" => {
                 reply(id, json!({"permissions":{},"scope":"turn"}))
             }
-            "mcpServer/elicitation/request" => reply(id, json!({"action":"decline"})),
-            "item/tool/requestUserInput" => reply(id, json!({"answers":{}})),
+            "mcpServer/elicitation/request" => return self.interactive(id, p, true),
+            "item/tool/requestUserInput" => return self.interactive(id, p, false),
             _ => Output::Send(
                 json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}}),
             ),
@@ -212,6 +229,9 @@ impl Adapter {
         )])
     }
     pub(super) fn decide(&mut self, permission: &str, allow: bool) -> Outputs {
+        if self.requests.prompts.contains_key(permission) {
+            return self.decide_prompt(permission, allow);
+        }
         let pending = self
             .requests
             .permissions
@@ -264,6 +284,15 @@ impl Adapter {
         if let Some(cancel) = self.requests.cancellations.get_mut(&id) {
             cancel.resolved = true;
         }
+        if let Some(key) = self
+            .requests
+            .prompts
+            .iter()
+            .find_map(|(key, prompt)| (prompt.rpc == p["requestId"]).then(|| key.clone()))
+        {
+            self.requests.prompts.remove(&key);
+            return Ok(vec![event(Event::Resolved(key))]);
+        }
         if self.requests.permissions.remove(&id).is_some() {
             return Ok(vec![event(Event::Resolved(id))]);
         }
@@ -291,6 +320,7 @@ impl Adapter {
     pub(super) fn settled(&self) -> bool {
         self.requests.calls.is_empty()
             && self.requests.permissions.is_empty()
+            && self.requests.prompts.is_empty()
             && self.tools.is_empty()
     }
 }

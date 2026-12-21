@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,11 @@ def seal(app, channel, identity, version, build):
     metadata = plistlib.loads(info.read_bytes())
     metadata.update(CFBundleIdentifier=identifier, MultplxChannel=channel, CFBundleVersion=build,
                     CFBundleShortVersionString=version)
+    # Only the public GitHub App client ID belongs in the signed bundle.
+    client = os.environ.get("MULTPLX_GITHUB_CLIENT_ID")
+    if client and channel != "testing":
+        require(re.fullmatch(r"Iv[A-Za-z0-9._-]{4,126}", client), "Expected a public GitHub App client ID.")
+        metadata["MultplxGitHubClientID"] = client
     options = ["/usr/bin/codesign", "--force", "--sign", identity]
     entitlements = []
     if identity != "-":

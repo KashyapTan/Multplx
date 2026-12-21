@@ -30,7 +30,6 @@ struct WorkspaceOptionsTests {
         let suite = "WorkspaceOptions.\(UUID())"
         let defaults: UserDefaults
         let view: HostedView<AnyView>
-        let pane: CGRect
 
         @MainActor
         init(keyboard: Bool = false) async throws {
@@ -67,9 +66,7 @@ struct WorkspaceOptionsTests {
             } else {
                 try mounted.click(CGPoint(x: 55, y: 129))
             }
-            await Task.yield()
-            let scroll = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
-            pane = scroll.convert(scroll.bounds, to: mounted.host)
+            _ = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
             ready = true
         }
 
@@ -86,7 +83,7 @@ struct WorkspaceOptionsTests {
         @MainActor func openAdvanced() async throws -> CGRect {
             #expect(stepper() == nil)
             #expect(await peer.actions.isEmpty)
-            try view.click(CGPoint(x: pane.minX + 6, y: pane.minY + 175))
+            try await view.clickButton("Advanced")
             try await view.wait(for: "workspace concurrency limit") { self.stepper() != nil }
             #expect(await peer.actions == ["concurrency"])
             return try #require(stepper())
@@ -105,10 +102,9 @@ struct WorkspaceOptionsTests {
         let fixture = try await Fixture(keyboard: true)
         defer { fixture.close() }
         let stored = try #require(UserDefaults(suiteName: fixture.suite))
-        let row = fixture.pane.minY + 245
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 43, y: row))
+        try await fixture.view.clickButton("Steer")
         try await fixture.view.wait(for: "Steer preference") { stored.string(forKey: "busyFollowUp") == "steer" }
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 101, y: row))
+        try await fixture.view.clickButton("Queue")
         try await fixture.view.wait(for: "Queue preference") { stored.string(forKey: "busyFollowUp") == "queue" }
         #expect(await fixture.peer.actions.isEmpty)
     }
@@ -118,7 +114,7 @@ struct WorkspaceOptionsTests {
         defer { fixture.close() }
         let control = try await fixture.openAdvanced()
         try await fixture.adjust(control, increase: true)
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
+        try await fixture.view.clickButton("Save", nearY: control.midY)
         try await fixture.view.wait(for: "confirmed workspace limit") {
             fixture.stepper().map { abs($0.midX - control.midX) < 2 } == true
         }
@@ -132,7 +128,7 @@ struct WorkspaceOptionsTests {
         try await fixture.adjust(control, increase: false)
         await fixture.peer.revise()
         await fixture.host.refresh()
-        try fixture.view.click(CGPoint(x: fixture.pane.maxX - 27, y: control.midY))
+        try await fixture.view.clickButton("Save", nearY: control.midY)
         try await fixture.view.wait(for: "obsolete proposal removed") { fixture.stepper() == nil }
         #expect(await fixture.peer.actions == ["concurrency"])
         // Both status and the rejected proposal offer a retry. Select the stepper's row.

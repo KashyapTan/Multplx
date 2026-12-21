@@ -105,12 +105,13 @@ impl Scope {
         let mut entries = BTreeMap::new();
         let registered = root(projects, self.project.as_deref())?;
         let checkout = self.checkout(projects, target)?;
-        for item in library::approved_in_checkout(
+        for item in library::approved_for_conversation(
             home,
             registered.as_deref(),
             checkout.as_deref(),
             &self.provider,
             &self.role,
+            Some(&target.conversation_id),
             None,
         )? {
             if !self.eligible(&item) {
@@ -160,30 +161,6 @@ impl Scope {
     }
 }
 
-fn sensitive_arguments(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => fields.iter().any(|(key, value)| {
-            let key = key.to_ascii_lowercase().replace(['_', '-'], "");
-            matches!(
-                key.as_str(),
-                "apikey"
-                    | "password"
-                    | "secret"
-                    | "clientsecret"
-                    | "authorization"
-                    | "token"
-                    | "accesstoken"
-                    | "refreshtoken"
-                    | "cookie"
-                    | "privatekey"
-            ) || sensitive_arguments(value)
-        }),
-        Value::Array(items) => items.iter().any(sensitive_arguments),
-        Value::String(text) => settings::sensitive(text) || text.contains("PRIVATE KEY-----"),
-        _ => false,
-    }
-}
-
 impl Access {
     pub(in crate::host) fn has_mcp(&self) -> bool {
         self.entries.values().any(|e| e.endpoint.is_some())
@@ -218,7 +195,7 @@ impl Access {
     ) -> Result<String, String> {
         let entry = self.entries.get(id).ok_or(CHANGED)?;
         let endpoint = entry.endpoint.as_deref().ok_or(CHANGED)?;
-        if sensitive_arguments(args) {
+        if library::skills::sensitive_arguments(args) {
             return Err(
                 "Keep credentials out of MCP arguments. Use the service sign-in in Settings."
                     .into(),
@@ -298,12 +275,13 @@ impl Access {
             let checkout = self.verify_project(projects, target)?;
             // A single read or call checks its specific entry only. The direct
             // lookup still checks source, approval, provider, role and project.
-            let approved = library::approved_in_checkout(
+            let approved = library::approved_for_conversation(
                 home,
                 self.registered.as_deref(),
                 checkout.as_deref(),
                 &self.scope.provider,
                 &self.scope.role,
+                Some(&target.conversation_id),
                 self.original(&action)?,
             )?;
             for item in approved {
@@ -457,6 +435,7 @@ mod tests {
                 headers: Default::default(),
                 literals: Default::default(),
                 automatic: false,
+                options: Default::default(),
                 url: "https://example.invalid/mcp".into(),
                 bearer_env: None,
                 allow: None,
@@ -472,6 +451,7 @@ mod tests {
             cwd: None,
             literals: Default::default(),
             automatic: false,
+            options: Default::default(),
             command: "/example".into(),
             args: vec![],
             sha256: "pin".into(),

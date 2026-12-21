@@ -4,16 +4,18 @@ import Testing
 
 @MainActor @Test func providerConnectionsCancelBeforeConsentOrRejectChangedTarget() async throws {
     for revise in [false, true] {
-        let peer = SettingsPeer()
+        let peer = SettingsPeer("missing")
+        await peer.supportsCLI(true)
         let host = await settingsHost(peer)
-        let connections = ProviderConnections(consent: { _ in
-            guard revise else { return .cancel }
+        let connections = ProviderConnections(choose: { _ in
+            guard revise else { return nil }
             await peer.revise()
             await host.refresh()
-            return .connect
+            return URL(fileURLWithPath: "/fixture/codex")
         }, open: { _ in Issue.record("Unsolicited login"); return false })
         connections.bind(host: host)
-        connections.connect(.codex)
+        try await waitForSettings { connections.setup.phase == .package }
+        connections.select(.choose, from: connections.setup)
         try await waitForSettings { connections.active == nil }
         #expect(await peer.changes.isEmpty)
         #expect(connections.message(.codex) != nil)
@@ -25,12 +27,14 @@ import Testing
         let trusted = mode != "untrusted"
         let peer = SettingsPeer(loginURL: trusted ? "https://auth.openai.com/authorize?token=secret"
                                                   : "https://auth.openai.com.example.org/login?token=secret")
+        await peer.supportsCLI(true)
         let host = await settingsHost(peer)
         var opened = 0
         let connections = ProviderConnections(loginTimeout: mode == "timeout" ? .milliseconds(20) : .seconds(60),
-                                               consent: { _ in .connect }, open: { _ in opened += 1; return true })
+                                               open: { _ in opened += 1; return true })
         connections.bind(host: host)
-        connections.connect(.codex)
+        try await waitForSettings { connections.setup.offers(.connect) }
+        connections.select(.connect, from: connections.setup)
         if mode == "cancel" {
             try await waitForSettings { connections.browser == .ready }
             #expect(opened == 0)
@@ -45,24 +49,10 @@ import Testing
     }
 }
 
-@Test func providerDownloadPinsOriginSizeAndDigest() throws {
+@Test func providerLoginPinsHTTPSOrigin() throws {
     for value in ["http://auth.openai.com/", "https://user@auth.openai.com/", "https://auth.openai.com:8443/",
                   "file:///tmp/login", "https://example.org/"] {
         #expect(ProviderAccount.authorizationURL(value, provider: .codex) == nil)
-    }
-    let asset = URL(string: "https://release-assets.githubusercontent.com/download?example")!
-    #expect(ProviderDownload.permitsRedirect(asset))
-    #expect(!ProviderDownload.permitsRedirect(URL(string: "https://release-assets.githubusercontent.com.example.org/")!))
-    #expect(!ProviderDownload.permitsRedirect(URL(string: "http://release-assets.githubusercontent.com/")!))
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: file) }
-    try Data("abc".utf8).write(to: file)
-    let download = ProviderDownload(url: asset, size: 3,
-                                    digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    try download.verify(file)
-    for invalid in ["", "aa", "abcd", "def"] {
-        try Data(invalid.utf8).write(to: file)
-        #expect(throws: ProviderDownload.Failure.self) { try download.verify(file) }
     }
 }
 
@@ -86,14 +76,15 @@ import Testing
 
 @MainActor @Test func signOutNeedsCurrentAccountAndSeparateConnect() async throws {
     let peer = SettingsPeer("connected")
+    await peer.supportsCLI(true, source: "cli")
     let host = await settingsHost(peer)
-    let connections = ProviderConnections(consent: { _ in .connect }, open: { _ in false })
+    let connections = ProviderConnections(open: { _ in false })
     connections.bind(host: host)
     let stale = try #require(connections.reviewSignOut())
     #expect(stale.display == "te…@ex… · Workspace Acme… · Plan Plus")
     let diagnostic = try RuntimeSetup.diagnostics(snapshot: host.snapshot, ready: host.isReady)
     #expect(!String(decoding: diagnostic, as: UTF8.self).contains("Acme"))
-    connections.connect(.codex)
+    connections.select(.connect, from: connections.setup)
     #expect(connections.active == nil)
     await peer.changeAccount()
     await host.refresh()
@@ -102,18 +93,21 @@ import Testing
     let current = try #require(connections.reviewSignOut())
     await connections.signOut(current)
     #expect(await peer.signOutIDs == [current.id])
-    #expect(await peer.changes == ["sign_out"])
+    #expect(await peer.changes == ["disconnect"])
     #expect(connections.status(.codex) == .installed && connections.models(.codex).isEmpty)
     #expect(connections.reviewSignOut() == nil)
-    #expect(connections.setup.primary?.title == "Sign in to Codex")
-    connections.connect(.codex)
+    #expect(connections.setup.primary?.title == "Check account")
+    connections.preview(.codex)
+    try await waitForSettings { connections.setup.offers(.connect) }
+    connections.select(.connect, from: connections.setup)
     try await waitForSettings { connections.active == nil }
-    #expect(await peer.changes == ["sign_out", "connect"])
+    #expect(await peer.changes == ["disconnect", "connect"])
     #expect(connections.status(.codex) == .connected)
 }
 
 @MainActor @Test func pendingSignOutKeepsIdentityAndBlocksAnotherAccount() async throws {
     let peer = SettingsPeer("connected")
+    await peer.supportsCLI(true, source: "cli")
     await peer.setSignOutMode("pending")
     let host = await settingsHost(peer)
     let connections = ProviderConnections()
@@ -124,7 +118,7 @@ import Testing
     let pending = try #require(connections.pendingSignOut)
     #expect(pending == review)
     #expect(await peer.signOutIDs == [review.id])
-    connections.connect(.codex)
+    connections.select(.connect, from: connections.setup)
     #expect(connections.active == nil)
     await connections.signOut(pending)
     #expect(await peer.signOutIDs == [review.id, review.id])
@@ -135,6 +129,7 @@ import Testing
 @MainActor @Test func failedOrContradictorySignOutNeverShowsSuccess() async throws {
     for mode in ["denied", "contradictory"] {
         let peer = SettingsPeer("connected")
+    await peer.supportsCLI(true, source: "cli")
         await peer.setSignOutMode(mode)
         let host = await settingsHost(peer)
         let connections = ProviderConnections()
@@ -150,6 +145,7 @@ import Testing
 
 @MainActor @Test func accountUsageIsExplicitBoundAndFailsWithoutLeaking() async throws {
     let peer = SettingsPeer("connected")
+    await peer.supportsCLI(true, source: "cli")
     let host = await settingsHost(peer)
     let connections = ProviderConnections()
     connections.bind(host: host)
@@ -186,11 +182,4 @@ import Testing
     await connections.refreshUsage(.codex)
     let exhausted = try #require(host.snapshot?.providers.first?.usage)
     #expect(exhausted.allowed == false && exhausted.allowance.contains("limit reached"))
-}
-
-@Test func codexPackageOriginAndDigestArePinned() throws {
-    let package = try ProviderDownload.codex
-    #expect(package.url.absoluteString == "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz")
-    #expect(package.size == 175_895_402)
-    #expect(package.digest == "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333")
 }

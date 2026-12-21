@@ -10,7 +10,10 @@ pub(super) struct Identity {
     email: Option<String>,
     label: Option<String>,
     plan: String,
+    method: String,
+    provider: String,
     organization: bool,
+    unclassified: bool,
 }
 
 fn id(value: &Value) -> Result<Option<String>> {
@@ -44,56 +47,83 @@ fn email(value: &Value) -> Option<String> {
     Some(format!("{}@{}", masked(local, 2)?, masked(domain, 2)?))
 }
 
+fn label(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && !crate::settings::sensitive(s)
+                && s.len() <= 48
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+        .map(str::to_owned)
+}
+
+fn amount(value: &Value) -> Option<String> {
+    let s = if value.is_number() {
+        value.to_string()
+    } else {
+        value.as_str()?.to_owned()
+    };
+    (s.len() <= 32
+        && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && s.parse::<f64>().is_ok_and(f64::is_finite))
+    .then_some(s)
+}
+
 impl Identity {
-    pub(super) fn read(v: &Value, existing: Option<String>) -> Result<Self> {
+    pub(super) fn read(v: &Value, existing: Option<String>, provider: &str) -> Result<Self> {
         let account = &v["account"];
-        if account["type"] != "chatgpt" || v["requiresOpenaiAuth"] != true {
+        let method = key(&account["type"]).map_err(|_| Error::Auth)?;
+        if existing.is_none() && (method != "chatgpt" || v["requiresOpenaiAuth"] != true) {
             return Err(Error::Billing);
         }
-        // Only display known plan labels. Never show provider-supplied
-        // arbitrary text in place of a plan or infer eligibility from it.
-        const PLANS: &[&str] = &[
-            "free",
-            "go",
-            "plus",
-            "pro",
-            "prolite",
-            "promax",
-            "team",
-            "self_serve_business_prolite",
-            "self_serve_business_usage_based",
-            "business",
-            "ent26",
-            "enterprise_cbp_automation",
-            "enterprise_cbp_usage_based",
-            "enterprise",
-            "edu",
-            "edu_plus",
-            "edu_pro",
-            "sci",
-            "sci_plus",
-            "hc_consumption",
-            "law",
-            "finserv",
-        ];
-        let plan = account["planType"]
-            .as_str()
-            .filter(|plan| PLANS.contains(plan))
-            .unwrap_or("unknown")
-            .to_owned();
+        let mut user = id(&v["userId"])?;
+        let mut workspace = id(&v["workspaceRouting"]["chatgptAccountId"])?;
+        if method != "chatgpt" {
+            // Never read a token or substitute a profile path for identity.
+            correlate(&mut user, &account["userId"])?;
+            correlate(&mut workspace, &account["accountId"])?;
+            if workspace.is_none() || user.is_none() {
+                return Err(Error::AccountMetadata);
+            }
+        }
+        let plan = label(&account["planType"]).unwrap_or_else(|| "unknown".into());
         Ok(Self {
             existing,
-            user: id(&v["userId"])?,
-            workspace: id(&v["workspaceRouting"]["chatgptAccountId"])?,
+            user,
+            workspace,
+            method,
+            provider: provider.to_owned(),
             email: email(&account["email"]),
             label: account["workspaceName"].as_str().and_then(|w| masked(w, 4)),
             plan,
             organization: false,
+            unclassified: false,
         })
     }
 
+    pub(super) fn legacy(&self) -> Option<String> {
+        if self.method != "chatgpt" || self.provider != "openai" || self.existing.is_none() {
+            return None;
+        }
+        let digest = Sha256::digest(
+            json!([
+                "codex",
+                "openai",
+                "chatgpt",
+                self.user.as_ref()?,
+                self.workspace.as_ref()?
+            ])
+            .to_string(),
+        );
+        Some(format!("{digest:x}"))
+    }
+
     pub(super) fn needs_session(&self) -> bool {
-        self.existing.is_some() || self.user.is_none() || self.workspace.is_none()
+        self.method == "chatgpt"
+            && (self.existing.is_some() || self.user.is_none() || self.workspace.is_none())
     }
 
     pub(super) fn session(&mut self, v: &Value, allow_organization: bool) -> Result<()> {
@@ -129,10 +159,18 @@ impl Identity {
                 Some("personal") => {}
                 Some("workspace") if allow_organization => self.organization = true,
                 Some("workspace") => return Err(Error::CodexWorkspace),
+                None if allow_organization
+                    && (meta.is_some() || session["workspaces"].is_null()) =>
+                {
+                    self.unclassified = true
+                }
                 _ => return Err(Error::Auth),
             }
         }
         if let Some(meta) = meta {
+            if meta["canAccessWithSession"] == false || meta["isDeactivated"] == true {
+                return Err(Error::OrganizationPolicy);
+            }
             if meta["kind"] == "personal" {
                 self.label = Some("Personal".into());
             } else if self.label.is_none() {
@@ -142,6 +180,37 @@ impl Identity {
         Ok(())
     }
 
+    pub(super) fn missing_catalog(&mut self) -> Result<()> {
+        if self.user.is_none() || self.workspace.is_none() {
+            return Err(Error::AccountMetadata);
+        }
+        self.unclassified = true;
+        Ok(())
+    }
+
+    // Old pins incorporated a workspace-kind tag. Missing optional kind
+    // metadata must not rotate a pin. Every candidate is recomputed with
+    // the same verified provider, profile, user and workspace identifiers.
+    pub(super) fn preserve_scope(&mut self, expected: &str) -> Result<()> {
+        if self.binding()? == expected {
+            return Ok(());
+        }
+        if self.unclassified {
+            self.unclassified = false;
+            if self.binding()? == expected {
+                return Ok(());
+            }
+            self.organization = true;
+        } else {
+            self.unclassified = true;
+        }
+        if self.binding()? == expected {
+            Ok(())
+        } else {
+            Err(Error::Auth)
+        }
+    }
+
     pub(super) fn binding(&self) -> Result<String> {
         let user = self.user.as_deref().ok_or(Error::Auth)?;
         let workspace = self.workspace.as_deref().ok_or(Error::Auth)?;
@@ -149,9 +218,11 @@ impl Identity {
             let digest = Sha256::digest(
                 json!([
                     "codex",
-                    "openai",
-                    "chatgpt",
-                    if self.organization {
+                    self.provider,
+                    self.method,
+                    if self.unclassified {
+                        "cli-unclassified"
+                    } else if self.organization {
                         "cli-organization"
                     } else {
                         "cli"
@@ -170,7 +241,14 @@ impl Identity {
     }
 
     pub(super) fn display(&self) -> String {
-        let email = self.email.as_deref().unwrap_or("ChatGPT");
+        let email = self
+            .email
+            .as_deref()
+            .unwrap_or(if self.method == "chatgpt" {
+                "ChatGPT"
+            } else {
+                "Codex"
+            });
         let workspace = self.label.as_deref().unwrap_or("Workspace");
         format!("{email} · {workspace} · {}", self.plan.replace('_', " "))
     }
@@ -202,7 +280,47 @@ impl Identity {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| Error::Protocol)?
             .as_millis() as u64;
+        let individual = &limits["individualLimit"];
+        let credits = &limits["credits"];
+        let unit = label(&individual["unit"]);
+        // The spend cap and the available credits are separate. Codex
+        // reports a placeholder percentage of 100 for an unlimited cap.
+        let uncapped = individual["limit"] == "unlimited" || individual["unlimited"] == true;
+        let details = crate::protocol::UsageDetails {
+            organization: self.organization.then(|| self.label.clone()).flatten(),
+            subscription: (self.plan != "unknown").then(|| self.plan.clone()),
+            billing_model: unit.clone().or_else(|| label(&limits["billingModel"])),
+            currency: unit
+                .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                .map(|s| s.to_ascii_uppercase()),
+            spending_limit: if uncapped {
+                Some("Unlimited".into())
+            } else {
+                amount(&individual["limit"])
+            },
+            consumed: amount(&individual["used"]),
+            remaining: if uncapped {
+                None
+            } else {
+                amount(&individual["remaining"])
+            },
+            scope: individual.is_object().then(|| "individual".to_owned()),
+            remaining_percent: individual["remainingPercent"]
+                .as_u64()
+                .filter(|p| *p <= 100 && !uncapped),
+            spend_limit_reached: limits["spendControlReached"].as_bool(),
+            rate_limit_reached: if !limits["rateLimitReachedType"].is_null() {
+                Some(true)
+            } else {
+                limits["rateLimitReached"].as_bool()
+            },
+            credit_balance: amount(&credits["balance"]),
+            has_credits: credits["hasCredits"].as_bool(),
+            unlimited: credits["unlimited"].as_bool(),
+            ..Default::default()
+        };
         let usage = Event::AccountUsage {
+            details: Box::new(details),
             account: self.binding()?,
             observed_at_ms,
             allowed,

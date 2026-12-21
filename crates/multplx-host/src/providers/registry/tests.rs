@@ -16,6 +16,27 @@ fn setup() -> (TempDir, Registry, PathBuf) {
     (temp, registry, file)
 }
 
+#[test]
+fn test_transport_cannot_select_the_real_home_or_invoke_the_real_installer() {
+    let (_temp, registry, _) = setup();
+    assert!(!profile::standard());
+    assert_eq!(standard_home(), Err(Error::Unsupported));
+    assert!(controlled_digest("unknown").is_none());
+    for provider in ["codex", "claude", "cursor"] {
+        assert_eq!(install::brew(provider), None);
+        assert_eq!(
+            registry.install_with_homebrew(provider, false, false),
+            Err(Error::Unsupported)
+        );
+        if !cfg!(all(feature = "host-fixtures", debug_assertions))
+            || option_env!("MULTPLX_TEST_CLI_PROFILE") != Some("1")
+        {
+            assert!(controlled_digest(provider).is_none());
+            assert!(!Registry::supports_cli_login(provider));
+        }
+    }
+}
+
 fn target() -> Target {
     Target {
         owner_id: "a".into(),
@@ -246,10 +267,101 @@ fn installed_profile_hint_refreshes_without_opening_login_files_or_following_red
     assert_eq!(info[0].state, "installed");
     assert_eq!(
         package::discovery::profile_hint("cursor", temp.path()),
-        None
+        Some(false)
     );
     assert_eq!(
         package::discovery::profile_hint("claude", temp.path()),
         Some(false)
+    );
+}
+
+pub(super) fn linked_package(root: &Path) -> PathBuf {
+    let src = root.join("bin/codex");
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, PEER).unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("codex-package.json"), br#"{"version":"0.174.0","entrypoint":"bin/codex","variant":"codex","target":"aarch64-apple-darwin","layoutVersion":1}"#).unwrap();
+    src
+}
+
+#[test]
+fn direct_registration_preserves_legacy_state_and_rechecks_moving_alias() {
+    let (temp, legacy, src) = setup();
+    legacy.adopt("codex", &src).unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let base = location(&legacy.root, "codex");
+    let saved = base.join("profile/retained");
+    fs::write(&saved, b"previous state").unwrap();
+    let original = legacy.installation("codex").unwrap();
+    let first = linked_package(&root.join("first"));
+    let next = linked_package(&root.join("next"));
+    let alias = root.join("codex");
+    symlink(&first, &alias).unwrap();
+    let register = || Installed::register(&base, "codex", &alias, None, true, false);
+    register().unwrap();
+    let direct = Registry::load(&legacy.root);
+    let selected = direct.installation("codex").unwrap();
+    assert_eq!(selected.path, alias);
+    assert_eq!(selected.resolved, first);
+    assert!(original.path.is_file());
+    assert_eq!(fs::read(&saved).unwrap(), b"previous state");
+    let config = direct
+        .prepare(&target(), "codex", "worker", "", &root, None, false)
+        .unwrap();
+    let evidence = config.installation_pin.as_ref().unwrap();
+    evidence.verify(&config).unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink(&next, &alias).unwrap();
+    assert!(first.is_file());
+    assert!(evidence.verify(&config).is_err());
+    assert_eq!(direct.info()[0].state, "changed");
+    assert!(Registry::load(&legacy.root).installation("codex").is_none());
+    register().unwrap();
+    let active = Registry::load(&legacy.root);
+    assert_eq!(active.installation("codex").unwrap().resolved, next);
+    assert_eq!(fs::read(&saved).unwrap(), b"previous state");
+    fs::write(&next, b"replacement").unwrap();
+    assert!(register().is_err());
+    assert!(active.digest("codex").is_err());
+    assert!(Registry::load(&legacy.root).installation("codex").is_none());
+}
+
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    not(feature = "host-fixtures")
+))]
+#[test]
+#[ignore = "Requires public signed binaries and a host guard. Verifies receipts without account access."]
+fn signed_in_place_registration() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("scratch");
+    private_directory(&root).unwrap();
+    let mut verified_count = 0;
+    for (id, key) in [
+        ("codex", "MULTPLX_VERIFY_CODEX"),
+        ("codex", "MULTPLX_VERIFY_STANDALONE"),
+        ("claude", "MULTPLX_VERIFY_CLAUDE"),
+        ("cursor", "MULTPLX_VERIFY_CURSOR"),
+        ("cursor", "MULTPLX_VERIFY_CURSOR_NEXT"),
+    ] {
+        let Some(path) = std::env::var_os(key).map(PathBuf::from) else {
+            continue;
+        };
+        let base = location(&root, id);
+        private_directory(&base).unwrap();
+        let installed = Installed::register(&base, id, &path, None, true, false).unwrap();
+        let verified = identity(id, &installed);
+        assert_eq!(verified.path, path);
+        assert!(!verified.resolved.starts_with(&root));
+        assert!(!base.join("profile").exists());
+        let reopened = Installed::load(&base, id).unwrap().unwrap();
+        assert_eq!(identity(id, &reopened), verified);
+        println!("Verified {} {}", id, verified.version);
+        verified_count += 1;
+    }
+    assert!(
+        verified_count > 0,
+        "Specify a public fixture using MULTPLX_VERIFY_CODEX, MULTPLX_VERIFY_CLAUDE or MULTPLX_VERIFY_CURSOR"
     );
 }

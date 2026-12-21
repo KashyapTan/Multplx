@@ -83,9 +83,23 @@ fn update(trace: &Trace, value: Value) {
     );
 }
 
+fn options(mode: &str, session: &str, controls: &[Value]) -> Value {
+    let mut options = vec![
+        json!({"id":"model","category":"model","type":"select","currentValue":MODEL,"options":[{"value":MODEL}]}),
+        json!({"id":"mode","category":"mode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"agent"}]}),
+    ];
+    options.extend_from_slice(controls);
+    json!({"sessionId":session,"configOptions":options})
+}
+
 fn main() {
     let mut trace = Trace::new("cursor");
-    let args: Vec<_> = env::args().skip(1).collect();
+    assert!(Path::new(&env::var_os("HOME").unwrap()).ends_with("cli-profile"));
+    assert!(env::var_os("CURSOR_CONFIG_DIR").is_none());
+    assert_eq!(env::var("AGENT_CLI_CREDENTIAL_STORE").unwrap(), "file");
+    let enterprise = trace.controls.join("enterprise").exists();
+    library::check_environment(&trace.controls, "cursor");
+    let mut args: Vec<_> = env::args().skip(1).collect();
     assert_eq!(
         env::current_exe().unwrap().with_file_name("index.js"),
         Path::new(&args[0])
@@ -94,18 +108,30 @@ fn main() {
     let expired = trace.controls.join("expired");
     if args[1..] == ["status", "--format", "json"] {
         account::expect_probe_eof();
-        trace.record("status", json!({"email":trace.email()}));
+        trace.record("status", json!({"borrowed":true,"email":trace.email()}));
         let signed_in = !signed_out.exists();
         let mut result = json!({"status":if signed_in{"authenticated"}else{"unauthenticated"},
             "isAuthenticated":signed_in,"hasAccessToken":signed_in,"hasRefreshToken":signed_in});
         if expired.exists() {
             result = json!({"status":"partially-authenticated","isAuthenticated":false,
                 "hasAccessToken":true,"hasRefreshToken":false});
-        } else if signed_in {
+        } else if signed_in && !trace.controls.join("missing-metadata").exists() {
             result["userInfo"] = json!({"userId":if trace.controls.join("changed-account").exists(){99}else{12},
-                "teamId":34,"email":trace.email()});
+                "teamId":if trace.controls.join("switch-team").exists(){35}else{34},"email":trace.email(),"subscriptionTier":if enterprise {"Enterprise"} else {"Pro"}});
         }
         println!("{result}");
+        return;
+    }
+    if args[1..] == ["login"] {
+        trace.record("login", json!(true));
+        if !trace.controls.join("keep-signed-out").exists() {
+            fs::remove_file(if expired.exists() {
+                expired
+            } else {
+                signed_out
+            })
+            .unwrap();
+        }
         return;
     }
     assert_eq!(args.last().unwrap(), "acp");
@@ -115,12 +141,27 @@ fn main() {
     } else {
         "agent"
     };
-    let full_access = args[1..] == ["--sandbox", "disabled", "--force", "acp"];
+    assert!(!args.iter().any(|arg| arg == "--force"));
+    if args.get(3).is_some_and(|arg| arg == "--trust") {
+        assert!(trace.controls.join("trust-requested").exists());
+        assert!(!verify);
+        trace.record("trusted", json!(env::current_dir().unwrap()));
+        args.remove(3);
+    }
+    let full_access = args[1..] == ["--sandbox", "disabled", "acp"];
     assert!(
         full_access
             || args[1..] == ["--sandbox", "enabled", "--mode", "ask", "acp"]
             || args[1..] == ["--sandbox", "enabled", "acp"]
     );
+    let mut controls = if enterprise {
+        vec![
+            json!({"id":"thinking","category":"thought_level","name":"Thinking","type":"select","currentValue":"false","options":[{"value":"false"},{"value":"true"}]}),
+            json!({"id":"effort","category":"thought_level","name":"Effort","type":"select","currentValue":"medium","options":[{"value":"medium"},{"value":"high"}]}),
+        ]
+    } else {
+        vec![]
+    };
     let mut bridge = None;
     while let Some(v) = read() {
         let id = &v["id"];
@@ -136,19 +177,25 @@ fn main() {
         let result = match method {
             "initialize" => json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
                 "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}),
-            "authenticate" => {
-                assert_eq!(p["methodId"], "cursor_login");
-                trace.record("login", json!(true));
-                fs::remove_file(if expired.exists() {
-                    &expired
-                } else {
-                    &signed_out
-                })
-                .unwrap();
-                json!({})
-            }
             "cursor/list_available_models" => {
-                json!({"models":[{"value":MODEL,"configOptions":[]}]})
+                json!({"models":[{"value":MODEL,"configOptions":controls}]})
+            }
+            "session/set_config_option" => {
+                assert_eq!(p["sessionId"], trace.session);
+                let option = controls
+                    .iter_mut()
+                    .find(|o| o["id"] == p["configId"])
+                    .unwrap();
+                assert!(
+                    option["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|o| o["value"] == p["value"])
+                );
+                option["currentValue"] = p["value"].clone();
+                trace.record("acp-option", json!([p["configId"], p["value"]]));
+                options(mode, &trace.session, &controls)
             }
             "session/list" => {
                 let sessions:Vec<_>=fs::read_dir(&trace.controls).unwrap().filter_map(|entry|{
@@ -188,9 +235,7 @@ fn main() {
                     assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
                     bridge = Some(Bridge::new(&p["mcpServers"][0]));
                 }
-                json!({"sessionId":trace.session,"configOptions":[
-                    {"id":"model","category":"model","type":"select","currentValue":MODEL,"options":[{"value":MODEL}]},
-                    {"id":"mode","category":"mode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"agent"}]}]})
+                options(mode, &trace.session, &controls)
             }
             "session/prompt" => {
                 assert_eq!(p["sessionId"], trace.session);
@@ -198,6 +243,16 @@ fn main() {
                 let text = p["prompt"].as_array().unwrap().last().unwrap()["text"]
                     .as_str()
                     .unwrap();
+                let value = |key: &str| {
+                    controls
+                        .iter()
+                        .find(|c| c["id"] == key)
+                        .map(|c| &c["currentValue"])
+                };
+                trace.record(
+                    "selection",
+                    json!([MODEL, value("effort"), value("thinking")]),
+                );
                 trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
                 let mut sequence = 1;

@@ -55,6 +55,11 @@ pub fn schemas(role: &str) -> Vec<Value> {
     );
     let mut tools = vec![
         tool(
+            "mx_application",
+            r#"Discover and configure the application on user request. Encode request as one JSON object string. Start with {"action":"discover"}. Review pending changes in the app. Never include credentials or treat a proposal as approval."#,
+            object(json!({"request":text(32768)}), &["request"]),
+        ),
+        tool(
             "mx_inspect",
             "Read scoped work, direct child bindings, questions and evidence summaries.",
             object(json!({}), &[]),

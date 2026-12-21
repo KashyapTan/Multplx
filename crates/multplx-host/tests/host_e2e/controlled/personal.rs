@@ -22,6 +22,11 @@ fn save(h: &mut Host, initial: &Value, text: &str) -> Value {
             "expected":initial["revision"],"text":text}})
 }
 
+fn approve_guidance(h: &mut Host) {
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli","inherit_personal_instructions":true,
+        "approve_codex_hooks":true,"approve_codex_workspace":true}));
+}
+
 pub(super) fn path(lab: &Lab, source: &str) -> PathBuf {
     let root = lab.path.join("Workspace/artifacts/providers/codex");
     root.join(if source == "cli" {
@@ -48,7 +53,7 @@ fn shared_guidance_is_opt_in_and_remains_user_context_on_resume() {
     let denied=h.reject(json!({"op":"connect","provider":"codex","auth_source":"cli","target":main_target(&before)}));
     assert_eq!(denied["code"], "invalid_state");
     assert!(lab.events().is_empty());
-    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli","inherit_personal_instructions":true}));
+    approve_guidance(&mut h);
     h.select_model();
     assert_eq!(
         codex(&h.read("snapshot"))["personal_instructions_approved"],
@@ -103,11 +108,13 @@ fn shared_guidance_is_opt_in_and_remains_user_context_on_resume() {
 
 #[test]
 #[ignore = "run host_e2e.sh with controlled profiles"]
-fn private_editor_is_bound_idempotent_and_never_writes_while_busy() {
+fn cli_editor_is_bound_idempotent_and_never_writes_while_busy() {
     let lab = Lab::new();
-    let mut h = lab.connected();
-    let file = path(&lab, "private");
-    let absent = document(&mut h, "private");
+    let mut h = lab.adopt();
+    approve_guidance(&mut h);
+    h.select_model();
+    let file = path(&lab, "cli");
+    let absent = document(&mut h, "cli");
     assert_eq!(absent["exists"], false);
     assert_eq!(absent["text"], "");
     assert_eq!(absent["editable"], true);
@@ -121,7 +128,7 @@ fn private_editor_is_bound_idempotent_and_never_writes_while_busy() {
         fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    assert_eq!(document(&mut h, "private")["text"], TEXT);
+    assert_eq!(document(&mut h, "cli")["text"], TEXT);
     assert_eq!(
         codex(&h.read("snapshot"))["personal_instructions_approved"],
         true
@@ -133,26 +140,32 @@ fn private_editor_is_bound_idempotent_and_never_writes_while_busy() {
     assert_eq!(h.reject(action)["code"], "conflict");
     h.queue("wait");
     h.busy();
-    let busy = document(&mut h, "private");
+    let busy = document(&mut h, "cli");
     assert_eq!(busy["editable"], false);
     let write = save(&mut h, &busy, "no");
     assert_eq!(h.reject(write)["code"], "busy");
     lab.mark("finish-wait");
     h.idle();
-    let initial = document(&mut h, "private");
+    let initial = document(&mut h, "cli");
     let clear = save(&mut h, &initial, "");
     h.accept(clear);
     assert_eq!(fs::read_to_string(&file).unwrap(), "");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
-    let readonly = document(&mut h, "private");
+    let readonly = document(&mut h, "cli");
     assert_eq!(readonly["editable"], false);
     let denied = save(&mut h, &readonly, "forbidden");
     assert_eq!(h.reject(denied)["code"], "unsafe");
     fs::write(file.with_file_name("AGENTS.override.md"), "do not return").unwrap();
-    let denied = read(&mut h, "private");
+    let denied = read(&mut h, "cli");
     assert_eq!(denied["code"], "unsafe");
     assert!(!denied.to_string().contains("do not return"));
-    assert_eq!(lab.inputs(), ["wait"]);
+    // The single-document editor refuses overrides. An approved CLI can
+    // still report the native override as user context without exposing it.
+    lab.mark("native-override-guidance");
+    h.queue("override");
+    let done = h.idle();
+    assert!(!done.to_string().contains("do not return"));
+    assert_eq!(lab.inputs(), ["wait", "override"]);
     h.quit();
 }
 
@@ -183,7 +196,7 @@ fn preexisting_cli_works_without_a_file_and_requires_consent_for_new_guidance() 
     assert_eq!(count, lab.events().len());
     h.main(json!({"op":"disconnect","provider":"codex","account":account}));
     assert_eq!(read(&mut h, "cli")["code"], "unavailable");
-    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli","inherit_personal_instructions":true}));
+    approve_guidance(&mut h);
     let restored = h.until(|s| codex(s)["state"] == "connected");
     assert_eq!(codex(&restored)["account"], *account);
     assert_eq!(agent(&restored, "main")["paused"], true);
@@ -200,19 +213,40 @@ fn preexisting_cli_works_without_a_file_and_requires_consent_for_new_guidance() 
 
 #[test]
 #[ignore = "run host_e2e.sh with controlled profiles"]
-fn installed_private_document_is_editable_without_selecting_an_account() {
+fn private_documents_stay_inaccessible_and_reconnecting_invalidates_edits() {
     let lab = Lab::new();
     let mut h = lab.adopt();
-    let initial = document(&mut h, "private");
+    let private = path(&lab, "private");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(private.parent().unwrap())
+        .unwrap();
+    fs::write(&private, "retained private instructions").unwrap();
+    for source in ["cli", "private"] {
+        assert_eq!(read(&mut h, source)["code"], "unavailable");
+    }
+    assert!(lab.events().is_empty());
+    approve_guidance(&mut h);
+    h.select_model();
+    let initial = document(&mut h, "cli");
+    assert!(!initial["exists"].as_bool().unwrap());
+    let mut impostor = initial.clone();
+    impostor["auth_source"] = json!("private");
+    let forbidden = save(&mut h, &impostor, "must not write");
+    assert_eq!(h.reject(forbidden)["code"], "unavailable");
     let action = save(&mut h, &initial, TEXT);
     h.accept(action);
-    assert!(lab.events().is_empty());
-    let old = document(&mut h, "private");
-    h.main(json!({"op":"connect","provider":"codex","auth_source":"private"}));
-    h.select_model();
+    let old = document(&mut h, "cli");
+    let current = h.read("snapshot");
+    h.main(json!({"op":"disconnect","provider":"codex","account":codex(&current)["account"]}));
+    let detached = save(&mut h, &old, "must not write");
+    assert_eq!(h.reject(detached)["code"], "unavailable");
+    approve_guidance(&mut h);
+    h.until(|s| codex(s)["state"] == "connected");
     let stale = save(&mut h, &old, "replaced");
     assert_eq!(h.reject(stale)["code"], "conflict");
-    let current = document(&mut h, "private");
+    let current = document(&mut h, "cli");
     assert_eq!(current["text"], TEXT);
     let action = save(&mut h, &current, TEXT);
     h.accept(action);
@@ -222,6 +256,11 @@ fn installed_private_document_is_editable_without_selecting_an_account() {
     );
     let image = fs::read_to_string(lab.path.join("Workspace/host.state")).unwrap();
     assert!(!image.contains("PERSONAL-FIXTURE"));
+    assert!(!image.contains("retained private instructions"));
+    assert_eq!(
+        fs::read_to_string(private).unwrap(),
+        "retained private instructions"
+    );
     assert!(lab.inputs().is_empty());
     h.quit();
 }

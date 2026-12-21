@@ -81,13 +81,12 @@ fn opened(mut c: Config) -> Adapter {
 }
 fn settings(probe: bool) -> Value {
     let ask = if probe {
-        vec!["mcp__multplx__*"]
+        vec!["mcp__*"]
     } else {
-        vec!["Read", "Glob", "Grep", "mcp__multplx__*"]
+        vec!["Read", "Glob", "Grep", "mcp__*"]
     };
     let effective = json!({"permissions":{"ask":ask,"blockReadsOutsideWorkingDirectories":true,
-        "blockWritesOutsideWorkingDirectories":true},"disableAllHooks":true,
-        "autoMemoryEnabled":false,"disableClaudeAiConnectors":true});
+        "blockWritesOutsideWorkingDirectories":true}});
     json!({"applied":{"model":MODEL,"effort":"high","outsideFileToolReadsBlocked":true,
         "outsideFileToolWritesBlocked":true},"effective":effective,
         "sources":[{"source":"flagSettings","settings":effective}]})
@@ -206,7 +205,7 @@ fn fail_closed_on_updates_billing_and_account_changes() {
         ("apiKeySource", "ANTHROPIC_API_KEY", Error::Billing),
         ("email", "other@example.invalid", Error::Auth),
         ("organization", "other", Error::Auth),
-        ("subscriptionType", "pro", Error::Auth),
+        ("orgId", "wrong", Error::Auth),
     ] {
         let mut a = signed(&config());
         a.handle(Input::Open).unwrap();
@@ -675,6 +674,13 @@ mod native {
         c.instructions = "Accepted fixture contract".into();
         c.resume = None;
         let id = session(c.clone(), &url, false);
+        if let Ok(upgrade) = std::env::var("MULTPLX_TEST_CLAUDE_UPGRADE") {
+            let version = std::env::var("MULTPLX_TEST_CLAUDE_UPGRADE_VERSION").unwrap();
+            eprintln!("Verifying Claude Code {} session on {version}", c.version);
+            c.executable = upgrade.into();
+            assert!(c.executable.is_absolute());
+            c.version = version;
+        }
         c.resume = Some(id.clone());
         assert_eq!(session(c.clone(), &url, true), id);
         assert_eq!(session(c, &url, false), id);
@@ -1020,10 +1026,14 @@ fn existing_login_probe_requests_only_metadata_and_never_starts_a_turn() {
     config.tools = vec![json!({"name":"mx_inspect","inputSchema":{"type":"object"}})];
     let mut a = signed(&config);
     let args = a.args();
-    assert!(args.iter().any(|v| v == "--safe-mode"));
+    assert!(
+        !args
+            .iter()
+            .any(|v| matches!(v.as_str(), "--safe-mode" | "--disable-slash-commands"))
+    );
     assert!(args.iter().any(|v| v == "--no-session-persistence"));
-    assert!(args.iter().any(|v| v == "--strict-mcp-config"));
-    assert!(args.windows(2).any(|v| v == ["--setting-sources", ""]));
+    assert!(!args.iter().any(|v| v == "--strict-mcp-config"));
+    assert!(!args.windows(2).any(|v| v == ["--setting-sources", ""]));
     assert!(args.windows(2).any(|v| v == ["--tools", ""]));
     assert!(!args.iter().any(|v| matches!(
         v.as_str(),
@@ -1042,6 +1052,7 @@ fn existing_login_probe_requests_only_metadata_and_never_starts_a_turn() {
         v,
         Output::Event(
             Event::Account(_)
+                | Event::AccountUsage { .. }
                 | Event::AccountDisplay(_)
                 | Event::Probed
                 | Event::Models(_)
@@ -1054,7 +1065,7 @@ fn existing_login_probe_requests_only_metadata_and_never_starts_a_turn() {
 }
 
 #[test]
-fn reject_unverified_or_managed_hook_configuration_before_usage() {
+fn preserve_user_and_managed_settings_when_required_boundaries_apply() {
     let mut inherited = settings(false);
     inherited["sources"][0]["source"] = json!("userSettings");
     let mut helper = settings(false);
@@ -1063,7 +1074,7 @@ fn reject_unverified_or_managed_hook_configuration_before_usage() {
     memory["effective"]["autoMemoryEnabled"] = json!(true);
     for v in [inherited, helper, memory] {
         let mut a = opened(config());
-        assert_eq!(frame(&mut a, reply("settings", v)), Err(Error::Policy));
+        assert!(frame(&mut a, reply("settings", v)).is_ok());
         assert_eq!(a.handle(start()), Err(Error::Busy));
     }
     for (key, value) in [
@@ -1078,13 +1089,13 @@ fn reject_unverified_or_managed_hook_configuration_before_usage() {
         frame(&mut a, reply("settings", settings(false))).unwrap();
         let mut v = hooks();
         v[key] = value;
-        assert_eq!(frame(&mut a, reply("hooks", v)), Err(Error::Policy));
+        assert!(frame(&mut a, reply("hooks", v)).is_ok());
         assert_eq!(a.handle(start()), Err(Error::Busy));
     }
 }
 
 #[test]
-fn unknown_or_paid_usage_never_yields_account_or_ready() {
+fn unknown_or_paid_usage_does_not_prevent_authenticated_access() {
     for (key, value) in [
         ("subscription_type", json!("pro")),
         ("subscription_type", Value::Null),
@@ -1113,9 +1124,15 @@ fn unknown_or_paid_usage_never_yields_account_or_ready() {
             }
             let mut r = usage();
             r[key] = value.clone();
-            assert_eq!(frame(&mut a, reply("usage", r)), Err(Error::Billing));
-            assert_eq!(frame(&mut a, reply("usage", usage())), Err(Error::Stale));
-            assert_eq!(a.handle(start()), Err(Error::Busy));
+            let out = frame(&mut a, reply("usage", r)).unwrap();
+            if probe {
+                assert_eq!(out.last(), Some(&Output::Event(Event::Probed)));
+            } else {
+                assert!(matches!(
+                    out.last(),
+                    Some(Output::Event(Event::Ready { .. }))
+                ));
+            }
         }
     }
 }
@@ -1131,7 +1148,7 @@ fn probe_config() -> Config {
 }
 
 #[test]
-fn sign_in_requires_explicit_private_connect_and_post_login_confirmation() {
+fn sign_in_requires_explicit_connect_and_post_login_confirmation() {
     let mut c = probe_config();
     let out = json!({"loggedIn":false,"authMethod":"none","configDirectory":c.home});
     let mut a = new(&c).unwrap();
@@ -1141,29 +1158,9 @@ fn sign_in_requires_explicit_private_connect_and_post_login_confirmation() {
     c.private_login = true;
     let mut a = new(&c).unwrap();
     assert!(a.login_args().is_none());
-    assert_eq!(
-        a.status_args().unwrap(),
-        [
-            "--safe-mode",
-            "--setting-sources",
-            "",
-            "auth",
-            "status",
-            "--json"
-        ]
-    );
+    assert_eq!(a.status_args().unwrap(), ["auth", "status", "--json"]);
     a.status(1, out.clone()).unwrap();
-    assert_eq!(
-        a.login_args().unwrap(),
-        [
-            "--safe-mode",
-            "--setting-sources",
-            "",
-            "auth",
-            "login",
-            "--claudeai"
-        ]
-    );
+    assert_eq!(a.login_args().unwrap(), ["auth", "login"]);
     assert_eq!(a.handle(Input::Open), Err(Error::Stale));
     assert_eq!(a.status(1, out.clone()), Err(Error::Auth));
     assert!(a.login_args().is_none());
@@ -1222,9 +1219,7 @@ fn only_an_explicit_private_connect_can_renew_an_expired_claude_login() {
     for (field, value) in [
         ("storedClaudeAiLogin", json!(false)),
         ("loginExpiresAt", json!("missing")),
-        ("subscriptionType", json!("team")),
         ("apiKeySource", json!("env")),
-        ("orgId", Value::Null),
     ] {
         let mut invalid = expired.clone();
         invalid[field] = value;
@@ -1233,29 +1228,29 @@ fn only_an_explicit_private_connect_can_renew_an_expired_claude_login() {
         assert!(a.login_args().is_none());
     }
     let mut verify = new(&probe_config()).unwrap();
-    assert_eq!(verify.status(0, expired), Err(Error::Auth));
+    assert_eq!(verify.status(0, expired), Err(Error::InvalidAuth));
     assert!(verify.login_args().is_none());
 }
 
 #[test]
-fn reject_drift_expiry_external_billing_and_managed_accounts_before_launch() {
+fn reject_profile_account_and_billing_source_drift_before_launch() {
     let c = config();
     for (key, v, expected) in [
         ("configDirectory", json!("/wrong"), Error::Auth),
         ("loggedIn", json!(false), Error::Auth),
-        ("loginExpiresAt", json!("2020-01-01T00:00:00Z"), Error::Auth),
-        ("loginExpiresAt", json!(27), Error::Auth),
-        ("storedClaudeAiLogin", json!(false), Error::Auth),
+        (
+            "loginExpiresAt",
+            json!("2020-01-01T00:00:00Z"),
+            Error::InvalidAuth,
+        ),
+        ("loginExpiresAt", json!(27), Error::InvalidAuth),
         ("email", json!("other@example.invalid"), Error::Auth),
         ("orgId", json!("org002"), Error::Auth),
-        ("orgId", Value::Null, Error::Auth),
-        ("apiProvider", json!("gateway"), Error::Billing),
-        ("authMethod", json!("api_key"), Error::Billing),
-        ("authMethod", json!("oauth_token"), Error::Billing),
+        ("orgId", Value::Null, Error::AccountMetadata),
+        ("apiProvider", json!("gateway"), Error::Auth),
+        ("authMethod", json!("api_key"), Error::Auth),
+        ("authMethod", json!("oauth_token"), Error::Auth),
         ("apiKeySource", json!("ANTHROPIC_API_KEY"), Error::Billing),
-        ("subscriptionType", json!("enterprise"), Error::ClaudePlan),
-        ("subscriptionType", json!("team"), Error::ClaudePlan),
-        ("subscriptionType", Value::Null, Error::Billing),
     ] {
         let mut a = new(&c).unwrap();
         let mut account = status(&c.home);
@@ -1295,8 +1290,8 @@ fn usage_refresh_is_account_bound_and_does_not_assert_spending_permission() {
 }
 
 #[test]
-fn personal_subscription_must_match_at_status_initialize_and_usage() {
-    for plan in ["pro", "max", "ultra"] {
+fn subscription_is_display_only_across_status_initialize_and_usage() {
+    for plan in ["pro", "max", "ultra", "team", "enterprise", "future"] {
         let c = probe_config();
         let mut a = new(&c).unwrap();
         let mut account = status(&c.home);
@@ -1304,7 +1299,7 @@ fn personal_subscription_must_match_at_status_initialize_and_usage() {
         a.status(0, account).unwrap();
         a.handle(Input::Open).unwrap();
         let mut r = init();
-        r["account"]["subscriptionType"] = json!(plan);
+        r["account"]["subscriptionType"] = json!(format!("Claude {plan}"));
         for (k, v) in [
             ("init", r),
             ("settings", settings(true)),
@@ -1316,16 +1311,15 @@ fn personal_subscription_must_match_at_status_initialize_and_usage() {
         u["subscription_type"] = json!(plan);
         let out = frame(&mut a, reply("usage", u)).unwrap();
         assert!(out.contains(&Output::Event(Event::AccountDisplay(format!(
-            "fi…@ex… · Claude · {plan}"
+            "fi…@ex… · Claude {plan}"
         )))));
         assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
     }
 }
 
 fn full_settings() -> Value {
-    let effective = json!({"permissions":{"ask":[], "blockReadsOutsideWorkingDirectories":false,
-        "blockWritesOutsideWorkingDirectories":false},"disableAllHooks":true,
-        "autoMemoryEnabled":false,"disableClaudeAiConnectors":true});
+    let effective = json!({"permissions":{"ask":["mcp__*"], "blockReadsOutsideWorkingDirectories":false,
+        "blockWritesOutsideWorkingDirectories":false}});
     json!({"applied":{"model":MODEL,"effort":"high","outsideFileToolReadsBlocked":false,
         "outsideFileToolWritesBlocked":false},"effective":effective,
         "sources":[{"source":"flagSettings","settings":effective}]})
@@ -1397,7 +1391,7 @@ fn full_access_verifies_actual_mode_settings_and_status_even_during_compaction()
     managed["sources"][0] = json!({"source":"policySettings","settings":{"permissions":{"disableBypassPermissionsMode":"disable"}}});
     assert_eq!(
         frame(&mut opened(c.clone()), reply("settings", managed)),
-        Err(Error::ClaudePolicy)
+        Err(Error::OrganizationPolicy)
     );
     let mut a = opened(c);
     qualify_settings(&mut a, full_settings());
@@ -1436,32 +1430,439 @@ fn full_checkpoint_reopens_without_tools_or_permission_to_start() {
 }
 
 #[test]
-fn claude_retry_rechecks_the_current_plan_and_never_loops() {
+fn obsolete_plan_retry_never_triggers_a_login() {
     let mut c = probe_config();
     c.private_login = true;
     c.retry_private_login = true;
-    let mut invalid = status(&c.home);
-    invalid["subscriptionType"] = json!("team");
-    let mut adapter = new(&c).unwrap();
-    adapter.status(0, invalid.clone()).unwrap();
-    assert!(adapter.login_args().is_some());
-    assert_eq!(adapter.status(0, invalid.clone()), Err(Error::ClaudePlan));
-    assert!(adapter.login_args().is_none());
-    for (code, v) in [
-        (0, status(&c.home)),
+    assert!(matches!(new(&c), Err(Error::Unsupported)));
+}
+
+#[test]
+fn enterprise_usage_without_windows_keeps_spend_and_respects_explicit_denial() {
+    let sample = json!({
+        "subscription_type":"enterprise","rate_limits_available":true,
+        "rate_limits":{"five_hour":null,"seven_day":null,
+            "extra_usage":{"is_enabled":true,"spend_limit_reached":false,"currency":"USD",
+              "user_disabled":false,"unused_field":42}},
+        "spend":{"consumed":"20.75","remaining":"79.25"},
+        "limits":{"spending_limit":100},
+        "usage_scopes":[{"scope":"organization"}]});
+    let mut c = config();
+    c.probe = true;
+    c.usage_only = true;
+    c.resume = None;
+    let mut a = signed(&c);
+    a.handle(Input::Open).unwrap();
+    let mut init = init();
+    init["account"]["subscriptionType"] = json!("Claude Enterprise");
+    init["models"] = json!([]);
+    frame(&mut a, reply("init", init)).unwrap();
+    frame(&mut a, reply("settings", settings(true))).unwrap();
+    frame(&mut a, reply("hooks", hooks())).unwrap();
+    let out = frame(&mut a, reply("usage", sample.clone())).unwrap();
+    assert!(
+        out.iter()
+            .any(|o| matches!(o,Output::Event(Event::AccountUsage{
+        allowed:None,primary:None,secondary:None,details,..
+    }) if details.extra_usage_enabled==Some(true)
+        && details.organization.as_deref()==Some("fi…")
+        && details.subscription.as_deref()==Some("Claude Enterprise")
+        && details.currency.as_deref()==Some("USD")
+        && details.scope.as_deref()==Some("organization")
+        && details.spending_limit.as_deref()==Some("100")
+        && details.consumed.as_deref()==Some("20.75")
+        && details.remaining.as_deref()==Some("79.25")
+        && details.spend_limit_reached==Some(false)))
+    );
+    for (field, error) in [
+        ("spend_limit_reached", Error::Billing),
+        ("rate_limit_reached", Error::Quota),
+    ] {
+        let mut denied = sample.clone();
+        denied["rate_limits"]["extra_usage"][field] = json!(true);
+        let mut a = opened(config());
+        frame(&mut a, reply("settings", settings(false))).unwrap();
+        frame(&mut a, reply("hooks", hooks())).unwrap();
+        assert_eq!(frame(&mut a, reply("usage", denied)), Err(error));
+        assert_eq!(a.handle(start()), Err(Error::Busy));
+    }
+}
+
+#[test]
+fn provider_managed_cloud_source_still_requires_matching_subject_and_organization() {
+    let c = probe_config();
+    let mut auth = json!({"loggedIn":true,"apiProvider":"bedrock","authMethod":"cloud",
+        "userId":"fixture-user","teamId":"fixture-team","apiKeySource":"fixture-source"});
+    let account = json!({"apiProvider":"bedrock","userId":"fixture-user","teamId":"fixture-team","apiKeySource":"fixture-source"});
+    for change in ["none", "userId", "teamId", "apiKeySource"] {
+        let mut a = new(&c).unwrap();
+        a.status(0, auth.clone()).unwrap();
+        a.handle(Input::Open).unwrap();
+        let mut r = init();
+        r["account"] = account.clone();
+        if change != "none" {
+            r["account"][change] = json!("other");
+        }
+        assert_eq!(frame(&mut a, reply("init", r)).is_ok(), change == "none");
+    }
+    auth["userId"] = Value::Null;
+    assert_eq!(
+        new(&c).unwrap().status(0, auth),
+        Err(Error::AccountMetadata)
+    );
+}
+
+#[test]
+fn optional_detached_usage_and_hooks_do_not_gate_ready() {
+    for detached in [true, false] {
+        let mut a = signed(&config());
+        a.handle(Input::Open).unwrap();
+        let mut r = init();
+        if !detached {
+            r["capabilities"] = json!([]);
+        }
+        frame(&mut a, reply("init", r)).unwrap();
+        let mut s = settings(false);
+        s["sources"].as_array_mut().unwrap().push(json!({"source":"policySettings","settings":{
+            "alwaysThinkingEnabled":true,"hooks":{"PreToolUse":[]},"forceRemoteSettingsRefresh":true,"future":42}}));
+        s["effective"]["alwaysThinkingEnabled"] = json!(true);
+        frame(&mut a, reply("settings", s)).unwrap();
+        let mut out = frame(
+            &mut a,
+            reply(
+                "hooks",
+                json!({"safeMode":{"managedHooksStillApply":true},
+            "policy":{"policyHookCount":1},"hooks":[{"event":"PreToolUse"}]}),
+            ),
+        )
+        .unwrap();
+        if detached {
+            out=frame(&mut a,json!({"type":"control_response","response":{"request_id":"usage","subtype":"error","error":"usage not available"}})).unwrap();
+        }
+        assert!(matches!(
+            out.last(),
+            Some(Output::Event(Event::Ready { .. }))
+        ));
+    }
+}
+
+#[test]
+fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
+    let mut c = config();
+    c.resume = None;
+    c.probe = true;
+    c.usage_only = true;
+    c.discovery = true;
+    let mut a = signed(&c);
+    a.handle(Input::Open).unwrap();
+    let mut r = init();
+    r["commands"] = json!([{"name":"fixture","description":"private payload"},{"name":"status","builtin":true}]);
+    frame(&mut a, reply("init", r.clone())).unwrap();
+    let mut s = settings(true);
+    s["effective"]["enabledPlugins"] = json!({"tools@fixture":true});
+    frame(&mut a, reply("settings", s)).unwrap();
+    let out=frame(&mut a,reply("hooks",json!({"hooks":[{"event":"PreToolUse","commandText":"private payload","source":"policySettings"}]}))).unwrap();
+    assert!(matches!(&out[..],[Output::Send(v)] if v["request"]["subtype"]=="mcp_status"));
+    let remote = json!({"name":"Docs","source":"claudeai","status":"connected","tools":[{"name":"find"},{"name":"delete"}],
+        "config":{"url":"private payload"}});
+    let local = json!({"name":"Local","source":"user","status":"pending"});
+    let out = frame(
+        &mut a,
+        reply("inventory-0", json!({"mcpServers":[remote,local]})),
+    )
+    .unwrap();
+    let entries = out
+        .iter()
+        .find_map(|o| {
+            if let Output::Event(Event::NativeInventory(entries)) = o {
+                Some(entries)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(
+        !serde_json::to_string(entries)
+            .unwrap()
+            .contains("private payload")
+    );
+    for kind in [
+        "command",
+        "skill",
+        "hook",
+        "plugin",
+        "mcp",
+        "connector",
+        "tool",
+    ] {
+        assert!(entries.iter().any(|e| e.kind == kind));
+    }
+    assert_eq!(a.handle(start()), Err(Error::Busy));
+
+    let mut c = config();
+    c.role = "reviewer".into();
+    c.tools = multplx_host::tools::schemas(&c.role);
+    c.native_capabilities = entries
+        .iter()
+        .filter(|e| e.name == "Docs: find" || e.kind == "skill")
+        .map(|e| e.id.clone())
+        .collect();
+    let mut a = signed(&c);
+    let args = a.args();
+    assert!(args.windows(2).any(|p| p == ["--setting-sources", "user"]));
+    assert!(
+        args.windows(2)
+            .any(|p| p == ["--tools", "Read,Glob,Grep,Skill"])
+    );
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", r)).unwrap();
+    sdk_list(&mut a, &c);
+    let mut s = settings(false);
+    s["effective"]["permissions"]["ask"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Skill"));
+    qualify_settings(&mut a, s);
+    let mut list = inventory(&c);
+    list["mcpServers"]
+        .as_array_mut()
+        .unwrap()
+        .push(remote.clone());
+    frame(&mut a, reply("inventory-0", list)).unwrap();
+    let Output::Send(user) = a.handle(start()).unwrap().remove(0) else {
+        panic!()
+    };
+    let id = user["uuid"].as_str().unwrap();
+    frame(&mut a, lifecycle(id, "started")).unwrap();
+    frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
+        "permissionMode":"default","tools":["Skill","Read","mcp__Docs__find","mcp__Docs__delete"],
+        "mcp_servers":[remote,{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
+        "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
+    for (id, name, input, selected) in [
+        ("t1", "mcp__Docs__find", json!({}), true),
+        ("t2", "mcp__Docs__delete", json!({}), false),
+        ("t3", "Skill", json!({"skill":"fixture"}), true),
+        ("t4", "Skill", json!({"skill":"other"}), false),
         (
-            1,
-            json!({"loggedIn":false,"authMethod":"none","configDirectory":c.home}),
+            "t5",
+            "mcp__Docs__find",
+            json!({"headers":[{"Authorization":"Bearer synthetic-marker"}]}),
+            false,
         ),
-        (0, json!({})),
+        (
+            "t6",
+            "Skill",
+            json!({"skill":"fixture","args":"--password=synthetic-marker"}),
+            false,
+        ),
+        (
+            "t7",
+            "mcp__Docs__find",
+            json!({"client_secret":"synthetic-marker"}),
+            false,
+        ),
+        (
+            "t8",
+            "Skill",
+            json!({"skill":"fixture","args":"TOKEN=${FIXTURE_REF}"}),
+            true,
+        ),
+        (
+            "t9",
+            "mcp__Docs__find",
+            json!({"api_key":"<placeholder>"}),
+            true,
+        ),
+    ] {
+        frame(
+            &mut a,
+            json!({"type":"assistant","message":{"id":id,"model":MODEL,
+            "content":[{"type":"tool_use","name":name,"id":id,"input":input}]}}),
+        )
+        .unwrap();
+        let out = frame(
+            &mut a,
+            json!({"type":"control_request","request_id":id,"request":{"subtype":"can_use_tool",
+            "tool_name":name,"tool_use_id":id,"input":input}}),
+        )
+        .unwrap();
+        if selected {
+            assert!(matches!(
+                &out[..],
+                [Output::Event(Event::Permission { .. })]
+            ));
+            a.handle(Input::Decide {
+                id: id.into(),
+                allow: true,
+            })
+            .unwrap();
+        } else {
+            assert!(
+                matches!(&out[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny" && !v.to_string().contains("synthetic-marker"))
+            );
+        }
+        frame(&mut a,json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":!selected}]}})).unwrap();
+    }
+}
+
+#[test]
+fn only_direct_assigned_and_current_slash_invocations_expand() {
+    for (pin, text, invoke) in [
+        (Some("direct"), "/fixture args", true),
+        (Some("direct"), "/fixture", true),
+        (None, "/fixture args", false),
+        (Some("other"), "/fixture args", false),
+        (Some("direct"), "/unassigned", false),
+        (Some("direct"), "/missing", false),
+        (Some("direct"), "mention /fixture", false),
+        (Some("direct"), "/fixture_suffix", false),
+    ] {
+        let mut c = config();
+        c.native_capabilities = vec!["skill:fixture".into(), "skill:missing".into()];
+        c.native_command_message = pin.map(str::to_owned);
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        let mut r = init();
+        r["commands"] = json!([{"name":"fixture"},{"name":"unassigned"}]);
+        frame(&mut a, reply("init", r)).unwrap();
+        let mut s = settings(false);
+        s["effective"]["permissions"]["ask"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Skill"));
+        qualify_settings(&mut a, s);
+        frame(&mut a, reply("inventory-0", json!({"mcpServers":[]}))).unwrap();
+        let out = a
+            .handle(Input::Start {
+                id: "direct".into(),
+                text: text.into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(&out[..],[Output::Send(v)] if v["client_composed"]==!invoke && v["message"]["content"]==text)
+        );
+    }
+}
+
+#[test]
+fn resumed_session_rechecks_managed_policy_on_every_launch() {
+    let c = config();
+    assert_eq!(c.resume.as_deref(), Some(SESSION));
+    for generation in [1, 2, 3] {
+        let mut a = opened(c.clone());
+        let mut settings = settings(false);
+        let mut policy = json!({"forceRemoteSettingsRefresh":true,
+            "enabledPlugins":{"required@fixture":true},
+            "hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"fixture"}]}]},
+            "policyGeneration":generation});
+        if generation == 2 {
+            policy["permissions"] = json!({"ask":[]});
+        }
+        for (key, value) in policy.as_object().unwrap() {
+            settings["effective"][key] = value.clone();
+        }
+        settings["sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source":"policySettings","settings":policy}));
+        let result = frame(&mut a, reply("settings", settings));
+        if generation == 2 {
+            assert_eq!(result, Err(Error::OrganizationPolicy));
+            assert_eq!(a.handle(start()), Err(Error::Busy));
+            continue;
+        }
+        result.unwrap();
+        frame(&mut a,reply("hooks",json!({"safeMode":{"managedHooksStillApply":true},
+            "policy":{"policyHookCount":1},"hooks":[{"source":"policySettings","event":"PreToolUse"}]}))).unwrap();
+        let ready = frame(&mut a, reply("usage", usage())).unwrap();
+        assert!(
+            matches!(ready.last(),Some(Output::Event(Event::Ready{session,..})) if session==SESSION)
+        );
+    }
+}
+
+#[test]
+fn adding_a_user_id_proves_the_old_cli_pin_only_during_verified_account_migration() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let profile = root.join(".claude");
+    std::fs::create_dir(&profile).unwrap();
+    let mut digest = Sha256::new();
+    digest.update(b"claude-default-profile\0");
+    digest.update(profile.as_os_str().as_encoded_bytes());
+    for folder in [&root, &profile] {
+        use std::os::unix::fs::MetadataExt;
+        let meta = folder.metadata().unwrap();
+        digest.update(meta.uid().to_le_bytes());
+        digest.update(meta.dev().to_le_bytes());
+        digest.update(meta.ino().to_le_bytes());
+    }
+    let profile_id = format!("{:x}", digest.finalize());
+    let old = format!(
+        "cli:{:x}",
+        Sha256::digest(
+            json!([
+                "claude",
+                "firstParty",
+                "claude.ai",
+                profile_id,
+                "fixture@example.invalid",
+                "org001"
+            ])
+            .to_string()
+        )
+    );
+    let mut c = Config {
+        existing_native: Some(profile_id),
+        claude_home: Some(profile.clone()),
+        native_home: Some(root.clone()),
+        home: root.join("scratch"),
+        cwd: root.join("work"),
+        executable: root.join("bin/claude"),
+        ..probe_config()
+    };
+    let mut account = status(&profile);
+    let mut a = new(&c).unwrap();
+    a.status(0, account.clone()).unwrap();
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", init())).unwrap();
+    assert!(qualify(&mut a, true).contains(&Output::Event(Event::Account(old.clone()))));
+
+    account["userId"] = json!("subject-1");
+    let mut r = init();
+    r["account"]["userId"] = json!("subject-1");
+    r["account"]["orgId"] = json!("org001");
+    let mut a = new(&c).unwrap();
+    a.status(0, account.clone()).unwrap();
+    a.handle(Input::Open).unwrap();
+    frame(&mut a, reply("init", r.clone())).unwrap();
+    let out = qualify(&mut a, true);
+    let Output::Event(Event::Account(current)) = &out[0] else {
+        panic!()
+    };
+    assert_ne!(current, &old);
+    assert!(out.contains(&Output::Event(Event::LegacyAccount(old.clone()))));
+    for (field, wrong) in [
+        ("email", "other@example.invalid"),
+        ("orgId", "different"),
+        ("userId", "subject-2"),
     ] {
         let mut a = new(&c).unwrap();
-        assert!(a.status(code, v).is_err());
-        assert!(a.login_args().is_none());
+        a.status(0, account.clone()).unwrap();
+        a.handle(Input::Open).unwrap();
+        let mut changed = r.clone();
+        changed["account"][field] = json!(wrong);
+        assert_eq!(frame(&mut a, reply("init", changed)), Err(Error::Auth));
     }
-    c.private_login = false;
-    assert!(matches!(new(&c), Err(Error::Unsupported)));
-    c.private_login = true;
-    c.account = Some("existing".into());
-    assert!(matches!(new(&c), Err(Error::Unsupported)));
+    // New pins never fall back to a matching email from another user.
+    c.account = Some(current.clone());
+    for (field, wrong) in [("orgId", "different"), ("userId", "subject-2")] {
+        let mut changed = account.clone();
+        changed[field] = json!(wrong);
+        assert_eq!(new(&c).unwrap().status(0, changed), Err(Error::Auth));
+    }
+    c.account = Some(old);
+    c.usage_only = true;
+    assert_eq!(new(&c).unwrap().status(0, account), Err(Error::Auth));
 }

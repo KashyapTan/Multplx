@@ -2,7 +2,9 @@
 //! an idle program. The bridge authorizes every list and call separately.
 //! Re-list before every call. Never replay an operation on transport failure.
 mod http;
+mod options;
 mod pin;
+pub(crate) use options::Options;
 mod schema;
 mod stdio;
 #[cfg(test)]
@@ -452,10 +454,18 @@ fn response(mut msg: Value, id: u64) -> Result<Option<Value>, String> {
     Ok(Some(msg["result"].take()))
 }
 
-fn initialize(session: &mut dyn Transport, budget: &Budget) -> Result<(), String> {
-    let init = session.exchange(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+fn initialize(session: &mut dyn Transport, budget: &Budget, server: &Server) -> Result<(), String> {
+    let budget = &budget.phase(server.options().startup);
+    let mut params = json!({
         "protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"Multplx","version":env!("CARGO_PKG_VERSION")}
-    }}),budget)?;
+    });
+    if let Some(extra) = &server.options().initialization {
+        params["initializationOptions"] = extra.clone();
+    }
+    let init = session.exchange(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}),
+        budget,
+    )?;
     let version = init["protocolVersion"].as_str().ok_or(INVALID)?;
     if !matches!(
         version,
@@ -481,7 +491,7 @@ fn run(
     revalidate: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     if !session.ready() {
-        initialize(session, budget)?;
+        initialize(session, budget, server)?;
     }
     let mut cursor = json!({});
     let mut names = BTreeSet::new();
@@ -546,6 +556,7 @@ fn run(
     revalidate()?;
     budget.check()?;
     let msg = json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let budget = &budget.phase(server.options().tool);
     session
         .exchange(msg, budget)
         .and_then(|result| {

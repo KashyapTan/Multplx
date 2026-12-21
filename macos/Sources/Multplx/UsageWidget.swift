@@ -29,9 +29,10 @@ import SwiftUI
 
     var body: some View {
         let now = max(lastExpiry, .now)
-        let reading = UsageWidgetReading(snapshot: snapshot, selection: selection, choice: choice, previous: previous,
-                                         stale: stale, checking: connections.refreshingUsage == .codex,
-                                         failure: connections.usageMessage(.codex), now: now)
+        let provider = choice?.provider ?? selection ?? snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) } ?? .codex
+        let reading = UsageWidgetReading(snapshot: snapshot, selection: provider, choice: choice, previous: previous,
+                                         stale: stale, checking: connections.refreshingUsage == provider,
+                                         failure: connections.usageMessage(provider), now: now)
         Group {
             if context.collapsed {
                 ViewThatFits(in: .horizontal) {
@@ -64,7 +65,7 @@ import SwiftUI
                 .font(context.compact ? .caption : .callout)
             }
         }
-        .onChange(of: UsageWidgetAccount(snapshot), initial: true) { _, account in
+        .onChange(of: UsageWidgetAccount(snapshot, provider: provider), initial: true) { _, account in
             previous = account?.retaining(previous)
         }
         // One invalidation at the earlier of expiry and reset. No account
@@ -149,8 +150,8 @@ import SwiftUI
         if quota.status == .checking {
             Text("Checking limits…").foregroundStyle(.secondary)
         } else if case .observed(false) = quota.status, !reading.cached {
-            Text("Included usage unavailable")
-        } else if quota.windows.isEmpty {
+            Text(quota.title)
+        } else if quota.windows.isEmpty || quota.details?.balance != nil {
             Text(reading.summary).foregroundStyle(.secondary)
         }
         if !quota.windows.isEmpty, let observed = quota.observedAt, reading.cached || detail {

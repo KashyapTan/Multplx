@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
     var day: Int?
     var chartExpanded = false
     var sourcesExpanded = false
-    var quotaExpanded = false
+    var quotaExpanded: [ChatHarness: Bool] = [:]
 }
 
 struct UsageSettings: View {
@@ -48,9 +48,12 @@ private struct UsageHistory: View {
     @State private var cursorCSV: URL?
     @State private var importError: String?
 
-    private var includesCodex: Bool { providerID == nil || providerID == "codex" }
-    private var codex: NativeProviderInfo? { host.snapshot?.providers.first { $0.id == "codex" } }
-    private var verified: Bool { connections.status(.codex) == .connected }
+    private var connected: [ChatHarness] {
+        ChatHarness.allCases.filter {
+            (providerID == nil || $0.rawValue == providerID) &&
+                [.connected, .planReview].contains(connections.status($0))
+        }
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -69,15 +72,15 @@ private struct UsageHistory: View {
                 AstraIconButton("Refresh usage", icon: "refresh") {
                     cache.clear()
                     refreshID += 1
-                    if includesCodex && verified && connections.canRefreshUsage(.codex) {
-                        Task {
+                    let providers = connected
+                    Task {
+                        for provider in providers {
                             guard scope == UsageCache.Scope(host: host, home: scope.home) else { return }
-                            await connections.refreshUsage(.codex)
+                            if connections.canRefreshUsage(provider) { await connections.refreshUsage(provider) }
                         }
                     }
                 }
-                .help(includesCodex && verified && connections.canRefreshUsage(.codex)
-                    ? "Refresh local history and check limits for the connected Codex account" : "Refresh local history")
+                .help(connected.isEmpty ? "Refresh local history" : "Refresh local history and selected account limits")
                 .disabled(refreshing || cursorCSV != nil || connections.refreshingUsage != nil)
             }
             AstraScrollView {
@@ -91,14 +94,11 @@ private struct UsageHistory: View {
                     if let error {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
                     }
-                    if includesCodex {
-                        if verified {
-                            UsageQuotaCard(info: codex, checking: connections.refreshingUsage == .codex,
-                                           failure: connections.usageMessage(.codex), expanded: $filters.quotaExpanded)
-                        } else if refreshID > 0 && !refreshing && error == nil {
-                            AstraLabel("Live Codex limits unavailable · Local history only", icon: "circle-info")
-                                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
-                        }
+                    ForEach(connected) { provider in
+                        UsageQuotaCard(info: connections.info(provider), checking: connections.refreshingUsage == provider,
+                                       failure: connections.usageMessage(provider),
+                                       expanded: Binding(get: { filters.quotaExpanded[provider] == true },
+                                                         set: { filters.quotaExpanded[provider] = $0 }))
                     }
                     if let report {
                         let series = report.series(providerID: providerID, period: period, cursor: cache.imported?.providers.first)
@@ -158,8 +158,9 @@ private struct UsageHistory: View {
     }
 
     @ViewBuilder private func limits(_ providers: [UsageReport.Provider]) -> some View {
-        let local = providers.filter { !$0.limits.isEmpty && !($0.id == "codex" && verified && codex?.usage != nil) }
-        if local.isEmpty && !(includesCodex && verified) {
+        let live = Set(connected.filter { connections.info($0)?.usage != nil }.map(\.rawValue))
+        let local = providers.filter { !$0.limits.isEmpty && !live.contains($0.id) }
+        if local.isEmpty && live.isEmpty {
             AstraLabel("No subscription limits reported for this selection.", icon: "circle-info")
                 .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
         }

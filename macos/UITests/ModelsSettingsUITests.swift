@@ -77,13 +77,13 @@ extension MultplxUITests {
         let setup = element("provider-setup", app)
         let browser = window.buttons["provider-open-login"]
         let cancel = window.buttons["provider-cancel"]
-        // The primary identifier is also used by the download action.
+        // The primary identifier is also used by the installation guide.
         // Bind the click to the exact reviewed sign-in action.
         let retry = window.buttons.matching(identifier: "chat-connect")
-            .matching(NSPredicate(format: "label == %@ OR title == %@", "Start again", "Start again")).element
+            .matching(NSPredicate(format: "label == %@ OR title == %@", "Sign in to Codex", "Sign in to Codex")).element
         let editor = element("chat-composer", app)
         func checkBrowserStep() throws {
-            // Cancel also exists while the copy is being verified. Wait for
+            // Cancel also exists while the account is being verified. Wait for
             // the actual sign-in handoff and check that it has not auto-opened.
             try requireSetup(browser.existsOrWait(timeout: 8), "Missing sign-in handoff")
             XCTAssertEqual(browser.label.isEmpty ? browser.title : browser.label, "Open auth.openai.com")
@@ -102,29 +102,34 @@ extension MultplxUITests {
             let snapshot = try window.snapshot()
             try requireSetup(!exposesSignInState(snapshot), "Sign-in state exposed in the workspace")
         }
-        try chooseExistingCodex(app)
+        try await acceptCodex(app, action: "Sign in to Codex")
         try await waitForEvent("account/login/start")
         try checkBrowserStep()
         XCTAssertTrue(welcome.exists)
         XCTAssertTrue(setup.exists)
         cancel.click()
         try await waitForEvent("account/login/cancel")
-        let cancelled = window.staticTexts.matching(identifier: "provider-setup-status")
+        let cancelled = window.staticTexts.matching(identifier: "provider-setup-diagnostics")
             .matching(NSPredicate(format: "label == %@ OR value == %@",
                                   "Connection cancelled.", "Connection cancelled.")).firstMatch
         try requireSetup(cancelled.existsOrWait(timeout: 8), "Cancellation was not confirmed")
         XCTAssertTrue(welcome.exists)
         XCTAssertFalse(browser.exists)
         XCTAssertFalse(cancel.exists)
-        XCTAssertTrue(retry.existsOrWait(timeout: 5))
+        let check = window.buttons.matching(identifier: "chat-connect")
+            .matching(NSPredicate(format: "label == %@ OR title == %@", "Check account", "Check account")).element
+        try requireSetup(check.existsOrWait(timeout: 5) && check.isEnabled, "Cancellation should require a new account check")
+        check.click()
+        try requireSetup(retry.existsOrWait(timeout: 8), "Signed-out CLI must offer a new sign-in after cancellation")
         let first = try await observed([])
         let firstLogin = try XCTUnwrap(first.first { $0.name == "account/login/start" })
         XCTAssertEqual(first.filter { $0.name == "cancel-matched" }.map(\.session), [firstLogin.session])
         try setUpLater(app)
         draft("Not yet sent", in: app)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
-        let startAgain = try XCTUnwrap(retry.existsOrWait(timeout: 5) && retry.isEnabled ? retry : nil)
-        startAgain.click()
+        try requireSetup(retry.existsOrWait(timeout: 5) && retry.isEnabled && ownsForeground(app),
+                         "Missing explicit login retry")
+        retry.click()
         try await waitForEvent("account/login/start", count: 2)
         try checkBrowserStep()
         XCTAssertFalse(welcome.exists)
@@ -162,16 +167,18 @@ extension MultplxUITests {
 
 extension MultplxUITests {
     @MainActor @objc
-    func testAccountSignOutRequiresConfirmationAndPreservesThePrivateDraft() async throws {
+    func testDisconnectRequiresConfirmationAndPreservesCLILoginAndDraft() async throws {
         let app = try await launch(connectedChat: true)
-        draft("Keep after sign-out", in: app)
+        draft("Keep after disconnect", in: app)
         models(app)
         let account = button("models-details-codex", app)
         XCTAssertFalse(app.buttons["models-sign-out-codex"].exists)
         account.click()
-        let review = button("models-sign-out-codex", app)
+        XCTAssertFalse(app.buttons["models-sign-out-codex"].exists)
+        let review = button("models-disconnect-codex", app)
+        revealSettingsControl(review, in: app.windows["Multplx"].sheets.firstMatch, paneAnchor: "models-details-codex")
         review.click()
-        let confirm = try sheetButton("Sign Out", app)
+        let confirm = try sheetButton("Disconnect", app)
         try sheetButton("Cancel", app).click()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         let cancelled = try await observed([])
@@ -179,19 +186,107 @@ extension MultplxUITests {
         review.click()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.click()
-        try await waitForEvent("account/logout")
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         let connect = button("models-provider-codex", app)
-        expect(connect, NSPredicate(format: "label == %@ OR title == %@", "Sign in to Codex", "Sign in to Codex"))
-        app.windows["Multplx"].sheets.firstMatch.buttons["Done"].click()
+        expect(connect, NSPredicate(format: "label == %@ OR title == %@", "Check account", "Check account"))
+        closeSheet(app, "Done")
         XCTAssertFalse(element("workspace-first-setup", app).exists)
-        let reconnect = button("chat-connect", app)
-        XCTAssertEqual(reconnect.label.isEmpty ? reconnect.title : reconnect.label, "Sign in to Codex")
-        XCTAssertTrue(reconnect.isEnabled)
         XCTAssertFalse(app.buttons["provider-open-login"].exists)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
-        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep after sign-out")
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep after disconnect")
+        let check = button("chat-connect", app)
+        try requireSetup(check.label == "Check account" || check.title == "Check account", "Expected a local disconnect")
+        check.click()
+        try await acceptCodex(app)
+        expect(button("chat-composer-send", app), NSPredicate(format: "enabled == true"))
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep after disconnect")
         let events = try await observed([])
-        XCTAssertEqual(events.filter { $0.name == "account/logout" }.count, 1)
-        XCTAssertFalse(events.contains { $0.name == "account/login/start" })
+        XCTAssertFalse(events.contains { $0.name == "account/logout" || $0.name == "account/login/start" })
+    }
+
+    @MainActor @objc
+    func testDiscoveredEnterpriseCLIStartsAndResumesWithoutLoginOrDuplicateTurns() async throws {
+        let app = try await launch(profile: "enterprise", reviewFirstSetup: true)
+        try await acceptCodex(app)
+        try await chooseCurrentModel(app)
+        send("First reply", in: app, enter: true)
+        try received("First reply", in: app)
+        let initial = try await observed(["First reply"])
+        XCTAssertTrue(initial.contains { $0.name == "account/rateLimits/read" })
+        let session = try XCTUnwrap(initial.first { $0.name == "input" }?.session)
+        try requireSetup(ownsForeground(app), "Lost the controlled app before restart")
+        app.terminate()
+        app.launch()
+        try received("First reply", in: app, timeout: 18)
+        XCTAssertFalse(element("workspace-first-setup", app).exists)
+        send("Resume here", in: app)
+        try received("Resume here", in: app)
+        let events = try await observed(["First reply", "Resume here"])
+        XCTAssertEqual(events.filter { $0.name == "input" }.map(\.session), [session, session])
+        XCTAssertTrue(events.contains { $0.name == "thread/resume" })
+        XCTAssertFalse(events.contains { $0.name == "account/login/start" || $0.name == "account/logout" })
+        // Opening a Codex session reads its native skills. This must not
+        // trigger app discovery or an app directory download.
+        let sessionSkillReads = events.filter { $0.name == "skills/list" }.count
+        XCTAssertFalse(events.contains { ["app/installed", "app/list"].contains($0.name) })
+
+        draft("Keep @oncall", in: app)
+        let discover = app.links["composer-tool-discover"]
+        try requireSetup(discover.existsOrWait(timeout: 8), "Missing opt-in provider lookup")
+        XCTAssertEqual(discover.label, "Discover provider tools…")
+        let typed = try await observed(["First reply", "Resume here"])
+        XCTAssertEqual(typed.filter { $0.name == "skills/list" }.count, sessionSkillReads)
+        XCTAssertFalse(typed.contains { ["app/installed", "app/list"].contains($0.name) })
+        try requireSetup(ownsForeground(app) && discover.isHittable, "Cannot open provider lookup")
+        discover.click()
+        try await waitForEvent("app/installed")
+        let search = app.textFields["composer-tool-search"]
+        try requireSetup(search.existsOrWait(timeout: 8) && search.value as? String == "oncall",
+                         "The picker did not keep the requested tool name")
+        try requireSetup(app.buttons["composer-tool-oncall"].existsOrWait(timeout: 8), "Missing installed skill")
+        button("Close skills and tools", app).click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep @oncall")
+        let opened = try await observed(["First reply", "Resume here"])
+        XCTAssertEqual(opened.filter { $0.name == "skills/list" }.count, sessionSkillReads + 1)
+        XCTAssertFalse(opened.contains { $0.name == "app/list" })
+    }
+
+    @MainActor @objc
+    func testDiagnosticsRefreshDoesNotStartATurnOrExposeSignInDetails() async throws {
+        let app = try await launch(connectedChat: true, profile: "enterprise")
+        models(app)
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        button("models-details-codex", app).click()
+        let disclosure = button("Provider diagnostics", app)
+        revealSettingsControl(disclosure, in: sheet, paneAnchor: "models-details-codex")
+        disclosure.click()
+        let refresh = sheet.buttons["diagnostics-refresh-codex"]
+        try requireSetup(refresh.existsOrWait(timeout: 8) && refresh.label == "Refresh diagnostics",
+                         "Missing named Codex diagnostics refresh")
+        try requireSetup(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Initial diagnostics still running")
+        revealSettingsControl(refresh, in: sheet, paneAnchor: "models-details-codex")
+        refresh.click()
+        let check = sheet.menuButtons["diagnostics-check-codex"]
+        try requireSetup(check.existsOrWait(timeout: 8) && (check.label == "Run a check" || check.title == "Run a check"),
+                         "Missing Codex diagnostic menu")
+        try requireSetup(check.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Missing diagnostic checks")
+        check.click()
+        let auth = app.menuItems["Verify authentication"]
+        try requireSetup(auth.existsOrWait(timeout: 5) && auth.isEnabled, "Missing sign-in check")
+        let previous = try await peer().filter { $0.name == "account/read" }.count
+        auth.click()
+        try await waitForEvent("account/read", count: previous + 1)
+        let success = sheet.staticTexts["The CLI confirmed sign-in."]
+        try requireSetup(success.existsOrWait(timeout: 8), "Missing sign-in check result")
+        let status = sheet.staticTexts["diagnostics-readiness-codex"]
+        XCTAssertTrue(status.existsOrWait(timeout: 8))
+        expect(status, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Ready", "Ready"))
+        let copy = sheet.buttons["diagnostics-copy-codex"]
+        try requireSetup(copy.existsOrWait(timeout: 8) && copy.isEnabled, "Missing sanitized report action")
+        XCTAssertEqual(copy.label.isEmpty ? copy.title : copy.label, "Copy sanitized report")
+        assertDetailsHidden(["fixture-only", "user@example.invalid"], in: sheet)
+        let events = try await observed([])
+        XCTAssertFalse(events.contains { ["thread/start", "turn/start", "account/login/start"].contains($0.name) })
     }
 }

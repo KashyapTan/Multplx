@@ -163,6 +163,16 @@ impl Chat {
         Ok(())
     }
 
+    pub(super) fn implicit_model(&self, defaults: &settings::Selection) -> bool {
+        self.agent.provider == "codex"
+            && self.agent.preferences.is_none()
+            && ((self.agent.requested_model.is_none() && defaults.model.is_none())
+                || self
+                    .assigned_effort
+                    .as_ref()
+                    .is_some_and(|a| a.implicit_model))
+    }
+
     pub(super) fn workspace_edit(&self) -> bool {
         self.has_edit_assignment() && self.permission() != ReadOnly
     }
@@ -201,12 +211,30 @@ impl Agent {
             (Some(choice), _) => choice.effort.clone(),
             (None, Some(choice)) => choice.effort.clone(),
             (None, None) => defaults.effort.clone().filter(|effort| {
-                account
-                    .and_then(|a| a.efforts.get(model?))
-                    .is_some_and(|allowed| allowed.contains(effort))
+                self.requested_model.is_none()
+                    || self.requested_model == defaults.model
+                    || account
+                        .and_then(|a| a.efforts.get(model?))
+                        .is_some_and(|allowed| allowed.contains(effort))
             }),
         };
         (model, effort)
+    }
+
+    pub(super) fn model_options(
+        &self,
+        defaults: &settings::Selection,
+        assigned: Option<&AssignedEffort>,
+    ) -> BTreeMap<String, String> {
+        if let Some(p) = &self.preferences {
+            p.options.clone()
+        } else if let Some(choice) = assigned {
+            choice.options.clone()
+        } else if self.requested_model.is_none() || self.requested_model == defaults.model {
+            defaults.options.clone()
+        } else {
+            BTreeMap::new()
+        }
     }
 
     pub(super) fn launch_preferences<'a>(
@@ -217,7 +245,11 @@ impl Agent {
     ) -> Result<(&'a String, Option<String>), String> {
         let (model, effort) = self.next_choice(Some(account), defaults, assigned);
         let model = model.ok_or("No verified model")?;
+        if self.preferences.is_none() && assigned.is_none() {
+            account.check_model_binding(defaults.binding.as_deref())?;
+        }
         verify_choice(account, model, effort.as_ref())?;
+        verify_options(account, model, &self.model_options(defaults, assigned))?;
         Ok((model, effort))
     }
 }
@@ -231,15 +263,106 @@ pub(super) fn verify_choice(
         return Err("Model not verified by this provider".into());
     }
     if effort.is_some_and(|e| {
-        e == "ultra"
-            || !account
-                .efforts
-                .get(model)
-                .is_some_and(|allowed| allowed.contains(e))
+        !account
+            .efforts
+            .get(model)
+            .is_some_and(|allowed| allowed.contains(e))
     }) {
         return Err("Choose a verified reasoning effort for this model.".into());
     }
     Ok(())
+}
+
+pub(super) fn verify_options(
+    account: &Account,
+    model: &str,
+    options: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let controls = account
+        .controls
+        .get(model)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if options.len() > 128
+        || options.iter().any(|(id, value)| {
+            let mut matching = controls.iter().filter(|control| &control.id == id);
+            !matching
+                .next()
+                .is_some_and(|control| control.values.contains(value))
+                || matching.next().is_some()
+        })
+    {
+        return Err(
+            "This model’s options changed. Review the model settings or choose provider defaults."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+impl Account {
+    // Match ModelChoice.binding in the app. This is an opaque comparison
+    // token for a verified account/team, independent of CLI upgrades.
+    fn model_binding(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(self.identity.as_bytes()))
+    }
+
+    pub(super) fn check_model_binding(&self, expected: Option<&str>) -> Result<(), String> {
+        if expected.is_some_and(|id| id != self.model_binding()) {
+            return Err("The account or team for this model changed. Review and save the role again in Models & accounts.".into());
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn validate_defaults(
+        &self,
+        defaults: &serde_json::Value,
+        expected: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.bound_defaults(defaults, expected).map(drop)
+    }
+
+    pub(super) fn bound_defaults(
+        &self,
+        defaults: &serde_json::Value,
+        expected: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let prior = settings::parse_defaults(expected)?;
+        let mut next = settings::parse_defaults(defaults)?;
+        // A disconnected provider must not prevent edits to another role.
+        for (before, after) in [
+            (prior.primary, &mut next.primary),
+            (prior.worker, &mut next.worker),
+            (prior.researcher, &mut next.researcher),
+        ] {
+            if before == *after {
+                continue;
+            }
+            let Some(choice) = after else {
+                continue;
+            };
+            let account = self
+                .verified_account(&choice.harness)
+                .ok_or("Connect the selected provider before saving its model.")?;
+            account.check_model_binding(choice.binding.as_deref())?;
+            choice.binding = Some(account.model_binding());
+            let model = if choice.model == "default" {
+                account.models.first().ok_or("Refresh available models.")?
+            } else {
+                &choice.model
+            };
+            verify_choice(
+                account,
+                model,
+                (choice.effort != "default").then_some(&choice.effort),
+            )?;
+            verify_options(account, model, &choice.options)?;
+        }
+        serde_json::to_value(next).map_err(|_| STALE.to_owned())
+    }
 }
 
 const PLAN: &str =
@@ -261,9 +384,9 @@ impl Account {
     ) -> Result<bool, Fault> {
         use crate::providers::{Error, Event, Observation};
         let drift = match observation {
-            Observation::Failure(Error::Auth | Error::Billing | Error::ClaudePlan)
+            Observation::Failure(Error::Auth | Error::InvalidAuth)
             | Observation::Event(
-                Event::Blocked(Error::Auth | Error::Billing | Error::ClaudePlan) | Event::SignedOut,
+                Event::Blocked(Error::Auth | Error::InvalidAuth) | Event::SignedOut,
             ) => true,
             Observation::Event(Event::Account(value)) => value != &self.identity,
             Observation::Event(Event::Ready { .. }) => seen != Some(&self.identity),
@@ -273,8 +396,7 @@ impl Account {
             self.set_plan(false)?;
             // A revoked charge approval cannot repair a stale login.
             // Recheck the original identity first, then review the plan.
-            self.verification_required = true;
-            self.usage = None;
+            self.hold_login(observation);
         }
         Ok(drift)
     }
@@ -310,6 +432,7 @@ impl State {
             && !p.models.is_empty()
             && p.models == account.models
             && p.efforts == account.efforts
+            && p.controls == account.controls
             && account.check_usage().is_ok()
             && self.require_plan(&p.id).is_ok()
             && p.version
@@ -345,16 +468,45 @@ impl State {
 }
 
 impl Host {
-    // A removed or replaced private profile invalidates the local grant
-    // even if a cached login still names the same user and team.
+    // The executable can change independently of the profile. Recheck
+    // the selected directory without launching the CLI or reading tokens.
+    pub(super) fn cursor_profile_matches(&self, account: &Account) -> bool {
+        let Some(pin) = account.cli_profile.as_deref() else {
+            return false;
+        };
+        let mut target = self.store.state().chats[MAIN].agent.target.clone();
+        target.turn_id = None;
+        target.session_id = None;
+        self.registry
+            .prepare(
+                &target,
+                "cursor",
+                "orchestrator",
+                "",
+                &self.home,
+                None,
+                false,
+            )
+            .and_then(|mut config| self.registry.use_cli_profile(&mut config, Some(pin)))
+            .is_ok()
+    }
+
     pub(super) fn refresh_plan(&mut self) -> Result<(), Fault> {
-        if self.store.state().providers.get("cursor").is_some_and(|a| {
-            a.plan_allowed("cursor")
-                && self.registry.digest("cursor").ok().as_ref() != Some(&a.digest)
-        }) {
+        let Some(current) = self.store.state().providers.get("cursor") else {
+            return Ok(());
+        };
+        let replaced = current.source() == AuthSource::Cli
+            && !current.verification_required
+            && self.registry.digest("cursor").ok().as_ref() == Some(&current.digest)
+            && !self.cursor_profile_matches(current);
+        if replaced || current.plan_approval.is_some() && !current.plan_allowed("cursor") {
             let mut state = self.store.state().clone();
             if let Some(account) = state.providers.get_mut("cursor") {
                 account.set_plan(false)?;
+                if replaced {
+                    account.verification_required = true;
+                    account.usage = None;
+                }
             }
             self.store.commit(state)?;
         }
@@ -434,6 +586,7 @@ impl Host {
             let permissions = chat.choices(state.projects.assigned(&agent.target));
             agent.preferences = Some(Preferences {
                 providers,
+                options: agent.model_options(&selection, chat.assigned_effort.as_ref()),
                 model: model.cloned(),
                 effort,
                 permission: chat.permission(),
@@ -480,13 +633,18 @@ impl Host {
                     return Err(Fault("stale_target", STALE.into()));
                 }
                 verify_choice(account, model, None)?;
-                state.chat(target)?.agent.requested_model = Some(model.clone());
+                let chat = state.chat(target)?;
+                chat.agent.requested_model = Some(model.clone());
+                if let Some(assigned) = chat.assigned_effort.as_mut() {
+                    assigned.implicit_model = false;
+                }
             }
             Command::SetPreferences {
                 provider,
                 account: expected,
                 model,
                 effort,
+                options,
                 permission,
                 pin_read_only,
                 revision,
@@ -498,6 +656,7 @@ impl Host {
                     return Err(Fault("stale_target", STALE.into()));
                 }
                 verify_choice(account, model, effort.as_ref())?;
+                verify_options(account, model, options)?;
                 let chat = &state.chats[&target.conversation_id];
                 if reduce_only {
                     let defaults = settings::defaults(&self.home)?;
@@ -511,6 +670,7 @@ impl Host {
                         || *permission == FullAccess
                         || prior.0 != model
                         || &prior.1 != effort
+                        || &agent.model_options(&choice, chat.assigned_effort.as_ref()) != options
                     {
                         return Err(Fault(
                             "blocked",
@@ -550,6 +710,7 @@ impl Host {
                 let choice = Preferences {
                     model: Some(model.clone()),
                     effort: effort.clone(),
+                    options: options.clone(),
                     permission: *permission,
                     worker_permission: None,
                     worker_permission_limit: None,
@@ -584,6 +745,8 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
         provider: "codex".into(),
         model: Some("second".into()),
         effort: Some("medium".into()),
+        binding: None,
+        options: BTreeMap::new(),
     };
     assert!(!agent.preferences.take().unwrap().editable);
     assert_eq!(
@@ -599,6 +762,7 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
     agent.preferences = Some(Preferences {
         model: agent.requested_model.clone(),
         effort: None,
+        options: BTreeMap::new(),
         permission: ReadOnly,
         worker_permission: None,
         worker_permission_limit: None,
@@ -673,11 +837,12 @@ fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
     let host = Host::open(&dir.path().join("workspace")).unwrap();
     let mut state = host.store.state().clone();
     let target = state.chats[MAIN].agent.target.clone();
-    let id = format!("cursor-{}", "a".repeat(64));
+    let id = format!("cli:cursor-{}", "a".repeat(64));
     state.providers.insert(
         "cursor".into(),
         Account {
             identity: id.clone(),
+            cli_profile: Some("c".repeat(64)),
             digest: "package".into(),
             models: vec!["model".into()],
             ..Default::default()

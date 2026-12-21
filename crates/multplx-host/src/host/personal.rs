@@ -35,51 +35,43 @@ impl Host {
     fn personal_document(&self, target: &Target, source: AuthSource) -> Result<Document, Fault> {
         self.store.verify()?;
         let state = self.store.state();
-        let account = state.verified_account(CODEX);
-        if self.diagnostics.contains_key(CODEX)
-            || state.upgrades.blocked(CODEX).is_some()
-            || (state.providers.contains_key(CODEX) && account.is_none())
-            || account.is_some_and(|a| a.source() != source)
-        {
+        let active = state
+            .verified_account(CODEX)
+            .filter(|a| {
+                source == AuthSource::Cli
+                    && a.source() == source
+                    && a.personal_instructions_approved
+            })
+            .ok_or_else(unavailable)?;
+        if state.upgrades.blocked(CODEX).is_some() {
             return Err(unavailable());
         }
         let mut t = target.clone();
         t.turn_id = None;
         // Reuse the scratch directory created at CLI sign-in. Never use a
         // workspace ancestor of a controlled profile as the provider cwd.
-        let cwd = if source == AuthSource::Cli {
-            self.home.join("artifacts/scratch")
-        } else {
-            self.home.clone()
-        };
+        let cwd = self.home.join("artifacts/scratch");
         let mut config = self
             .registry
             .prepare(&t, CODEX, "orchestrator", "", &cwd, None, false)
             .map_err(|_| unavailable())?;
-        if account.is_some_and(|a| a.digest != config.sha256) {
+        if active.digest != config.sha256 {
             return Err(unavailable());
         }
-        if source == AuthSource::Cli {
-            let active = account
-                .filter(|a| a.personal_instructions_approved)
-                .ok_or_else(unavailable)?;
-            let pin = active.cli_profile.as_deref().ok_or_else(unavailable)?;
-            config.personal_instructions_approved = true;
-            self.registry
-                .use_cli_profile(&mut config, Some(pin))
-                .map_err(|_| fault(Issue::Unsafe))?;
-        }
-        let path = config.codex_home.as_deref().unwrap_or(&config.home);
+        let pin = active.cli_profile.as_deref().ok_or_else(unavailable)?;
+        config.personal_instructions_approved = true;
+        self.registry
+            .use_cli_profile(&mut config, Some(pin))
+            .map_err(|_| fault(Issue::Unsafe))?;
+        let path = config.codex_home.as_deref().ok_or_else(unavailable)?;
         let binding = json!([
             target.owner_id,
             source,
             config.sha256,
-            account.map(|a| (
-                &a.identity,
-                &a.cli_profile,
-                &a.connection_id,
-                a.personal_instructions_approved
-            ))
+            &active.identity,
+            &active.cli_profile,
+            &active.connection_id,
+            active.personal_instructions_approved
         ]);
         Document::read(path, binding.to_string().as_bytes()).map_err(fault)
     }

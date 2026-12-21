@@ -7,6 +7,7 @@ enum Purpose {
     Idle,
     Retire,
     ReduceAccess,
+    ReplaceSession,
 }
 
 impl Host {
@@ -44,7 +45,22 @@ impl Host {
                 "The assignment route changed.".into(),
             ));
         }
-        state.check_activity(target, purpose == Purpose::ReduceAccess)?;
+        if purpose == Purpose::ReplaceSession {
+            if chat.queue.active().is_some()
+                || (!chat.queue.paused() && chat.queue.has_pending())
+                || state.timing.active(target)
+                || chat.execution.is_some()
+                || !chat.permissions.is_empty()
+                || state.operations.values().any(|op| !op.completed)
+            {
+                return Err(Fault(
+                    "blocked",
+                    "Pause the queue and settle pending work before replacing this session.".into(),
+                ));
+            }
+        } else {
+            state.check_activity(target, purpose == Purpose::ReduceAccess)?;
+        }
         if self.quitting
             || !state.pending_quits.is_empty()
             || chat.agent.archived
@@ -68,10 +84,7 @@ impl Host {
         }
         // An empty queue alone cannot prove a provider has exited. Session IDs
         // survive a pause, so the original exit proof remains the authority.
-        let execution = target
-            .execution_id
-            .strip_prefix("ended:")
-            .unwrap_or(&target.execution_id);
+        let execution = state.upgrades.session_execution(target);
         if target.session_id.is_some() {
             if !chat.exits.get(execution).is_some_and(|proof| {
                 proof.output_closed
@@ -88,10 +101,11 @@ impl Host {
             }
             if chat.account.as_ref().is_none_or(|account| {
                 account.is_empty()
-                    || state
-                        .providers
-                        .get(&chat.agent.provider)
-                        .is_none_or(|p| p.identity != *account)
+                    || purpose != Purpose::ReplaceSession
+                        && state
+                            .providers
+                            .get(&chat.agent.provider)
+                            .is_none_or(|p| p.identity != *account)
             }) {
                 return Err(Fault(
                     "blocked",
@@ -136,9 +150,42 @@ impl Host {
             .command
             .target()
             .ok_or_else(|| Fault("invalid_state", "Missing conversation.".into()))?;
-        self.lifecycle_ready(state, target)?;
+        if matches!(req.command, Command::ReplaceSession { .. }) {
+            self.lifecycle_check(state, target, Purpose::ReplaceSession)?;
+        } else {
+            self.lifecycle_ready(state, target)?;
+        }
         state.tree.quiescent(target)?;
         match &req.command {
+            Command::ReplaceSession { .. } => {
+                if target.session_id.is_none() {
+                    return Err(Fault(
+                        "blocked",
+                        "There is no saved session to replace.".into(),
+                    ));
+                }
+                let provider = &state.chats[&target.conversation_id].agent.provider;
+                state.upgrades.isolate_check(provider, target)?;
+                // Retain the account pin even when disconnected. This local
+                // operation never authorizes a provider change or a send.
+                let chat = state.chat(target)?;
+                chat.queue.replace_session()?;
+                chat.agent.target.session_id = None;
+                chat.agent.target.execution_id = format!("replaced:{}", target.execution_id);
+                chat.agent.actual_model = None;
+                chat.agent.usage = None;
+                chat.agent.messages.push(Message {
+                    timestamp_ms: Some(now()),
+                    actual_model: None,
+                    id: format!("replacement:{}", req.id),
+                    role: "system".into(),
+                    status: "completed".into(),
+                    text: "Previous session closed. Earlier messages stay here. Resume to use a new session without replaying history.".into(),
+                    attachments: vec![],
+                });
+                let next = chat.agent.target.clone();
+                state.tree.update_target(&next)?;
+            }
             Command::EndSession { .. } => {
                 if target.session_id.is_none() || target.execution_id.starts_with("ended:") {
                     return Err(Fault(

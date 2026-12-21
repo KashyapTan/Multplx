@@ -62,7 +62,7 @@ struct OrbitHomeChat: View {
                                    provider: controller.suggestedHarness ?? .codex)
                         .disabled(!writable)
                 } else if let expiry = controller.usageDeniedUntil(main) {
-                    UsageDenialNotice(expiry: expiry, connections: workspace.providerConnections,
+                    UsageDenialNotice(expiry: expiry, providerID: main.provider, connections: workspace.providerConnections,
                                       refresh: controller.refresh)
                 }
                 if !writable || main.needsReconciliation || main.paused || main.state == "stopping" {

@@ -188,7 +188,7 @@ extension ExtensionSettingsTests {
         await model.refresh(host: host)
         model.show(.add)
         model.draft = MCPDraft(name: "local-proof", remote: false, command: "/private/inert",
-                               arguments: [.init("--verbose"), .init("--verbose")], privateProfiles: true)
+                               arguments: [.init("--verbose"), .init("--verbose")], workspaceSettings: true)
         model.review()
         model.draft.arguments.removeAll()
         func pane(_ model: MCPSettingsModel) -> some View {
@@ -284,7 +284,7 @@ extension ExtensionSettingsTests {
         let model = MCPSettingsModel()
         await model.refresh(host: host)
         model.show(.add)
-        model.draft = MCPDraft(name: "local", remote: false, command: "/private/test", arguments: [.init("--flag")], privateProfiles: true)
+        model.draft = MCPDraft(name: "local", remote: false, command: "/private/test", arguments: [.init("--flag")], workspaceSettings: true)
         model.review()
         model.show(.list)
         await model.confirm(host: host)

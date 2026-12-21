@@ -198,9 +198,9 @@ struct CompanionGitHubTests {
     }
 
     @Test func serverVersionsSSOAndRateLimits() async throws {
-        let peer = Peer([response(user, 200, ["x-github-enterprise-version":"3.16.0"]),
-                         response(user, 200, ["x-github-enterprise-version":"3.23.1"]),
-                         response(permissions, 200, ["x-github-enterprise-version":"3.23.1"]),
+        let peer = Peer([response(user),
+                         response(user, 200, ["x-github-enterprise-version":"3.24.1"]),
+                         response(permissions, 200, ["x-github-enterprise-version":"3.24.1"]),
                          response("", 403, ["x-github-sso":"required"]), response("",401), response("",404),
                          response("",302,["location":"https://other.test"]), response("",429,["retry-after":"120"])])
         let now = Date()
@@ -447,5 +447,154 @@ extension CompanionGitHubTests {
         await #expect(throws: GitHubError.invalid) {
             try await api.openPulls(repository, account: account, identity: identity, token: "fixture")
         }
+    }
+}
+
+extension CompanionGitHubTests {
+    @Test func standardRegistrationAndSelectedInstallationDiscovery() async throws {
+        let app = try registration()
+        #expect(GitHubRegistration.standard(app.site, bundledClient: app.client) == app)
+        #expect(GitHubRegistration.standard(app.site, bundledClient: nil).usesCLI)
+        for host in ["tenant.ghe.com", "git.example.com"] {
+            let site = try GitHubSite(host)
+            #expect(GitHubRegistration.standard(site, bundledClient: app.client).usesCLI)
+        }
+        let (_, account, identity) = try sample(app)
+        let peer = Peer([response(permissions), response(#"{"repositories":[{"full_name":"Team/Project"},{"full_name":"unrelated/project"}]}"#)])
+        let result = try await GitHubAPI(app, transport: peer).access(account, identity: identity, token: "fixture")
+        #expect(result.organizations == ["Team"])
+        #expect(result.repositories.map(\.name) == ["team/project"])
+    }
+
+    @Test func cliUsesOnlyItsOwnProfileAndTransportSettings() {
+        let profile = GitHubCLIProfile(home: URL(filePath: "/fixture"), source: [
+            "HOME": "/unexpected", "GITHUB_TOKEN": "private", "GH_TOKEN": "secret", "GH_HOST": "another.test",
+            "GH_CONFIG_DIR": "/fixture/gh", "GH_DEBUG": "api", "GH_BROWSER": "unsafe",
+            "HTTPS_PROXY": "https://proxy.test", "SSL_CERT_FILE": "/fixture/certs"
+        ])
+        #expect(profile.environment["HOME"] == "/fixture")
+        #expect(profile.environment["GH_CONFIG_DIR"] == "/fixture/gh")
+        #expect(profile.environment["HTTPS_PROXY"] == "https://proxy.test")
+        #expect(profile.environment["SSL_CERT_FILE"] == "/fixture/certs")
+        for key in ["GITHUB_TOKEN", "GH_TOKEN", "GH_HOST", "GH_DEBUG", "GH_BROWSER"] {
+            #expect(profile.environment[key] == nil)
+        }
+    }
+
+    @Test func cliRejectsWrongOriginCredentialsAndUnexpectedDevice() async throws {
+        let site = try GitHubSite("git.company.test")
+        let cli = GitHubCLI(site: site, executable: URL(filePath: "/missing"), environment: [:])
+        var request = URLRequest(url: site.api.appending(path: "user"))
+        request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+        await #expect(throws: GitHubError.configuration) { try await cli.send(request) }
+        for path in ["user/emails", "repos/team/project/contents", "repos/team/project/pulls/7/comments"] {
+            request = URLRequest(url: site.api.appending(path: path))
+            await #expect(throws: GitHubError.configuration) { try await cli.send(request) }
+        }
+        request = URLRequest(url: try GitHubSite("github.com").api.appending(path: "user"))
+        await #expect(throws: GitHubError.configuration) { try await cli.send(request) }
+        let code = Data("! First copy your one-time code: ABCD-EF12\nOpen this URL to continue in your web browser: https://other.test/login/device\n".utf8)
+        #expect(GitHubCLI.code(code, for: site.origin.appending(path: "login/device")) == nil)
+        let denied = Data("HTTP/2.0 403 Forbidden\nX-GitHub-SSO: required\r\nSet-Cookie: private\r\n\r\n{}".utf8)
+        let result = try GitHubCLI.response(denied, status: 1)
+        #expect(result.code == 403 && result.headers == ["x-github-sso": "required"])
+    }
+
+    @Test @MainActor func cliLoginReuseSelectionRevocationAndDisconnect() async throws {
+        let suite = "GitHubCLI." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let executable = folder.appending(path: "gh")
+        let script = #"""
+        #!/bin/sh
+        echo "$*" >> "$HOME/commands"
+        case "$*" in
+          'auth login --hostname github.com --web --skip-ssh-key')
+            echo '! First copy your one-time code: ABCD-EF12' >&2
+            echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2
+            echo 74 > "$HOME/account"
+            exit 0 ;;
+          'api --hostname github.com --method GET --include '*) ;;
+          *) exit 5 ;;
+        esac
+        [ -f "$HOME/account" ] || exit 4
+        read -r id < "$HOME/account"
+        printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n'
+        case "$7" in
+          user) echo "{\"id\":$id,\"login\":\"octo\"}" ;;
+          user/orgs\?*) echo '[{"id":2,"login":"team"}]' ;;
+          user/repos\?*) echo '[{"full_name":"team/project"}]' ;;
+          repos/team/project/pulls\?*) echo '[{"base":{"repo":{"full_name":"Team/Project"}},"title":"Topic","number":4,"state":"open"}]' ;;
+          *) exit 5 ;;
+        esac
+        """#
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let site = try GitHubSite("github.com")
+        let cli = GitHubCLI(site: site, executable: executable, environment: ["HOME": folder.path])
+        let app = GitHubRegistration(cli: site)
+        let vault = Vault()
+        let reader = CompanionGitHubReader(vault: vault, transport: Peer([]), defaults: defaults, cli: { _ in cli })
+        let commands = folder.appending(path: "commands")
+        let account = folder.appending(path: "account")
+        reader.signIn(app)
+        await reader.operation?.value
+        #expect(reader.issue == .cliLogin && reader.candidate == nil)
+        #expect(try String(contentsOf: commands, encoding: .utf8) == "api --hostname github.com --method GET --include user\n")
+        let (events, stream) = AsyncStream<String>.makeStream()
+        try await cli.login { code, url in stream.yield(code + " " + url.absoluteString) }
+        stream.finish()
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == "ABCD-EF12 https://github.com/login/device")
+        reader.signIn(app)
+        await reader.operation?.value
+        try #require(reader.candidate?.account.id == 74)
+        #expect(reader.access == nil)
+        reader.confirm(discoverAccess: true)
+        await reader.operation?.value
+        #expect(reader.access?.organizations == ["team"])
+        let repo = try #require(reader.access?.repositories.first)
+        reader.discover(repo)
+        await reader.operation?.value
+        #expect(reader.issue == .selection)
+        #expect(try !String(contentsOf: commands, encoding: .utf8).contains("repos/team/project"))
+        reader.allow(repo, enabled: true)
+        reader.discover(repo)
+        await reader.operation?.value
+        #expect(reader.discovery?.items.first?.title == "Topic")
+        reader.allow(repo, enabled: false)
+        #expect(reader.discovery == nil && reader.allowed.isEmpty)
+        try "75\n".write(to: account, atomically: true, encoding: .utf8)
+        reader.refreshAccess()
+        await reader.operation?.value
+        #expect(reader.issue == .signIn && reader.connection == nil && reader.access == nil)
+        reader.signIn(app)
+        await reader.operation?.value
+        reader.confirm()
+        await reader.operation?.value
+        #expect(reader.connection?.account.id == 75)
+        reader.disconnect()
+        await reader.operation?.value
+        #expect(reader.connection == nil && reader.removal == nil)
+        #expect(await vault.entries.isEmpty)
+        #expect(try String(contentsOf: account, encoding: .utf8) == "75\n")
+        let history = try String(contentsOf: commands, encoding: .utf8)
+        #expect(history.components(separatedBy: "auth login").count == 2)
+        #expect(!history.contains("token") && !history.contains("logout"))
+        try FileManager.default.removeItem(at: account)
+        reader.signIn(app, login: true)
+        await reader.operation?.value
+        reader.confirm()
+        await reader.operation?.value
+        try FileManager.default.removeItem(at: account)
+        reader.refreshAccess()
+        await reader.operation?.value
+        #expect(reader.issue == .signIn && reader.connection == nil)
     }
 }

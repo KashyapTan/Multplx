@@ -75,16 +75,26 @@ struct RuntimeSetup: View {
     @State private var instructions: PersonalInstructions
     let displayLimit: CGSize?
     @State private var displaySize: CGSize?
+    @State private var sectionActivation: NSEvent.EventType?
     @FocusState private var focusedSection: SetupSection?
     @State private var statusItemResult: String?
+    @State private var backgroundIssue: String?
+    @State private var chooseUpdate = false
+    @State private var inspectLegacy = false
+    @State private var history: HistoryImportModel?
+    @State private var reviewProvider: ChatHarness?
     @State private var exportResult: String?
     @State private var advanced = false
+    @AppStorage(MacPreference.menuBarAttention.rawValue) private var menuBarAttention = true
+    @AppStorage(MacPreference.privateChatLinks.rawValue) private var privateLinks = false
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
-         section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
+         section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil,
+         reviewProvider: ChatHarness? = nil) {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
+        _reviewProvider = State(initialValue: reviewProvider)
         _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
         _instructions = State(initialValue: PersonalInstructions(host: workspace.host, demo: workspace.demo))
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
@@ -110,6 +120,11 @@ struct RuntimeSetup: View {
                 Text("Settings")
                     .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
+                if workspace.application.pendingCount > 0, section != .preferences {
+                    Button("Review changes (\(workspace.application.pendingCount))") { select(.preferences) }
+                        .disabled(instructions.locked)
+                        .accessibilityIdentifier("settings-review-changes")
+                }
                 Button { dismiss() } label: {
                     AstraIcon("x", size: 15)
                         .frame(width: 32, height: 32).background(AstraStyle.hover, in: Circle())
@@ -127,6 +142,7 @@ struct RuntimeSetup: View {
                 navigation(compact: compact).disabled(instructions.locked)
                 Divider()
                 page
+                    .background(AstraPresentationFocus(activation: sectionActivation).allowsHitTesting(false))
                     .id(section)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .buttonStyle(AstraButtonStyle())
@@ -157,9 +173,12 @@ struct RuntimeSetup: View {
         case .projects:
             ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
                 .id(workspace.home)
-        case .models: ModelsSettings(workspace: workspace).id(workspace.home)
+        case .models:
+            ModelsSettings(workspace: workspace)
+                .environment(\.reviewConnection, reviewProvider)
+                .id(workspace.home)
         case .usage: UsageSettings(workspace: workspace).id(workspace.home)
-        case .library: LibrarySettings(workspace: workspace).id(workspace.home)
+        case .library: LibrarySettings(workspace: workspace, navigate: select).id(workspace.home)
         case .mcp, .skills:
             VStack(alignment: .leading, spacing: 12) {
                 if !workspace.demo {
@@ -174,13 +193,16 @@ struct RuntimeSetup: View {
             options { workspaceOptions }
         case .tools:
             options {
-                MacAppUpdateView(workspace: workspace)
+                MacAppUpdateView(workspace: workspace, requested: $chooseUpdate)
                     .onAppear { MacAppUpdateLaunch.reviewAfterLaunch = false }
                 UpdateSettings(host: workspace.host)
-                LegacySettings(host: workspace.host)
+                LegacySettings(host: workspace.host, requested: $inspectLegacy)
             }
         case .preferences:
-            UserPreferencesSettings(model: instructions) { select(.models) }
+            UserPreferencesSettings(model: instructions, application: workspace.application, handoff: perform) {
+                select(.models)
+            }
+            .sheet(item: $history) { HistorySheet(model: $0, historyHome: HistoryImportButton.historyHome(workspace)) }
         case .appearance: options { ChatAppearanceSettings() }
         case .notifications:
             options {
@@ -189,6 +211,10 @@ struct RuntimeSetup: View {
             }
         case .menuBar:
             options {
+                AstraSettingRow(title: "Show attention dot", icon: "bell") {
+                    Toggle("Show attention dot", isOn: $menuBarAttention).toggleStyle(.switch).labelsHidden()
+                        .accessibilityIdentifier("settings-menu-attention")
+                }
                 AstraSettingRow(title: "Workspace activity", icon: "panel-top") {
                     Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
                 }
@@ -213,8 +239,63 @@ struct RuntimeSetup: View {
         }
     }
 
+    private func perform(_ action: ApplicationHandoff) {
+        guard !workspace.demo, workspace.sheet?.isSettings == true, !instructions.locked else { return }
+        switch action {
+        case .section(let destination): select(destination)
+        case .recenter: workspace.recenter()
+        case .restoreMenuBar:
+            statusItemResult = restoreStatusItem()
+            select(.menuBar)
+        case .githubSignIn:
+            select(.github)
+            if let site = try? GitHubSite("github.com", kind: .cloud) {
+                workspace.github.signIn(workspace.github.standard(site))
+            }
+        case .githubDisconnect(let reviewed):
+            select(.github)
+            if workspace.github.connection == reviewed { workspace.github.disconnect() }
+        case .githubRefresh(let reviewed):
+            select(.github)
+            if workspace.github.connection == reviewed { workspace.github.refreshAccess() }
+        case .personal(let reviewed):
+            Task {
+                guard instructions.profile == reviewed, instructions.canOpen else { return }
+                await instructions.open()
+            }
+        case .exportDiagnostics:
+            select(.workspace)
+            advanced = true
+            exportDiagnostics()
+        case .chooseUpdate:
+            chooseUpdate = true
+            select(.tools)
+        case .inspectLegacy:
+            inspectLegacy = true
+            select(.tools)
+        case .history:
+            if let target = ExtensionSettings.current(workspace.host) {
+                history = HistoryImportModel(host: workspace.host, target: target)
+            }
+        case .connection(let provider):
+            reviewProvider = provider
+            select(.models)
+        case .session(let target):
+            workspace.showAgent(target)
+        case .background(let enabled):
+            backgroundIssue = nil
+            select(.workspace)
+            Task {
+                do { try await workspace.host.switchBackground(enabled) }
+                catch { backgroundIssue = error.localizedDescription }
+            }
+        case .unavailable: break
+        }
+    }
+
     private func select(_ item: SetupSection) {
         guard !instructions.locked else { return }
+        if item != .models { reviewProvider = nil }
         switch item {
         case .github: workspace.showTool(.github)
         case .browser: workspace.showTool(.browser)
@@ -222,6 +303,7 @@ struct RuntimeSetup: View {
         case .tasks: workspace.showTasks()
         default:
             if item == .library { workspace.finishLibraryOffer(open: false) }
+            sectionActivation = NSApp.currentEvent?.type
             section = item
         }
     }
@@ -316,7 +398,13 @@ struct RuntimeSetup: View {
                 }
             }
             if !workspace.demo {
+                AstraSettingRow(title: "Open chat links in private tabs",
+                                detail: "Other links still use the system browser.", icon: "browser") {
+                    Toggle("Open chat links in private tabs", isOn: $privateLinks).toggleStyle(.switch).labelsHidden()
+                        .accessibilityIdentifier("settings-private-chat-links")
+                }
                 BackgroundSettings(host: host)
+                if let backgroundIssue { Text(verbatim: backgroundIssue).foregroundStyle(.orange) }
                 Divider()
                 AstraDisclosure("Advanced", isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 0) {

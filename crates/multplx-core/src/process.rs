@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, Result};
@@ -29,7 +29,7 @@ pub struct ProcessIdentity {
 
 /// Read-only process observation used by locks and session identity.
 pub trait ProcessProbe {
-    /// Return whether a PID is currently observable.
+    /// A valid PID must be treated as live until its absence is established.
     fn is_alive(&self, pid: u32) -> bool;
     /// Resolve the stable identity for a live PID.
     fn identity(&self, pid: u32) -> Result<ProcessIdentity>;
@@ -410,10 +410,19 @@ fn macos_launch_marker(pid: u32) -> Result<String> {
     ))
 }
 
+// An unavailable ps (e.g. a restricted host PATH) must never let another
+// worker reclaim a live lock. Only ESRCH proves absence for a valid PID.
+fn pid_may_exist(pid: u32, query: impl FnOnce(Pid) -> rustix::io::Result<()>) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .is_some_and(|pid| query(pid) != Err(rustix::io::Errno::SRCH))
+}
+
 impl ProcessProbe for SystemProcessProbe {
     fn is_alive(&self, pid: u32) -> bool {
-        self.ps_output(["-p", &pid.to_string(), "-o", "pid="])
-            .is_ok_and(|output| !output.trim().is_empty())
+        // Signal zero checks existence without sending a signal.
+        pid_may_exist(pid, test_kill_process)
     }
 
     fn identity(&self, pid: u32) -> Result<ProcessIdentity> {
@@ -498,6 +507,81 @@ pub fn path_age(path: impl AsRef<Path>, now_epoch: u64) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn liveness_requires_a_positive_pid_and_only_absence_releases_ownership() {
+        use super::pid_may_exist;
+        use rustix::io::Errno;
+
+        for invalid in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(!pid_may_exist(invalid, |_| panic!("invalid PID queried")));
+        }
+        assert!(pid_may_exist(1, |_| Ok(())));
+        assert!(pid_may_exist(1, |_| Err(Errno::PERM)));
+        assert!(pid_may_exist(1, |_| Err(Errno::INTR)));
+        assert!(!pid_may_exist(1, |_| Err(Errno::SRCH)));
+    }
+
+    #[test]
+    fn missing_ps_cannot_displace_a_live_repository_lock() {
+        use super::{ProcessProbe, SystemProcessProbe};
+        use crate::{error::CoreError, locks::DirectoryLock};
+        use std::process::Command;
+
+        // Give only the subprocess an empty search path. Other tests need
+        // their normal environment for Git and process identity checks.
+        const CHILD: &str = "MX_TEST_RESTRICTED_PID_PROBE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "process::tests::missing_ps_cannot_displace_a_live_repository_lock",
+                ])
+                .env(CHILD, "1")
+                .env("PATH", "/nonexistent")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lock");
+        let probe = SystemProcessProbe::default();
+        let pid = std::process::id();
+        let owner = probe.identity(pid).unwrap();
+        let lock = DirectoryLock::try_acquire(&path, &probe).unwrap();
+        let unavailable = SystemProcessProbe::with_proc_root(temp.path().join("absent"));
+        assert!(matches!(
+            DirectoryLock::try_acquire(&path, &unavailable),
+            Err(CoreError::LockHeld { .. })
+        ));
+        assert!(probe.is_alive(pid) && unavailable.is_alive(pid));
+        assert_eq!(probe.identity(pid).unwrap(), owner);
+        lock.release().unwrap();
+        DirectoryLock::try_acquire(&path, &probe).unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn unreaped_exit_retains_pid_until_wait() {
+        use super::{Pid, ProcessProbe, SystemProcessProbe};
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        use std::process::Command;
+
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        let probe = SystemProcessProbe::default();
+        let pid = child.id();
+        let exited = waitid(
+            WaitId::Pid(Pid::from_child(&child)),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        );
+        let present = probe.is_alive(pid);
+        assert!(child.wait().unwrap().success());
+        assert!(exited.unwrap().is_some());
+        assert!(present);
+        assert!(!probe.is_alive(pid));
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn launch_binding_survives_process_title_changes_and_rejects_an_exited_process() {

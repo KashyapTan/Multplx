@@ -17,12 +17,12 @@ pub struct Selection {
     pub effort: String,
 }
 
-#[derive(Default, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Defaults {
-    pub primary: Option<Selection>,
-    pub worker: Option<Selection>,
-    pub researcher: Option<Selection>,
+pub struct ModelDefaults<T> {
+    pub primary: Option<T>,
+    pub worker: Option<T>,
+    pub researcher: Option<T>,
 }
 
 impl Selection {
@@ -119,7 +119,31 @@ impl Selection {
     }
 }
 
-impl Defaults {
+/// Share the bounded storage and stale-write check with the native host.
+/// Each runtime validates its own selector syntax and capabilities.
+pub type Defaults = ModelDefaults<Selection>;
+
+pub trait ModelSelection: Serialize + serde::de::DeserializeOwned + PartialEq {
+    fn validate(&self) -> Result<(), String>;
+}
+
+impl ModelSelection for Selection {
+    fn validate(&self) -> Result<(), String> {
+        Selection::validate(self)
+    }
+}
+
+impl<T> Default for ModelDefaults<T> {
+    fn default() -> Self {
+        Self {
+            primary: None,
+            worker: None,
+            researcher: None,
+        }
+    }
+}
+
+impl<T: ModelSelection> ModelDefaults<T> {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > LIMIT {
             return Err("models.json exceeds 16 KiB".into());
@@ -170,7 +194,7 @@ impl Defaults {
         atomic_replace(config.join(FILE), &bytes, 0o600).map_err(|error| error.to_string())
     }
 
-    pub fn assignment(&self, role: &str) -> Option<&Selection> {
+    pub fn assignment(&self, role: &str) -> Option<&T> {
         if role == "researcher" && self.researcher.is_some() {
             self.researcher.as_ref()
         } else {

@@ -114,6 +114,7 @@ fn verified_path_requires_the_right_profile_and_consent() {
     assert!(reported(&c, &cli.join(NAME)));
     fs::write(cli.join(OVERRIDE), "override").unwrap();
     assert!(!reported(&c, &cli.join(NAME)));
+    assert!(reported(&c, &cli.join(OVERRIDE)));
 }
 
 #[test]

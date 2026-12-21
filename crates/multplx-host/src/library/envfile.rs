@@ -1,4 +1,4 @@
-//! Cursor stdio dotenv references. Discovery resolves a display path without
+//! Reviewed stdio dotenv references. Discovery resolves a display path without
 //! opening it. A fresh, exact opt-in pins one file to one catalog revision.
 //! Only the verified launch definition receives its transient values.
 use super::{Candidate, LibraryChoice, LibraryResult, Payload, Record, Server, discovery, mcp};
@@ -36,7 +36,10 @@ pub(super) fn review(
 ) -> LibraryResult<()> {
     let home = home.ok_or(PATH)?;
     let base = project.unwrap_or(home);
-    let raw = entry["envFile"].as_str().ok_or(PATH)?;
+    let raw = match (entry.get("envFile"), entry.get("env_file")) {
+        (Some(value), None) | (None, Some(value)) => value.as_str().ok_or(PATH)?,
+        _ => return Err("Choose only one envFile or env_file setting.".into()),
+    };
     let path = if let Some(rest) = raw.strip_prefix("${workspaceFolder}/") {
         project.ok_or(PATH)?.join(rest)
     } else if let Some(rest) = raw

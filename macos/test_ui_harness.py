@@ -133,6 +133,22 @@ class FixturesTests(unittest.TestCase):
                 lab.request(second + "finish-login")
             lab.verify()
 
+    def test_discovery_and_recovery_only_affect_the_requested_workspace(self):
+        with self.isolated() as (lab, root, url):
+            other = lab.base / ("mx-ui-" + str(uuid.uuid4()).upper())
+            lab.request(f"/{lab.token}/{other.name}/start")
+            lab.request(url + "enterprise")
+            for flag in ("discover-codex", "offline", "restore"):
+                self.assertFalse((root / ".host-e2e" / flag).exists())
+                lab.request(url + flag)
+                with self.assertRaises(FileExistsError):
+                    lab.request(url + flag)
+            for flag in ("enterprise", "discover-codex", "offline", "restore"):
+                self.assertTrue((root / ".host-e2e" / flag).is_file())
+                self.assertFalse((other / ".host-e2e" / flag).exists())
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            lab.verify()
+
     def test_preexisting_bytes_and_poisoned_environment(self):
         with self.isolated() as (lab, root, url):
             lab.request(url + "conflict")

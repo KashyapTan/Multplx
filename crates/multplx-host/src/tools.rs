@@ -64,6 +64,7 @@ pub enum LibraryAction {
 /// intentionally have no corresponding operation here.
 #[derive(Debug, PartialEq)]
 pub enum Action {
+    Application(Box<crate::application::Request>),
     Inspect(Value),
     Library(LibraryAction),
     Batch(Vec<BatchItem>),
@@ -331,6 +332,10 @@ pub(crate) fn dispatch_with_repair(
     let required = |key: &str| string(key).ok_or("missing required tool field");
     let action = match name {
         "mx_inspect" => Action::Inspect(scope.inspect()?),
+        "mx_application" => Action::Application(Box::new(crate::application::Request::untrusted(
+            serde_json::from_str(&required("request")?)
+                .map_err(|_| "Expected a JSON object string.")?,
+        )?)),
         "mx_list_capabilities" => Action::Library(LibraryAction::Inventory),
         "mx_read_skill" => Action::Library(LibraryAction::Read {
             id: required("id")?,

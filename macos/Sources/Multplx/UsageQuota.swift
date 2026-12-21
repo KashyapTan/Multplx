@@ -8,12 +8,12 @@ struct UsageQuota {
 
         var title: String {
             switch self {
-            case .checking: "Checking Codex limits…"
-            case .unavailable: "Live Codex limits unavailable."
+            case .checking: "Checking usage…"
+            case .unavailable: "Live usage unavailable."
             case .stale: "Stale reading. Refresh usage to check again."
             case .observed(true): "Included usage available at last check"
-            case .observed(false): "Included usage unavailable at last check"
-            case .observed(nil): "Included usage unverified"
+            case .observed(false): "Usage restricted at last check"
+            case .observed(nil): "Provider-managed usage"
             }
         }
     }
@@ -53,16 +53,24 @@ struct UsageQuota {
     let status: Status
     let observedAt: Date?
     let windows: [Window]
+    let details: UsageDetails?
+
+    var title: String {
+        if case .observed = status, let restriction = details?.restriction { return restriction }
+        return status.title
+    }
 
     init(info: NativeProviderInfo?, previous: NativeAccountUsage?, checking: Bool, failure: String?, now: Date) {
-        guard info?.id == "codex", ProviderAccount(info).status == .connected,
+        guard [.connected, .planReview].contains(ProviderAccount(info).status),
               let usage = info?.usage ?? previous,
               (1...253_402_300_799_999).contains(usage.observedAtMs) else {
+            details = nil
             observedAt = nil
             windows = []
             status = checking ? .checking : .unavailable
             return
         }
+        details = usage.details
         let observed = Date(timeIntervalSince1970: Double(usage.observedAtMs) / 1_000)
         observedAt = observed
         windows = [
@@ -74,7 +82,9 @@ struct UsageQuota {
         } else if info?.usage == nil || failure != nil || !(0..<60).contains(now.timeIntervalSince(observed))
                     || windows.contains(where: { $0.reset.map { $0 <= now } == true }) {
             status = .stale
-        } else if usage.allowed == nil && windows.isEmpty {
+        } else if details?.restriction != nil {
+            status = .observed(false)
+        } else if usage.allowed == nil && windows.isEmpty && details?.hasUsage != true {
             status = .unavailable
         } else {
             status = .observed(usage.allowed)
@@ -87,14 +97,16 @@ struct UsageQuotaCard: View {
     let checking: Bool
     let failure: String?
     @Binding var expanded: Bool
+    @State private var spendingExpanded = false
     @State private var previous: NativeAccountUsage?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
+            let provider = info.flatMap { ChatHarness(rawValue: $0.id) }
             let quota = UsageQuota(info: info, previous: previous, checking: checking, failure: failure, now: context.date)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    AstraLabel("Codex account limits", icon: "activity")
+                    AstraLabel("\(provider?.displayName ?? "Provider") account limits", icon: "activity")
                         .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if let observed = quota.observedAt {
@@ -106,17 +118,32 @@ struct UsageQuotaCard: View {
                 }
                 HStack {
                     if checking { ProgressView().controlSize(.small) }
-                    Text(quota.status.title).accessibilityIdentifier("usage-codex-status")
+                    Text(quota.title).accessibilityIdentifier("usage-\(info?.id ?? "unknown")-status")
+                    if let balance = quota.details?.balance {
+                        Spacer()
+                        Text(verbatim: balance).fontWeight(.semibold).monospacedDigit()
+                            .accessibilityLabel((quota.status == .stale ? "Earlier reading, " : "") + balance)
+                    }
                 }
                 if let failure {
                     Text(verbatim: failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
                 } else if quota.observedAt == nil && !checking {
                     Text("Refresh to check this account.").foregroundStyle(AstraStyle.muted)
                 }
+                if let details = quota.details, !details.rows.isEmpty {
+                    AstraDisclosure(quota.status == .stale ? "Earlier spending details" : "Spending details",
+                                    isExpanded: $spendingExpanded) {
+                        ForEach(details.rows, id: \.label) { row in
+                            LabeledContent(row.label) { Text(verbatim: row.value).monospacedDigit() }
+                        }
+                        Text("Your provider manages billing. These readings do not change your spending settings.")
+                            .foregroundStyle(AstraStyle.muted)
+                    }
+                }
                 if !quota.windows.isEmpty {
                     DisclosureGroup(isExpanded: $expanded) {
                         VStack(alignment: .leading, spacing: 10) {
-                            if let label = ProviderAccount.maskedLabel(info?.accountDisplay) {
+                            if let label = ProviderAccount.maskedLabel(info?.accountDisplay, provider: info?.id ?? "") {
                                 Text(verbatim: label).foregroundStyle(AstraStyle.muted).lineLimit(2)
                             }
                             let columns = Array(repeating: GridItem(.flexible(), spacing: 24), count: quota.windows.count)
@@ -179,7 +206,7 @@ struct UsageQuotaCard: View {
 /// The host independently checks authority and allowance at execution.
 extension NativeProviderInfo {
     func denialExpiry(now: Date = .now) -> Date? {
-        guard usage?.allowed == false else { return nil }
+        guard usage?.allowed == false || usage?.details?.restriction != nil else { return nil }
         let quota = UsageQuota(info: self, previous: nil, checking: false, failure: nil, now: now)
         guard quota.status == .observed(false), let observed = quota.observedAt else { return nil }
         return ([observed.addingTimeInterval(60)] + quota.windows.compactMap(\.reset)).min()
@@ -187,17 +214,20 @@ extension NativeProviderInfo {
 }
 
 struct UsageDenialNotice: View {
-    nonisolated static let message = "Included usage is unavailable for this Codex account."
+    nonisolated static let message = "The provider reported a usage restriction for this account."
     let expiry: Date
+    var providerID: String? = nil
     let connections: ProviderConnections?
     let refresh: () async -> Void
 
     var body: some View {
         HStack {
-            AstraLabel(Self.message, icon: "triangle-alert").font(.callout).textSelection(.enabled)
+            let provider = providerID.flatMap(ChatHarness.init(rawValue:))
+            let restriction = provider.flatMap { connections?.info($0)?.usage?.details?.restriction }
+            AstraLabel(restriction ?? Self.message, icon: "triangle-alert").font(.callout).textSelection(.enabled)
             Spacer(minLength: 0)
-            if let connections {
-                UsageRecheck(connections: connections)
+            if let connections, let provider {
+                UsageRecheck(connections: connections, provider: provider)
             } else {
                 AstraIconButton("Check again", icon: "retry") { Task { await refresh() } }
             }
@@ -213,15 +243,16 @@ struct UsageDenialNotice: View {
 
 private struct UsageRecheck: View {
     @ObservedObject var connections: ProviderConnections
+    let provider: ChatHarness
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Button(connections.refreshingUsage == .codex ? "Checking…" : "Refresh usage") {
-                Task { await connections.refreshUsage(.codex) }
+            Button(connections.refreshingUsage == provider ? "Checking…" : "Refresh usage") {
+                Task { await connections.refreshUsage(provider) }
             }
-            .disabled(!connections.canRefreshUsage(.codex))
+            .disabled(!connections.canRefreshUsage(provider))
             .accessibilityIdentifier("usage-denial-refresh")
-            if let message = connections.usageMessage(.codex) {
+            if let message = connections.usageMessage(provider) {
                 Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }

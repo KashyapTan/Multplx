@@ -17,17 +17,21 @@ extension MultplxUITests {
         try requireSetup(control.existsOrWait(timeout: 10), "Missing " + id, file: file, line: line)
         try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                          "Disabled " + id, file: file, line: line)
-        // A clipped checkbox can report hittable beneath the fixed footer.
         let pane = app.windows["Multplx"].sheets.scrollViews.containing(control.elementType, identifier: id).firstMatch
-        if pane.exists {
-            for _ in 0..<6 where !pane.frame.contains(control.frame) {
-                pane.scroll(byDeltaX: 0, deltaY: control.frame.midY < pane.frame.midY ? 160 : -160)
-            }
-            try requireSetup(pane.frame.contains(control.frame), "Clipped " + id, file: file, line: line)
-        }
+        if pane.exists { try scrollIntoLibraryPane(control, id: id, pane: pane, file: file, line: line) }
         try requireSetup(ownsForeground(app) && control.wait(for: \.isHittable, toEqual: true, timeout: 5),
                          "Cannot click " + id, file: file, line: line)
         control.click()
+    }
+
+    @MainActor
+    private func scrollIntoLibraryPane(_ control: XCUIElement, id: String, pane: XCUIElement,
+                                       file: StaticString = #filePath, line: UInt = #line) throws {
+        // A clipped checkbox can report hittable beneath the fixed footer.
+        for _ in 0..<6 where !pane.frame.contains(control.frame) {
+            pane.scroll(byDeltaX: 0, deltaY: control.frame.midY < pane.frame.midY ? 160 : -160)
+        }
+        try requireSetup(pane.frame.contains(control.frame), "Clipped " + id, file: file, line: line)
     }
 
     @MainActor
@@ -39,12 +43,13 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func librarySearch(_ text: String, in app: XCUIApplication) throws {
-        try libraryClick("library-search", in: app)
+    private func librarySearch(_ text: String, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) throws {
+        try libraryClick("library-search", in: app, file: file, line: line)
         let search = app.textFields["library-search"]
         search.typeKey("a", modifierFlags: .command)
         search.typeText(text)
-        try requireSetup(search.value as? String == text, "Unexpected search query")
+        try requireSetup(search.value as? String == text, "Unexpected search query", file: file, line: line)
     }
 
     @MainActor
@@ -178,6 +183,32 @@ extension MultplxUITests {
         try JSONDecoder().decode(Ledger.self, from: await fixtureRequest("ledger"))
     }
 
+    @MainActor
+    private func enableServerStartup(in sheet: XCUIElement, app: XCUIApplication) throws {
+        let id = "mcp-autostart"
+        let pane = sheet.scrollViews.containing(.checkBox, identifier: id).element
+        let start = pane.checkBoxes[id]
+        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
+        try scrollIntoLibraryPane(start, id: id, pane: pane)
+        try requireSetup(start.label == "Start now and when Multplx opens" && start.isEnabled,
+                         "Unexpected or disabled startup option")
+        let before = start.value
+        try requireSetup((before as? NSNumber)?.boolValue == false || before as? String == "0",
+                         "Startup must be off by default")
+        // AppKit reports the checkbox and its label as a single frame. After
+        // scrolling, XCTest can reject the whole row. Click the visible square once.
+        let bounds = pane.frame
+        let box = start.frame
+        try requireSetup(!box.isEmpty && box.width >= box.height && bounds.contains(box) && ownsForeground(app),
+                         "Startup option is outside the active MCP form")
+        pane.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: box.minX - bounds.minX + box.height / 2, dy: box.midY - bounds.minY
+        )).click()
+        let after = start.value
+        try requireSetup((after as? NSNumber)?.boolValue == true || after as? String == "1",
+                         "Clicking the startup checkbox did not enable it")
+    }
+
     @MainActor @objc
     func testLocalServerStartsOnlyAfterAddAndRestartsOnceUntilDisabled() async throws {
         let app = try await launch(profile: "startup")
@@ -199,10 +230,7 @@ extension MultplxUITests {
             field.typeText(path)
             try requireSetup(field.value as? String == path, "Unexpected fixture path")
         }
-        let start = sheet.checkBoxes["mcp-autostart"]
-        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
-        XCTAssertTrue((start.value as? NSNumber)?.boolValue == false || start.value as? String == "0")
-        try libraryClick("mcp-autostart", in: app)
+        try enableServerStartup(in: sheet, app: app)
         try libraryClick("mcp-submit", in: app)
         try reviewShows("Start now and when Multplx opens", in: app)
         try reviewShows("local-ledger", in: app)
@@ -212,6 +240,7 @@ extension MultplxUITests {
         captureReview("Local server before starting with Multplx", in: app)
         let pending = try await ledger()
         XCTAssertEqual(pending.state, "new", "Review ran an unapproved command")
+        XCTAssertEqual(pending.handshakes, 0)
         try libraryClick("mcp-submit", in: app)
         try reviewShows("Added ledger to Tool library.", in: app)
         try await waitForLedger("running", handshakes: 1)
@@ -343,7 +372,7 @@ extension MultplxUITests {
         let app = try await launchLibrary(reviewSetup: true)
         let invite = app.buttons["library-invite"]
         XCTAssertFalse(invite.exists)
-        try await connect(app)
+        try await connect(app, chooseFile: true)
         try requireSetup(invite.existsOrWait(timeout: 8), "Missing invitation after account verification")
         XCTAssertFalse(app.windows["Multplx"].sheets.firstMatch.exists)
         draft("Private draft", in: app)
@@ -369,7 +398,7 @@ extension MultplxUITests {
     @MainActor @objc
     func testLibraryInviteRequiresFreshReviewAfterTheSkillChanges() async throws {
         let app = try await launchLibrary(reviewSetup: true)
-        try await connect(app)
+        try await connect(app, chooseFile: true)
         try libraryClick("library-invite", in: app)
         try librarySearch("annual-report", in: app)
         try libraryStatus("annual-report", "Available", in: app)
@@ -405,6 +434,103 @@ extension MultplxUITests {
         XCTAssertEqual(remove.label, "Remove skill annual-report")
         remove.click()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        try await observed([])
+    }
+
+    @MainActor @objc
+    func testLibraryBulkAssignmentAutocompleteAndRemovalLeaveSourcesAvailable() async throws {
+        let app = try await launch(connectedChat: true, profile: "library")
+        try openLibrary(in: app)
+        func showLocalSkills() throws {
+            for (category, value) in [("Source", "Local files"), ("Type", "Skill")] {
+                try libraryClick("library-filters", in: app)
+                // Each inline picker repeats its title inside the submenu.
+                // Hover the direct child, then choose from that submenu only.
+                let filters = app.menuButtons["library-filters"].children(matching: .menu).element
+                let submenu = filters.children(matching: .menuItem)[category]
+                try requireSetup(submenu.existsOrWait(timeout: 5) && submenu.isHittable, "Missing library filter " + category)
+                submenu.hover()
+                let item = submenu.children(matching: .menu).element.children(matching: .menuItem)[value]
+                try requireSetup(item.wait(for: \.isHittable, toEqual: true, timeout: 5) && item.isEnabled,
+                                 "Missing filter option " + value)
+                item.click()
+            }
+        }
+        try await waitForEvent("app/installed")
+        let mode = element("library-catalog-mode", app)
+        expect(mode, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@",
+                                 "Installed and authorized tools", "Installed and authorized tools"))
+        try librarySearch("Slack", in: app)
+        XCTAssertTrue(element("library-status-Slack", app).existsOrWait(timeout: 10))
+        let installed = try await observed([])
+        XCTAssertFalse(installed.contains { $0.name == "app/list" })
+        try libraryClick("library-full-catalog", in: app)
+        // The controlled directory has two pages. Only the explicit action
+        // should request either page, even when searching the installed list.
+        try await waitForEvent("app/list", count: 2)
+        try await waitForEvent("app/installed", count: 2)
+        expect(mode, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Full directory", "Full directory"))
+        let complete = try await observed([])
+        XCTAssertEqual(complete.filter { $0.name == "app/list" }.count, 2)
+        let query = app.textFields["library-search"]
+        try requireSetup(ownsForeground(app), "Lost foreground before clearing library search")
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        try showLocalSkills()
+        try libraryStatus("annual-report", "Available", in: app)
+        try libraryClick("library-select-visible", in: app)
+        XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
+        try libraryClick("library-review", in: app)
+        try libraryClick("library-apply", in: app)
+        for name in ["annual-report", "format-notes"] {
+            try libraryStatus(name, "Enabled", in: app)
+        }
+        closeSheet(app, "Done")
+        primary(app)
+        let editor = element("chat-composer", app)
+        let row = app.buttons["composer-tool-annual-report"]
+        let remove = app.buttons["chat-skill-remove"]
+        for prefix in ["/", "@"] {
+            draft("Keep " + prefix + "annual", in: app)
+            try requireSetup(row.existsOrWait(timeout: 8) && row.isEnabled, "Missing skill suggestion")
+            if prefix == "/" {
+                editor.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+            } else {
+                row.click()
+            }
+            try requireSetup(remove.existsOrWait(timeout: 5), "Autocomplete did not attach a skill")
+            XCTAssertEqual(remove.label, "Remove skill annual-report")
+            XCTAssertEqual(editor.value as? String, "Keep ")
+            remove.click()
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        }
+        button("chat-composer-tools", app).click()
+        let search = app.textFields["composer-tool-search"]
+        try requireSetup(search.existsOrWait(timeout: 5) && ownsForeground(app), "Tool search unavailable")
+        search.click()
+        search.typeText("annual-report")
+        try requireSetup(row.existsOrWait(timeout: 8), "Missing skill in tool picker")
+        XCTAssertFalse(app.buttons["composer-tool-format-notes"].exists)
+        row.click()
+        try requireSetup(remove.existsOrWait(timeout: 5), "Picker did not attach a skill")
+        remove.click()
+        button("chat-composer-tools", app).click()
+        button("composer-tool-history", app).click()
+        XCTAssertTrue(element("composer-activity", app).existsOrWait(timeout: 5))
+        button("Close skills and tools", app).click()
+        try await observed([])
+        closeSheet(app)
+        try openLibrary(in: app)
+        try showLocalSkills()
+        try libraryClick("library-select-visible", in: app)
+        XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
+        try libraryClick("library-remove-selected", in: app)
+        try reviewShows("Original files", in: app)
+        try libraryClick("library-confirm-remove", in: app)
+        for name in ["annual-report", "format-notes"] {
+            try libraryStatus(name, "Available", in: app)
+        }
         try await observed([])
     }
 
@@ -494,7 +620,9 @@ extension MultplxUITests {
     @MainActor @objc
     func testProjectToolsStayWithTheRegisteredCheckout() async throws {
         let app = try await launchLibrary()
-        let sheet = app.windows["Multplx"].sheets.firstMatch
+        let window = app.windows["Multplx"]
+        if window.frame.width > 865 { resizeWorkspace(window: window, toWidth: 860) }
+        let sheet = window.sheets.firstMatch
         app.typeKey(",", modifierFlags: .command)
         try libraryClick("settings-folders", in: app)
         try requireSetup(sheet.staticTexts["Add a local Git repository to get started."].existsOrWait(timeout: 10),
@@ -511,6 +639,17 @@ extension MultplxUITests {
         try librarySearch("project-api", in: app)
         XCTAssertTrue(sheet.staticTexts["No matching tools"].existsOrWait(timeout: 5))
         try libraryOption("store-api", from: "library-project", in: app)
+        let scope = sheet.popUpButtons["library-project"]
+        expect(scope, NSPredicate(format: "value == %@", "store-api"))
+        // A longer query used to move these controls to a second row and
+        // replace the field while typing. Send the last key without refocusing.
+        let query = "project-api-missing-from-store-api"
+        try librarySearch(query, in: app)
+        try requireSetup(ownsForeground(app), "Lost foreground before continuing the search")
+        app.typeKey("x", modifierFlags: [])
+        try requireSetup(sheet.textFields["library-search"].value as? String == query + "x",
+                         "Project search lost keyboard focus")
+        XCTAssertTrue(sheet.staticTexts["No matching tools"].existsOrWait(timeout: 5))
         try librarySearch("project-api", in: app)
         try libraryStatus("project-api", "Available", in: app)
         try libraryClick("library-select-project-api", in: app)

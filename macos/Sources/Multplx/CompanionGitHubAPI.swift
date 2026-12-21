@@ -6,7 +6,7 @@ extension GitHubAPI {
             let id: UInt64?
             let account: GitHubUser?
             let permissions: [String: String]
-            let repositorySelection, suspendedAt, appSlug: String?
+            let repositorySelection, suspendedAt, appSlug, targetType: String?
             let appId: UInt64
         }
         let installations: [Entry]
@@ -15,16 +15,31 @@ extension GitHubAPI {
     struct Identity: Equatable, Sendable {
         let user: GitHubUser
         let app: String
-        let appID: UInt64
+        let appID: UInt64?
     }
 
-    func verify(_ token: String, expected: GitHubAccount? = nil,
+    func verify(_ token: String?, expected: GitHubAccount? = nil,
                 repository: GitHubRepository? = nil) async throws -> Identity {
         if let repository, repository.site != registration.site { throw GitHubError.configuration }
         let owner = repository?.name.split(separator: "/").first.map(String.init)
         if let expected { try setOwner(expected) } else { clear() }
         let (user, _): (GitHubUser, Bool) = try await get(.profile, token: token)
         guard user.id > 0, !user.login.isEmpty, expected == nil || user.id == expected?.id else { throw GitHubError.signIn }
+        if registration.usesCLI {
+            return Identity(user: user, app: "GitHub CLI", appID: nil)
+        }
+        let installations = try await approvedInstallations(token)
+        guard let first = installations.first, let slug = first.appSlug else { throw GitHubError.installation }
+        if let repository {
+            guard let id = installations.first(where: { $0.account?.login.lowercased() == owner })?.id, id > 0 else {
+                throw GitHubError.installation
+            }
+            try await verifySelection(id, repository: repository, token: token)
+        }
+        return Identity(user: user, app: slug, appID: first.appId)
+    }
+
+    private func approvedInstallations(_ token: String?) async throws -> [Installations.Entry] {
         var installations: [Installations.Entry] = []
         for page in 1...3 {
             let (batch, more): (Installations, Bool) = try await get(.installations, token: token, page: page)
@@ -32,19 +47,22 @@ extension GitHubAPI {
             if !more { break }
             if page == 3 { throw GitHubError.privileges }
         }
-        guard let first = installations.first, let slug = first.appSlug else { throw GitHubError.installation }
+        guard let first = installations.first else { throw GitHubError.installation }
         let allowed = ["checks": "read", "pull_requests": "read", "statuses": "read", "metadata": "read"]
         guard installations.allSatisfy({
             $0.appId == first.appId && $0.permissions == allowed && $0.repositorySelection == "selected"
         }) else { throw GitHubError.privileges }
-        guard let installation = installations.first(where: {
-            $0.suspendedAt == nil && (owner == nil || $0.account?.login.lowercased() == owner)
-        }) else { throw GitHubError.installation }
-        if let repository {
-            guard let id = installation.id, id > 0 else { throw GitHubError.installation }
-            try await verifySelection(id, repository: repository, token: token)
+        let active = installations.filter { $0.suspendedAt == nil }
+        guard !active.isEmpty else { throw GitHubError.installation }
+        return active
+    }
+
+    /// A user can change the CLI's active account between any two invocations.
+    /// Recheck identity again before publishing a list or details to the UI.
+    private func checkCLI(_ account: GitHubAccount, identity: Identity) async throws {
+        if registration.usesCLI {
+            guard try await verify(nil, expected: account) == identity else { throw GitHubError.signIn }
         }
-        return Identity(user: user, app: slug, appID: first.appId)
     }
 
     private struct Metadata: Decodable {
@@ -76,7 +94,7 @@ extension GitHubAPI {
         let commitId: String?
     }
 
-    private func metadata(_ pull: GitHubPull, _ token: String) async throws -> Metadata {
+    private func metadata(_ pull: GitHubPull, _ token: String?) async throws -> Metadata {
         let (pr, _): (Metadata, Bool) = try await get(.pull(pull), token: token)
         guard pr.number == pull.number, pr.base.repo?.fullName.lowercased() == pull.repo,
               ["open", "closed"].contains(pr.state),
@@ -101,7 +119,7 @@ extension GitHubAPI {
         return list
     }
 
-    func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String) async throws -> GitHubSnapshot {
+    func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String?) async throws -> GitHubSnapshot {
         guard let repository = GitHubRepository("\(pull.site.host)/\(pull.repo)") else {
             throw GitHubError.configuration
         }
@@ -130,6 +148,7 @@ extension GitHubAPI {
         let last = try await metadata(pull, token)
         guard last.head.sha == sha else { throw GitHubError.moved }
         let state = last.merged ? "Merged" : last.state == "closed" ? "Closed" : last.draft ? "Draft" : "Open"
+        try await checkCLI(account, identity: identity)
         return GitHubSnapshot(key: .init(account: account, pull: pull, sha: sha), title: last.title, state: state,
                               source: last.head.ref, destination: last.base.ref, updated: last.updatedAt,
                               checks: checks, statuses: statuses, reviews: reviews, warnings: warnings, observed: Date())
@@ -144,13 +163,64 @@ extension GitHubAPI {
 
     /// Even a public repository must belong to this installation's selection.
     /// Never follow server-supplied pagination URLs or enumerate beyond the cap.
-    private func verifySelection(_ id: UInt64, repository: GitHubRepository, token: String) async throws {
+    private func verifySelection(_ id: UInt64, repository: GitHubRepository, token: String?) async throws {
         for page in 1...3 {
             let (batch, more): (Repositories, Bool) = try await get(.repositories(id), token: token, page: page)
             if batch.repositories.contains(where: { $0.fullName.lowercased() == repository.name }) { return }
             if !more { break }
         }
         throw GitHubError.installation
+    }
+
+    func access(_ account: GitHubAccount, identity: Identity, token: String?) async throws -> GitHubAccess {
+        try setOwner(account)
+        var result = GitHubAccess()
+        var organizations: [String] = []
+        var repositories: [Repositories.Repo] = []
+        if registration.usesCLI {
+            try await checkCLI(account, identity: identity)
+            do {
+                organizations = try await collect("Organizations", warnings: &result.warnings) { page in
+                    let (items, more): ([GitHubUser], Bool) = try await get(.organizations, token: nil, page: page)
+                    return (items.map(\.login), more)
+                }
+            } catch GitHubError.denied {
+                result.warnings.append("Organization list unavailable. Check organization approval.")
+            } catch GitHubError.sso {
+                result.warnings.append(GitHubError.sso.localizedDescription)
+            }
+            repositories = try await collect("Repositories", warnings: &result.warnings) { page in
+                try await get(.accessible, token: nil, page: page)
+            }
+            try await checkCLI(account, identity: identity)
+        } else {
+            let installations = try await approvedInstallations(token)
+            guard installations.first?.appId == identity.appID else { throw GitHubError.signIn }
+            organizations = installations.compactMap { entry in
+                guard let owner = entry.account?.login else { return nil }
+                if let type = entry.targetType { return type == "Organization" ? owner : nil }
+                return owner.lowercased() == identity.user.login.lowercased() ? nil : owner
+            }
+            for (index, installation) in installations.enumerated() {
+                guard let owner = installation.account?.login, let id = installation.id, id > 0 else { continue }
+                if repositories.count >= 300 || index >= 30 {
+                    result.warnings.append("More repositories may be available on GitHub.")
+                    break
+                }
+                let selected: [Repositories.Repo] = try await collect(owner, warnings: &result.warnings) { page in
+                    let (batch, more): (Repositories, Bool) = try await get(.repositories(id), token: token, page: page)
+                    return (batch.repositories, more)
+                }
+                repositories += selected.filter { $0.fullName.lowercased().hasPrefix(owner.lowercased() + "/") }
+            }
+        }
+        result.organizations = Set(organizations.filter {
+            GitHubRepository.valid(owner: $0[...], name: "repo")
+        }).sorted()
+        result.repositories = Set(repositories.compactMap {
+            GitHubRepository("\(registration.site.host)/\($0.fullName.lowercased())")
+        }).sorted { $0.name < $1.name }
+        return result
     }
 
     private struct OpenPull: Decodable {
@@ -161,7 +231,7 @@ extension GitHubAPI {
     }
 
     func openPulls(_ repository: GitHubRepository, account: GitHubAccount, identity: Identity,
-                   token: String) async throws -> GitHubOpenPulls {
+                   token: String?) async throws -> GitHubOpenPulls {
         let verified = try await verify(token, expected: account, repository: repository)
         guard verified == identity else { throw GitHubError.signIn }
         let (batch, more): ([OpenPull], Bool) = try await get(.open(repository), token: token)
@@ -173,6 +243,7 @@ extension GitHubAPI {
             }
             return .init(id: pull, title: String(pr.title.prefix(300)))
         }
+        try await checkCLI(account, identity: identity)
         return GitHubOpenPulls(account: account, repository: repository, items: items, more: more, observed: Date())
     }
 }

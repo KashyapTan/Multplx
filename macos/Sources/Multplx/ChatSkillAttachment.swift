@@ -12,12 +12,16 @@ extension Workspace {
 
 extension ChatController {
     func prepareSkill(name: String, invocation: String, expected: NativeTarget) throws {
+        guard ChatAttachment.skillName(invocation) == name else {
+            throw ChatFailure.unavailable("This skill changed. Refresh Skills and choose it again.")
+        }
+        try prepareInvocation(.attach(invocation), expected: expected)
+    }
+
+    func prepareInvocation(_ invocation: ComposerInvocation, expected: NativeTarget) throws {
         guard let recipient = agent(for: expected), recipient.target == expected,
               canManageQueue(expected) else {
             throw ChatFailure.unavailable("The chat changed. Refresh Skills and choose the skill again.")
-        }
-        guard ChatAttachment.skillName(invocation) == name else {
-            throw ChatFailure.unavailable("This skill changed. Refresh Skills and choose it again.")
         }
         let drafts = drafts.drafts(for: expected)
         let message = drafts.current
@@ -27,17 +31,8 @@ extension ChatController {
         if let held = drafts.heldID, !recipient.queue.contains(where: { $0.id == held && $0.held }) {
             throw ChatFailure.unavailable("The queued message changed. Review the saved edit in this chat first.")
         }
-        if let existing = message.attachments.first(where: \.isSkill) {
-            guard existing.reference == invocation else {
-                throw ChatFailure.unavailable("Remove the current skill in this chat before choosing another.")
-            }
-            return
-        }
-        guard message.attachments.count < 8 else {
-            throw ChatFailure.unavailable("Remove an attachment in this chat to make room for the skill.")
-        }
         if let issue = drafts.storageProblem { throw ChatFailure.unavailable(issue) }
-        message.attachments.insert(ChatAttachment(reference: invocation), at: 0)
+        try invocation.apply(to: message)
     }
 }
 
@@ -62,11 +57,34 @@ extension ChatAttachment {
 }
 
 extension LibraryItem {
+    func inScope(of agent: NativeAgent) -> Bool {
+        guard projectID == nil || projectID == agent.projectID else { return false }
+        // A scoped exclusion describes who loses a provider default, not a
+        // positive assignment to the excluded role or conversation.
+        if native?.selectable == false && native?.hasExclusions == true && exclusionRequested { return true }
+        return (conversationID == nil || conversationID == agent.id) && (roles.isEmpty || roles.contains(agent.role))
+    }
+
+    // Cursor's offline command inventory confirms installation only. A
+    // user may insert the literal command, but only ACP can report a run.
+    var unverifiedCommand: Bool {
+        guard let native else { return false }
+        return native.provider == "cursor" && kind == "command" && native.installed == true &&
+            !native.selectable && native.canAssign && native.accessible == nil && native.invocation != nil
+    }
+
     /// This filters navigation only. The host rechecks grants and permissions
     /// at dispatch, including the project checkout and current revision.
     func canUse(in agent: NativeAgent) -> Bool {
+        guard inScope(of: agent) else { return false }
+        if let native {
+            guard native.provider == agent.provider, native.available || unverifiedCommand,
+                  blocked == nil, !disabled, !changed, !native.excluded(for: agent),
+                  native.hasExclusions || !exclusionRequested else { return false }
+            return !native.selectable || (active && providers.contains(agent.provider))
+        }
         guard active, compatible.contains(agent.provider), providers.contains(agent.provider),
-              roles.contains(agent.role), projectID == nil || projectID == agent.projectID else { return false }
+              roles.contains(agent.role) else { return false }
         if kind == "skill" { return true }
         guard kind == "mcp", let permission = agent.preferences?.permission else { return false }
         return permission == AgentPermission.fullAccess.rawValue
@@ -74,7 +92,12 @@ extension LibraryItem {
     }
 
     func chatGuidance(_ agents: [NativeAgent]) -> String {
-        let scoped = agents.filter { projectID == nil || $0.projectID == projectID }
+        let scoped = agents.filter { (projectID == nil || projectID == $0.projectID) &&
+            (conversationID == nil || conversationID == $0.id) }
+        if conversationID != nil && scoped.isEmpty { return "Open the assigned chat or edit this tool’s access." }
+        if let native {
+            return native.recovery ?? "Check the provider and agent in Edit access."
+        }
         if projectID != nil && scoped.isEmpty { return "Start an agent in this project to use \(name)." }
         let matching = scoped.filter { compatible.contains($0.provider) && providers.contains($0.provider) }
         if matching.isEmpty { return "No open chats use these providers. Choose another destination in Edit access." }
@@ -94,12 +117,15 @@ extension LibraryItem {
 struct LibraryChatUse: View {
     let workspace: Workspace
     let item: LibraryItem
+    let catalog: [LibraryItem]
+    var projectID: String? = nil
     @State private var issue: String?
-    private var skill: Bool { item.kind == "skill" }
+    private var addsToDraft: Bool { item.kind == "skill" || item.native != nil }
 
     private var recipients: [NativeAgent] {
         (workspace.host.snapshot?.agents ?? []).filter { agent in
-            item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
+            (item.native == nil || projectID == agent.projectID) &&
+                item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
         }
     }
 
@@ -112,8 +138,8 @@ struct LibraryChatUse: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("library-chat-issue-" + item.name)
             } else {
-                Menu(skill ? "Add to draft" : "Open chat") {
-                    Text(skill ? "Multplx checks skill access when you send." : "Ask the agent to use \(item.name). Approve calls in Inbox.")
+                Menu(addsToDraft ? "Add to draft" : "Open chat") {
+                    Text(addsToDraft ? "Review the draft before sending." : "Ask the agent to use \(item.name). Approve calls in Inbox.")
                     Divider()
                     ForEach(eligible) { agent in
                         Button(agent.id == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
@@ -122,8 +148,8 @@ struct LibraryChatUse: View {
                     }
                 }
                 .fixedSize()
-                .help(skill ? "Add this skill to a draft without sending" : "Open a chat and ask the agent to use \(item.name)")
-                .accessibilityHint(skill ? "Adds this skill without sending a message." : "Opens a chat without starting any tools.")
+                .help(addsToDraft ? "Add to a draft without sending" : "Open a chat and ask the agent to use \(item.name)")
+                .accessibilityHint(addsToDraft ? "Adds to a draft without sending a message." : "Opens a chat without starting any tools.")
                 .accessibilityIdentifier("library-\(item.kind)-use-" + item.id)
             }
             if let issue { Text(verbatim: issue).font(.callout) }
@@ -132,14 +158,20 @@ struct LibraryChatUse: View {
 
     private func use(_ target: NativeTarget) {
         do {
-            guard recipients.contains(where: { $0.target == target }) else { throw NativeHostError.stale }
-            if !skill {
+            guard let agent = recipients.first(where: { $0.target == target }) else { throw NativeHostError.stale }
+            if addsToDraft, let command = item.commandKey,
+               ComposerChoice.ambiguousCommands(catalog, for: agent).contains(command) {
+                throw ChatFailure.unavailable("Multiple items use this command. Review the duplicate names in Tools.")
+            }
+            if !addsToDraft {
                 issue = workspace.showAgent(target) ? nil : "Couldn’t open this chat. Check its current status and try again."
                 return
             }
-            let invocation = "skill_\(item.id)_\(item.revision)_\(item.name)"
-            try workspace.chat.prepareSkill(name: item.name, invocation: invocation, expected: target)
-            issue = workspace.showAgent(target) ? nil : "Skill added. Open the selected chat to review its draft."
+            guard let invocation = item.composerInvocation else {
+                throw ChatFailure.unavailable("This item has no supported invocation. Review it in Tools.")
+            }
+            try workspace.chat.prepareInvocation(invocation, expected: target)
+            issue = workspace.showAgent(target) ? nil : "Added. Open the selected chat to review its draft."
         } catch {
             issue = error.localizedDescription
         }

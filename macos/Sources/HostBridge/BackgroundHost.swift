@@ -1,9 +1,14 @@
 import Foundation
 
-// Package adoption may include a vendor comparison (55s network budget),
-// signature checks and a local copy. Only this operation gets extra time.
-public func hostRequestTimeout(_ operation: String?, ordinary: TimeInterval) -> TimeInterval {
-    operation == "adopt_provider" ? 120 : ordinary
+// Ordinary verification may download a comparison archive. Only an explicit
+// installation gets the host's 600-second installer budget plus verification.
+public func hostRequestTimeout(_ operation: String?, ordinary: TimeInterval, request: Data? = nil) -> TimeInterval {
+    guard operation == "adopt_provider" else { return ordinary }
+    struct Install: Decodable { let install_with_homebrew: Bool }
+    if let request, (try? JSONDecoder().decode(Install.self, from: request))?.install_with_homebrew == true {
+        return 720
+    }
+    return 120
 }
 
 private final class ResultSlot<Value: Sendable>: @unchecked Sendable {
@@ -50,11 +55,11 @@ private actor Connection {
         if report { notices.lock.withLock { notices.lost }?() }
     }
 
-    private func request<T: Sendable>(_ connection: NSXPCConnection, operation: String? = nil,
+    private func request<T: Sendable>(_ connection: NSXPCConnection, operation: String? = nil, bytes: Data? = nil,
                                      _ send: (HostRPC, ResultSlot<T>) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             let slot = ResultSlot(continuation)
-            DispatchQueue.global().asyncAfter(deadline: .now() + hostRequestTimeout(operation, ordinary: 20)) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + hostRequestTimeout(operation, ordinary: 20, request: bytes)) {
                 slot.finish(.failure(BridgeFailure.interrupted))
             }
             guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
@@ -99,7 +104,7 @@ private actor Connection {
         let nonce = token
         do {
             try Task.checkCancellation()
-            let result: Data = try await request(session, operation: frame.op) { proxy, slot in
+            let result: Data = try await request(session, operation: frame.op, bytes: bytes) { proxy, slot in
                 proxy.exchange(bytes) { response in
                     if let response { slot.finish(.success(response)) }
                     else { slot.finish(.failure(BridgeFailure.interrupted)) }

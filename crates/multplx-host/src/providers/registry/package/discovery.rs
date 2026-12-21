@@ -1,5 +1,7 @@
 //! Passive Connect hints. Discovery never starts a shell, wrapper, provider
-//! or login. Only the staged package can pass verification after consent.
+//! or login. Authenticate the resolved executable in place on adoption.
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+mod fixture;
 mod pins;
 #[cfg(test)]
 mod tests;
@@ -10,13 +12,17 @@ use crate::providers::version;
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
-    env, fs,
+    fs,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
 #[derive(Serialize)]
 struct Candidate {
+    #[serde(skip)]
+    alias: PathBuf,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    requires_download: bool,
     path: PathBuf,
     version: String,
     origin: &'static str,
@@ -31,6 +37,7 @@ struct Rejected {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Detection {
+    homebrew: bool,
     candidate: Option<Candidate>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     alternatives: Vec<Candidate>,
@@ -41,15 +48,34 @@ pub(crate) struct Detection {
 }
 
 impl Detection {
-    pub(crate) fn matches(&self, path: &Path, version: &str) -> bool {
+    pub(in crate::providers::registry) fn active(&self) -> Option<(&Path, &str)> {
+        self.candidate
+            .as_ref()
+            .map(|c| (c.path.as_path(), c.version.as_str()))
+    }
+
+    pub(in crate::providers::registry) fn alias(
+        &self,
+        path: &Path,
+        version: &str,
+    ) -> Option<PathBuf> {
         self.candidate
             .iter()
             .chain(&self.alternatives)
-            .any(|c| c.path == path && c.version == version)
+            .find(|c| c.path == path && c.version == version)
+            .map(|c| c.alias.clone())
+    }
+
+    pub(crate) fn matches(&self, path: &Path, version: &str) -> bool {
+        self.alias(path, version).is_some()
     }
 }
 
 pub(crate) fn detect(provider: &str) -> Detection {
+    #[cfg(all(feature = "host-fixtures", debug_assertions))]
+    if let Some(result) = fixture::detect(provider) {
+        return result;
+    }
     if !cfg!(all(
         target_os = "macos",
         target_arch = "aarch64",
@@ -58,18 +84,18 @@ pub(crate) fn detect(provider: &str) -> Detection {
     )) {
         return Detection::default();
     }
-    let home = standard_home().ok();
-    // HostRelay forwards only a discovery hint. It is never a child PATH.
-    let path = env::var_os("MULTPLX_DISCOVERY_PATH")
-        .or_else(|| env::var_os("PATH"))
-        .unwrap_or_default();
-    discover(
+    let Ok(home) = standard_home() else {
+        return Detection::default();
+    };
+    let mut result = discover(
         provider,
-        home.as_deref(),
+        Some(&home),
         &["/opt/homebrew", "/usr/local"].map(Path::new),
-        env::split_paths(&path),
+        crate::providers::driver::environment::search_path(&home).into_iter(),
         Some(Path::new("/Applications")),
-    )
+    );
+    result.homebrew = super::super::install::brew(provider).is_some();
+    result
 }
 
 const MAX_RESULTS: usize = 16;
@@ -78,14 +104,15 @@ const MAX_ENTRIES: usize = 128;
 // Existence is not proof of authentication. Never open a credential file
 // or consult Keychain to populate a discovery result or installed snapshot.
 pub(in crate::providers::registry) fn profile_hint(provider: &str, home: &Path) -> Option<bool> {
-    matches!(provider, "codex" | "claude").then(|| {
-        home.join(format!(".{provider}"))
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::geteuid().as_raw())
+    super::super::PROVIDERS.contains(&provider).then(|| {
+        crate::providers::driver::environment::profile(provider, home).is_ok_and(|p| {
+            p.symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.uid() == rustix::process::geteuid().as_raw())
+        })
     })
 }
 
-fn discover(
+pub(in crate::providers::registry) fn discover(
     provider: &str,
     home: Option<&Path>,
     prefixes: &[&Path],
@@ -103,6 +130,15 @@ fn discover(
         seen: BTreeSet::new(),
         result: Detection::default(),
     };
+    for dir in path.take(MAX_ENTRIES).filter(|dir| safe_path(dir)) {
+        scan.alias(&dir.join(name));
+        if provider == "cursor" {
+            scan.alias(&dir.join("agent"));
+            scan.dispatcher(&dir.join("grok"));
+        }
+    }
+    // Preserve shell resolution order. Rank only the fallback locations.
+    let on_path = scan.result.alternatives.len();
     for prefix in prefixes {
         scan.alias(&prefix.join("bin").join(name));
         if provider == "cursor" {
@@ -138,6 +174,8 @@ fn discover(
         // Inspect the fixed vendor tree even when the links are shadowed.
         if provider == "cursor" {
             scan.alias(&home.join(".local/bin/agent"));
+            scan.dispatcher(&home.join(".local/bin/grok"));
+            scan.dispatcher(&home.join(".grok/bin/agent-host"));
             scan.versions(&home.join(".local/share/cursor-agent/versions"), name);
         } else if provider == "claude" {
             scan.versions(&home.join(".local/share/claude/versions"), "");
@@ -158,14 +196,8 @@ fn discover(
             }
         }
     }
-    for dir in path.take(MAX_ENTRIES).filter(|dir| safe_path(dir)) {
-        scan.alias(&dir.join(name));
-        if provider == "cursor" {
-            scan.alias(&dir.join("agent"));
-        }
-    }
     let result = &mut scan.result;
-    result.alternatives.sort_by(|a, b| {
+    result.alternatives[on_path..].sort_by(|a, b| {
         (a.version == "unversioned")
             .cmp(&(b.version == "unversioned"))
             .then_with(|| version::compare(provider, &b.version, &a.version))
@@ -190,33 +222,42 @@ fn safe_path(path: &Path) -> bool {
             .any(|root| path.starts_with(root))
 }
 
-// Follow only the alias itself, never a redirected directory within the
-// package. Normalize relative links before touching their destination.
-fn alias_target(alias: &Path) -> Option<PathBuf> {
-    let mut current = alias.to_owned();
-    for _ in 0..8 {
-        if !safe_path(&current) {
-            return None;
-        }
-        let meta = current.symlink_metadata().ok()?;
-        if !meta.is_symlink() {
-            return (meta.is_file() && current.canonicalize().ok()? == current).then_some(current);
-        }
-        let target = current.parent()?.join(fs::read_link(&current).ok()?);
-        current.clear();
-        for part in target.components() {
-            match part {
-                Component::ParentDir => {
-                    if !current.pop() {
-                        return None;
-                    }
+// Follow real symlinks (including relative links and linked parent directories).
+// Package internals are validated independently. Never run a package shim.
+pub(in crate::providers::registry) fn resolve_alias(
+    provider: &str,
+    alias: &Path,
+) -> Option<PathBuf> {
+    if !safe_path(alias) {
+        return None;
+    }
+    let file = alias.canonicalize().ok()?;
+    if !safe_path(&file) || !file.is_file() {
+        return None;
+    }
+    if provider == "codex" && file.ends_with("@openai/codex/bin/codex.js") {
+        let root = file.parent()?.parent()?;
+        for dir in [
+            root.join("node_modules/@openai/codex-darwin-arm64"),
+            root.with_file_name("codex-darwin-arm64"),
+            root.to_owned(),
+        ] {
+            for name in ["bin/codex", "codex/codex"] {
+                let native = dir.join("vendor/aarch64-apple-darwin").join(name);
+                if let Ok(path) = native.canonicalize()
+                    && safe_path(&path)
+                    && path.is_file()
+                {
+                    return Some(path);
                 }
-                Component::CurDir => (),
-                _ => current.push(part.as_os_str()),
             }
         }
+        return None;
     }
-    None
+    if provider == "cursor" && !file.ends_with("cursor-agent") {
+        return None;
+    }
+    Some(file)
 }
 
 struct Scan<'a> {
@@ -246,40 +287,42 @@ impl Scan<'_> {
                 file.push(entry);
             }
             if file.canonicalize().as_deref().ok() == Some(&file) {
-                self.consider(file);
+                self.consider(file.clone(), file);
             }
         }
     }
 
-    fn alias(&mut self, alias: &Path) {
-        let Some(file) = alias_target(alias) else {
-            return;
-        };
-        if self.provider == "codex" && file.ends_with("@openai/codex/bin/codex.js") {
-            let root = file.parent().unwrap().parent().unwrap();
-            // Native optional dependency may be nested or hoisted. Never
-            // execute the JS shim or resolve arbitrary package metadata.
-            for dir in [
-                root.join("node_modules/@openai/codex-darwin-arm64"),
-                root.with_file_name("codex-darwin-arm64"),
-                root.to_owned(),
-            ] {
-                let native = dir.join("vendor/aarch64-apple-darwin/bin/codex");
-                if let Ok(path) = native.canonicalize()
-                    && safe_path(&path)
-                {
-                    self.consider(path);
-                    return;
-                }
-            }
+    // Grok Build owns a separate ACP implementation. Its installer can
+    // redirect both public Cursor commands, but neither alias grants access.
+    fn dispatcher(&mut self, alias: &Path) -> bool {
+        if let Ok(file) = alias.canonicalize()
+            && safe_path(&file)
+            && file.is_file()
+            && file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    matches!(name, "agent-host" | "grok") || name.starts_with("agent-host-")
+                })
+        {
+            self.reject("path", None, "grok");
+            return true;
         }
-        if self.provider == "cursor" && !file.ends_with("cursor-agent") {
-            if alias.ends_with("cursor-agent") {
+        false
+    }
+
+    fn alias(&mut self, alias: &Path) {
+        let Some(file) = resolve_alias(self.provider, alias) else {
+            if self.provider == "cursor"
+                && !self.dispatcher(alias)
+                && alias.ends_with("cursor-agent")
+                && alias.exists()
+            {
                 self.reject("path", None, "unsupported");
             }
             return;
-        }
-        self.consider(file);
+        };
+        self.consider(file, alias.to_owned());
     }
 
     fn reject(&mut self, origin: &'static str, version: Option<&str>, reason: &'static str) {
@@ -293,11 +336,13 @@ impl Scan<'_> {
         }
     }
 
-    fn consider(&mut self, path: PathBuf) {
+    fn consider(&mut self, path: PathBuf, alias: PathBuf) {
         if !self.seen.insert(path.clone()) {
             return;
         }
-        let origin = if path.starts_with("/opt/homebrew/Caskroom")
+        let origin = if path.to_str().is_some_and(|s| s.contains("/node_modules/")) {
+            "npm"
+        } else if path.starts_with("/opt/homebrew/Caskroom")
             || path.starts_with("/usr/local/Caskroom")
         {
             "homebrew"
@@ -328,11 +373,13 @@ impl Scan<'_> {
                 .find(|v| version::recognized(self.provider, v));
             return self.reject(origin, ver, if ver.is_some() { "layout" } else { "shim" });
         };
-        if self.provider == "claude" && version == "unversioned" {
+        if version == "unversioned" {
             self.result.alternatives.push(Candidate {
+                alias,
                 path,
                 version,
-                origin: "path",
+                origin,
+                requires_download: false,
             });
             return;
         }
@@ -343,7 +390,11 @@ impl Scan<'_> {
             return self.reject(origin, Some(&version), "layout");
         }
         self.result.alternatives.push(Candidate {
+            alias,
             path,
+            requires_download: self.provider == "cursor"
+                && version != super::CURSOR.version
+                && version != super::native::CURSOR_INSTALL,
             version,
             origin,
         });

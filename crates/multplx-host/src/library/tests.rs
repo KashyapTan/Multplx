@@ -580,3 +580,240 @@ fn old_entries_keep_manual_bindings_until_explicit_reapproval() {
     .unwrap();
     assert_eq!(f.list()["items"][0]["enabled"], false);
 }
+
+#[test]
+fn conversation_grant_never_becomes_a_role_wide_grant_on_reopen() {
+    let f = Fixture::new();
+    let dir = skill(&f.user, "agents", "personal", "read");
+    let row = f.scan()["items"][0].clone();
+    assert_eq!(row["source_path"], json!(dir.join("SKILL.md")));
+    let mut selected = choice(&row, true);
+    selected["conversation_id"] = json!("conversation-2");
+    f.run(json!({"kind":"library_apply","choices":[selected]}))
+        .unwrap();
+    let saved = f.list()["items"][0].clone();
+    assert_eq!(saved["conversation_id"], "conversation-2");
+    assert!(
+        !fs::read_to_string(f.file())
+            .unwrap()
+            .contains("source_path")
+    );
+    let for_chat = |chat| {
+        approved_for_conversation(&f.root, None, None, "codex", "researcher", chat, None).unwrap()
+    };
+    assert!(for_chat(None).is_empty());
+    assert!(for_chat(Some("conversation-1")).is_empty());
+    assert_eq!(for_chat(Some("conversation-2")).len(), 1);
+    assert!(
+        approved_for_conversation(
+            &f.root,
+            None,
+            None,
+            "codex",
+            "reviewer",
+            Some("conversation-2"),
+            None
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let mut wrong = choice(&saved, true);
+    wrong["conversation_id"] = json!("../../elsewhere");
+    assert!(
+        f.run(json!({"kind":"library_apply","choices":[wrong]}))
+            .is_err()
+    );
+    fs::write(dir.join("guide.md"), "new").unwrap();
+    assert!(for_chat(Some("conversation-2")).is_empty());
+    assert_eq!(f.list()["items"][0]["changed"], true);
+}
+
+#[test]
+fn shared_skill_aliases_fold_only_equivalent_live_bundles_and_keep_reviewed_origins() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let shared = skill(&f.user, "collection", "guide", "Read the guide.");
+    let plugin = f.user.join(".codex/plugins/local/example");
+    let plugin_link = plugin.join("skills/guide");
+    let cursor_link = f.user.join(".cursor/skills/alias");
+    let claude_link = f.user.join(".claude/skills");
+    fs::create_dir_all(cursor_link.parent().unwrap()).unwrap();
+    symlink(&shared, &cursor_link).unwrap();
+    f.save(&f.scan()["items"][0], true).unwrap();
+    let saved = f.list()["items"][0].clone();
+    assert_eq!(saved["source"], "cursor");
+    let agents = f.user.join(".agents/skills/guide");
+    for (alias, target) in [
+        (&plugin_link, shared.as_path()),
+        (&agents, shared.as_path()),
+        (&claude_link, shared.parent().unwrap()),
+    ] {
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        symlink(target, alias).unwrap();
+    }
+
+    // The read-only discovery has four distinct policy and grant origins.
+    // The settings view presents one reviewed choice and all search sources.
+    assert_eq!(discovery::scan(&f.user, None).items.len(), 4);
+    let first = f.scan();
+    let rows = first["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{first}");
+    let row = &rows[0];
+    let mut sources = vec![row["source"].as_str().unwrap()];
+    sources.extend(
+        row["alternate_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap()),
+    );
+    sources.sort_unstable();
+    assert_eq!(sources, ["claude", "codex", "cursor", "shared"]);
+    assert!(row["plugin"] == "example" || row["alternate_plugins"] == json!(["example"]));
+    assert!(
+        row["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("Identical copies"))
+    );
+    assert_eq!(row["id"], saved["id"]);
+    for provider in PROVIDERS {
+        let access = approved(&f.root, None, provider, "researcher").unwrap();
+        assert_eq!(access.len(), 1);
+        assert_eq!(access[0].id, saved["id"].as_str().unwrap());
+    }
+    let scan = f.scan();
+    assert_eq!(scan["items"].as_array().unwrap().len(), 1);
+    assert_eq!(scan["items"][0]["id"], saved["id"]);
+    // A provider opt-out blocks the reviewed alias, never a substitution.
+    let settings = f.user.join(".cursor/cli-config.json");
+    fs::write(&settings, r#"{"skillOverrides":{"alias":"off"}}"#).unwrap();
+    let scan = f.scan();
+    assert_eq!(scan["items"].as_array().unwrap().len(), 2);
+    assert_eq!(scan["items"][0]["id"], saved["id"]);
+    assert_eq!(scan["items"][0]["disabled"], true);
+    assert_eq!(scan["items"][1]["imported"], false);
+    assert!(
+        approved(&f.root, None, "claude", "researcher")
+            .unwrap()
+            .is_empty()
+    );
+    // Removing a link never redirects an existing grant to a lookalike.
+    fs::remove_file(settings).unwrap();
+    fs::remove_file(cursor_link).unwrap();
+    let scan = f.scan();
+    assert_eq!(scan["items"].as_array().unwrap().len(), 2);
+    assert_eq!(scan["items"][0]["id"], saved["id"]);
+    assert_eq!(scan["items"][0]["enabled"], false);
+    assert_eq!(scan["items"][1]["imported"], false);
+    assert!(
+        approved(&f.root, None, "codex", "researcher")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn distinct_metadata_and_saved_destinations_survive_deduplication_and_project_scan() {
+    let f = Fixture::new();
+    let first = skill(&f.user, "agents", "guide", "Read the guide.");
+    let second = skill(&f.user, "codex", "guide", "Read the guide.");
+    let alt = second.join("SKILL.md");
+    let original = fs::read_to_string(first.join("SKILL.md")).unwrap();
+    let updated = original.replace("name: guide", "name: guide\nmetadata:\n  version: 2");
+    fs::write(&alt, &updated).unwrap();
+    let scan = f.scan();
+    assert_eq!(scan["items"].as_array().unwrap().len(), 2);
+    let mut choices = Vec::new();
+    for row in scan["items"].as_array().unwrap() {
+        let mut dest = choice(row, true);
+        dest["providers"] = if row["source"] == "shared" {
+            json!(["claude"])
+        } else {
+            json!(["cursor"])
+        };
+        choices.push(dest);
+    }
+    f.run(json!({"kind":"library_apply","choices":choices}))
+        .unwrap();
+    fs::write(&alt, &original).unwrap();
+    let scan = f.scan();
+    let rows = scan["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let changed = rows.iter().find(|r| r["changed"] == true).unwrap();
+    assert_eq!(changed["providers"], json!(["cursor"]));
+    assert!(
+        approved(&f.root, None, "cursor", "researcher")
+            .unwrap()
+            .is_empty()
+    );
+    let mut renew = choice(changed, true);
+    renew["providers"] = json!(["cursor"]);
+    f.run(json!({"kind":"library_apply","choices":[renew]}))
+        .unwrap();
+    let project = f.root.join("project");
+    skill(&project, "agents", "guide", "Read the guide.");
+    let scoped = execute(
+        &f.root,
+        Some(Scope::new("project", &project, true)),
+        &serde_json::from_value(json!({"kind":"library_scan","project_id":"project"})).unwrap(),
+    )
+    .unwrap();
+    let rows = scoped["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .any(|r| r["project_id"] == "project" && r["imported"] == false)
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["imported"] == true && r["enabled"] == true)
+            .count(),
+        2
+    );
+    let claude = approved(&f.root, None, "claude", "researcher").unwrap();
+    let cursor = approved(&f.root, None, "cursor", "researcher").unwrap();
+    assert_eq!((claude.len(), cursor.len()), (1, 1));
+    assert_ne!(claude[0].id, cursor[0].id);
+    assert!(
+        approved(&f.root, None, "codex", "researcher")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn embedded_secret_points_to_the_reviewed_helper_without_disclosing_its_contents() {
+    let f = Fixture::new();
+    let dir = skill(&f.user, "collection", "guide", "Use the helper.");
+    let alias = f.user.join(".cursor/skills/guide");
+    fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let helper = "scripts/query.py";
+    fs::create_dir(dir.join("scripts")).unwrap();
+    let input = "token = 'fixture-private-value'\n";
+    fs::write(dir.join(helper), input).unwrap();
+    let scan = f.scan();
+    let row = &scan["items"][0];
+    assert_eq!(row["source_path"], json!(alias.join(helper)));
+    assert!(
+        row["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("environment variable")
+    );
+    assert!(row["detail"].as_str().unwrap().contains(helper));
+    assert!(!scan.to_string().contains("fixture-private-value"));
+    assert!(!scan.to_string().contains(dir.to_str().unwrap()));
+    assert!(f.save(row, true).is_err());
+    assert!(!f.file().exists());
+    assert_eq!(fs::read_to_string(dir.join(helper)).unwrap(), input);
+    fs::write(dir.join(helper), "token = os.getenv('SERVICE_TOKEN')\n").unwrap();
+    let refreshed = f.scan();
+    let ready = &refreshed["items"][0];
+    assert!(ready["blocked"].is_null());
+    assert_eq!(ready["source_path"], json!(alias.join("SKILL.md")));
+    assert_eq!(ready["enabled"], false);
+    f.save(ready, true).unwrap();
+}

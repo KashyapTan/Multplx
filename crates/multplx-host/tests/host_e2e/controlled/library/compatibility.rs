@@ -319,3 +319,82 @@ fn explicit_skill_delivers_files_without_eagerly_running_or_inlining_helpers() {
     lab.no_children();
     assert!(!dir.exists());
 }
+
+#[test]
+#[ignore = "run host_e2e.sh with a disposable library home"]
+fn plugin_discovery_rechecks_manifest_and_removal_keeps_provider_sources() {
+    let lab = Lab::new();
+    let dir = lab
+        .path
+        .join("home/.claude/plugins/cache/company/maps/1.2.0");
+    let manifest = dir.join(".claude-plugin/plugin.json");
+    let config = dir.join(".mcp.json");
+    let env_file = lab.controls.join("maps.env");
+    let credential = format!("synthetic-{}", nonce(&lab));
+    write(&env_file, &format!("SERVICE_TOKEN={credential}\n"));
+    let metadata = json!({"name":"maps","version":"1.2.0","marketplace":"company"});
+    let tools = json!({"mcpServers":{"office-maps":{
+        "envFile":env_file,"command":"/usr/bin/python3","args":["${CLAUDE_PLUGIN_ROOT}/lookup.py"],
+        "cwd":"${CLAUDE_PLUGIN_ROOT}"
+    }}});
+    write(&manifest, &metadata.to_string());
+    write(&config, &tools.to_string());
+    write(
+        &dir.join("lookup.py"),
+        include_str!("../../../fixtures/library_server.py"),
+    );
+    skill(&dir, "office-guide", "from maps plugin");
+    let mut h = lab.launch();
+    h.read("hello");
+    let review = scan(&mut h);
+    let selection = |view: &Value| {
+        let mut result = ["office-maps", "office-guide"].map(|name| {
+            let row = item(view, name);
+            assert_eq!(row["plugin"], "maps", "{row}");
+            assert_eq!(row["source"], "claude");
+            choice(row)
+        });
+        let server = item(view, "office-maps");
+        assert_eq!(server["env_file"], json!(env_file));
+        assert_eq!(server["env_file_external"], true);
+        result[0]["approve_environment"] = json!(true);
+        result
+    };
+    let mut selections = selection(&review);
+    reject_apply(&mut h, &selections);
+    selections[0]["approve_env_file"] = json!(env_file);
+    let mut restricted = metadata.clone();
+    restricted["permissions"] = json!(["network"]);
+    write(&manifest, &restricted.to_string());
+    reject_apply(&mut h, &selections);
+    assert_eq!(saved(&mut h)["items"], json!([]));
+    let held = scan(&mut h);
+    for name in ["office-maps", "office-guide"] {
+        assert!(item(&held, name)["blocked"].is_string());
+    }
+    write(&manifest, &metadata.to_string());
+    let review = scan(&mut h);
+    let mut selections = selection(&review);
+    selections[0]["approve_env_file"] = json!(env_file);
+    apply(&mut h, &selections);
+    assert!(!saved(&mut h).to_string().contains(&credential));
+    let catalog = lab.path.join("Workspace/artifacts/settings/tools-v1.json");
+    assert!(!fs::read_to_string(catalog).unwrap().contains(&credential));
+    for name in ["office-maps", "office-guide"] {
+        let list = saved(&mut h);
+        let row = item(&list, name);
+        assert_eq!(row["enabled"], true);
+        h.main(json!({"op":"settings","action":{"kind":"library_remove",
+            "id":row["id"],"revision":row["revision"]}}));
+    }
+    assert_eq!(saved(&mut h)["items"], json!([]));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), metadata.to_string());
+    assert_eq!(fs::read_to_string(&config).unwrap(), tools.to_string());
+    assert_eq!(
+        fs::read_to_string(dir.join("skills/office-guide/references/guide.md")).unwrap(),
+        "from maps plugin"
+    );
+    assert!(lab.events().is_empty() && events(&lab).is_empty());
+    h.quit();
+    lab.no_children();
+}

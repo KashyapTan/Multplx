@@ -17,7 +17,7 @@ use std::{
 
 const MESSAGE: &str = "Literal $ambient and $project-ambient with echo $HOME";
 
-fn responses(listener: TcpListener, changed: bool) {
+fn responses(listener: TcpListener, changed: bool, shared: bool) {
     for (i, exchange) in listener.incoming().take(3).enumerate() {
         let mut conn = BufReader::new(exchange.unwrap());
         conn.get_ref()
@@ -47,7 +47,7 @@ fn responses(listener: TcpListener, changed: bool) {
         ] {
             assert!(wire.contains(tool), "missing dynamic tool {tool}");
         }
-        assert!(!wire.contains("ambient-skill-marker"));
+        assert_eq!(wire.contains("ambient-skill-marker"), shared);
         assert!(wire.contains(MESSAGE));
         assert!(!wire.contains("private-mcp-marker"));
         assert!(!wire.contains("private-shell-marker"));
@@ -184,7 +184,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                 assert_eq!(v["result"]["exitCode"], 0);
                 let environment = v["result"]["stdout"].as_str().unwrap();
                 assert!(environment.contains("PATH="));
-                assert!(!environment.contains("private-shell-marker"));
+                assert!(environment.contains("EXAMPLE=private-shell-marker"));
                 checked_environment = true;
                 continue;
             }
@@ -196,12 +196,14 @@ fn exercise(cfg: &mut Config, port: u16) {
                 saw_untrusted_hook = true;
             }
             // This translation exists only in the isolated test harness.
-            // Verify the actual mock provider first. Production only accepts
-            // OpenAI and refuses the signed-out account below.
+            // Legacy private sessions expect OpenAI. Native sessions use the
+            // actual custom provider and a synthetic account response.
             if mock {
                 if v["result"]["config"].is_object() {
                     assert_eq!(v["result"]["config"]["model_provider"], "fixture");
-                    v["result"]["config"]["model_provider"] = json!("openai");
+                    if !shared {
+                        v["result"]["config"]["model_provider"] = json!("openai");
+                    }
                     if shared {
                         let effective = &v["result"]["config"];
                         assert_eq!(effective["agents"]["enabled"], false);
@@ -235,7 +237,9 @@ fn exercise(cfg: &mut Config, port: u16) {
                 ] {
                     if let Some(id) = v.pointer_mut(path) {
                         assert_eq!(*id, "fixture");
-                        *id = json!("openai");
+                        if !shared {
+                            *id = json!("openai");
+                        }
                     }
                 }
             }
@@ -251,22 +255,18 @@ fn exercise(cfg: &mut Config, port: u16) {
                     if let Some(method) = v["method"].as_str() {
                         previous = method.into()
                     }
-                    if matches!(v["method"].as_str(), Some("thread/start" | "thread/resume")) {
+                    if shared
+                        && matches!(v["method"].as_str(), Some("thread/start" | "thread/resume"))
+                    {
+                        assert!(v["params"]["config"]["skills"].is_null());
+                    }
+                    if !shared
+                        && matches!(v["method"].as_str(), Some("thread/start" | "thread/resume"))
+                    {
                         let disabled = v["params"]["config"]["skills"]["config"]
                             .as_array()
                             .unwrap();
                         assert!(disabled.iter().all(|s| s["enabled"] == false));
-                        if shared {
-                            assert!(disabled.iter().any(|s| {
-                                s["path"]
-                                    == json!(
-                                        cfg.codex_home
-                                            .as_ref()
-                                            .unwrap()
-                                            .join("skills/ambient/SKILL.md")
-                                    )
-                            }));
-                        }
                     }
                     match v["method"].as_str() {
                         Some("accountSession/list") if mock && shared => {
@@ -283,13 +283,23 @@ fn exercise(cfg: &mut Config, port: u16) {
                         }
                         Some("thread/start") => {
                             assert!(mock && !resume);
-                            v["params"]["modelProvider"] = json!("fixture");
+                            if shared {
+                                assert_eq!(v["params"]["modelProvider"], "fixture");
+                            } else {
+                                v["params"]["modelProvider"] = json!("fixture");
+                            }
                         }
                         Some("thread/resume") => {
                             assert!(mock && resume);
                             let mut params = v["params"].clone();
                             let config = params["config"].as_object_mut().unwrap();
                             config.remove("skills");
+                            if shared {
+                                assert_eq!(
+                                    config.remove("mcp_servers"),
+                                    Some(json!({"example":cfg.mcp_servers[0].entry}))
+                                );
+                            }
                             if config.is_empty() {
                                 params.as_object_mut().unwrap().remove("config");
                             }
@@ -336,7 +346,7 @@ fn exercise(cfg: &mut Config, port: u16) {
                     }
                     Event::Blocked(e) => panic!("Blocked by {e}"),
                     Event::Ready { session, .. } => {
-                        assert_eq!(saw_server, !shared);
+                        assert!(saw_server);
                         if resume {
                             assert_eq!(Some(&session), cfg.resume.as_ref())
                         }
@@ -423,6 +433,9 @@ fn run_case(changed: bool, shared: bool) {
     std::fs::write(project_skill.join("SKILL.md"),"---\nname: project-ambient\ndescription: ambient-skill-marker\n---\nambient-skill-marker\n").unwrap();
     let executable = PathBuf::from(std::env::var_os("MX_TEST_CODEX").unwrap());
     assert!(executable.is_absolute());
+    // Like production discovery, invoke the canonical binary. Invoking a
+    // symlink breaks sandbox-exec when Codex starts its file-system helper.
+    let executable = executable.canonicalize().unwrap();
     let mut cfg = Config {
         provider: "codex".into(),
         version: version(&executable, &home),
@@ -458,17 +471,17 @@ set={{EXAMPLE="private-shell-marker"}}
 enabled=true
 [projects."/synthetic/unrelated"]
 trust_level="trusted"
-[mcp_servers."local.test"]
-command="/usr/bin/touch"
-args=["{}/mcp.events"]
+[mcp_servers.native]
+command="{}/native/mcp-fixture"
+args=[]
 env={{TOKEN="private-mcp-marker"}}
 [mcp_servers.local_disabled]
 command="/usr/bin/touch"
-args=["{}/mcp.events"]
+args=["{}/disabled.events"]
 enabled=false
 [mcp_servers.work]
 url="http://{}/mcp"
-enabled=true
+enabled=false
 [mcp_servers.disabled]
 url="http://127.0.0.1:1/mcp"
 enabled=false
@@ -495,26 +508,21 @@ enabled=false
             "---\nname: ambient\ndescription: ambient-skill-marker\n---\nambient-skill-marker\n",
         )
         .unwrap();
-        cfg.codex_inactive_servers = ["disabled", "local.test", "local_disabled", "work"]
-            .map(String::from)
-            .into();
+        let native = root.join("native");
+        std::fs::create_dir(&native).unwrap();
+        fixture(&native);
+        cfg.mcp_servers = vec![fixture(&root)];
         std::fs::create_dir(cli.join("sessions")).unwrap();
         std::fs::write(cli.join("sessions/fixture"), "unrelated synthetic session").unwrap();
         cfg.codex_home = Some(cli.clone());
         cfg.codex_store = Some("file".into());
-        cfg.codex_shell = Some(
-            codex::ShellPolicy::read(&json!({
-                "inherit":"core", "exclude":["*_TOKEN"], "set":{"EXAMPLE":"private-shell-marker"}
-            }))
-            .unwrap(),
-        );
         cfg.existing_codex = Some("a".repeat(64));
         cfg.account = Some(format!(
             "cli:{:x}",
             Sha256::digest(
                 json!([
                     "codex",
-                    "openai",
+                    "fixture",
                     "chatgpt",
                     "cli",
                     cfg.existing_codex,
@@ -541,7 +549,7 @@ enabled=false
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || responses(listener, changed));
+    let server = thread::spawn(move || responses(listener, changed, shared));
     exercise(&mut cfg, port);
     cfg.instructions = "Revised assignment".into();
     if changed {
@@ -552,6 +560,7 @@ enabled=false
     if let Some(path) = std::env::var_os("MX_TEST_CODEX_NEXT") {
         cfg.executable = PathBuf::from(path);
         assert!(cfg.executable.is_absolute());
+        cfg.executable = cfg.executable.canonicalize().unwrap();
         cfg.version = version(&cfg.executable, &cfg.home);
     }
     exercise(&mut cfg, port);
@@ -570,8 +579,16 @@ enabled=false
             std::fs::read_to_string(cli.join("sessions/fixture")).unwrap(),
             "unrelated synthetic session"
         );
-        assert!(!root.join("mcp.events").exists());
-        return;
+        assert!(!root.join("disabled.events").exists());
+        let native_log = std::fs::read_to_string(root.join("native/mcp.events")).unwrap();
+        assert_eq!(
+            native_log
+                .lines()
+                .filter(|&line| line == "launched")
+                .count(),
+            2
+        );
+        assert!(!native_log.contains("tools/call"));
     }
     let log = std::fs::read_to_string(root.join("mcp.events")).unwrap();
     assert_eq!(log.lines().filter(|&line| line == "launched").count(), 2);

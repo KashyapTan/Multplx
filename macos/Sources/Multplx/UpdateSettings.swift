@@ -36,7 +36,7 @@ struct UpdateRequest: Encodable, Sendable {
         var id: String { kind }
         var isCodexRecovery: Bool { kind == "recover" && component == "codex" }
         var confirmation: String {
-            let base = "Multplx checks this version and any unfinished work before making changes. Saved messages stay in place."
+            let base = "Multplx checks the installation and saved work. A session check may run provider hooks or connect to tools. Messages stay paused and no prompt is sent."
             guard isCodexRecovery else { return base }
             return base + "\n\nRecovering allows managed Codex hooks. " + ProviderSetup.hookNotice
         }
@@ -89,7 +89,7 @@ struct UpdateSettings: View {
                             HStack {
                                 Text(item.title)
                                 Spacer()
-                                let fallback = item.state == "missing" ? "No workspace copy" : "Unavailable"
+                                let fallback = item.state == "missing" ? "No verified installation" : "Unavailable"
                                 Text(verbatim: item.version ?? fallback).foregroundStyle(AstraStyle.muted)
                             }
                         }

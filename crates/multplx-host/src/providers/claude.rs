@@ -1,7 +1,6 @@
 //! One guarded Claude Code process per turn. Only the host may queue work.
 //! The registry gates real deployments separately from protocol qualification.
-//! The vendor CLI owns sign-in, history and refresh. A shared profile always
-//! requires explicit selection and can never initiate a login or logout.
+//! The installed CLI owns sign-in, history, settings and refresh.
 use super::common::*;
 use crate::tools::Mcp;
 use serde_json::{Value, json};
@@ -10,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 mod account;
 mod control;
+mod native;
 mod profile;
+mod usage;
 pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
 mod stream;
 
@@ -54,6 +55,8 @@ pub struct Adapter {
     pending: HashMap<String, String>,
     calls: HashMap<String, (String, Value)>,
     stream: stream::Blocks,
+    native: native::Native,
+    usage_available: bool,
 }
 
 fn token(v: &Value) -> Result<&str, Error> {
@@ -65,6 +68,14 @@ fn token(v: &Value) -> Result<&str, Error> {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         })
         .ok_or(Error::Protocol)
+}
+
+fn option(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:/[]".contains(&b))
 }
 
 fn uuid(bytes: &[u8], version: u8) -> String {
@@ -126,9 +137,14 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         || config.cursor_home.is_some()
         || config.usage_only && (!config.probe || config.account.is_none())
         || config.retry_private_login
-            && (!config.private_login
+        || config.discovery && (!config.probe || config.account.is_none())
+        || config.native_login
+            && (!profile::login_capable(config)
+                || !config.probe
+                || config.usage_only
+                || config.private_login
                 || config.account.is_some()
-                || config.existing_native.is_some())
+                || config.claude_home.is_none())
         || config.private_login
             && (!config.probe || config.claude_home.is_some() || config.usage_only)
     {
@@ -153,18 +169,14 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         return Err(Error::Auth);
     }
     let model = config.model.clone().unwrap_or_default();
-    if !config.probe && (!model.starts_with("claude-") || token(&json!(model)).is_err()) {
+    if !config.probe && !option(&model) {
         return Err(Error::Model);
     }
-    if config
-        .effort
-        .as_deref()
-        .is_some_and(|v| !matches!(v, "low" | "medium" | "high" | "xhigh" | "max"))
-    {
+    if !config.options.is_empty() || config.effort.as_deref().is_some_and(|v| !option(v)) {
         return Err(Error::Model);
     }
-    // As with the ACP bridge, the host's fixed role contract is the only
-    // permitted inventory. Probes never send tool definitions.
+    // Only the fixed role tools can use the host's SDK server.
+    // Native capabilities are authorized separately by the assignment.
     if !config.probe
         && !config.tools.is_empty()
         && config.tools != crate::tools::schemas(&config.role)
@@ -181,10 +193,13 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 
 impl AdapterProtocol for Adapter {
     fn args(&self) -> Vec<String> {
-        let file_tools = self.file_tools().join(",");
+        let mut tools = self.file_tools().to_vec();
+        if self.skills_selected() {
+            tools.push("Skill");
+        }
+        let file_tools = tools.join(",");
         let settings = self.launch_settings().to_string();
         let mut args = vec![
-            "--safe-mode",
             "-p",
             "--input-format",
             "stream-json",
@@ -193,10 +208,6 @@ impl AdapterProtocol for Adapter {
             "--verbose",
             "--include-partial-messages",
             "--replay-user-messages",
-            "--disable-slash-commands",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
             "--tools",
             &file_tools,
             "--permission-mode",
@@ -208,6 +219,11 @@ impl AdapterProtocol for Adapter {
             "--system-prompt-snapshot",
             "off",
         ];
+        // Print mode trusts the current project without an interactive prompt.
+        // Only the explicit full-access grant can activate project hooks.
+        if !self.config.probe && !self.full_access() {
+            args.extend(["--setting-sources", "user"]);
+        }
         if self.config.probe {
             args.push("--no-session-persistence");
         } else {
@@ -229,18 +245,7 @@ impl AdapterProtocol for Adapter {
     }
 
     fn status_args(&self) -> Option<Vec<String>> {
-        Some(
-            [
-                "--safe-mode",
-                "--setting-sources",
-                "",
-                "auth",
-                "status",
-                "--json",
-            ]
-            .map(String::from)
-            .into(),
-        )
+        Some(["auth", "status", "--json"].map(String::from).into())
     }
 
     fn status(&mut self, code: i32, v: Value) -> Result<(), Error> {
@@ -250,13 +255,7 @@ impl AdapterProtocol for Adapter {
         let allow_login = self.phase == Phase::New;
         self.phase = Phase::Finished;
         match account::Identity::read(&self.config, code, &v) {
-            // An explicit retry must first reconfirm the rejected private
-            // plan. Never launch again on the post-login status check.
-            Err(Error::ClaudePlan) if allow_login && self.config.retry_private_login => {
-                self.phase = Phase::SigningIn;
-            }
             Err(e) => return Err(e),
-            Ok(_) if allow_login && self.config.retry_private_login => return Err(Error::Stale),
             Ok(None) if allow_login => self.phase = Phase::SigningIn,
             Ok(None) => return Err(Error::Auth),
             Ok(Some(identity)) => {
@@ -269,18 +268,7 @@ impl AdapterProtocol for Adapter {
 
     fn login_args(&self) -> Option<Vec<String>> {
         // Use the native browser flow. The host never collects a URL or code.
-        (self.phase == Phase::SigningIn).then(|| {
-            [
-                "--safe-mode",
-                "--setting-sources",
-                "",
-                "auth",
-                "login",
-                "--claudeai",
-            ]
-            .map(String::from)
-            .into()
-        })
+        (self.phase == Phase::SigningIn).then(|| ["auth", "login"].map(String::from).into())
     }
 
     fn env(&self) -> Vec<(String, String)> {
@@ -399,9 +387,6 @@ impl Adapter {
 
     fn launch_settings(&self) -> Value {
         json!({
-            "autoMemoryEnabled":false,
-            "disableAllHooks":true,
-            "disableClaudeAiConnectors":true,
             "permissions":{
                 "ask": self.required_asks(),
                 "blockReadsOutsideWorkingDirectories":!self.full_access(),
@@ -422,14 +407,27 @@ impl Adapter {
         }
     }
 
+    fn skills_selected(&self) -> bool {
+        !self.config.probe
+            && !self.config.verify_checkpoint
+            && self
+                .config
+                .native_capabilities
+                .iter()
+                .any(|id| id.starts_with("skill:"))
+    }
+
     fn required_asks(&self) -> Vec<&'static str> {
-        // Explicit asks take precedence even in bypassPermissions. Leave
-        // any provider prompts to the normal guarded stdio decision path.
-        if self.full_access() {
-            return vec![];
+        let mut required = if self.full_access() {
+            vec![]
+        } else {
+            self.file_tools().to_vec()
+        };
+        // Claude evaluates explicit ask rules before inherited allows.
+        required.push("mcp__*");
+        if self.skills_selected() {
+            required.push("Skill");
         }
-        let mut required = self.file_tools().to_vec();
-        required.push("mcp__multplx__*");
         required
     }
 
@@ -446,9 +444,11 @@ impl Adapter {
         let digest = Sha256::digest(format!("{}\0{id}", self.session));
         self.turn = uuid(&digest, 8);
         self.phase = Phase::Sent;
+        let invoke = self.config.native_command_message.as_ref() == Some(&id)
+            && self.native.invocation(&content);
         Ok(vec![Output::Send(
             json!({"type":"user","session_id":self.session,
-            "uuid":self.turn,"client_composed":true,"parent_tool_use_id":null,
+            "uuid":self.turn,"client_composed":!invoke,"parent_tool_use_id":null,
             "message":{"role":"user","content":content}}),
         )])
     }
@@ -463,14 +463,13 @@ impl Adapter {
         if r["current_permission_mode"] != self.permission_mode() {
             return Err(Error::Policy);
         }
-        let identity = self.identity.as_ref().ok_or(Error::Auth)?;
+        let identity = self.identity.as_mut().ok_or(Error::Auth)?;
         identity.confirm(&r["account"])?;
         let binding = identity.binding.clone();
         let mut models = Vec::new();
         let mut levels = Vec::new();
-        for m in r["models"].as_array().ok_or(Error::Model)? {
-            if let Ok(id) = token(&m["resolvedModel"])
-                && id.starts_with("claude-")
+        for m in r["models"].as_array().into_iter().flatten() {
+            if let Some(id) = m["resolvedModel"].as_str().filter(|s| option(s))
                 && !models.iter().any(|s| s == id)
             {
                 models.push(id.to_owned());
@@ -479,7 +478,8 @@ impl Adapter {
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str())
-                    .filter(|level| matches!(*level, "low" | "medium" | "high" | "xhigh" | "max"))
+                    .filter(|level| option(level))
+                    .take(128)
                     .map(str::to_owned)
                     .collect();
                 if !self.config.probe
@@ -500,19 +500,27 @@ impl Adapter {
                 }
             }
         }
-        if models.is_empty() || (!self.config.probe && !models.contains(&self.model)) {
+        if !self.config.usage_only && models.is_empty()
+            || (!self.config.probe && !models.contains(&self.model))
+        {
             return Err(Error::Model);
         }
-        if !r["capabilities"]
+        self.usage_available = r["capabilities"]
             .as_array()
-            .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"))
-        {
-            return Err(Error::Unsupported);
-        }
-        // Defer all account and model publication until the same process has
-        // proved the effective policy and subscription state.
+            .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"));
+        self.native.initialize(r);
+        self.native.select_skills(&self.config.native_capabilities);
         self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
         self.discovery.extend(levels);
+        if self.config.probe && !self.config.usage_only {
+            for legacy in [&identity.legacy, &identity.prior_cli]
+                .into_iter()
+                .flatten()
+            {
+                self.discovery
+                    .push(event(Event::LegacyAccount(legacy.clone())));
+            }
+        }
         self.phase = Phase::Checking;
         Ok(vec![rpc("settings", json!({"subtype":"get_settings"}))])
     }
@@ -529,25 +537,18 @@ impl Adapter {
         {
             return Err(Error::Model);
         }
-        profile::managed::effective(r, self.launch_settings())?;
-        if applied["outsideFileToolReadsBlocked"] != !self.full_access()
-            || applied["outsideFileToolWritesBlocked"] != !self.full_access()
-        {
-            return Err(Error::Policy);
+        if !self.config.probe {
+            profile::managed::effective(r, &self.launch_settings(), self.full_access())?;
         }
+        self.native.settings(r);
         self.phase = Phase::Hooks;
         Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])
     }
 
     fn hooks(&mut self, r: &Value) -> Reply {
-        // Safe mode alone does not rule out managed hooks or forced plugins.
-        if r["safeMode"]["managedHooksStillApply"] != false
-            || r["policy"]["allDisabled"] != true
-            || r["policy"]["policyHookCount"] != 0
-            || r["hooks"] != json!([])
-            || r["events"] != json!([])
-        {
-            return Err(Error::Policy);
+        self.native.hooks(r);
+        if !self.usage_available || self.config.discovery {
+            return self.usage(&Value::Null);
         }
         self.phase = Phase::Usage;
         // Without skip_behaviors, the CLI scans other recent transcripts.
@@ -558,38 +559,50 @@ impl Adapter {
     }
 
     fn usage(&mut self, r: &Value) -> Reply {
-        // This is a current observation, not a spending limit. Recheck on
-        // every process before any turn can be submitted.
         let identity = self.identity.as_ref().ok_or(Error::Auth)?;
-        if r["subscription_type"] != identity.plan
-            || r["rate_limits_available"] != true
-            || r["rate_limits"]["extra_usage"]["is_enabled"] != false
-            || r.get("behaviors") != Some(&Value::Null)
-        {
-            return Err(Error::Billing);
+        let (sample, restriction) = identity.usage(r);
+        if self.config.probe {
+            if !self.config.usage_only {
+                self.discovery
+                    .push(event(Event::AccountDisplay(identity.display())));
+            }
+            if self.config.discovery {
+                self.phase = Phase::Inventory(0);
+                return Ok(vec![rpc("inventory-0", json!({"subtype":"mcp_status"}))]);
+            }
+            if let Some(sample) = sample {
+                self.discovery.push(event(sample));
+            }
+            return Ok(self.probed());
         }
-        if !self.config.probe && !self.config.tools.is_empty() {
+        if let Some(reason) = restriction
+            && !self.config.verify_checkpoint
+        {
+            return Err(reason);
+        }
+        if !self.config.tools.is_empty() {
             // SDK discovery runs concurrently with account checks. Never send
             // a prompt until this particular process has the role inventory.
             self.phase = Phase::Listing;
             return Ok(self.inventory_request().into_iter().collect());
         }
-        if self.config.probe {
-            let mut out = std::mem::take(&mut self.discovery);
-            if !self.config.usage_only {
-                out.push(event(Event::AccountDisplay(identity.display())));
-            }
-            if let Some(sample) = identity.usage(&r["rate_limits"]) {
-                out.push(event(sample));
-            } else if self.config.usage_only {
-                // No window sample does not mean the user reached a limit.
-                return Err(Error::Protocol);
-            }
-            self.phase = Phase::Finished;
-            out.push(event(Event::Probed));
-            return Ok(out);
+        if !self.config.native_capabilities.is_empty() {
+            self.phase = Phase::Inventory(0);
+            return Ok(vec![rpc("inventory-0", json!({"subtype":"mcp_status"}))]);
         }
         Ok(self.ready())
+    }
+
+    fn probed(&mut self) -> Vec<Output> {
+        let mut out = std::mem::take(&mut self.discovery);
+        if self.config.discovery {
+            out.push(event(Event::NativeInventory(
+                std::mem::take(&mut self.native).finish(),
+            )));
+        }
+        self.phase = Phase::Finished;
+        out.push(event(Event::Probed));
+        out
     }
 
     fn ready(&mut self) -> Vec<Output> {
