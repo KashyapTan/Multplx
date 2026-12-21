@@ -8,7 +8,7 @@ struct ProviderDiagnosticsView: View {
     var body: some View {
         AstraDisclosure("Provider diagnostics") {
             DiagnosticsPanel(connections: connections, provider: provider)
-                .id([connections.host?.snapshot?.ownerID, connections.info(provider)?.account,
+                .id([provider.rawValue, connections.host?.snapshot?.ownerID, connections.diagnosticsAccount(provider),
                      connections.info(provider)?.version, connections.info(provider)?.authSource])
         }
     }
@@ -108,6 +108,22 @@ private struct DiagnosticsPanel: View {
         .padding(10)
         .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
         .task { await refresh() }
+        .onChange(of: connections.verifying?.provider == provider) { _, checking in
+            // Setup can also verify while this panel is open. Drop stale
+            // feedback on start and a previous report if that check fails.
+            guard !working else { return }
+            if checking {
+                notice = nil
+            } else if connections.notice(provider) != nil {
+                clearReport()
+            }
+        }
+    }
+
+    private func clearReport() {
+        result = nil
+        inventory = nil
+        copied = false
     }
 
     @ViewBuilder private func summary(_ health: ProviderHealth) -> some View {
@@ -220,8 +236,10 @@ private struct DiagnosticsPanel: View {
                 }
             default:
                 if let review = connections.reviewAccount(provider) {
-                    await connections.verify(review)
-                    notice = connections.notice(provider)
+                    clearReport()
+                    if !(await connections.verify(review)) {
+                        notice = connections.notice(provider) ?? "Review the provider status and retry verification."
+                    }
                 } else if original.canPreview {
                     connections.preview(provider)
                     await connections.previewFinished(provider)

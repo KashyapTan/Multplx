@@ -50,6 +50,7 @@ import Combine
     private var lastLookup: Task<Void, Never>?
     private let choose: @MainActor (ChatHarness) async -> URL?
     @Published private(set) var refreshingUsage: ChatHarness?
+    @Published private(set) var verifying: AccountReview?
     @Published private var usageFailure: [ChatHarness: String] = [:]
     private var pendingUsage: [ChatHarness: AccountReview] = [:]
     @Published private(set) var changingPlan = false
@@ -383,13 +384,31 @@ import Combine
         }
     }
 
-    func verify(_ review: AccountReview) async {
+    /// For SwiftUI identity only. A verifying host replaces the account with
+    /// its probe ID until the receipt. Never treat this as a live binding.
+    func diagnosticsAccount(_ provider: ChatHarness) -> String? {
+        guard let current = info(provider) else { return nil }
+        guard current.state == "connecting", current.account == nil,
+              let verifying, verifying.provider == provider, verifying.id == current.connectID,
+              verifying.target == host?.snapshot?.main?.target,
+              verifying.version == current.version, verifying.source == current.accountSource else {
+            return current.account
+        }
+        return verifying.account
+    }
+
+    @discardableResult
+    func verify(_ review: AccountReview) async -> Bool {
         let provider = review.provider
         guard let host, !changingPlan, active == nil, refreshingUsage == nil, pendingSignOut == nil, !signingOut,
-              review.source == .cli, [.connected, .verificationRequired, .planReview].contains(status(provider)), matches(review) else { return }
+              review.source == .cli, [.connected, .verificationRequired, .planReview].contains(status(provider)), matches(review) else { return false }
+        verifying = review
         refreshingUsage = provider
         messages[provider] = "Checking the original account…"
-        defer { refreshingUsage = nil }
+        defer {
+            verifying = nil
+            refreshingUsage = nil
+        }
         do {
             let receipt: NativeReceipt = try await host.request("verify_account",
                 Request(target: review.target, provider: provider.rawValue, account: review.account), id: review.id)
@@ -404,9 +423,11 @@ import Combine
             }
             messages[provider] = nil
             clearUsage(provider)
+            return true
         } catch {
             await host.refresh()
             messages[provider] = info(provider)?.reason ?? "Couldn’t verify the original account. Check the sign-in or disconnect it in Settings."
+            return false
         }
     }
 
