@@ -249,7 +249,7 @@ struct NativeChatConversation: View {
         let questions = controller.questions(for: agent)
         let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []
         return GeometryReader { geometry in
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
                     if agent.awaitingModel {
@@ -291,7 +291,7 @@ struct NativeChatConversation: View {
                 .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bottom) { item, bottom in
                     if item?.id == messages.last?.id { item?.transcriptEnd = bottom }
                 }
-                .chatConversationColumn()
+                .chatConversationColumn(gutter: .reserved)
                 .padding(.vertical, 30)
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)
             }

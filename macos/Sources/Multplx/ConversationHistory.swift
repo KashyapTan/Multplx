@@ -46,7 +46,7 @@ struct ConversationHistory: View {
                 .frame(minWidth: 200, idealWidth: 230, maxWidth: 340)
                 if let current {
                     VStack(alignment: .leading) {
-                        AstraScrollView {
+                        AstraScrollView(gutter: .reserved) {
                             VStack(alignment: .leading, spacing: 18) {
                                 if current.historyTruncated { EarlierMessagesNotice() }
                                 if let reason = current.reason {
@@ -59,7 +59,7 @@ struct ConversationHistory: View {
                                     HistoricalChatRequest(question: request, agent: current)
                                 }
                             }
-                            .chatConversationColumn(inset: 18)
+                            .chatConversationColumn(inset: 18, gutter: .reserved)
                             .padding(.vertical)
                             if current.messages.isEmpty && !current.historyTruncated { Text("No messages available").foregroundStyle(.secondary) }
                         }

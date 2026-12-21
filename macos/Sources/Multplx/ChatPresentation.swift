@@ -245,19 +245,20 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func chatConversationColumn(inset: CGFloat = ChatLayout.columnInset) -> some View {
-        modifier(ChatConversationColumn(inset: inset))
+    func chatConversationColumn(inset: CGFloat = ChatLayout.columnInset, gutter: AstraScrollGutter = .automatic) -> some View {
+        modifier(ChatConversationColumn(inset: inset, gutter: gutter))
     }
 }
 
 private struct ChatConversationColumn: ViewModifier {
     @Environment(\.chatReadingWidth) private var readingWidth
     let inset: CGFloat
+    let gutter: AstraScrollGutter
 
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: readingWidth.maximum)
-            .padding(.horizontal, inset)
+            .padding(gutter.insets(inset))
             .frame(maxWidth: .infinity)
     }
 }

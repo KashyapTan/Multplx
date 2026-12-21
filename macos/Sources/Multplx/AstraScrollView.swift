@@ -1,20 +1,57 @@
 import ScrollChrome
 import SwiftUI
 
+/// Reserve the larger of the initial native track and the installed
+/// Astra track. A document can mount before AppKit installs its scrollers.
+enum AstraScrollGutter {
+    case automatic, reserved
+
+    @MainActor var width: CGFloat {
+        guard self == .reserved else { return 0 }
+        return max(NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy),
+                   AstraScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+    }
+
+    /// Take the gutter out of the trailing margin to keep centered readers
+    /// aligned with their surrounding controls at every window width.
+    @MainActor func insets(_ margin: CGFloat) -> EdgeInsets {
+        let track = width
+        let leading = max(track, margin)
+        return EdgeInsets(top: 0, leading: leading, bottom: 0, trailing: leading - track)
+    }
+}
+
 /// Keep SwiftUI's original scrolling host for readers, lazy stacks, anchors
 /// and momentum. Only the scroller controls are customized.
 struct AstraScrollView<Content: View>: View {
     let axes: Axis.Set
     let content: Content
+    private let gutter: AstraScrollGutter
 
-    init(_ axes: Axis.Set = .vertical, @ViewBuilder content: () -> Content) {
+    init(_ axes: Axis.Set = .vertical, gutter: AstraScrollGutter = .automatic,
+         @ViewBuilder content: () -> Content) {
         self.axes = axes
+        self.gutter = gutter
         self.content = content()
     }
 
     var body: some View {
+        if axes == .vertical && gutter == .reserved {
+            // Pin the document to the outside width before the clip view is
+            // tiled. No observer, state update or visibility-dependent padding.
+            GeometryReader { viewport in
+                scroll(content
+                    .frame(width: max(0, viewport.size.width - gutter.width))
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading))
+            }
+        } else {
+            scroll(content)
+        }
+    }
+
+    private func scroll<Document: View>(_ document: Document) -> some View {
         ScrollView(axes) {
-            content.background {
+            document.background {
                 // A document-sized AppKit view would intercept accessibility hits on rows.
                 ScrollHostMarker(inDocument: true)
                     .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
