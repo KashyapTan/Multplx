@@ -501,3 +501,53 @@ fn unbound_tool_and_malformed_confirmation_are_never_authorized() {
             .any(|e| matches!(e, Event::Permission { .. }))
     );
 }
+
+#[test]
+fn pending_forms_leave_room_to_retire_the_call_without_blocking_another_server() {
+    let mut p = tool_turn();
+    let before = p.sent.len();
+    let field = json!({"team":{"type":"string"}});
+    let mut pending = Vec::new();
+    for id in 100..163 {
+        p.apply(form(json!(id), field.clone())).unwrap();
+        pending.push(prompt(&p, "team"));
+    }
+    assert_eq!(p.sent.len(), before);
+    p.apply(form(json!(163), field.clone())).unwrap();
+    assert_eq!(
+        p.current(),
+        &json!({"id":163,"result":{"action":"decline"}})
+    );
+
+    p.notify(
+        "item/started",
+        json!({
+            "threadId":"thread","turnId":"t","item":{"id":"second","type":"mcpToolCall",
+                "server":"other","tool":"read","status":"inProgress"}
+        }),
+    )
+    .unwrap();
+    let Input::Frame(mut other) = form(json!(164), field) else {
+        unreachable!()
+    };
+    other["params"]["serverName"] = json!("other");
+    p.apply(Input::Frame(other)).unwrap();
+    let live = prompt(&p, "team");
+
+    let events = p.events.len();
+    tool(&mut p, "first", false);
+    assert_eq!(p.events.len() - events, pending.len() + 1);
+    assert_eq!(p.sent.len() - before, pending.len() + 1);
+    for id in pending {
+        assert!(p.events[events..].contains(&Event::Resolved(id.clone())));
+        assert_eq!(p.apply(answer(&id, "late")), Err(Error::Stale));
+    }
+    for id in 100..=163 {
+        assert!(p.sent[before..].contains(&json!({"id":id,"result":{"action":"decline"}})));
+    }
+    p.apply(answer(&live, "still valid")).unwrap();
+    assert_eq!(
+        p.current(),
+        &json!({"id":164,"result":{"action":"accept","content":{"team":"still valid"}}})
+    );
+}

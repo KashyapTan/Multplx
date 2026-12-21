@@ -9,7 +9,7 @@ use crate::protocol::MAX_FRAME_BYTES;
 use std::{collections::HashSet, io, path::Path, process::Command, time::Duration};
 
 const MAX_MODELS: usize = 4096;
-const MAX_BATCH: usize = 128;
+pub(super) const MAX_BATCH: usize = 128;
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
     if config.discovery && !(config.probe && config.usage_only && config.account.is_some()) {

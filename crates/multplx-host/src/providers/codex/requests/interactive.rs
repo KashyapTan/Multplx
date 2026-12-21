@@ -438,6 +438,27 @@ impl Adapter {
                 event(Event::Progress(INTERACTIVE_REFUSAL.into())),
             ]);
         };
+        // One completion produces a decline and a resolution per outstanding
+        // form, plus the closing Tool event. Reserve that space at intake.
+        const MAX_FORMS_PER_CALL: usize = (crate::providers::driver::MAX_BATCH - 1) / 2;
+        if let Some(source) = &prompt.source
+            && self
+                .requests
+                .prompts
+                .values()
+                .filter_map(|p| p.source.as_ref())
+                .filter(|pending| pending.item == source.item)
+                .count()
+                >= MAX_FORMS_PER_CALL
+        {
+            return Ok(vec![
+                reply(rpc, decline(true)),
+                event(Event::Progress(
+                    "Declined an extra form because this tool has too many unanswered requests."
+                        .into(),
+                )),
+            ]);
+        }
         Ok(vec![self.prompt(prompt, false)])
     }
 
