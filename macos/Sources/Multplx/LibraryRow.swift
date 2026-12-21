@@ -185,9 +185,7 @@ struct LibraryRow: View {
                 if !expanded, let path = item.sourcePath { LibrarySourcePath(path: path) }
                 if let match = model.nativeMatch(for: item), let native = match.native {
                     Button("View \(match.name) in \(LibraryAudience.label(native.provider))") {
-                        model.source = ""
-                        model.query = match.name
-                        model.filters = LibraryFilters(provider: native.provider, type: match.typeLabel, origin: .native)
+                        model.reveal(match)
                     }
                     .accessibilityIdentifier("library-native-match-" + item.name)
                 } else if let navigate, item.kind == "mcp" {
