@@ -49,6 +49,7 @@ struct MessageComposer: View {
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
     var recipient: NativeAgent? = nil
+    var compact = false
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -125,17 +126,17 @@ struct MessageComposer: View {
             }
 
             HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
-                attachButton
                 if let recipient {
-                    AstraIconButton("Skills and tools", icon: "skill",
-                                    help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+                    if !compact { attachButton }
+                    toolsButton
                         .foregroundStyle(AstraStyle.muted)
                         .disabled(busy || content.unconfirmed)
-                        .accessibilityIdentifier(editorID + "-tools")
                         .popover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
                                  arrowEdge: .bottom) {
                             ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
                         }
+                } else {
+                    attachButton
                 }
                 editor
                 if onCancel == nil {
@@ -276,6 +277,33 @@ struct MessageComposer: View {
             }
             .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
             .disabled(content.sending || content.unconfirmed)
+    }
+
+    @ViewBuilder private var toolsButton: some View {
+        if compact {
+            // Home has room for one leading control. Keep file selection
+            // independent of opening the provider inventory.
+            Menu {
+                Button("Attach files…", action: pickFiles)
+                    .accessibilityIdentifier(editorID + "-attach")
+                Button("Skills and tools…", action: tools.show)
+                    .accessibilityIdentifier(editorID + "-tools")
+            } label: {
+                Image(systemName: "plus")
+                    .accessibilityLabel("Add files, skills or tools")
+                    .accessibilityIdentifier(editorID + "-add")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .contentShape(Rectangle())
+            .accessibilityLabel("Add files, skills or tools")
+            .accessibilityIdentifier(editorID + "-add")
+            .help("Add files, skills or tools. Type / or @ in chat to search.")
+        } else {
+            AstraIconButton("Skills and tools", icon: "skill",
+                            help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+                .accessibilityIdentifier(editorID + "-tools")
+        }
     }
 
     private var attachButton: some View {

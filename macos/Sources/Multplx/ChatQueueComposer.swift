@@ -83,7 +83,7 @@ struct ChatQueueComposer: View {
                     }
                     return canSend
                 },
-                retainedDraft: message, recipient: agent, onDraftStateChanged: onDraftStateChanged
+                retainedDraft: message, recipient: agent, compact: compact, onDraftStateChanged: onDraftStateChanged
             ) { text, files in
                 guard let target = agent?.target, let id = message.deliveryID, !drafts.managing,
                       (compact ? drafts.draft : drafts.current) === message,

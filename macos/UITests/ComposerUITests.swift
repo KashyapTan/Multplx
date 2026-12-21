@@ -188,7 +188,22 @@ extension ChatUITests {
     func testChatPicksFileAndKeepsUnsubmittedDraftWhenCancellingSelection() async throws {
         let app = try await launch(connectedChat: true)
         draft("Review invoice", in: app)
-        button("chat-composer-attach", app).click()
+        func attachFiles() throws {
+            let name = "Add files, skills or tools"
+            let add = app.windows["Multplx"].menuButtons.matching(NSPredicate(
+                format: "identifier == %@ OR label == %@ OR title == %@", "chat-composer-add", name, name)).element
+            try requireSetup(add.existsOrWait(timeout: 5) && add.isHittable && ownsForeground(app),
+                             "Missing Home attachment menu")
+            try requireSetup(add.label == name || add.title == name, "Unnamed Home attachment menu")
+            add.click()
+            let files = app.menuItems["Attach files…"]
+            let tools = app.menuItems["Skills and tools…"]
+            try requireSetup(files.existsOrWait(timeout: 5) && files.isEnabled, "Missing file picker action")
+            try requireSetup(tools.exists && tools.isEnabled, "Missing skills and tools action")
+            try requireSetup(ownsForeground(app), "Lost foreground before choosing files")
+            files.click()
+        }
+        try attachFiles()
         let chooser = app.windows["Multplx"].sheets["open-panel"]
         XCTAssertTrue(chooser.waitForExistence(timeout: 8))
         let cancel = try alertButton("Cancel", in: chooser.buttons)
@@ -197,9 +212,12 @@ extension ChatUITests {
         XCTAssertTrue(chooser.waitForNonExistence(timeout: 5))
         XCTAssertEqual(element("chat-composer", app).value as? String, "Review invoice")
         XCTAssertFalse(element("draft-attachments", app).exists)
-        button("chat-composer-attach", app).click()
+        try attachFiles()
         try chooseSettingsItem("note.txt", in: try settingsRoot(), app: app)
         XCTAssertTrue(element("draft-attachments", app).waitForExistence(timeout: 5))
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Review invoice")
+        let beforeSend = try await observed([])
+        XCTAssertFalse(beforeSend.contains { ["app/list", "app/installed", "skills/list"].contains($0.name) })
         button("chat-composer-send", app).click()
         XCTAssertTrue(element("draft-attachments", app).waitForNonExistence(timeout: 8))
         try received("Review invoice", in: app)

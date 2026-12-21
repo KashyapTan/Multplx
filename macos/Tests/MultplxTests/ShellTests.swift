@@ -200,9 +200,7 @@ extension NativeSessionTests {
         await Task.yield()
         let scroll = try #require(content())
         let area = scroll.convert(scroll.bounds, to: view.host)
-        // Rows are centered inside the scroll viewport on wide displays.
-        let trailing = area.midX + min(area.width, RuntimeSetup.optionsWidth) / 2
-        try view.click(CGPoint(x: trailing - 84, y: area.minY + 72))
+        try await view.clickButton("Restore menu bar item")
         try await view.wait(for: "Restore button in pane \(area)") { requests == 1 }
         func result() -> NSView? { view.displayedText(warning) }
         try await view.wait(for: "item visibility diagnostic") { result() != nil }

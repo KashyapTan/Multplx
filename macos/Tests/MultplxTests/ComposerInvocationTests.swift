@@ -193,6 +193,46 @@ struct ComposerInvocationTests {
         #expect(!tools.open)
     }
 
+    @Test func compactMenuAndInlineKeyboardSelectionKeepDiscoveryExplicit() async throws {
+        let peer = ExtensionSettingsPeer([
+            .catalog(try catalog([row(native: "$use-db")])),
+            .catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
+        ], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let agent = try #require(host.snapshot?.main)
+        let draft = MessageDraft()
+        for compact in [false, true] {
+            let view = HostedView(MessageComposer(placeholder: "Message", editorID: "chat-composer",
+                                                  retainedDraft: draft, recipient: agent, compact: compact) { _, _ in
+                Issue.record("Completing a suggestion sent a message")
+            }.environment(host).environment(\.accessibilityEnabled, true), width: 396, height: 230)
+            defer { view.close() }
+            if !compact {
+                try await view.wait(for: "separate chat controls") {
+                    let labels = view.widgetElements().filter { $0.role == .button && $0.isEnabled }.map(\.label)
+                    return labels.contains("Attach files") && labels.contains("Skills and tools")
+                }
+                continue
+            }
+            try await view.wait(for: "enabled Home Add menu") {
+                view.widgetElements().contains {
+                    $0.id == "chat-composer-add" && $0.menuName == "Add files, skills or tools" && $0.isEnabled
+                }
+            }
+            #expect(await peer.kinds.isEmpty)
+            let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+            field.insertText("/use", replacementRange: NSRange(location: 0, length: 0))
+            try await view.wait(for: "inline skill") {
+                view.widgetElements().contains { $0.id == "composer-tool-use-db" && $0.isEnabled }
+            }
+            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await view.wait(for: "completed command in draft") { field.string == "$use-db " }
+            #expect(draft.text == "$use-db " && !draft.sending)
+            #expect(await peer.kinds == ["library_list", "skills"])
+        }
+    }
+
     @Test func explicitPickerDiscoversNativeSkillsButTypingAloneDoesNotLaunchTheProvider() async throws {
         let empty = ExtensionSettingsPeer.Response.catalog(try catalog([]))
         let skills = ExtensionSettingsPeer.Response.catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
