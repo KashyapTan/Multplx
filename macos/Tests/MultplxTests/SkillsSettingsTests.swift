@@ -220,22 +220,36 @@ extension ExtensionSettingsTests {
             ?? environment["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         let home = root.appending(path: "Workspace")
+        let user = root.appending(path: "user")
         let source = root.appending(path: "local-proof/SKILL.md")
         let instructions = "---\nname: local-proof\ndescription: Check the draft.\n---\nReview the draft."
-        for dir in [home, source.deletingLastPathComponent()] {
+        for dir in [root, home, user, source.deletingLastPathComponent()] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
         defer { try? FileManager.default.removeItem(at: root) }
         try instructions.write(to: source, atomically: true, encoding: .utf8)
-        func connect() async -> NativeHostStore {
-            let transport = NativeHostPipe(home: home, executable: URL(filePath: path).resolvingSymlinksInPath())
+        let profile = #"{"mcpServers":{"fixture-ledger":{"type":"http","url":"https://example.invalid/ledger"}}}"#
+        let profileFile = user.appending(path: ".claude.json")
+        try profile.write(to: profileFile, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: profileFile.path)
+        func connect() async throws -> NativeHostStore {
+            #if DEBUG
+            let transport = try NativeHostPipe(home: home, executable: URL(filePath: path).resolvingSymlinksInPath(),
+                                               fixtureProfile: user)
             let host = NativeHostStore(home: home, transport: transport)
             await host.refresh()
+            let snapshot = try #require(host.snapshot)
+            let isolated = snapshot.agents.count == 1 && snapshot.main != nil && snapshot.projects.isEmpty
+                && snapshot.providers.allSatisfy { $0.account == nil && $0.state != "connected" }
+            try #require(isolated)
             return host
+            #else
+            throw WorkspaceFailure("Use SwiftPM debug tests and the controlled private host fixture.")
+            #endif
         }
 
-        let host = await connect()
+        let host = try await connect()
         let main = try #require(host.snapshot?.main)
         let skills = SkillsSettingsModel()
         await skills.refresh(host: host)
@@ -264,18 +278,39 @@ extension ExtensionSettingsTests {
         let mcp = MCPSettingsModel()
         await mcp.refresh(host: host)
         try #require(mcp.error == nil)
+        // A new workspace can already see externally managed integrations.
+        // Compare the entire baseline, without printing provider metadata.
+        let baseline = try #require(mcp.inventory)
+        let original = baseline.servers
+        let sourceCount = original.count
+        let warningCount = baseline.warnings.count
+        try #require(sourceCount == 1)
+        try #require(warningCount == 0)
+        let external = original[0]
+        let initialMatches = external.name == "fixture-ledger" && external.sourceProvider == "claude"
+            && external.origin == "provider" && !external.managed && !external.canEdit
+            && external.projectID == nil && external.conversationID == nil
+            && external.effective?.isEmpty == true
+        try #require(initialMatches)
+        func preservesSources(_ inventory: MCPInventory) -> Bool {
+            inventory.servers.filter { !$0.managed } == original
+        }
         mcp.show(.add)
         mcp.draft = MCPDraft(name: "team-docs", address: "https://example.invalid/mcp")
         mcp.review()
         await mcp.confirm(host: host)
         try #require(mcp.error == nil)
-        let saved = try #require(mcp.inventory?.servers.first)
+        let afterAdd = try #require(mcp.inventory)
+        let keptAfterAdd = preservesSources(afterAdd)
+        #expect(keptAfterAdd)
+        try #require(afterAdd.servers.count == original.count + 1)
+        let saved = try #require(afterAdd.servers.first { $0.managed })
         #expect(saved.name == "team-docs" && saved.managed)
         #expect(Set(saved.harnesses.map(\.harness)) == ["codex", "claude", "cursor"])
         let reviewed = try #require(host.snapshot)
         try await host.stopForQuit(target: main.target, cursor: reviewed.cursor)
 
-        let reopened = await connect()
+        let reopened = try await connect()
         let restored = try #require(reopened.snapshot?.main)
         #expect(restored.target.ownerID != main.target.ownerID)
         await skills.refresh(host: reopened)
@@ -291,11 +326,37 @@ extension ExtensionSettingsTests {
         #expect(skills.catalog?.skills.contains { $0.id == disabled.id } == false)
         #expect(try String(contentsOf: source, encoding: .utf8) == instructions)
         await mcp.refresh(host: reopened)
-        let server = try #require(mcp.inventory?.servers.first)
+        let afterRestart = try #require(mcp.inventory)
+        let restoredInventory = afterRestart.servers == afterAdd.servers
+        try #require(restoredInventory)
+        let server = try #require(afterRestart.servers.first { $0.managed && $0.identity == saved.identity })
         #expect(server.revision == saved.revision)
-        mcp.show(.remove(server))
+        await mcp.edit(server, host: reopened)
+        try #require(mcp.error == nil)
+        #expect(mcp.draft.address == "https://example.invalid/mcp" && !mcp.draft.enableCodex)
+        mcp.draft.address = "https://example.invalid/updated"
+        mcp.review()
         await mcp.confirm(host: reopened)
-        #expect(mcp.inventory?.servers.isEmpty == true)
+        try #require(mcp.error == nil)
+        let afterEdit = try #require(mcp.inventory)
+        let keptAfterEdit = preservesSources(afterEdit)
+        #expect(keptAfterEdit)
+        try #require(afterEdit.servers.count == original.count + 1)
+        let replacement = try #require(afterEdit.servers.first { $0.managed && $0.identity == saved.identity })
+        #expect(replacement.revision != server.revision && replacement.codexEnabled == false)
+        await mcp.edit(replacement, host: reopened)
+        try #require(mcp.error == nil)
+        #expect(mcp.draft.address == "https://example.invalid/updated")
+        mcp.show(.list)
+        mcp.show(.remove(replacement))
+        await mcp.confirm(host: reopened)
+        try #require(mcp.error == nil)
+        let afterRemoval = try #require(mcp.inventory)
+        let removed = !afterRemoval.servers.contains { $0.identity == replacement.identity }
+        let restoredOriginal = afterRemoval.servers == original
+        #expect(removed && restoredOriginal)
+        try await verifyLocalDefinition(mcp, host: reopened, baseline: original)
+        #expect(try String(contentsOf: profileFile, encoding: .utf8) == profile)
         let reviewedAfterRestart = try #require(reopened.snapshot)
         try await reopened.stopForQuit(target: restored.target, cursor: reviewedAfterRestart.cursor)
     }

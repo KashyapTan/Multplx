@@ -1,17 +1,74 @@
 import SwiftUI
 
+private enum ModelSheetSelection: EnvironmentKey {
+    static var defaultValue: Binding<ModelReview?>? { nil }
+}
+
+private extension EnvironmentValues {
+    var modelSheetSelection: Binding<ModelReview?>? {
+        get { self[ModelSheetSelection.self] }
+        set { self[ModelSheetSelection.self] = newValue }
+    }
+}
+
+/// Present from the stable container. Rows may move or disappear while the
+/// picker is open, including when an answer arrives from another window.
+private struct ModelRequestSheet: ViewModifier {
+    let decisions: ModelDecisionState
+    let selection: Binding<ModelReview?>?
+    let onDismiss: (() -> Void)?
+    @State private var local: ModelReview?
+
+    func body(content: Content) -> some View {
+        let presented = selection ?? $local
+        content.environment(\.modelSheetSelection, presented)
+            .sheet(item: presented, onDismiss: onDismiss) {
+                ModelRequestPicker(review: $0, decisions: decisions)
+            }
+    }
+}
+
+extension View {
+    func modelRequestSheet(decisions: ModelDecisionState, selection: Binding<ModelReview?>? = nil,
+                           onDismiss: (() -> Void)? = nil) -> some View {
+        modifier(ModelRequestSheet(decisions: decisions, selection: selection, onDismiss: onDismiss))
+    }
+}
+
 /// Closing the sheet only discards the local draft. The pending batch stays
 /// in the host snapshot and is reachable from both Chat and Inbox.
 struct ModelRequestButton: View {
     let request: NativeModelRequest
     @ObservedObject var controller: ChatController
     var compact = false
-    @State private var review: ModelReview?
+    @Environment(\.modelSheetSelection) private var selection
+    @State private var restoreIssue: String?
 
     var body: some View {
-        let current = ModelReview(request, in: controller.snapshot)
+        let decisions = controller.modelDecisions
+        if let parent = decisions.archivedParent(for: request) {
+            let restoring = decisions.sending.contains(request)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(request.title).font(.headline)
+                Text("Restore \(parent.name) to choose models. Restoring the entry won’t start a turn.")
+                Button(restoring ? "Restoring…" : "Restore entry") {
+                    guard !decisions.sending.contains(request) else { return }
+                    restoreIssue = nil
+                    Task { restoreIssue = await decisions.restoreParent(for: request) }
+                }
+                .disabled(!controller.isReady || restoring)
+                .accessibilityIdentifier("model-restore-parent")
+                if let restoreIssue { Text(restoreIssue).foregroundStyle(.secondary) }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading).astraCard()
+        } else {
+            chooseButton(ModelReview(request, in: controller.snapshot))
+        }
+    }
+
+    private func chooseButton(_ current: ModelReview?) -> some View {
         Button {
-            review = current
+            selection?.wrappedValue = current
         } label: {
             HStack(spacing: 10) {
                 AstraIcon("coding-agent")
@@ -32,19 +89,28 @@ struct ModelRequestButton: View {
         .buttonStyle(.plain)
         .disabled(current == nil || !controller.isReady)
         .accessibilityIdentifier("choose-models")
-        .sheet(item: $review) { ModelRequestPicker(review: $0, decisions: controller.modelDecisions) }
     }
 }
 
 struct ModelRequestPicker: View {
-    let review: ModelReview
+    private var review: ModelReview { drafts.review }
     let decisions: ModelDecisionState
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searching: Bool
     @State private var activeID: String?
-    @State private var drafts: [String: ModelResponse.Choice] = [:]
+    @State private var drafts: ModelPickerDraft
+    @State private var checking = false
+    @State private var outcome: String?
+    @State private var needsReview = false
     @State private var query = ""
     @State private var cursor = 0
+
+    init(review: ModelReview, decisions: ModelDecisionState) {
+        self.decisions = decisions
+        _drafts = State(initialValue: ModelPickerDraft(review))
+        _activeID = State(initialValue: review.request.items.first?.id)
+    }
+
     private var request: NativeModelRequest { review.request }
     private var sending: Bool { decisions.sending.contains(request) }
     private var pending: Bool { decisions.unconfirmed.contains(request) }
@@ -54,33 +120,72 @@ struct ModelRequestPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let status = outcome.map(ModelRequestStatus.closed) ?? decisions.status(for: review)
+        Group {
+            if case .closed(let message) = status, !sending {
+                VStack(spacing: 16) {
+                    AstraIcon("inbox", size: 32)
+                    Text(verbatim: message).font(.headline).accessibilityIdentifier("model-outcome")
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle())
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                picker
+            }
+        }
+        .onChange(of: status, initial: true) { _, current in
+            if case .closed(let message) = current { outcome = message }
+            guard case .open(let updated) = current else { return }
+            let wasComplete = drafts.choices.count == request.items.count
+            drafts.reconcile(updated)
+            if !updated.request.items.contains(where: { $0.id == activeID }) ||
+                (wasComplete && drafts.choices.count < updated.request.items.count) {
+                activeID = updated.request.items.first(where: { drafts[$0.id] == nil })?.id
+                    ?? updated.request.items.first?.id
+            }
+        }
+        .padding(20).frame(width: 488, height: 458, alignment: .top)
+        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
+        .interactiveDismissDisabled(sending)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("model-picker")
+    }
+
+    private var picker: some View {
+        let ready = self.ready
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text(request.title).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text(verbatim: "From \(review.sender)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             tasks
-            if request.options.isEmpty {
+            if !request.options.contains(where: review.available) {
                 ContentUnavailableView {
                     AstraIcon("credentials", size: 32)
                     Text("No verified models")
                 } description: {
-                    Text("Check your accounts in Settings, then return to Inbox.")
+                    Text("Waiting for available models. You can review your accounts in Settings.")
                 }
             } else {
                 results
             }
             Divider()
-            if pending || (!sending && !decisions.isCurrent(review)) {
+            if !sending && (pending || decisions.offline) {
                 HStack {
                     Text(pending ? "Delivery is unconfirmed. Check before trying again."
-                        : "This request changed or is offline. Reopen it from Inbox.")
+                        : "Waiting for the workspace. Your choices are kept here.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if pending {
-                        Button("Check delivery") { Task { await decisions.reconcile(review) } }
-                    }
+                    Button(checking ? "Checking…" : (pending ? "Check delivery" : "Retry")) {
+                        checking = true
+                        Task {
+                            await decisions.reconcile(review)
+                            checking = false
+                        }
+                    }.disabled(checking)
                 }
+            } else if needsReview && !sending {
+                Text("The request changed. Review the latest choices and try again.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 Button(request.items.count == 1 ? "Cancel task" : "Cancel tasks", role: .destructive) {
@@ -98,16 +203,11 @@ struct ModelRequestPicker: View {
                 }
                 .buttonStyle(AstraButtonStyle(primary: true))
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!ready || drafts.count != request.items.count)
+                .disabled(!ready || drafts.choices.count != request.items.count)
                 .accessibilityIdentifier("model-start")
             }
             .buttonStyle(AstraButtonStyle())
         }
-        .padding(20).frame(width: 488, height: 458, alignment: .top)
-        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
-        .interactiveDismissDisabled(sending)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("model-picker")
     }
 
     private var tasks: some View {
@@ -122,7 +222,7 @@ struct ModelRequestPicker: View {
                 .frame(height: CGFloat(min(request.items.count, 3)) * 54 - 4)
                 .onChange(of: activeID) { _, id in if let id { proxy.scrollTo(id) } }
             }
-            if let reason = review.prompt(for: active, choice: drafts[active.id]) {
+            if let reason = drafts.changes[active.id]?.prompt ?? review.prompt(for: active, choice: drafts[active.id]) {
                 Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -163,7 +263,7 @@ struct ModelRequestPicker: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    AstraIcon("sliders-horizontal")
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("Model options for \(title)")
@@ -211,12 +311,20 @@ struct ModelRequestPicker: View {
                     LazyVStack(spacing: 2) {
                         if matches.isEmpty { Text("No matching models").foregroundStyle(.secondary).padding() }
                         ForEach(Array(matches.enumerated()), id: \.element.id) { index, option in
-                            modelRow(option, highlighted: searching && cursor == index).id(index)
+                            modelRow(option, highlighted: searching && cursor == index).id(option.id)
                         }
                     }
                 }
-                .onChange(of: cursor) { _, index in proxy.scrollTo(index) }
-                .onChange(of: query) { _, _ in proxy.scrollTo(0, anchor: .top) }
+                .onChange(of: cursor) { _, index in
+                    if matches.indices.contains(index) { proxy.scrollTo(matches[index].id) }
+                }
+                .onChange(of: matches.map(\.id)) { before, after in
+                    if before.indices.contains(cursor) { cursor = after.firstIndex(of: before[cursor]) ?? 0 }
+                    else { cursor = 0 }
+                }
+                .onChange(of: query) { _, _ in
+                    if let first = matches.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
                 .id(active.id)
             }
         }
@@ -251,6 +359,7 @@ struct ModelRequestPicker: View {
     }
 
     private func pick(_ option: NativeModelRequest.Option) {
+        needsReview = false
         let task = active.id
         if drafts[task]?.optionID != option.id { drafts[task] = active.initialChoice(for: option) }
         if let next = request.items.first(where: { drafts[$0.id] == nil }) {
@@ -262,9 +371,16 @@ struct ModelRequestPicker: View {
 
     private func submit(cancel: Bool) {
         guard ready else { return }
-        let choices = cancel ? [] : request.items.compactMap { drafts[$0.id] }
+        // Capture the exact review and choices from the click before yielding.
+        let submitted = review
+        let choices = cancel ? [] : drafts.choices
+        needsReview = false
         Task {
-            if await decisions.send(review, choices: choices, cancel: cancel) { dismiss() }
+            if await decisions.send(submitted, choices: choices, cancel: cancel) {
+                dismiss()
+            } else if !pending && !sending && !decisions.offline {
+                needsReview = true
+            }
         }
     }
 }

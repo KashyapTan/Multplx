@@ -25,14 +25,17 @@ struct NativeReceipt: Codable, Equatable, Sendable {
     let cursor: UInt64
     let status, message: String
     var attachmentID: String?
+    var submissionState: String?
     enum CodingKeys: String, CodingKey {
-        case id, cursor, status, message, attachmentID = "attachment_id"
+        case id, cursor, status, message, attachmentID = "attachment_id", submissionState = "submission_state"
     }
 }
 
 struct NativeHostError: LocalizedError, Equatable, Sendable {
     let code, message: String
     var retryable = false
+    var exitStatus: Int32?
+    var signalled = false
     var errorDescription: String? { message }
 
     static let invalidFrame = Self(code: "invalid_frame",
@@ -40,7 +43,13 @@ struct NativeHostError: LocalizedError, Equatable, Sendable {
     static let disconnected = Self(code: "disconnected",
         message: "The workspace connection closed. Check delivery before sending again.")
     static let timedOut = Self(code: "timeout",
-        message: "The workspace has not replied. Reconnect to check delivery before sending again.")
+        message: "The operation timed out. Check activity before trying again.")
+    static let notSent = Self(code: "not_sent",
+        message: "The request was not sent. Wait for the workspace to reconnect, then try again.")
+    static let unresolved = Self(code: "uncertain",
+        message: "The previous request is still unconfirmed. Review activity before retrying.")
+    static let overloaded = Self(code: "overloaded",
+        message: "The workspace is busy. Wait for pending requests to finish.", retryable: true)
     static let stale = Self(code: "stale_target",
         message: "This conversation changed. Review the latest activity before continuing.")
     static let tooLarge = Self(code: "frame_too_large",
@@ -52,7 +61,14 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     let cursor: UInt64
     let service: String
     let readOnly: Bool
-    let observedAtMs: UInt64
+    var observedAtMs: UInt64
+
+    func sameContent(as other: Self) -> Bool {
+        var copy = self
+        copy.observedAtMs = other.observedAtMs
+        return copy == other
+    }
+
     @NativeList var agents: [NativeAgent] = []
     @NativeList var modelRequests: [NativeModelRequest] = []
     @NativeList var questions: [NativeQuestion] = []
@@ -62,6 +78,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var groups: [NativeProjectGroup] = []
     var inboxCounts: NativeEventCounts?
     var applicationRevision: UInt64?
+    var nativeRevision: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -69,7 +86,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case agents, questions, evidence, providers, projects, groups
         case modelRequests = "model_requests"
         case inboxCounts = "inbox_counts"
-        case applicationRevision = "application_revision"
+        case applicationRevision = "application_revision", nativeRevision = "native_revision"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -99,8 +116,17 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var usage: NativeUsage?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
+    var acceptedByUser: Bool?
+    /// Only supplied for the user Send which opened this exact revision.
+    var followUpMessageID: String?
     @NativeFlag var paused: Bool = false
     @NativeFlag var archived: Bool = false
+    @NativeFlag var graphHidden: Bool = false
+    var retirementBlocker, completionBlocker, cancellationBlocker: String?
+    /// A closed reporting chain blocks new work, while saved input remains editable.
+    var reportingBlocker: String?
+    var archiveBlocker: String?
+    var canArchive: Bool?
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
     /// A connected provider alone does not establish a question's recipient.
@@ -109,11 +135,15 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
+        case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
+        case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
+        case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
-        case parentDelivered = "parent_delivered"
+        case parentDelivered = "parent_delivered", followUpMessageID = "follow_up_message_id"
+        case acceptedByUser = "accepted_by_user"
     }
 }
 
@@ -142,6 +172,12 @@ struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
     /// Older hosts omit provenance. Only an explicit composer record is editable.
     var routed: Bool?
     var userEditable: Bool { routed == false }
+    var clientMessageID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, held, routed, attachments
+        case clientMessageID = "client_message_id"
+    }
     @NativeList var attachments: [String] = []
 }
 
@@ -235,6 +271,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var controls: [String: [ModelControl]] = [:]
     var preview: NativeAccountPreview?
     var executionBlocked = false
+    var executionBlockReason, recoveryExpected: String?
     var verifiedFrom: String?
     enum CodingKeys: String, CodingKey {
         case verifiedAtMs = "verified_at_ms"
@@ -246,6 +283,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
         case canRetryPrivateLogin = "can_retry_private_login"
+        case executionBlockReason = "execution_block_reason", recoveryExpected = "recovery_expected"
         case cliProfile = "cli_profile", executionBlocked = "execution_blocked", verifiedFrom = "verified_from"
     }
 }
@@ -275,6 +313,8 @@ extension NativeProviderInfo {
         loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
         models = try fields.decodeIfPresent([String].self, forKey: .models) ?? []
         verifiedFrom = try fields.decodeIfPresent(String.self, forKey: .verifiedFrom)
+        executionBlockReason = try fields.decodeIfPresent(String.self, forKey: .executionBlockReason)
+        recoveryExpected = try fields.decodeIfPresent(String.self, forKey: .recoveryExpected)
         executionBlocked = try fields.decodeIfPresent(Bool.self, forKey: .executionBlocked) ?? false
         preview = try fields.decodeIfPresent(NativeAccountPreview.self, forKey: .preview)
         controls = try fields.decodeIfPresent([String: [ModelControl]].self, forKey: .controls) ?? [:]
@@ -298,7 +338,10 @@ extension NativeProviderInfo {
         try fields.encodeIfPresent(version, forKey: .version)
         try fields.encode(models, forKey: .models)
         try fields.encode(efforts, forKey: .efforts)
-        if executionBlocked { try fields.encode(true, forKey: .executionBlocked) }
+        if executionBlocked {
+            try fields.encode(true, forKey: .executionBlocked)
+            try fields.encodeIfPresent(executionBlockReason, forKey: .executionBlockReason)
+        }
         if !controls.isEmpty { try fields.encode(controls, forKey: .controls) }
     }
 }

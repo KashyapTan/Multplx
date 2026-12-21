@@ -8,17 +8,36 @@ import HostBridge
 @Observable final class NativeHostStore {
     let home: URL
     let toolDiscovery = LibraryDiscovery()
+    let graphVisibility = AgentGraphVisibility()
+    var pendingAgentActions: [NativeTarget: AgentAction] = [:]
+    var pendingTransfers = Set<NativeTarget>()
     private(set) var snapshot: NativeHostSnapshot?
     private(set) var problem: NativeHostError?
     private(set) var draining = false
+    private(set) var connectionState: HostConnectionState = .starting
+    private(set) var lastObservation: Date?
+    private(set) var diagnostics: [HostDiagnostic] = []
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var missedChecks = 0
+    @ObservationIgnored private var probing = false
+    @ObservationIgnored private var lastCheck: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingChecks: Set<String> = []
+    @ObservationIgnored private var verifying: Set<String> = []
+    @ObservationIgnored private var wake = UUID()
+    @ObservationIgnored private var needsProjection = false
+    @ObservationIgnored private var openingCursor: (owner: String, cursor: UInt64)?
     private var expectedCursor: UInt64 = 0
     private var connected = false
     private var revalidating = false
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var conversationRecovery = ConversationRecovery()
     @ObservationIgnored private var bindingsOwner: String?
     @ObservationIgnored private var pendingConnection: ConnectionCheck?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored private var catchUp: Task<Void, Never>?
     @ObservationIgnored private var observers: [(NativeHostSnapshot) -> Void] = []
     @ObservationIgnored private let transport: any NativeHostTransport
     @ObservationIgnored private var eventListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -88,6 +107,12 @@ import HostBridge
         #endif
     }
 
+    deinit {
+        monitor?.cancel()
+        catchUp?.cancel()
+        retry?.cancel()
+    }
+
     private struct Shutdown: Codable, Sendable {
         let target: NativeTarget
         let cursor: UInt64
@@ -108,9 +133,7 @@ import HostBridge
             try await (transport as? NativeHostConnection)?.waitForShutdown()
             #endif
             try await (transport as? NativeHostPipe)?.waitForShutdown()
-            connected = false
-            expectedCursor = 0
-            generation = UUID()
+            finishSession()
             return receipt
         } catch {
             draining = false
@@ -134,10 +157,13 @@ import HostBridge
             }
             try await stopForQuit(target: main.target, cursor: snapshot.cursor)
         }
-        draining = true
+        finishSession()
         do {
             if enable { try await background.enable() }
-            else { try await background.disable() }
+            else {
+                try await background.disable()
+                await (transport as? NativeHostConnection)?.backgroundDisabled()
+            }
         } catch {
             draining = false
             let reason = NativeHostError(code: "background_unavailable", message: error.localizedDescription)
@@ -145,14 +171,14 @@ import HostBridge
             throw reason
         }
         draining = false
-        connected = false
+        connectionState = .starting
         await refresh()
         if let problem { throw problem }
     }
     #endif
 
     /// The last accepted projection remains displayable while a newer cursor
-    /// is in flight. This is a presentation hint only, never permission to act.
+    /// is in flight. Only an exact live turn can be stopped during cursor lag.
     var hasLiveSnapshot: Bool {
         guard let snapshot, connected, !draining, !revalidating, problem == nil,
               !snapshot.readOnly, snapshot.main != nil else { return false }
@@ -164,31 +190,65 @@ import HostBridge
         return snapshot.cursor >= expectedCursor
     }
 
+    func recoveredTarget(for original: NativeTarget) -> NativeTarget? {
+        guard hasLiveSnapshot, let snapshot else { return nil }
+        return conversationRecovery.target(for: original, in: snapshot)
+    }
+
     func addObserver(_ observer: @escaping (NativeHostSnapshot) -> Void) {
         observers.append(observer)
         if let snapshot { observer(snapshot) }
     }
 
     func revalidateAfterWake() async {
-        guard connected, !draining else { return }
+        guard !draining else { return }
+        guard connected else {
+            if connectionState == .unavailable || problem?.code == "background_unavailable" { await refresh() }
+            return
+        }
+        wake = UUID()
+        needsProjection = true
         revalidating = true
         await refresh()
     }
 
     func refresh() async {
+        await refresh(through: expectedCursor)
+    }
+
+    // A caller may join an older read, then need one that started after its
+    // receipt or wake. Never extend its wait to cover subsequent worker events.
+    private func refresh(through floor: UInt64) async {
         guard !draining else { return }
+        let nonce = generation
+        await oneProjection()
+        guard generation == nonce, connected, !draining, retry == nil,
+              (snapshot?.cursor ?? 0) < floor || needsProjection else { return }
+        await oneProjection()
+    }
+
+    private func oneProjection() async {
         if let refreshing { return await refreshing.value }
+        catchUp?.cancel()
+        catchUp = nil
         let task = Task {
             defer { refreshing = nil }
+            guard !draining else { return }
+            let nonce = generation
             do {
-                repeat {
-                    let floor = expectedCursor
-                    try await readProjection()
-                    guard snapshot?.cursor ?? 0 >= floor else { throw NativeHostError.stale }
-                } while connected && (snapshot?.cursor ?? 0) < expectedCursor
+                needsProjection = false
+                verifying.formUnion(pendingChecks)
+                pendingChecks.removeAll()
+                let before = wake
+                try await readProjection(floor: expectedCursor)
+                if before == wake { verifying.removeAll() }
+                if !draining, connected, (snapshot?.cursor ?? 0) < expectedCursor || needsProjection {
+                    scheduleCatchUp()
+                }
             } catch {
-                invalidate(error)
-                if snapshot == nil, let offline = await cache?.load() {
+                guard !draining else { return }
+                if nonce == generation { projectionFailed(error) }
+                if snapshot == nil, let offline = await cache?.load(), !draining, snapshot == nil {
                     snapshot = offline
                     for observer in observers { observer(offline) }
                 }
@@ -198,7 +258,21 @@ import HostBridge
         await task.value
     }
 
-    private func readProjection() async throws {
+    private func scheduleCatchUp() {
+        guard catchUp == nil else { return }
+        let nonce = generation
+        catchUp = Task { [weak self] in
+            // Coalesce a burst while still leaving the actor available for
+            // reads and the next explicit request. isReady retains its fence.
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            guard let self, !Task.isCancelled, generation == nonce, !draining else { return }
+            catchUp = nil
+            await oneProjection()
+        }
+    }
+
+    private func readProjection(floor: UInt64) async throws {
+        let requestedAfterWake = wake
         let id = UUID().uuidString
         let data = try NativeRequest(id: id, operation: connected ? "snapshot" : "hello", payload: NativeEmpty()).bytes()
         let (frame, _) = try await exchange(data, id: id)
@@ -207,27 +281,49 @@ import HostBridge
         }
         guard frame.type == "snapshot", let current = frame.snapshot else { throw NativeHostError.invalidFrame }
         try current.validate()
-        if let snapshot, snapshot.service != "recovery" {
-            guard current.homeID == snapshot.homeID,
-                  !connected || current.ownerID == snapshot.ownerID,
-                  current.ownerID != snapshot.ownerID || current.cursor >= snapshot.cursor else {
+        guard !draining, wake == requestedAfterWake else { return }
+        guard current.cursor >= floor else { throw NativeHostError.stale }
+        if let snapshot {
+            guard current.homeID == snapshot.homeID else {
+                throw NativeHostError(code: "workspace_changed",
+                    message: "A different workspace answered. Check the active installation before reconnecting.")
+            }
+            guard !connected || current.ownerID == snapshot.ownerID,
+                  current.cursor >= snapshot.cursor else {
                 throw NativeHostError.stale
             }
         }
         try validateConnection(current)
-        let changed = !connected || revalidating || snapshot?.ownerID != current.ownerID
-            || snapshot?.cursor != current.cursor
-        self.snapshot = current
-        revalidating = false
-        problem = nil
-        connected = true
-        for observer in observers { observer(current) }
+        // The first event can overtake a hello on the hop to the main actor.
+        // Only an event from the owner confirmed by the reply counts.
+        if let openingCursor, openingCursor.owner == current.ownerID, openingCursor.cursor > current.cursor {
+            expectedCursor = max(expectedCursor, openingCursor.cursor)
+        }
+        openingCursor = nil
+        let restored = !connected || revalidating || problem != nil
+        let changed = restored || snapshot?.ownerID != current.ownerID || snapshot?.cursor != current.cursor
+        let publish = restored || !verifying.isEmpty || snapshot?.sameContent(as: current) != true
+        if publish {
+            conversationRecovery.observe(current, replacing: snapshot)
+            self.snapshot = current
+        }
+        lastObservation = Date(timeIntervalSince1970: Double(current.observedAtMs) / 1000)
+        if revalidating { revalidating = false }
+        if problem != nil { problem = nil }
+        if !connected { connected = true }
+        if connectionState != .connected { connectionState = .connected }
+        failures = 0
+        missedChecks = 0
+        lastCheck = .now
+        retry?.cancel()
+        retry = nil
+        if publish { for observer in observers { observer(current) } }
         if changed { signalEventFeeds() }
         if let target = ExtensionSettings.current(self), target.ownerID != bindingsOwner {
             bindingsOwner = target.ownerID
             Task { await LibraryBindings.shared.restore(host: self, target: target) }
         }
-        if let cache { Task { await cache.save(current) } }
+        if publish, let cache { Task { await cache.save(current) } }
     }
 
     private struct ConnectionCheck {
@@ -265,7 +361,9 @@ import HostBridge
             if let problem { throw problem }
             return receipt
         } catch {
-            if isReady && pendingConnection?.id == id { pendingConnection = nil }
+            if isReady && pendingConnection?.id == id && (error as? NativeHostError)?.code != "timeout" {
+                pendingConnection = nil
+            }
             throw error
         }
     }
@@ -286,9 +384,24 @@ import HostBridge
         }
     }
 
+    /// Streaming output can overtake every projection. The host checks both
+    /// the complete target and the active provider turn in its write transaction.
+    /// Never substitute another turn or retry a Stop after a lost response.
+    func stopCurrentTurn(_ target: NativeTarget) async throws -> NativeReceipt {
+        try await dispatch("stop", NativeTargetPayload(target: target), id: UUID().uuidString,
+                           decodeInBackground: false, stopping: target)
+    }
+
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
         _ operation: String, _ payload: Payload, id: String = UUID().uuidString,
         decodeInBackground: Bool = false
+    ) async throws -> Reply {
+        try await dispatch(operation, payload, id: id, decodeInBackground: decodeInBackground, stopping: nil)
+    }
+
+    private func dispatch<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
+        _ operation: String, _ payload: Payload, id: String,
+        decodeInBackground: Bool, stopping: NativeTarget?
     ) async throws -> Reply {
         try Task.checkCancellation()
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
@@ -302,12 +415,25 @@ import HostBridge
         default: nil
         }
         let reading = readType != nil
-        guard let current = snapshot, isReady || (reading && connected && problem == nil),
+        guard let current = snapshot,
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,
               let agent = current.agents.first(where: { $0.target == target }),
-              reading || (operation == "open" && agent.archived) || (!agent.archived && Self.allowedStates.contains(agent.state)) else {
+              reading || (operation == "open" && agent.archived)
+                  || (target.taskID != "main" && ["hide_from_graph", "restore_to_graph"].contains(operation))
+                  || (!agent.archived && Self.allowedStates.contains(agent.state)) else {
             throw problem ?? NativeHostError.stale
+        }
+        if let stopping {
+            guard operation == "stop", target == stopping, hasLiveSnapshot, connectionState == .connected,
+                  !agent.archived, agent.state == "busy" || agent.state == "blocked",
+                  !target.executionID.isEmpty, target.turnID?.isEmpty == false
+            else { throw problem ?? NativeHostError.stale }
+        } else if !isReady && !(reading && connected && problem == nil) {
+            throw problem ?? NativeHostError.stale
+        }
+        if pendingChecks.contains(id) || verifying.contains(id) {
+            throw NativeHostError.unresolved
         }
         let shutdown = operation == "quit_confirmed" || operation == "quit_for_update"
         guard operation != "quit", !draining else { throw NativeHostError.stale }
@@ -316,21 +442,42 @@ import HostBridge
                   let binding = try? JSONDecoder().decode(Shutdown.self, from: data),
                   binding.cursor == current.cursor else { throw NativeHostError.stale }
             draining = true
+            connectionState = .shuttingDown
+            retry?.cancel()
+            retry = nil
         }
         let frame: NativeFrame
         let response: Data
+        let requestedAt = ContinuousClock.now
         let session = generation
         do {
             (frame, response) = try await exchange(data, id: id)
         } catch {
+            if (error as? NativeHostError)?.code == "not_sent" {
+                if shutdown { draining = false; invalidate(NativeHostError.disconnected) }
+                throw NativeHostError.notSent
+            }
             guard generation == session else { throw NativeHostError.disconnected }
-            if shutdown { draining = false }
-            // A dismissed read may be cancelled before it reaches the pipe.
-            if !(reading && error is CancellationError) { invalidate(error) }
-            throw error
+            if shutdown { draining = false; connectionState = .connected }
+            if error is CancellationError { throw error }
+            let failure = error as? NativeHostError ?? .disconnected
+            if failure == .unresolved || failure.code == "overloaded" { throw failure }
+            if failure.operationOnly && !shutdown {
+                let policy = operationPolicy(data)
+                if !policy.readOnly {
+                    // Request a read that starts after the loss. A snapshot
+                    // already in flight can't reconcile this mutation.
+                    pendingChecks.insert(id)
+                    needsProjection = true
+                    Task { await refresh() }
+                }
+                throw HostDiagnostic.timeout(policy)
+            }
+            invalidate(failure)
+            throw failure.exitStatus == nil ? failure : NativeHostError.disconnected
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
-            if shutdown { draining = false }
+            if shutdown { draining = false; connectionState = .connected }
             if code == "stale_target" || (shutdown && code == "invalid_state") { await refresh() }
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
@@ -345,6 +492,12 @@ import HostBridge
         } else {
             decoded = try? JSONDecoder().decode(Reply.self, from: response)
         }
+        if (settingsRead || (reading && frame.type == expectedType)), decoded == nil {
+            let failure = NativeHostError(code: "invalid_payload",
+                message: "This view received incompatible data. Check the app version and refresh the view.")
+            record(operationPolicy(data), id, failure, stage: "decode", start: requestedAt)
+            throw failure
+        }
         guard settingsRead || frame.type == expectedType,
               frame.type != "receipt" || frame.cursor != nil, let value = decoded else {
             if shutdown { draining = false }
@@ -352,8 +505,9 @@ import HostBridge
             throw NativeHostError.invalidFrame
         }
         if !reading, !settingsRead, !draining {
-            expectedCursor = max(expectedCursor, frame.cursor ?? 0)
-            await refresh()
+            let receiptCursor = frame.cursor ?? 0
+            expectedCursor = max(expectedCursor, receiptCursor)
+            await refresh(through: receiptCursor)
         }
         return value
     }
@@ -364,17 +518,42 @@ import HostBridge
     ]
 
     private func exchange(_ data: Data, id: String) async throws -> (NativeFrame, Data) {
+        let start = ContinuousClock.now
+        do {
+            let (frame, response) = try await receive(data, id: id)
+            if frame.type == "error", let code = frame.code {
+                record(operationPolicy(data), id, NativeHostError(code: code, message: "", retryable: frame.retryable ?? false),
+                       stage: "request", start: start)
+            }
+            return (frame, response)
+        } catch {
+            if let failure = error as? NativeHostError {
+                record(operationPolicy(data), id, failure, stage: "exchange", start: start)
+            }
+            throw error
+        }
+    }
+
+    private func receive(_ data: Data, id: String) async throws -> (NativeFrame, Data) {
         let nonce = generation
         let reply = try await transport.exchange(data, id: id) { [weak self] change in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == nonce, !self.draining else { return }
                 switch change {
                 case .changed(let owner, let cursor):
+                    if !self.connected {
+                        if self.openingCursor?.owner != owner || cursor > (self.openingCursor?.cursor ?? 0) {
+                            self.openingCursor = (owner, cursor)
+                        }
+                        return
+                    }
                     guard let snapshot = self.snapshot, snapshot.ownerID == owner else { return }
                     guard cursor > snapshot.cursor else { return }
                     self.expectedCursor = max(self.expectedCursor, cursor)
-                    await self.refresh()
+                    if self.refreshing == nil && self.catchUp == nil { await self.oneProjection() }
                 case .disconnected(let error):
+                    self.record(HostOperation("event_stream", ordinary: 0), UUID().uuidString, error,
+                                stage: "stream", start: .now)
                     self.invalidate(error)
                 }
             }
@@ -388,9 +567,146 @@ import HostBridge
 
     private func invalidate(_ error: Error) {
         generation = UUID()
+        catchUp?.cancel()
+        catchUp = nil
+        openingCursor = nil
         connected = false
         expectedCursor = 0
+        revalidating = false
         problem = error as? NativeHostError ?? .disconnected
         signalEventFeeds()
+        scheduleRecovery()
+    }
+}
+
+// One supervisor per workspace. A probe never launches a process, issues a
+// mutation or grants authority. Only a checked hello/snapshot can restore it.
+extension NativeHostStore {
+    func startSupervision() {
+        guard monitor == nil else { return }
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(25)) } catch { return }
+                guard let self else { return }
+                await self.checkHealth()
+            }
+        }
+    }
+
+    func becameActive() async {
+        guard !draining else { return }
+        if connectionState == .unavailable || problem?.code == "background_unavailable" {
+            await refresh()
+        } else if lastCheck.map({ $0.duration(to: .now) >= .seconds(10) }) == true {
+            await checkHealth()
+        }
+    }
+
+    private struct Health: Decodable {
+        struct Identity: Decodable {
+            let owner_id, home_id: String
+            let cursor: UInt64
+        }
+        let value: Identity
+    }
+
+    func checkHealth() async {
+        guard !probing, connected, !draining, let baseline = snapshot else { return }
+        probing = true
+        defer { probing = false }
+        let session = generation
+        let id = UUID().uuidString
+        do {
+            let data = try NativeRequest(id: id, operation: "health", payload: NativeEmpty()).bytes()
+            let (frame, response) = try await exchange(data, id: id)
+            guard !draining, session == generation else { return }
+            if frame.type == "error", let code = frame.code {
+                throw NativeHostError(code: code, message: frame.message ?? NativeHostError.disconnected.message,
+                                      retryable: frame.retryable ?? false)
+            }
+            guard frame.type == "settings",
+                  let current = try? JSONDecoder().decode(Health.self, from: response).value else {
+                throw NativeHostError.invalidFrame
+            }
+            guard current.owner_id == baseline.ownerID, current.home_id == baseline.homeID,
+                  current.cursor >= baseline.cursor else { throw NativeHostError.stale }
+            missedChecks = 0
+            lastCheck = .now
+            if current.cursor > (snapshot?.cursor ?? 0) {
+                expectedCursor = max(expectedCursor, current.cursor)
+                await refresh()
+            }
+        } catch {
+            guard !draining, session == generation, !(error is CancellationError) else { return }
+            let failure = error as? NativeHostError ?? .disconnected
+            if failure.code == "overloaded" { return }
+            if failure.code == "timeout" {
+                missedChecks += 1
+                guard missedChecks >= 2 else { return }
+                invalidate(NativeHostError(code: "unresponsive",
+                    message: "The workspace missed repeated checks. Wait for reconnection before retrying."))
+            } else {
+                invalidate(failure)
+            }
+        }
+    }
+
+    private func projectionFailed(_ error: Error) {
+        let failure = error as? NativeHostError ?? .disconnected
+        guard connected, failure.operationOnly else { invalidate(failure); return }
+        // A slow snapshot is not a broken transport. Preserve ownership and
+        // the cursor floor. Only known stale or unverified data blocks writes.
+        if revalidating || (snapshot?.cursor ?? 0) < expectedCursor { problem = failure }
+        scheduleRecovery()
+    }
+
+    static func delay(at attempt: Int) -> TimeInterval {
+        min(30, 0.5 * pow(2, Double(min(7, max(0, attempt)))) * Double.random(in: 0.8...1.2))
+    }
+
+    private func scheduleRecovery() {
+        guard !draining else { return }
+        guard problem?.canRecover != false else {
+            retry?.cancel()
+            retry = nil
+            connectionState = .interventionRequired
+            return
+        }
+        guard retry == nil else { return }
+        let delay = Self.delay(at: failures)
+        failures = min(failures + 1, 8)
+        if problem != nil { connectionState = failures >= 3 ? .unavailable : .recovering }
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled, !draining else { return }
+            retry = nil
+            await refresh()
+            if !draining, !connected, retry == nil { scheduleRecovery() }
+        }
+    }
+
+    func finishSession() {
+        catchUp?.cancel()
+        catchUp = nil
+        draining = true
+        connectionState = .shuttingDown
+        retry?.cancel()
+        retry = nil
+        connected = false
+        expectedCursor = 0
+        generation = UUID()
+    }
+
+    private func operationPolicy(_ data: Data) -> HostOperation {
+        HostOperation(nil, ordinary: snapshot?.service == "background" ? 20 : 15, request: data)
+    }
+
+    private func record(_ operation: HostOperation, _ id: String, _ failure: NativeHostError,
+                        stage: String, start: ContinuousClock.Instant) {
+        let backgroundRoute = snapshot?.service == "background" || (snapshot == nil && background.status.allowsConnection)
+        diagnostics.append(HostDiagnostic(operation: operation, requestID: id, failure: failure,
+                                          state: connectionState, background: backgroundRoute,
+                                          stage: stage, elapsed: start.duration(to: .now)))
+        if diagnostics.count > 24 { diagnostics.removeFirst(diagnostics.count - 24) }
     }
 }

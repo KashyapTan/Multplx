@@ -190,7 +190,7 @@ private struct SidebarHighlight: ViewModifier {
         content
             .background(selected ? AstraStyle.selection : hovered ? AstraStyle.hover : .clear,
                         in: RoundedRectangle(cornerRadius: 10))
-            .onHover { hovered = $0 }
+            .onHover { if hovered != $0 { hovered = $0 } }
     }
 }
 

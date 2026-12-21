@@ -53,11 +53,12 @@ extension NativeAgent {
 extension PortfolioSnapshot {
     /// The host binds parentDelivered to the current assignment. An older report,
     /// a user's read receipt and a worker's completion alone cannot settle it.
-    private static func currentGraphAgents(in snapshot: NativeHostSnapshot,
+    private static func graphCandidates(in snapshot: NativeHostSnapshot,
                                            agents: [String: NativeAgent]) -> Set<String> {
         let decisions = Set(snapshot.questions.compactMap { question -> String? in
             guard let agent = agents[question.target.conversationID],
-                  !["answered", "superseded"].contains(question.status),
+                  !["answered", "superseded", "unavailable"].contains(question.status),
+                  question.answerBlocker(for: agent) == nil,
                   question.target.belongsToAssignment(agent.target) else { return nil }
             return agent.id
         })
@@ -69,11 +70,24 @@ extension PortfolioSnapshot {
             if !pending && (accepted || agent.archived || agent.state == "cancelled" || agent.state == "retired") {
                 continue
             }
-            // Keep the parent chain for context. Each conversation is visited at most once.
-            var next: NativeAgent? = agent
-            while let node = next, node.target.taskID != "main",
-                  current.insert(PortfolioTask.key(for: node.target)).inserted {
-                next = node.parentID.flatMap { agents[$0] }
+            current.insert(PortfolioTask.key(for: agent.target))
+        }
+        return current
+    }
+
+    /// Keep parent context only while visible work needs it. A hidden
+    /// coordinator breaks the drawn edge, never its actual delegation.
+    static func graphMembership(_ tasks: [PortfolioTask], candidates: Set<String>,
+                                overrides: [NativeTarget: Bool] = [:]) -> Set<String> {
+        let visible = Dictionary(uniqueKeysWithValues: tasks.compactMap { task -> (String, PortfolioTask)? in
+            guard let agent = task.nativeAgent, !(overrides[agent.target] ?? agent.graphHidden) else { return nil }
+            return (task.id, task)
+        })
+        var current = Set<String>()
+        for key in candidates {
+            var next = visible[key]
+            while let node = next, current.insert(node.id).inserted {
+                next = node.parentKey.flatMap { visible[$0] }
             }
         }
         return current
@@ -91,6 +105,7 @@ extension PortfolioSnapshot {
               Set(liveHomes).count == liveHomes.count else { throw PortfolioError.invalidSnapshot }
 
         let agents = Dictionary(uniqueKeysWithValues: native.agents.map { ($0.target.conversationID, $0) })
+        let candidates = Self.graphCandidates(in: native, agents: agents)
         var groups = [String: [String]]()
         for group in native.groups {
             for project in group.projectIDs { groups[project, default: []].append(group.name) }
@@ -142,10 +157,11 @@ extension PortfolioSnapshot {
             let decisions = (questions[target.conversationID] ?? []).filter { $0.target.belongsToAssignment(target) }
             guard Set(decisions.map(\.id)).count == decisions.count else { throw PortfolioError.invalidSnapshot }
             let decisionRows = decisions.map { question in
-                let open = question.status == "pending" && live && question.target == target
+                let state = question.answerBlocker(for: agent) == nil ? question.status : "unavailable"
+                let open = state == "pending" && live && question.target == target
                     && !question.id.isEmpty && agent.allowsConversation
                 let decision = PortfolioDecision(id: question.id, question: question.text, answer: nil,
-                    state: question.status, source: "coordination", briefRevision: revision, workflowRevision: nil,
+                    state: state, source: "coordination", briefRevision: revision, workflowRevision: nil,
                     waitingSince: nil, isOpen: open, parentRoute: parentKey)
                 if open {
                     let destination = target.taskID == "main" ? GraphModel.rootID : key
@@ -173,7 +189,12 @@ extension PortfolioSnapshot {
                 projects.append(project)
             }
 
-            let history = target.ownerID != native.ownerID || agent.archived || ["completed", "cancelled", "retired", "failed"].contains(agent.state)
+            // A failed turn can leave an open assignment with a paused queue.
+            // Older hosts did not project delivery or lifecycle eligibility.
+            let unfinished = candidates.contains(key) && (agent.hasLifecycleProjection || agent.paused
+                || !agent.queue.isEmpty || agent.hasPendingEffects == true || target.turnID != nil)
+            let history = target.ownerID != native.ownerID || agent.archived || agent.state == "retired"
+                || (!unfinished && ["completed", "cancelled", "failed"].contains(agent.state))
             let sessions = target.sessionID.map {
                 [PortfolioSession(attemptID: target.attemptID, provider: agent.provider, sessionID: $0,
                     endpoint: nil, state: agent.state, current: live, source: "host")]
@@ -196,6 +217,7 @@ extension PortfolioSnapshot {
         self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,
                   projects: projects, attention: attention, artifacts: artifacts, primary: primary,
                   descendants: [], domains: [], nativeChildren: [],
-                  currentGraphAgents: Self.currentGraphAgents(in: native, agents: agents))
+                  currentGraphAgents: Self.graphMembership(tasks, candidates: candidates),
+                  graphCandidates: candidates)
     }
 }

@@ -120,10 +120,12 @@ struct ComposerQueueTests {
             field.insertText("Stop and use the updated name.", replacementRange: NSRange(location: 0, length: 0))
             field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             let draft = controller.drafts.drafts(for: main.target).draft
-            #expect(draft.sending && draft.unconfirmed)
-            let submittedID = try #require(draft.deliveryID)
+            #expect(!draft.busy && !draft.hasContent && !draft.unconfirmed)
+            #expect(field.isEditable && field.string.isEmpty)
+            let submittedID = try #require(controller.messages.last?.id)
+            #expect(controller.messages.last?.localDelivery == .pending)
             try await view.wait(for: "saved message and cleared editor") {
-                !draft.sending && editor(in: view)?.string == ""
+                controller.messages.last?.localDelivery == .accepted && editor(in: view) === field
             }
             #expect(!draft.hasContent && !draft.unconfirmed)
             let request = try #require(await peer.writes.last)
@@ -201,7 +203,11 @@ struct ComposerQueueTests {
         #expect(abs(rect.midY - view.host.bounds.midY) < 1)
         #expect(await peer.writes.isEmpty)
         try view.click(CGPoint(x: view.host.bounds.maxX - 22, y: rect.midY))
-        try await view.wait(for: "ordinary draft sent") { editor(in: view)?.string.isEmpty == true }
+        #expect(field.string.isEmpty && field.isEditable)
+        #expect(controller.messages.last?.text == "Separate question")
+        try await view.wait(for: "ordinary draft sent") {
+            controller.messages.last?.localDelivery == .accepted && editor(in: view) === field
+        }
         let writes = await peer.writes
         #expect(writes.map(\.op) == ["send"])
         #expect(writes.first?.text == "Separate question")
@@ -351,8 +357,11 @@ struct ComposerQueueTests {
                 #expect(draft.text == "Keep this")
                 #expect(await peer.writes.isEmpty)
             } else {
-                try #require(draft.sending)
-                try await view.wait(for: "worker request") { !draft.sending && field.string.isEmpty }
+                #expect(!draft.busy && !draft.hasContent)
+                #expect(controller.transcript(for: agent).last?.localDelivery == .pending)
+                try await view.wait(for: "worker request") {
+                    controller.transcript(for: agent).last?.localDelivery == .accepted && field.string.isEmpty
+                }
                 settings.set("steer", forKey: BusyFollowUp.preferenceKey(for: worker))
                 draft.text = "New direction"
             }
@@ -620,11 +629,15 @@ struct ComposerQueueTests {
         #expect(await peer.writes.isEmpty)
         editor.insertText("Summarize the update", replacementRange: NSRange(location: 0, length: 0))
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await view.wait(for: "refused skill") { draft.error != nil && !draft.sending }
-        #expect(draft.error?.contains("changed") == true)
-        #expect(draft.text == "Summarize the update")
-        #expect(draft.attachments.map(\.reference) == [skill])
-        #expect(!draft.unconfirmed)
+        try await view.wait(for: "refused skill") { controller.messages.last?.localDelivery == .failed }
+        let row = try #require(controller.messages.last)
+        #expect(row.deliveryDetail?.contains("changed") == true)
+        #expect(!draft.hasContent)
+        controller.editFailed(row, for: agent)
+        let restored = controller.drafts.drafts(for: agent.target).draft
+        #expect(restored.text == "Summarize the update")
+        #expect(restored.attachments.map(\.reference) == [skill])
+        #expect(!restored.unconfirmed)
         #expect(await peer.writes.map(\.op) == ["send"])
     }
 
@@ -644,16 +657,18 @@ struct ComposerQueueTests {
         try await view.wait(for: "retained message") { !view.views(NSTextView.self).isEmpty }
         let editor = try #require(view.views(NSTextView.self).first)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await view.wait(for: "unconfirmed") { !drafts.current.sending && drafts.current.error != nil }
+        try await view.wait(for: "unconfirmed") { controller.messages.last?.localDelivery == .uncertain }
+        #expect(!drafts.current.busy && drafts.current.text.isEmpty)
         await host.refresh()
         #expect(host.isReady)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(!drafts.current.sending)
-        let stored = shelf().drafts(for: agent.target).current
+        let stored = try #require(shelf().drafts(for: agent.target).deliveries.first)
         #expect(stored.text == "Unconfirmed request")
+        #expect(stored.state == .uncertain)
         let requests = await peer.writes
         #expect(requests.count == 1)
-        #expect(stored.deliveryID == requests.first?.id)
+        #expect(stored.id == requests.first?.id)
     }
 
 }

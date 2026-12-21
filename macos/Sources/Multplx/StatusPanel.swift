@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct PortfolioObservation: View {
+    let store: PortfolioStore
+
+    var body: some View {
+        if let date = store.lastObservation {
+            Text(date, style: .relative).monospacedDigit().help(date.formatted())
+        }
+    }
+}
+
 enum StatusScope: String, CaseIterable, Identifiable {
     case attention, active, completed
     var id: Self { self }
@@ -99,8 +109,8 @@ struct StatusPanel: View {
                             .accessibilityIdentifier("workspace-freshness")
                             .popover(isPresented: $showingFreshness) { freshnessDetails }
                     }
-                    else if let date = workspace.store.snapshot?.generatedAt {
-                        Text(date, style: .relative).help(date.formatted())
+                    else {
+                        PortfolioObservation(store: workspace.store)
                     }
                 }.font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
             }
@@ -163,7 +173,7 @@ struct StatusPanel: View {
             } else {
                 Text("Refreshing the workspace. Task details may be out of date.")
             }
-            if let date = workspace.store.snapshot?.generatedAt {
+            if let date = workspace.store.lastObservation {
                 Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
                     .foregroundStyle(AstraStyle.muted).help(date.formatted())
             }
@@ -195,11 +205,18 @@ struct StatusPanel: View {
             }
             Spacer()
             if !workspace.demo {
-                AstraIconButton(notices.enabled ? "Turn alerts off" : "Enable alerts",
-                                icon: notices.enabled ? "bell" : "bell-off", size: 20) {
-                    Task { await notices.setEnabled(!notices.enabled) }
+                let enabled = notices.enabled
+                AstraIconButton(enabled ? "Turn alerts off" : "Enable alerts",
+                                icon: enabled ? "bell" : "bell-off", size: 20) {
+                    Task { await notices.setEnabled(!enabled) }
                 }
-                .accessibilityValue(notices.enabled ? "Alerts on" : "Alerts off")
+                .disabled(notices.requestingAuthorization)
+                .accessibilityValue(notices.requestingAuthorization ? "Checking permission" : (enabled ? "Alerts on" : "Alerts off"))
+                .overlay {
+                    if notices.requestingAuthorization {
+                        ProgressView().controlSize(.small).padding(4).background(AstraStyle.rail, in: Circle())
+                    }
+                }
             }
             AstraIconButton("Quit Multplx", icon: "power", size: 20) { confirmQuit = true }
         }
@@ -210,17 +227,18 @@ struct StatusPanel: View {
     private func attentionRows(_ snapshot: PortfolioSnapshot) -> some View {
         if usesInbox {
             let counts = workspace.activityCounts
-            if counts.questions > 0 { inboxRow("Questions", count: counts.questions, icon: "circle-help") }
-            if counts.approvals > 0 { inboxRow("Approvals", count: counts.approvals, icon: "shield-check") }
-            if counts.results > 0 { inboxRow("Unread results", count: counts.results, icon: "circle-check") }
+            if counts.questions > 0 { inboxRow(.question, "Questions", count: counts.questions, icon: "circle-help") }
+            if counts.approvals > 0 { inboxRow(.permission, "Approvals", count: counts.approvals, icon: "shield-check") }
+            if counts.results > 0 { inboxRow(.result, "Unread results", count: counts.results, icon: "circle-check") }
             if count(for: .attention) == 0 { empty("Nothing needs your attention") }
         } else {
             legacyAttentionRows(snapshot)
         }
     }
 
-    private func inboxRow(_ title: String, count: Int, icon: String) -> some View {
+    private func inboxRow(_ category: InboxCategory, _ title: String, count: Int, icon: String) -> some View {
         StatusRow(title: "\(title) · \(count)", detail: nil, icon: icon, expanded: inWorkspace) {
+            workspace.inbox.routeKey = "inbox-" + category.rawValue + ":"
             workspace.showInbox()
             openWorkspace()
         }
@@ -318,10 +336,14 @@ struct NotificationOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            AstraSettingRow(title: "Questions and pull requests", detail: "Alerts include task titles while Multplx is running.", icon: "bell") {
+            let checking = notices.requestingAuthorization
+            AstraSettingRow(title: "Questions and pull requests",
+                            detail: checking ? "Waiting for notification permission…" : "Alerts include task titles while Multplx is running.",
+                            icon: "bell") {
                 Toggle("Notify me about questions and pull requests", isOn: Binding(
                     get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
                     .toggleStyle(.switch).labelsHidden()
+                    .disabled(checking)
                     .accessibilityIdentifier("notification-preference")
             }
             if let issue = notices.issue {

@@ -44,6 +44,7 @@ struct OrbitHomeChat: View {
         VStack(spacing: 8) {
             if let main {
                 recent(main, writable: writable)
+                ChatInboxLink(workspace: workspace, target: main.target)
                 if let requests = controller.snapshot?.modelRequests, !requests.isEmpty {
                     if requests.count == 1, let request = requests.first {
                         ModelRequestButton(request: request, controller: controller, compact: true)
@@ -83,7 +84,7 @@ struct OrbitHomeChat: View {
                 WorkspaceLoading("Opening workspace")
             }
             ChatQueueComposer(controller: controller, agent: main,
-                              canSend: writable && main.map(controller.canSend) == true,
+                              canSend: writable && main.map(controller.canDisplaySend) == true,
                               onDraftStateChanged: { hasDraft = $0 }, compact: true,
                               stopTarget: writable ? main?.target : nil)
         }
@@ -93,10 +94,19 @@ struct OrbitHomeChat: View {
         // The tray overlaps the native graph. Keep it outside the dock's
         // accessibility group so only its own bounds take priority there.
         .chatMessageSurface(compact: true)
+        .modelRequestSheet(decisions: controller.modelDecisions)
     }
 
     @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
         let messages = ChatTranscript.recent(controller.transcript(for: main))
+        let drafts = controller.drafts.drafts(for: main.target)
+        if drafts.deliveries.contains(where: { item in
+            (item.state == .failed || item.state == .uncertain) && !messages.contains { $0.id == item.id }
+        }) {
+            Button("Review earlier delivery issues") { workspace.showPrimaryChat() }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("chat-delivery-history")
+        }
         if messages.isEmpty {
             if !main.historyTruncated && !main.hasPausedMessages && controller.providerReady(main) {
                 Text("What would you like to work on?")
@@ -109,10 +119,13 @@ struct OrbitHomeChat: View {
             // state and immediately collapses a long prompt.
             AstraScrollView {
                 lines(messages, main: main, writable: writable)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { recentHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self, of: { min(175, $0.size.height.rounded(.up)) }) {
+                        recentHeight = $0
+                    }
             }
             .defaultScrollAnchor(.bottom).scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(175, recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25)))
+            .resumeReader(nil, messages: messages, submissions: drafts)
+            .frame(height: recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25))
             .padding(.horizontal, 13)
             .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bounds) { item, viewport in
                 item?.viewport = viewport
@@ -127,10 +140,8 @@ struct OrbitHomeChat: View {
             ForEach(ChatMessageGroup.rows(messages)) { group in
                 ChatMessageView(group: group, assistant: main.name,
                                 openConversation: workspace.showPrimaryChat, homeStrip: true) {
-                    if writable && controller.canDisplaySend(main) {
-                        ChatMessageActions(message: group.first, unavailable: ChatReplay.unavailableReason(for: group.first)) {
-                            try await controller.replay($0, to: main.target)
-                        }.disabled(!controller.isReady)
+                    if writable {
+                        ConversationMessageActions(controller: controller, agent: main, message: group.first)
                     }
                 }
             }

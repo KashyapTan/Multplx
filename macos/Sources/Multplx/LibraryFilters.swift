@@ -18,6 +18,9 @@ struct LibraryFilterMenu: View {
                 Picker("Type", selection: $model.filters.type) {
                     Text("All types").tag("")
                     ForEach(types, id: \.self) { Text($0).tag($0) }
+                    if !model.filters.type.isEmpty && !types.contains(model.filters.type) {
+                        Text(model.filters.type).tag(model.filters.type)
+                    }
                 }.pickerStyle(.inline)
             }
             options("Activation", selection: $model.filters.activation)

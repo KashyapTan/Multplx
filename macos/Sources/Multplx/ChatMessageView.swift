@@ -8,17 +8,40 @@ struct ChatPromptLayout: Layout {
         min(100, max(0, width - 220) * 0.18)
     }
 
+    /// Measure the bubble first. Progress can use spare leading space,
+    /// including the inset, but cannot shrink or reposition the prompt.
+    private func measurements(width: CGFloat, subviews: Subviews) -> (bubble: CGSize, below: CGFloat) {
+        let proposal = ProposedViewSize(width: width - Self.inset(width: width), height: nil)
+        let bubble = subviews[0].sizeThatFits(proposal)
+        guard subviews.count > 1 else { return (bubble, 0) }
+        let progress = subviews[1].sizeThatFits(.unspecified)
+        // Use the same fit threshold for every phase, including Check delivery.
+        let fits = bubble.width + 8 + max(90, progress.width) <= width
+        return (bubble, fits ? 0 : progress.height + 2)
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? child.sizeThatFits(.unspecified).width
-        let size = child.sizeThatFits(.init(width: width - Self.inset(width: width), height: nil))
-        return CGSize(width: width, height: size.height)
+        let size = measurements(width: width, subviews: subviews)
+        return CGSize(width: width, height: size.bubble.height + size.below)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let inset = Self.inset(width: bounds.width)
-        subviews.first?.place(at: CGPoint(x: bounds.minX + inset, y: bounds.minY), anchor: .topLeading,
-                              proposal: .init(width: bounds.width - inset, height: nil))
+        guard let child = subviews.first else { return }
+        let width = bounds.width - Self.inset(width: bounds.width)
+        child.place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
+                    proposal: .init(width: width, height: nil))
+        guard subviews.count > 1 else { return }
+        let size = measurements(width: bounds.width, subviews: subviews)
+        if size.below > 0 {
+            subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY),
+                              anchor: .bottomTrailing, proposal: .unspecified)
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.maxX - size.bubble.width - 8,
+                                          y: bounds.minY + size.bubble.height / 2),
+                              anchor: .trailing, proposal: .unspecified)
+        }
     }
 }
 
@@ -27,7 +50,7 @@ extension ChatMessage {
     var promptPreview: String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            if attachments.isEmpty { return "Empty message" }
+            if attachments.isEmpty { return hasUnrestorableInput ? "Attachment unavailable" : "Empty message" }
             return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
         }
         guard let newline = trimmed.firstIndex(where: \.isNewline) else { return trimmed }
@@ -63,8 +86,33 @@ extension ChatMessage {
         return result
     }
 
-    var needsAttention: Bool {
-        ["sending", "uncertain", "failed", "interrupted", "held", "queued"].contains(status ?? "")
+    var needsAttention: Bool { deliveryLabel != nil }
+
+    var deliveryLabel: String? {
+        switch localDelivery {
+        case .pending: "Pending"
+        case .sending: "Sending…"
+        case .queued: "Queued"
+        case .accepted: "Accepted"
+        case .checking: "Checking…"
+        case .uncertain: "Delivery unconfirmed"
+        case .failed: "Failed"
+        case nil:
+            switch status {
+            case "starting" where role == .user: "Accepted"
+            case "uncertain": "Delivery unconfirmed"
+            case "sending", "failed", "interrupted", "held", "queued": status?.capitalized
+            default: nil
+            }
+        }
+    }
+
+    var needsRecovery: Bool {
+        localDelivery == .failed || localDelivery == .uncertain
+    }
+
+    var showsProgress: Bool {
+        !needsRecovery && (localDelivery != nil || status == "starting")
     }
 }
 
@@ -120,7 +168,15 @@ struct ChatMessageView<Actions: View>: View {
     var body: some View {
         let row = VStack(alignment: .leading, spacing: compact ? 0 : 5) {
             if isUser {
-                ChatPromptLayout { prompt }
+                ChatPromptLayout {
+                    prompt
+                    if message.showsProgress {
+                        HStack(spacing: 4) {
+                            if message.localDelivery != nil { actions().frame(height: compact ? 22 : 26) }
+                            status
+                        }
+                    }
+                }
             } else {
                 answer
             }
@@ -145,13 +201,17 @@ struct ChatMessageView<Actions: View>: View {
         VStack(alignment: .leading, spacing: compact ? 2 : 8) {
             HStack(alignment: .top, spacing: 4) {
                 messageText {
-                    if expanded {
-                        expandedPrompt
-                    } else {
-                        Text(verbatim: message.promptPreview)
-                            .font(.system(size: size))
-                            .lineLimit(1).truncationMode(.tail)
-                            .frame(minHeight: compact ? 22 : 26, alignment: .leading)
+                    // Keep the native click target and keyboard focus on a
+                    // single container as the preview switches to full text.
+                    VStack(alignment: .leading, spacing: 0) {
+                        if expanded {
+                            expandedPrompt
+                        } else {
+                            Text(verbatim: message.promptPreview)
+                                .font(.system(size: size))
+                                .lineLimit(1).truncationMode(.tail)
+                                .frame(minHeight: compact ? 22 : 26, alignment: .leading)
+                        }
                     }
                 }
                 if !expanded && !message.attachments.isEmpty && !message.text.isEmpty {
@@ -170,12 +230,26 @@ struct ChatMessageView<Actions: View>: View {
                 .help(expanded ? "Collapse prompt" : "Show full prompt")
             }
             if expanded && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
-            if message.needsAttention && !compact { status }
+            if message.needsRecovery {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { status; actions() }
+                    VStack(alignment: .leading, spacing: 4) { status; actions() }
+                }
+                .font(.callout)
+                if let detail = message.deliveryDetail {
+                    Text(verbatim: detail)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(expanded ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat-delivery-detail")
+                }
+            } else if !message.showsProgress && message.needsAttention {
+                status
+            }
         }
         .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? 4 : 6)
         .padding(.vertical, compact ? 0 : 7)
         .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
-        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     @ViewBuilder private var expandedPrompt: some View {
@@ -267,8 +341,12 @@ struct ChatMessageView<Actions: View>: View {
     }
 
     @ViewBuilder private var status: some View {
-        if let status = message.status {
-            Text(verbatim: status.capitalized).font(.system(size: 12)).foregroundStyle(.orange)
+        if let label = message.deliveryLabel {
+            Text(verbatim: label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(message.showsProgress ? AstraStyle.muted : Color.orange)
+                .fixedSize()
+                .frame(minHeight: compact ? 22 : 26)
                 .accessibilityIdentifier("chat-message-status")
         }
     }
@@ -353,7 +431,7 @@ struct ChatMessageDetails<Actions: View>: View {
                 }
                 .accessibilityIdentifier("chat-message-open")
             }
-            if isUser { actions() }
+            if isUser && group.first.localDelivery == nil && !group.first.showsProgress { actions() }
         }
         .buttonStyle(.plain)
     }

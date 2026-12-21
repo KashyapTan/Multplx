@@ -21,6 +21,43 @@ extension NativeEventCounts {
     }
 }
 
+/// Public event metadata. Private arguments stay in the versioned
+/// application read and never travel in notifications or the activity feed.
+struct NativeApplicationAction: Codable, Hashable, Sendable {
+    let id, actor, operation: String
+    var summary, targetName, validation, conversationID, requesterID: String?
+    var reason: String?
+    var createdAtMs, decidedAtMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case id, actor, operation, summary, validation
+        case targetName = "target_name", conversationID = "conversation_id"
+        case requesterID = "requester_id", createdAtMs = "created_at_ms", decidedAtMs = "decided_at_ms", reason
+    }
+}
+
+/// Only the typed grant is retained. A prompt closing does not establish
+/// whether a choice was made or whether a tool ran.
+struct NativePermissionAudit: Codable, Hashable, Sendable {
+    var choice: String?
+    var decidedAtMs, closedAtMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case choice, decidedAtMs = "decided_at_ms", closedAtMs = "closed_at_ms"
+    }
+
+    var decision: String? {
+        switch choice {
+        case "once": "Allowed once"
+        case "session": "Allowed for session"
+        case "denied": "Declined"
+        case "approved": "Approved"
+        case nil: nil
+        default: "Decision recorded"
+        }
+    }
+}
+
 /// The immutable subject of a fact can outlive an execution. Only target is
 /// eligible for current actions, and only after checking the latest snapshot.
 struct NativeEvent: Identifiable, Codable, Hashable, Sendable {
@@ -35,8 +72,13 @@ struct NativeEvent: Identifiable, Codable, Hashable, Sendable {
     var delivered = false
     var read = false
     var acknowledged = false
+    var applicationAction: NativeApplicationAction?
+    var permissionAudit: NativePermissionAudit?
+    var acceptedByUser: Bool?
 
     enum CodingKeys: String, CodingKey {
+        case applicationAction = "application_action", permissionAudit = "permission_audit"
+        case acceptedByUser = "accepted_by_user"
         case id, origin, target, category, kind, status, text, actor, verified, delivered, read, acknowledged
         case timestampMs = "timestamp_ms", actorID = "actor_id", parentID = "parent_id"
         case correlationID = "correlation_id", questionID = "question_id", evidenceID = "evidence_id"

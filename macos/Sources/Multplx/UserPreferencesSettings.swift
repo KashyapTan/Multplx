@@ -3,7 +3,6 @@ import SwiftUI
 struct UserPreferencesSettings: View {
     @Bindable var model: PersonalInstructions
     var application: ApplicationPreferences?
-    var handoff: (ApplicationHandoff) -> Void = { _ in }
     let showAccounts: () -> Void
 
     var body: some View {
@@ -13,7 +12,7 @@ struct UserPreferencesSettings: View {
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
 
                 if let application, application.available {
-                    ApplicationReview(model: application, perform: handoff).disabled(model.locked)
+                    ApplicationReview(model: application).disabled(model.locked)
                 }
 
                 VStack(alignment: .leading, spacing: 14) {
@@ -188,8 +187,8 @@ private struct PreferencesTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? NSTextView else { return }
         context.coordinator.text = $text
-        editor.isEditable = context.environment.isEnabled
-        if !editor.string.utf8.elementsEqual(text.utf8) { editor.string = text }
+        if editor.isEditable != context.environment.isEnabled { editor.isEditable = context.environment.isEnabled }
+        if !editor.hasMarkedText(), !editor.string.utf8.elementsEqual(text.utf8) { editor.string = text }
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {

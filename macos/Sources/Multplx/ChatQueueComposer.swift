@@ -29,18 +29,18 @@ struct ChatQueueComposer: View {
         guard compact, let target = stopTarget, target == agent?.target,
               target.taskID == "main", target.turnID?.isEmpty == false,
               let current = controller.main, current.target == target, current.canInterrupt,
-              !current.paused, controller.canDisplayQueue(target), stopping == nil else { return nil }
-        return ComposerStop(target: target, enabled: controller.canManageQueue(target)) {
-            guard stopping == nil, let main = controller.main, main.target == target,
-                  main.canInterrupt, !main.paused, controller.canManageQueue(target) else { return }
+              !current.paused, controller.canDisplayQueue(target), stopping != target else { return nil }
+        return ComposerStop(target: target, enabled: controller.canDisplayStop(target)) {
+            guard stopping != target, let main = controller.main, main.target == target,
+                  main.canInterrupt, !main.paused, controller.canDisplayStop(target) else { return }
             stopping = target
             stopFailure = nil
             Task {
-                defer { stopping = nil }
+                defer { if stopping == target { stopping = nil } }
                 do {
                     try await controller.stop(target)
                 } catch {
-                    stopFailure = (target, error.localizedDescription)
+                    if stopping == target { stopFailure = (target, error.localizedDescription) }
                 }
             }
         }
@@ -61,7 +61,18 @@ struct ChatQueueComposer: View {
             { QueueChange.cancel.perform(item, for: agent, controller: controller, drafts: drafts) }
         }
 
+        let onQueue: ((String, [ChatAttachment]) throws -> Void)? = editing ? nil : { text, files in
+            guard let target = agent?.target, !drafts.managing, drafts.draft === message,
+                  compact || drafts.edit == nil, canSend else { throw NativeHostError.stale }
+            try controller.enqueue(text, attachments: files, target: target, mode: mode, from: message)
+        }
         VStack(alignment: .leading, spacing: 6) {
+            if let agent, let prior = controller.drafts.previousDrafts(for: agent.target) {
+                PreviousChatDrafts(controller: controller, agent: agent, prior: prior)
+            }
+            if let stopping, stopping == agent?.target {
+                Text("Stopping turn…").accessibilityIdentifier("chat-stop-pending")
+            }
             if let failure = stopFailure, failure.target == agent?.target {
                 Text(verbatim: failure.message).foregroundStyle(.orange).textSelection(.enabled)
                     .accessibilityIdentifier("chat-stop-error")
@@ -83,27 +94,32 @@ struct ChatQueueComposer: View {
                     }
                     return canSend
                 },
-                retainedDraft: message, recipient: agent, compact: compact, onDraftStateChanged: onDraftStateChanged
+                retainedDraft: message, recipient: agent, compact: compact, onQueue: onQueue,
+                onCheckDelivery: {
+                    if let target = agent?.target { controller.checkDraftDelivery(message, for: target) }
+                },
+                onDraftStateChanged: onDraftStateChanged
             ) { text, files in
                 guard let target = agent?.target, let id = message.deliveryID, !drafts.managing,
                       (compact ? drafts.draft : drafts.current) === message,
                       controller.agent(for: target)?.target == target else { throw NativeHostError.stale }
                 if let issue = drafts.storageProblem { throw ChatFailure.unavailable(issue) }
-                if editing {
-                    guard let held, held.id == drafts.heldID else { throw NativeHostError.stale }
-                    drafts.problem = nil
-                    try await controller.edit(held, target: target, text: text, attachments: files, id: id)
-                    drafts.finishEditing(held.id)
-                } else {
-                    try await controller.send(text, attachments: files, target: target, mode: mode, id: id)
-                }
+                guard editing, let held, held.id == drafts.heldID else { throw NativeHostError.stale }
+                drafts.endOperation(for: target)
+                try await controller.edit(held, target: target, text: text, attachments: files, id: id)
+                drafts.finishEditing(held.id)
             }
             // A separate AppKit editor and undo history for each message.
             .id(ObjectIdentifier(message))
-            .disabled(drafts.managing)
+            .disabled(drafts.managing && editing)
         }
         .font(.callout)
     }
+}
+
+private extension NativeQueueItem {
+    // The host rotates the mutation token on hold/edit. Keep the row stable.
+    var presentationID: String { clientMessageID.map { "client:" + $0 } ?? "queue:" + id }
 }
 
 /// Only the writable, scoped transcript can expose queue operations.
@@ -115,7 +131,7 @@ struct ChatPendingMessages: View {
     var body: some View {
         let drafts = controller.drafts.drafts(for: agent.target)
         let allowed = controller.canManageQueue(agent.target) && !drafts.managing &&
-            !drafts.draft.busy && !drafts.current.busy
+            !drafts.draft.busy && !drafts.current.busy && drafts.edit?.deliveryID == nil
         VStack(alignment: .leading, spacing: 6) {
             if !agent.queue.isEmpty {
                 queue(agent, drafts: drafts, allowed: allowed)
@@ -142,7 +158,10 @@ struct ChatPendingMessages: View {
                 Button("Switch saved drafts") { drafts.switchDraft() }
                     .disabled(drafts.draft.busy || drafts.managing)
             }
-            if let problem = drafts.problem {
+            if let operation = drafts.operation {
+                Text(operation).foregroundStyle(.secondary).accessibilityIdentifier("queue-pending")
+            }
+            if let problem = drafts.queueFailure ?? drafts.problem {
                 Text(problem).foregroundStyle(.orange).textSelection(.enabled)
                     .accessibilityIdentifier("queue-error")
             }
@@ -202,7 +221,7 @@ struct ChatPendingMessages: View {
             if drafts.expanded {
                 AstraScrollView {
                     LazyVStack(spacing: 4) {
-                        ForEach(Array(agent.queue.enumerated()), id: \.element.id) { index, item in
+                        ForEach(Array(agent.queue.enumerated()), id: \.element.presentationID) { index, item in
                             HStack(spacing: 8) {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                                 Text(verbatim: item.text).lineLimit(1).help(item.text)
@@ -257,13 +276,16 @@ struct ChatPendingMessages: View {
     func perform(_ item: NativeQueueItem, for agent: NativeAgent?, controller: ChatController, drafts: ChatDrafts) {
         guard item.userEditable, let target = agent?.target, controller.canManageQueue(target),
               controller.drafts.drafts(for: target) === drafts,
-              !drafts.managing, !drafts.draft.busy, !drafts.current.busy else { return }
+              !drafts.managing, !drafts.draft.busy, !drafts.current.busy, drafts.edit?.deliveryID == nil else { return }
         if self == .cancel && drafts.heldID != item.id { return }
         if self == .hold && drafts.edit != nil { return }
-        drafts.managing = true
-        drafts.problem = nil
+        let operation = switch self {
+        case .hold: "Holding message for editing…"
+        case .cancel: "Cancelling edit…"
+        case .delete: "Removing queued message…"
+        }
+        drafts.beginOperation(operation, for: target)
         Task {
-            defer { drafts.managing = false }
             do {
                 switch self {
                 case .hold:
@@ -274,14 +296,89 @@ struct ChatPendingMessages: View {
                     drafts.beginEditing(result)
                 case .cancel:
                     try await controller.cancelEdit(item, target: target)
-                    drafts.finishEditing(item.id)
+                    if controller.agent(for: target) != nil { drafts.finishEditing(item.id) }
                 case .delete:
                     try await controller.delete(item, target: target)
-                    drafts.finishEditing(item.id)
+                    if controller.agent(for: target) != nil { drafts.finishEditing(item.id) }
                 }
+                drafts.endOperation(for: target)
             } catch {
-                drafts.problem = error.localizedDescription
+                drafts.endOperation(for: target, failure: error.localizedDescription)
             }
         }
     }
+}
+
+/// Read-only review after a parent revision. This sheet never forwards a
+/// draft or grants access to a different worker, attempt or generation.
+private struct PreviousChatDrafts: View {
+    @ObservedObject var controller: ChatController
+    let agent: NativeAgent
+    let prior: ChatDrafts
+    @State private var reviewing = false
+
+    private var inputs: [MessageDraft] {
+        [prior.draft] + prior.alternates + [prior.edit].compactMap { $0 }
+    }
+
+    var body: some View {
+        Button("Review previous drafts") { reviewing = true }
+            .accessibilityIdentifier("chat-previous-drafts")
+            .sheet(isPresented: $reviewing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Previous assignment").font(.headline)
+                    Text("This assignment changed. Review any unsent text before copying it to a new draft.")
+                        .foregroundStyle(.secondary)
+                    AstraScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(inputs, id: \.selfID) { input in
+                                if input.hasContent || input.unconfirmed {
+                                    inputRow(input.text, files: input.attachments)
+                                    if input.deliveryID != nil {
+                                        Button("Check delivery") {
+                                            controller.checkDraftDelivery(input, for: agent.target, earlier: true)
+                                        }
+                                        .disabled(input.busy)
+                                    }
+                                    if let error = input.error { Text(error).foregroundStyle(.orange) }
+                                }
+                            }
+                            ForEach(prior.deliveries) { delivery in
+                                inputRow(delivery.text, files: delivery.attachments)
+                                if let detail = delivery.detail { Text(detail).foregroundStyle(.orange) }
+                                if delivery.state == .failed {
+                                    Button("Remove failed message", role: .destructive) {
+                                        guard prior.deliveries.contains(where: {
+                                            $0.id == delivery.id && $0.state == .failed
+                                        }) else { return }
+                                        prior.discardDelivery(delivery.id)
+                                    }
+                                } else {
+                                    Button(delivery.state == .checking ? "Checking…" : "Check delivery") {
+                                        controller.checkDelivery(delivery.row(in: agent), for: agent, earlier: true)
+                                    }
+                                    .disabled([.pending, .sending, .checking].contains(delivery.state))
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Button("Done") { reviewing = false }.keyboardShortcut(.cancelAction)
+                }
+                .frame(width: 430, height: 320)
+                .padding(20)
+                .astraPanel()
+            }
+    }
+
+    private func inputRow(_ text: String, files: [ChatAttachment]) -> some View {
+        VStack(alignment: .leading) {
+            Divider()
+            if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
+            if !files.isEmpty { AttachmentRow(attachments: files) }
+        }
+    }
+}
+
+private extension MessageDraft {
+    var selfID: ObjectIdentifier { ObjectIdentifier(self) }
 }

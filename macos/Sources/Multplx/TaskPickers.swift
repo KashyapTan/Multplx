@@ -99,6 +99,7 @@ struct ProjectChooser: View {
     }
 
     private func addProject() {
+        guard !adding else { return }
         guard host.isReady, let target = host.snapshot?.main?.target else {
             failure = "Reconnect to the workspace before adding a project."
             return
@@ -109,6 +110,7 @@ struct ProjectChooser: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Register project"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let previousSearch = search
         adding = true
         failure = nil
         Task {
@@ -117,10 +119,14 @@ struct ProjectChooser: View {
                 guard host.isReady, host.snapshot?.main?.target == target else { throw NativeHostError.stale }
                 let receipt: NativeReceipt = try await host.request("add_project",
                     ProjectRegistration(target: target, path: url.path))
-                guard receipt.status == "saved" else { throw WorkspaceFailure(receipt.message) }
+                guard receipt.status == "saved" else { throw NativeHostError(code: "unconfirmed", message: receipt.message) }
                 await refresh()
-                search = url.lastPathComponent
-            } catch { failure = error.localizedDescription }
+                if search == previousSearch { search = url.lastPathComponent }
+            } catch {
+                failure = MutationOutcome.afterDispatch(error) == .uncertain
+                    ? "Registration unconfirmed. Check Projects before adding this folder again."
+                    : error.localizedDescription
+            }
         }
     }
 }

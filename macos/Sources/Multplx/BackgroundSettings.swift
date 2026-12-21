@@ -21,6 +21,7 @@ struct BackgroundSettings: View {
                 }
                 .disabled(changing || host.draining)
             }
+            HostDiagnosticsButton(host: host)
             if let message {
                 Text(verbatim: message).textSelection(.enabled).foregroundStyle(.secondary).padding(.bottom, 12)
             }

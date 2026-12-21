@@ -60,6 +60,7 @@ private struct UsageHistory: View {
             HStack(spacing: 12) {
                 Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
+                AstraRefreshIndicator(refreshing: refreshing, label: "Reading local usage")
                 if let report {
                     Picker("Provider", selection: $providerID) {
                         Text("All providers").tag(String?.none)
@@ -85,12 +86,6 @@ private struct UsageHistory: View {
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if refreshing {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text("Reading local usage…")
-                        }.foregroundStyle(AstraStyle.muted)
-                    }
                     if let error {
                         AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
                     }

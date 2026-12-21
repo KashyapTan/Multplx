@@ -50,6 +50,7 @@ private struct MCPLocalRequest: Encodable, Sendable {
         let kind: String
         let server: MCPLocalServer
         var choice: LibraryChoice?
+        var id, revision: String?
     }
 
     struct Reply: Decodable, Sendable { let value: LibraryCatalog }
@@ -59,15 +60,26 @@ struct MCPLocalReview {
     let server: MCPLocalServer
     let item: LibraryItem
     let choice: LibraryChoice
+    var editing: MCPInventory.Server?
+
+    var requiresApproval: Bool { choice.enabled && item.requiresApproval }
 
     @MainActor static func preview(_ draft: MCPDraft, host: NativeHostStore, target: NativeTarget) async throws -> Self {
         let server = try MCPLocalServer(draft)
-        let request = MCPLocalRequest(target: target, action: .init(kind: "library_preview_local", server: server))
+        let original = draft.editing
+        if let original {
+            guard original.canEditLocal, original.name == server.name,
+                  draft.audience.conversationID == original.conversationID else { throw NativeHostError.stale }
+        }
+        let kind = original == nil ? "library_preview_local" : "library_preview_edit_local"
+        let request = MCPLocalRequest(target: target, action: .init(kind: kind, server: server,
+                                      id: original?.libraryID, revision: original?.revision))
         let reply: MCPLocalRequest.Reply = try await host.request("settings", request)
         guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
         guard reply.value.items.count == 1, let item = reply.value.items.first,
               item.name == server.name, item.source == "multplx", !item.imported, item.projectID == nil,
               !item.id.isEmpty, !item.revision.isEmpty else { throw NativeHostError.invalidFrame }
+        if let original, original.libraryID != item.id { throw NativeHostError.stale }
         if let reason = item.blocked { throw WorkspaceFailure(reason) }
         guard item.isLocal, !item.disabled, item.environment.sorted() == server.envVars.sorted(),
               item.sourceValues == !server.envVars.isEmpty else { throw NativeHostError.invalidFrame }
@@ -76,22 +88,34 @@ struct MCPLocalReview {
                 throw WorkspaceFailure("\(LibraryAudience.label(provider)) — \(reason) Or deselect this destination.")
             }
         }
-        var choice = draft.audience.choice(for: item)
-        choice.autostart = draft.autostart
-        return Self(server: server, item: item, choice: choice)
+        var choice = draft.audience.choice(for: item, enable: original == nil || draft.enableLocal)
+        choice.autostart = choice.enabled && draft.autostart
+        return Self(server: server, item: item, choice: choice, editing: original)
     }
 
     @MainActor func add(host: NativeHostStore, target: NativeTarget, approved: Bool) async throws -> String? {
-        guard !item.requiresApproval || approved else {
+        guard !requiresApproval || approved else {
             throw WorkspaceFailure("Allow access to the listed variables or edit the command.")
         }
         var consent = choice
-        consent.approveEnvironment = item.requiresApproval && approved
-        let request = MCPLocalRequest(target: target, action: .init(kind: "library_add_local", server: server, choice: consent))
+        consent.approveEnvironment = requiresApproval && approved
+        let kind = editing == nil ? "library_add_local" : "library_edit_local"
+        let request = MCPLocalRequest(target: target, action: .init(kind: kind, server: server, choice: consent,
+                                      id: editing?.libraryID, revision: editing?.revision))
         let receipt: NativeReceipt = try await host.request("settings", request)
         guard receipt.status == "saved" else { throw NativeHostError.invalidFrame }
-        guard consent.approveEnvironment else { return nil }
-        let result = await LibraryBindings.changed(host: host, target: target, projectID: nil, ids: [item.id])
-        return result.notice
+        var notices: [String] = []
+        if let editing, let revision = editing.revision {
+            do {
+                try await LibraryBindings.shared.remove(home: target.homeID, id: item.id, revision: revision)
+            } catch {
+                notices.append("Automatic access was removed. Unlock your Mac and check Keychain for the previous entry.")
+            }
+        }
+        if consent.approveEnvironment {
+            let result = await LibraryBindings.changed(host: host, target: target, projectID: nil, ids: [item.id])
+            if let notice = result.notice { notices.append(notice) }
+        }
+        return notices.isEmpty ? nil : notices.joined(separator: " ")
     }
 }

@@ -32,15 +32,18 @@ struct WorkspaceOptionsTests {
         let view: HostedView<AnyView>
 
         @MainActor
-        init(keyboard: Bool = false) async throws {
+        init(keyboard: Bool = false, zoom: Int = 100) async throws {
             let defaults = try #require(UserDefaults(suiteName: suite))
             defaults.set("queue", forKey: "busyFollowUp")
+            defaults.set(zoom, forKey: MacPreference.workspaceZoom.rawValue)
             self.defaults = defaults
             let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                        transport: peer)
             self.host = host
             await host.refresh()
-            let content = RuntimeSetup(workspace: Workspace(host: host), restoreStatusItem: { "" },
+            let workspace = Workspace(host: host, welcomeDefaults: defaults)
+            #expect(workspace.zoom.percent == zoom)
+            let content = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" },
                                        section: .graph, displayLimit: CGSize(width: 1174, height: 827))
                 .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
                 .transaction { $0.animation = nil }
@@ -64,7 +67,18 @@ struct WorkspaceOptionsTests {
                 ))
                 try #require(mounted.window.performKeyEquivalent(with: shortcut))
             } else {
-                try mounted.click(CGPoint(x: 55, y: 129))
+                // In this host, accessibility hit tests over the rail return
+                // the window group. Click the Workspace row in sidebar units
+                // so the same pointer path works at both workspace scales.
+                let sidebar = try #require(mounted.views(NSScrollView.self).min {
+                    $0.convert($0.bounds, to: mounted.host).minX < $1.convert($1.bounds, to: mounted.host).minX
+                })
+                let frame = sidebar.convert(sidebar.bounds, to: mounted.host)
+                let rowY: CGFloat = 12 + 36 + 2 + 18 // Inset, Chat, spacing, half a row.
+                let point = CGPoint(x: frame.minX + 55 * workspace.zoom.scale,
+                                    y: frame.minY + rowY * workspace.zoom.scale)
+                try #require(frame.contains(point))
+                try mounted.click(point)
             }
             _ = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
             ready = true
@@ -109,8 +123,9 @@ struct WorkspaceOptionsTests {
         #expect(await fixture.peer.actions.isEmpty)
     }
 
-    @Test func advancedOnlySavesCapacityAfterExplicitIntentAndReadsItBack() async throws {
-        let fixture = try await Fixture()
+    @Test(arguments: [100, 120])
+    func advancedOnlySavesCapacityAfterExplicitIntentAndReadsItBack(zoom: Int) async throws {
+        let fixture = try await Fixture(zoom: zoom)
         defer { fixture.close() }
         let control = try await fixture.openAdvanced()
         try await fixture.adjust(control, increase: true)
@@ -121,8 +136,9 @@ struct WorkspaceOptionsTests {
         #expect(await fixture.peer.actions == ["concurrency", "save_concurrency", "concurrency"])
     }
 
-    @Test func advancedRejectsAStaleTargetAndOffersAReadOnlyRetry() async throws {
-        let fixture = try await Fixture()
+    @Test(arguments: [100, 120])
+    func advancedRejectsAStaleTargetAndOffersAReadOnlyRetry(zoom: Int) async throws {
+        let fixture = try await Fixture(zoom: zoom)
         defer { fixture.close() }
         let control = try await fixture.openAdvanced()
         try await fixture.adjust(control, increase: false)

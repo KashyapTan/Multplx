@@ -34,8 +34,8 @@ struct LegacyInspection: View {
     }
 
     private func entries(_ rows: ArraySlice<String>, issue: Bool) -> some View {
-        ForEach(rows.indices, id: \.self) { index in
-            let entry = rows[index]
+        ForEach(Array(AstraStringItem.rows(Array(rows)).enumerated()), id: \.element) { index, item in
+            let entry = item.text
             if entry.contains("/") {
                 LegacyReportEntry(entry: entry, number: index + 1, issue: issue, pasteboard: pasteboard)
             } else if issue {

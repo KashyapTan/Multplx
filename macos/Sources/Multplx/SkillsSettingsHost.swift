@@ -3,7 +3,7 @@ import Foundation
 /// Both catalogs belong to the root workspace. A child selection or a newer
 /// turn must never change the recipient of a pending confirmation.
 enum ExtensionSettings {
-    enum Catalog: String, Encodable, Sendable { case mcp, skills }
+    enum Catalog: String, Encodable, Sendable { case mcp, skills, refreshMCP = "mcp_refresh" }
 
     enum Change: Encodable, Sendable {
         case importSkill(URL)
@@ -11,6 +11,7 @@ enum ExtensionSettings {
         case editSkill(ManagedSkill, String)
         case removeSkill(ManagedSkill)
         case addMCP(MCPDraft.Server)
+        case editMCP(String, String, MCPDraft.Server)
         case removeMCP(String, String)
         case setMCPEnabled(String, String, Bool)
 
@@ -41,6 +42,11 @@ enum ExtensionSettings {
             case .addMCP(let server):
                 try body.encode("add_mcp", forKey: .kind)
                 try body.encode(server, forKey: .server)
+            case .editMCP(let name, let revision, let server):
+                try body.encode("edit_mcp", forKey: .kind)
+                try body.encode(name, forKey: .name)
+                try body.encode(revision, forKey: .revision)
+                try body.encode(server, forKey: .server)
             case .setMCPEnabled(let name, let revision, let enabled):
                 try body.encode("set_mcp_enabled", forKey: .kind)
                 try body.encode(name, forKey: .name)
@@ -64,6 +70,7 @@ enum ExtensionSettings {
         var name: String?
         var revision: String?
         var skillID: String?
+        var cursor: String?
     }
     private struct Reply<Value: Decodable & Sendable>: Decodable, Sendable { let value: Value }
 
@@ -73,12 +80,15 @@ enum ExtensionSettings {
     }
 
     @MainActor static func read<Value: Decodable & Sendable>(
-        _ catalog: Catalog, host: NativeHostStore, target: NativeTarget, review: MCPInventory.Server? = nil
+        _ catalog: Catalog, host: NativeHostStore, target: NativeTarget, review: MCPInventory.Server? = nil,
+        cursor: String? = nil
     ) async throws -> Value {
         guard current(host) == target else { throw NativeHostError.stale }
-        let action = List(kind: review == nil ? catalog.rawValue : "review_mcp",
-                          name: review?.name, revision: review?.revision)
-        let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: action))
+        let kind = review == nil ? catalog.rawValue : "review_mcp"
+        let action = List(kind: cursor == nil ? kind : "mcp_page",
+                          name: review?.name, revision: review?.revision, cursor: cursor)
+        let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: action),
+                                                         decodeInBackground: catalog != .skills)
         guard current(host) == target else { throw NativeHostError.stale }
         return reply.value
     }

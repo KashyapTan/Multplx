@@ -149,8 +149,10 @@ import SwiftUI
         if !context.environment.isEnabled, let window = editor.window, window.firstResponder === editor {
             window.makeFirstResponder(nil)
         }
-        editor.isEditable = context.environment.isEnabled
-        editor.setAccessibilityEnabled(editor.isEditable)
+        if editor.isEditable != context.environment.isEnabled {
+            editor.isEditable = context.environment.isEnabled
+            editor.setAccessibilityEnabled(editor.isEditable)
+        }
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {

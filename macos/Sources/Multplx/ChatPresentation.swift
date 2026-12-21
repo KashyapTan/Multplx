@@ -56,6 +56,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             didSet { if scale != oldValue { scheduleFit() } }
         }
         var onAvailableContent: ((CGSize) -> Void)?
+        private var lastAvailableContent: CGSize?
         private var fitScheduled = false
         private var eventMonitor: Any?
         private weak var observedWindow: NSWindow?
@@ -129,7 +130,11 @@ struct WorkspaceTitlebar: NSViewRepresentable {
                       !self.transitioningFullScreen, !window.styleMask.contains(.fullScreen),
                       let area = window.screen?.visibleFrame else { return }
                 let chrome = max(0, window.frame.height - window.contentLayoutRect.height)
-                self.onAvailableContent?(CGSize(width: area.width, height: max(0, area.height - chrome)))
+                let size = CGSize(width: area.width, height: max(0, area.height - chrome))
+                if self.lastAvailableContent != size, let publish = self.onAvailableContent {
+                    self.lastAvailableContent = size
+                    publish(size)
+                }
                 let frame = Self.fittedFrame(window.frame, in: area)
                 if frame != window.frame { window.setFrame(frame, display: true) }
             }
@@ -165,6 +170,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
             observedWindow?.titleVisibility = originalTitleVisibility
             observedWindow = nil
+            lastAvailableContent = nil
             transitioningFullScreen = false
             restoreWindow()
         }

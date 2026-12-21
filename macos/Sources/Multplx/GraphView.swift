@@ -14,6 +14,7 @@ struct AgentGraphView: View {
     let onAnswer: (PortfolioAttention, String) async throws -> Void
     var onOpenTask: ((String) -> Void)? = nil
 
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
     @State var spatial = false
     @State private var selectedID: String?
     @State private var opened: GraphAgentSelection?
@@ -26,8 +27,8 @@ struct AgentGraphView: View {
     @State private var submissions = GraphAnswerSubmissions()
 
     var body: some View {
-        let model = GraphModel(snapshot)
-        let branches = model.nodes.map(\.branch)
+        let model = GraphModel(snapshot, visibility: host?.graphVisibility.pending ?? [:])
+        let branches = model.displayedNodes.map(\.branch)
         let layout = GraphLayout(
             rootID: GraphModel.rootID, branches: branches, showHistory: showHistory,
             revealedHistory: revealedHistory, collapsed: collapsed
@@ -37,7 +38,7 @@ struct AgentGraphView: View {
             Divider()
             GraphViewport(
                 spatial: $spatial, layout: layout, nodes: model.byID, selectedID: selectedID, focus: focusRequest,
-                footnote: footnote(shown: layout.placements.count, total: model.nodes.count),
+                footnote: footnote(shown: layout.placements.count, total: branches.count),
                 revealedHistory: showHistory ? [] : revealedHistory,
                 onSelect: { show($0, in: model) },
                 onSetBranchCollapsed: { id, desired in
@@ -92,7 +93,7 @@ struct AgentGraphView: View {
     }
 
     private func heading(_ model: GraphModel) -> some View {
-        let live = model.nodes.filter { !$0.isRoot && !$0.isHistorical }
+        let live = model.displayedNodes.filter { !$0.isRoot && !$0.isHistorical }
         let questions = snapshot.attention.filter { $0.kind == .question }.count
         let messageNode = model.byID[selectedID ?? GraphModel.rootID]
         return HStack(alignment: .center, spacing: 12) {

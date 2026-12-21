@@ -18,6 +18,17 @@ struct ApplicationState: Decodable, Sendable {
         let id, actor, operation: String
         let summary: String?
         let arguments: ApplicationValues
+        var conversationID, requesterID: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, actor, operation, summary, arguments
+            case conversationID = "conversation_id", requesterID = "requester_id"
+        }
+
+        func matches(_ action: NativeApplicationAction) -> Bool {
+            id == action.id && actor == action.actor && operation == action.operation
+                && conversationID == action.conversationID && requesterID == action.requesterID
+        }
     }
 
     struct Entry: Decodable, Sendable, Identifiable, Equatable {
@@ -171,7 +182,9 @@ struct MacPreferenceCatalog {
             }
         }
         // The host can request a change, but macOS still decides authorization.
-        if let alerts, alerts != workspace.notices.enabled { await workspace.notices.setEnabled(alerts) }
+        if let alerts, alerts != workspace.notices.enabled || (!alerts && workspace.notices.requestingAuthorization) {
+            await workspace.notices.setEnabled(alerts)
+        }
     }
 }
 
@@ -196,11 +209,31 @@ final class ApplicationPreferences {
     private(set) var state: ApplicationState?
     private(set) var issue: String?
     private(set) var busy = false
+    private(set) var unconfirmed: String?
     private(set) var menuBarAttention = true
 
     var host: NativeHostStore? { workspace?.host }
     var available: Bool { host?.snapshot?.applicationRevision != nil }
     var pendingCount: Int { state?.pending.count ?? 0 }
+    func pendingCount(for target: NativeTarget) -> Int {
+        guard let snapshot = host?.snapshot, let state,
+              snapshot.ownerID == target.ownerID, snapshot.agents.contains(where: { $0.target == target }),
+              state.revision == snapshot.applicationRevision, catalog?.matches(snapshot) == true else { return 0 }
+        return state.pending.filter {
+            $0.conversationID == target.conversationID || $0.requesterID == target.conversationID
+        }.count
+    }
+
+    func proposal(for event: NativeEvent) -> ApplicationState.Proposal? {
+        guard event.kind == "application", event.category == "permission", event.status == "pending",
+              let action = event.applicationAction, action.id == event.correlationID,
+              let snapshot = host?.snapshot, event.target == snapshot.main?.target,
+              catalog?.matches(snapshot) == true, let state, state.revision == snapshot.applicationRevision else { return nil }
+        let proposals = state.pending.filter { $0.id == action.id }
+        guard proposals.count == 1, let proposal = proposals.first, proposal.matches(action) else { return nil }
+        return proposal
+    }
+
     var current: Bool {
         guard !busy, let host, host.isReady, let snapshot = host.snapshot, let state else { return false }
         return state.revision == snapshot.applicationRevision && catalog?.matches(snapshot) == true
@@ -259,13 +292,21 @@ final class ApplicationPreferences {
     }
 
     func decide(_ proposal: ApplicationState.Proposal, allow: Bool,
-                reviewed: ApplicationHandoff? = nil, perform: @escaping (ApplicationHandoff) -> Void = { _ in }) {
-        guard state?.pending.contains(proposal) == true,
+                reviewed: ApplicationHandoff? = nil, completion: @escaping (String?) -> Void = { _ in }) {
+        guard unconfirmed != proposal.id, state?.pending.contains(proposal) == true,
               !allow || !proposal.hasHiddenServerArguments,
               !allow || !proposal.needsToolReview || ReviewedTool.validated(proposal) != nil,
-              !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else { return }
-        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) {
-            if allow, let reviewed { perform(reviewed) }
+              !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else {
+            completion("This change is no longer available. Check the request in Inbox.")
+            return
+        }
+        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) { [weak self] issue in
+            if allow, reviewed != nil, issue == nil,
+               self?.state?.history.contains(where: { $0.id == proposal.id && $0.status == "handoff" }) != true {
+                completion("The approved action could not be verified. Check Inbox before opening the control.")
+                return
+            }
+            completion(issue)
         }
     }
 
@@ -275,23 +316,45 @@ final class ApplicationPreferences {
     }
 
     func access(_ key: String, enabled: Bool) {
-        guard ["application.worker_access", "application.cli_access"].contains(key), let state else { return }
+        guard ["application.worker_access", "application.worker_mcp_proposals", "application.cli_access"].contains(key),
+              let state, key != "application.worker_mcp_proposals" || state.values["application.worker_access"] == .boolean(true)
+        else { return }
         submit(ApplicationRequest(action: "set", values: [key: .boolean(enabled)], revision: state.revision))
     }
 
-    private func submit(_ request: ApplicationRequest, confirmed: @escaping () -> Void = {}) {
-        guard current, let host, let target = ExtensionSettings.current(host) else { return }
+    private func submit(_ request: ApplicationRequest, completion: @escaping (String?) -> Void = { _ in }) {
+        guard current, let host, let target = ExtensionSettings.current(host) else {
+            completion("The workspace changed. Check the request before trying again.")
+            return
+        }
         busy = true
         Task {
             do {
                 try await save(request, host: host, target: target)
-                if let latest = ExtensionSettings.current(host), latest.ownerID == target.ownerID,
-                   latest.homeID == target.homeID { confirmed() }
                 queued = true
                 await synchronize()
+                guard let latest = ExtensionSettings.current(host), latest.ownerID == target.ownerID,
+                      latest.homeID == target.homeID, let state, current,
+                      request.action != "decide" || !state.pending.contains(where: { $0.id == request.id }) else {
+                    completion(issue ?? "The change is unconfirmed. Refresh Inbox to check its status.")
+                    return
+                }
+                if request.action == "decide", state.history.contains(where: { $0.id == request.id && $0.status == "failed" }) {
+                    completion("The workspace could not apply this change. Check the updated details before requesting it again.")
+                } else {
+                    completion(issue)
+                }
             } catch {
                 busy = false
-                issue = ExtensionSettings.message(error, writing: true)
+                if request.action == "decide",
+                   !["invalid_state", "unsupported", "not_sent", "stale_target"].contains((error as? NativeHostError)?.code ?? "") {
+                    unconfirmed = request.id
+                    forceRead = true
+                    issue = "The decision is unconfirmed. Refresh Inbox before trying again."
+                } else {
+                    issue = ExtensionSettings.message(error, writing: true)
+                }
+                completion(issue)
                 if queued { schedule() }
             }
         }
@@ -342,6 +405,10 @@ final class ApplicationPreferences {
                     let local = catalog.values(defaults)
                     let changes = remote.filter { local[$0.key] == baseline[$0.key] && local[$0.key] != $0.value }
                     state = reply.value
+                    unconfirmed = nil
+                    workspace.notices.updateApplications(reply.value.pending.map {
+                        WorkspaceNotice.application(home: latest.homeID, id: $0.id)
+                    })
                     baseline = remote
                     await catalog.apply(changes, workspace: workspace)
                     catalog.remember(remote, defaults: defaults)

@@ -1,21 +1,25 @@
 import Foundation
 
-// Ordinary verification may download a comparison archive. Only an explicit
-// installation gets the host's 600-second installer budget plus verification.
-public func hostRequestTimeout(_ operation: String?, ordinary: TimeInterval, request: Data? = nil) -> TimeInterval {
-    guard operation == "adopt_provider" else { return ordinary }
-    struct Install: Decodable { let install_with_homebrew: Bool }
-    if let request, (try? JSONDecoder().decode(Install.self, from: request))?.install_with_homebrew == true {
-        return 720
-    }
-    return 120
-}
-
-private final class ResultSlot<Value: Sendable>: @unchecked Sendable {
+final class ResultSlot<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var reply: CheckedContinuation<Value, Error>?
 
-    init(_ reply: CheckedContinuation<Value, Error>) { self.reply = reply }
+    private var cancelled = false
+
+    func attach(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
+        let accepted = lock.withLock {
+            if cancelled { return false }
+            reply = continuation
+            return true
+        }
+        if !accepted { continuation.resume(throwing: CancellationError()) }
+        return accepted
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+        finish(.failure(CancellationError()))
+    }
 
     func finish(_ result: Result<Value, Error>) {
         let pending = lock.withLock {
@@ -57,21 +61,28 @@ private actor Connection {
 
     private func request<T: Sendable>(_ connection: NSXPCConnection, operation: String? = nil, bytes: Data? = nil,
                                      _ send: (HostRPC, ResultSlot<T>) -> Void) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            let slot = ResultSlot(continuation)
-            DispatchQueue.global().asyncAfter(deadline: .now() + hostRequestTimeout(operation, ordinary: 20, request: bytes)) {
-                slot.finish(.failure(BridgeFailure.interrupted))
+        let slot = ResultSlot<T>()
+        let policy = HostOperation(operation, ordinary: 20, request: bytes)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard slot.attach(continuation) else { return }
+                DispatchQueue.global().asyncAfter(deadline: .now() + policy.deadline) { [weak slot] in
+                    slot?.finish(.failure(BridgeFailure.timeout))
+                }
+                guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+                    slot.finish(.failure(BridgeFailure.interrupted))
+                }) as? HostRPC else { return slot.finish(.failure(BridgeFailure.interrupted)) }
+                send(proxy, slot)
             }
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
-                slot.finish(.failure(BridgeFailure.interrupted))
-            }) as? HostRPC else { return slot.finish(.failure(BridgeFailure.interrupted)) }
-            send(proxy, slot)
+        } onCancel: {
+            // A submitted mutation still needs its receipt.
+            if policy.readOnly { slot.cancel() }
         }
     }
 
     func exchange(_ bytes: Data, registration: Registration) async throws -> Data {
         let frame = try Wire.decode(bytes, request: true)
-        guard pending < 32 else { throw BridgeFailure.busy }
+        guard pending < HostOperation(frame.op, ordinary: 20, request: bytes).capacity else { throw BridgeFailure.busy }
         pending += 1
         defer { pending -= 1 }
         let identity = registration.identity
@@ -93,7 +104,8 @@ private actor Connection {
             let matched: Bool = try await request(connection) { proxy, slot in
                 proxy.identify(identity.fingerprint) { slot.finish(.success($0)) }
             }
-            guard matched, nonce == token, ServiceIdentity.accepts(connection) else {
+            guard nonce == token else { throw BridgeFailure.interrupted }
+            guard matched, ServiceIdentity.accepts(connection) else {
                 disconnect(nonce)
                 throw BridgeFailure.identity
             }
@@ -111,7 +123,11 @@ private actor Connection {
                 }
             }
             let response = try Wire.decode(result, request: false)
-            guard nonce == token, response.id == frame.id else { throw BridgeFailure.invalid }
+            guard nonce == token else { throw BridgeFailure.interrupted }
+            guard response.id == frame.id else { throw BridgeFailure.invalid }
+            if let code = response.relay_exit {
+                throw BridgeFailure.exited(code, response.relay_signal == true)
+            }
             if frame.isShutdown, response.type == "receipt" { disconnect(nonce) }
             if response.type == "snapshot" {
                 let data = try Wire.present(result)
@@ -119,6 +135,12 @@ private actor Connection {
                 return data
             }
             return result
+        } catch BridgeFailure.timeout {
+            // The remote operation can still finish. Its one-shot callback
+            // cannot complete a later exchange, even with the same request ID.
+            throw BridgeFailure.timeout
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             disconnect(nonce)
             throw error

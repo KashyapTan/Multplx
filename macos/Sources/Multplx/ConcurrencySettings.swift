@@ -29,9 +29,10 @@ struct ConcurrencyLimit: Decodable, Sendable, Equatable {
               host.isReady, host.snapshot?.main?.target == target else { throw NativeHostError.stale }
         let action = Request.Action(kind: "save_concurrency", expected: limit, limit: proposed)
         let result: NativeReceipt = try await host.request("settings", Request(target: target, action: action))
-        guard result.status == "saved" else { throw NativeHostError.stale }
-        let confirmed = try await Self.load(host, target: target)
-        guard confirmed.limit == proposed else { throw NativeHostError.stale }
+        guard result.status == "saved", let confirmed = try? await Self.load(host, target: target),
+              confirmed.limit == proposed else {
+            throw NativeHostError(code: "unconfirmed", message: "Check the saved limit before trying again.")
+        }
         return confirmed
     }
 }
@@ -69,6 +70,7 @@ struct ConcurrencySettings: View {
     }
 
     private var detail: String {
+        if busy, reviewed?.limit != proposed, reviewed != nil, issue == nil { return "Saving limit of \(proposed)…" }
         if let issue { return issue }
         guard let reviewed else { return "Checking the workspace limit…" }
         let allocation = proposed == 1 ? "Chat and agents take turns." : "One slot stays open for Chat."
@@ -95,7 +97,13 @@ struct ConcurrencySettings: View {
             proposed = result.limit
             issue = nil
         } catch {
-            issue = save ? "Change unconfirmed. Check the limit before trying again." : "Couldn’t read the workspace limit."
+            if !save {
+                issue = "Couldn’t read the workspace limit."
+            } else if MutationOutcome.afterDispatch(error) == .failed {
+                issue = "Couldn’t apply this limit. Check the current value and try again."
+            } else {
+                issue = "Change unconfirmed. Check the limit before trying again."
+            }
         }
     }
 }

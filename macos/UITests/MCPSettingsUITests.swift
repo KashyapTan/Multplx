@@ -17,6 +17,111 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testApplicationApprovalsSurviveRelaunchAndUpdateOnlyTheApprovedServer() async throws {
+        let app = try await launch(connectedChat: true)
+        let prompt = "Review two servers."
+        send(prompt, in: app)
+        try received("Requested two servers", in: app)
+        try await waitForEvent("terminal")
+        let badge = button("orbit-inbox-button", app)
+        expect(badge, NSPredicate(format: "value CONTAINS %@", "2 approvals"))
+        app.terminate()
+        app.launch()
+        let link = app.buttons["chat-inbox-requests"]
+        try requireSetup(link.existsOrWait(timeout: 18), "Pending changes missing from conversation")
+        expect(link, NSPredicate(format: "label == %@", "Review 2 requests in Inbox"))
+        expect(badge, NSPredicate(format: "value CONTAINS %@", "2 approvals"))
+        let sheet = app.windows["Multplx"].sheets.firstMatch
+        app.typeKey(",", modifierFlags: .command)
+        button("settings-user-preferences", app).click()
+        XCTAssertTrue(element("settings-worker-access", app).existsOrWait(timeout: 8))
+        XCTAssertFalse(sheet.buttons["Allow once"].exists)
+        XCTAssertFalse(sheet.buttons["Decline"].exists)
+        closeSheet(app, "Done")
+
+        link.click()
+        let category = element("orbit-inbox-category", app)
+        try requireSetup(category.existsOrWait(timeout: 5), "Conversation did not open Inbox")
+        category.click()
+        app.menuItems["Approvals"].click()
+        let search = sheet.textFields["orbit-inbox-search"]
+        try requireSetup(search.existsOrWait(timeout: 5), "Inbox search missing")
+        search.click()
+        search.typeText("ledger")
+        let east = inboxRow("permission", from: "ledger-east", in: app)
+        let west = inboxRow("permission", from: "ledger-west", in: app)
+        let eastID = east.identifier
+        let westID = west.identifier
+        XCTAssertNotEqual(eastID, westID)
+        east.click()
+        inboxDetail(app)
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        returnedToInbox(app, category: "Approvals")
+        XCTAssertEqual(search.value as? String, "ledger")
+        XCTAssertTrue(east.label.contains("Pending"))
+        XCTAssertTrue(west.label.contains("Pending"))
+
+        for (row, name, action, status) in [(west, "ledger-west", "deny", "Denied"),
+                                            (east, "ledger-east", "allow", "Applied")] {
+            row.click()
+            let child = inboxDetail(app)
+            try requireSetup(child.staticTexts["Target · " + name].existsOrWait(timeout: 5), "Wrong proposal")
+            let id = "orbit-inbox-" + action + "-change"
+            let decision = child.buttons[id]
+            try requireSetup(decision.existsOrWait(timeout: 8) && decision.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+                             "Missing application decision")
+            revealSettingsControl(decision, in: child, paneAnchor: id)
+            try requireSetup(ownsForeground(app), "Lost focus before deciding")
+            decision.click()
+            returnedToInbox(app, category: "Approvals")
+            XCTAssertEqual(search.value as? String, "ledger")
+            expect(row, NSPredicate(format: "label CONTAINS %@", status))
+            XCTAssertEqual(east.identifier, eastID)
+            XCTAssertEqual(west.identifier, westID)
+        }
+        closeSheet(app, "orbit-inbox-close")
+        expect(badge, NSPredicate(format: "value CONTAINS %@", "0 approvals"))
+        XCTAssertTrue(link.waitForNonExistence(timeout: 8))
+        openMCP(in: app)
+        let query = sheet.textFields["mcp-search"]
+        query.click()
+        query.typeText("ledger")
+        let saved = sheet.buttons.matching(identifier: "mcp-server-ledger-east")
+        XCTAssertTrue(saved.firstMatch.existsOrWait(timeout: 8))
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertFalse(sheet.buttons["mcp-server-ledger-west"].exists)
+        saved.element.click()
+        XCTAssertTrue(sheet.staticTexts["Codex · Configured"].existsOrWait(timeout: 5))
+        XCTAssertTrue(sheet.buttons["Remove ledger-east"].exists)
+        XCTAssertFalse(sheet.buttons["Remove ledger-west"].exists)
+
+        // The same settings inventory includes native tools without import.
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("lookup")
+        let native = sheet.buttons["mcp-server-docs"]
+        try requireSetup(native.existsOrWait(timeout: 12), "Cannot find a native server by tool")
+        native.click()
+        XCTAssertTrue(sheet.staticTexts["lookup"].existsOrWait(timeout: 8))
+        XCTAssertTrue(sheet.buttons["mcp-library-docs"].existsOrWait(timeout: 8))
+        XCTAssertFalse(sheet.buttons["Remove docs"].exists)
+        XCTAssertFalse(sheet.buttons["mcp-change-codex-docs"].exists)
+        for (name, source) in [("Google Drive", "Application connector"), ("handbook", "Provider plugin")] {
+            query.click()
+            query.typeKey("a", modifierFlags: .command)
+            query.typeText(name)
+            let row = sheet.buttons["mcp-server-" + name]
+            try requireSetup(row.existsOrWait(timeout: 8), "Missing installed " + name)
+            expect(row, NSPredicate(format: "label CONTAINS %@", source + " · Codex"))
+            row.click()
+            XCTAssertTrue(sheet.buttons["mcp-library-" + name].existsOrWait(timeout: 8))
+            XCTAssertFalse(sheet.buttons["Remove " + name].exists)
+        }
+        let events = try await observed([prompt])
+        XCTAssertFalse(events.contains { $0.name == "app/list" || $0.name == "account/login/start" })
+    }
+
+    @MainActor @objc
     func testMCPSettingsPersistOnlyTheReviewedProviderAndConfirmRemoval() async throws {
         let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]

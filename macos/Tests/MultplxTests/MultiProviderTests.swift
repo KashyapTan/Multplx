@@ -408,6 +408,31 @@ struct MultiProviderTests {
         #expect(await peer.changes.isEmpty)
     }
 
+    @Test func competingLoginDoesNotReportAnUnsentUsageCheckAsSuccessful() async throws {
+        let peer = MultiPeer([
+            NativeProviderInfo(id: "cursor", state: "installed", version: "2026.12.15-99da7c2", supportsCLILogin: true),
+            NativeProviderInfo(id: "codex", state: "connected", models: ["base"], account: "bound", version: "1",
+                               authSource: "cli", supportsCLILogin: true, executionBlocked: true, executionBlockReason: "usage_limit")
+        ])
+        await peer.holdConnection()
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser launch"); return false })
+        connections.bind(host: host)
+        try await waitForSettings { connections.setup(for: .cursor).offers(.connect) }
+        #expect(connections.canSelect(.refreshUsage, from: connections.setup))
+        connections.select(.connect, from: connections.setup(for: .cursor))
+        try await waitForSettings { host.snapshot?.providers.first?.state == "connecting" }
+        let review = connections.setup
+        #expect(review.offers(.refreshUsage))
+        #expect(!connections.canSelect(.refreshUsage, from: review))
+        connections.select(.refreshUsage, from: review)
+        await Task.yield()
+        #expect(connections.notice(.codex) == nil)
+        #expect(await peer.changes == ["connect"])
+        connections.cancel()
+        try await waitForSettings { connections.active == nil }
+    }
+
     @Test func multiProviderNativeCursorCancellationAndRetryCannotRetarget() async throws {
         let peer = MultiPeer([
             NativeProviderInfo(id: "cursor", state: "installed", version: "2026.12.15-99da7c2",

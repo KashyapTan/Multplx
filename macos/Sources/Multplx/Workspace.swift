@@ -120,10 +120,14 @@ extension PortfolioSnapshot {
     private var started = false
     var home: URL?
     var opening = false
+    var displayedStartupError: String? {
+        host.connectionState == .recovering ? nil : startupError
+    }
+
     var startupError: String? {
         guard let problem = host.problem else { return nil }
         guard let current = host.snapshot else { return problem.localizedDescription }
-        let date = Date(timeIntervalSince1970: Double(current.observedAtMs) / 1000)
+        let date = host.lastObservation ?? Date(timeIntervalSince1970: Double(current.observedAtMs) / 1000)
         return "Read-only history from \(date.formatted()). \(problem.localizedDescription)"
     }
 
@@ -154,7 +158,7 @@ extension PortfolioSnapshot {
             application.bind(self)
             host.addObserver { [weak self] snapshot in
                 guard let self else { return }
-                self.home = self.host.home
+                if self.home != self.host.home { self.home = self.host.home }
                 self.updateWidgets(in: snapshot.homeID)
                 self.reviewWelcome(snapshot)
                 self.reviewLibraryOffer(snapshot)
@@ -200,7 +204,7 @@ extension PortfolioSnapshot {
         let key = "orbit.library.offered." + snapshot.homeID
         if !snapshot.providers.contains(where: { ProviderAccount($0).status == .connected }) {
             awaitingConnection = snapshot.homeID
-            offeringLibrary = false
+            if offeringLibrary { offeringLibrary = false }
         } else if awaitingConnection == snapshot.homeID {
             awaitingConnection = nil
             guard !welcomeDefaults.bool(forKey: key) else { return }
@@ -339,7 +343,7 @@ extension PortfolioSnapshot {
         guard !selection.node.isRoot else { return nil }
         let original = selection.node.hostAgent?.target
         guard let snapshot = store.snapshot, let live = GraphModel(snapshot).byID[selection.node.id],
-              selection.matches(live) else { return original }
+              selection.matches(live, afterRecoveryIn: host) else { return original }
         return live.hostAgent?.target
     }
 
@@ -447,7 +451,7 @@ struct MultplxApp: App {
                     Button("Conversation history", action: workspace.showHistory)
                         .keyboardShortcut("h", modifiers: [.command, .shift])
                         .disabled(workspace.home == nil || workspace.demo)
-                }.disabled(workspace.setupHomeID != nil || workspace.sheet != nil || workspace.store.snapshot == nil)
+                }.disabled(workspace.setupHomeID != nil || workspace.sheet != nil || workspace.store.counts == nil)
                 Divider()
                 Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)
                     .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -465,7 +469,6 @@ struct WorkspaceView: View {
     let registerWindow: (OpenWindowAction) -> Void
     let restoreStatusItem: () -> String
     @Environment(\.openWindow) private var open
-    @Environment(\.scenePhase) private var phase
     @State private var availableContent: CGSize?
     @State private var viewport: CGSize?
     @State private var hasChatDraft = false
@@ -492,35 +495,9 @@ struct WorkspaceView: View {
             .accessibilityHidden(expandedWidget != nil)
             if let homeID = workspace.setupHomeID {
                 welcome(homeID)
-            } else if let snapshot = workspace.store.snapshot {
-                VStack(spacing: 0) {
-                    OrbitGraph(snapshot: snapshot, paused: covered || expandedWidget != nil || phase != .active,
-                               findAgent: $workspace.findingAgent, focus: workspace.graphFocus,
-                               resetSequence: workspace.resetSequence, onOpen: workspace.showAgent)
-                    if !workspace.demo {
-                        OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft)
-                            .padding(.bottom, 24)
-                            .layoutPriority(1)
-                    }
-                }
-                .disabled(expandedWidget != nil)
-                .allowsHitTesting(expandedWidget == nil)
-                .accessibilityHidden(expandedWidget != nil)
-                .overlay {
-                    OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget, inspector: $widgetInspector)
-                        .disabled(workspace.widgets.quitting)
-                }
-                .id(snapshot.home)
-            } else if workspace.startupError == nil && workspace.store.error == nil {
-                WorkspaceLoading("Opening workspace…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView {
-                    AstraIcon("network", size: 34)
-                    Text("Workspace unavailable")
-                } description: {
-                    Text("Check the connection in Settings.")
-                }
+                WorkspacePortfolio(workspace: workspace, covered: covered, hasChatDraft: $hasChatDraft,
+                                   expandedWidget: $expandedWidget, widgetInspector: $widgetInspector)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -612,13 +589,57 @@ struct WorkspaceView: View {
         if workspace.demo {
             Text("Sample workspace · Read only").font(.caption).padding(5)
         }
-        if let error = workspace.startupError ?? workspace.store.error {
+        if let error = workspace.displayedStartupError ?? workspace.store.error {
             HStack {
                 AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled).help(error)
                 Spacer()
+                HostDiagnosticsButton(host: workspace.host)
                 Button("Retry") { Task { await workspace.reconcile() } }
                     .disabled(workspace.opening)
             }.buttonStyle(AstraButtonStyle()).padding(12).background(AstraStyle.card)
+        }
+    }
+}
+
+/// Keep frequent portfolio updates out of the enclosing window and sheet presenters.
+private struct WorkspacePortfolio: View {
+    @Bindable var workspace: Workspace
+    let covered: Bool
+    @Binding var hasChatDraft: Bool
+    @Binding var expandedWidget: WidgetKind?
+    @Binding var widgetInspector: WidgetInspector?
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        if let snapshot = workspace.store.snapshot {
+            VStack(spacing: 0) {
+                OrbitGraph(snapshot: snapshot, paused: covered || expandedWidget != nil || phase != .active,
+                           findAgent: $workspace.findingAgent, focus: workspace.graphFocus,
+                           resetSequence: workspace.resetSequence, onOpen: workspace.showAgent)
+                if !workspace.demo {
+                    OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft)
+                        .padding(.bottom, 24)
+                        .layoutPriority(1)
+                }
+            }
+            .disabled(expandedWidget != nil)
+            .allowsHitTesting(expandedWidget == nil)
+            .accessibilityHidden(expandedWidget != nil)
+            .overlay {
+                OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget, inspector: $widgetInspector)
+                    .disabled(workspace.widgets.quitting)
+            }
+            .id(snapshot.home)
+        } else if workspace.displayedStartupError == nil && workspace.store.error == nil {
+            WorkspaceLoading("Opening workspace…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView {
+                AstraIcon("network", size: 34)
+                Text("Workspace unavailable")
+            } description: {
+                Text("Check the connection in Settings.")
+            }
         }
     }
 }
@@ -633,8 +654,8 @@ struct OrbitHeader: View {
                     .scaledToFit().frame(width: 31, height: 23).accessibilityHidden(true)
                 Text("Multplx").font(.system(size: 16, weight: .medium)).tracking(-0.25)
                 Divider().frame(height: 15).padding(.horizontal, 8)
-                if workspace.setupHomeID == nil, let snapshot = workspace.store.snapshot {
-                    navigation(snapshot)
+                if workspace.setupHomeID == nil, let counts = workspace.store.counts {
+                    navigation(counts)
                     WorkspaceToolbarButton(symbol: "search", label: "Find Agent", help: "Find Agent (⌘F)") {
                         workspace.findingAgent = true
                     }.accessibilityIdentifier("workspace-find-agent")
@@ -649,20 +670,17 @@ struct OrbitHeader: View {
     }
 
     static func agentCount(_ snapshot: PortfolioSnapshot) -> String {
-        let delegated = snapshot.currentGraphAgents?.count ?? GraphModel(snapshot).nodes.count {
-            !$0.isRoot && !$0.isHistorical
-        }
-        return delegated == 1 ? "1 agent" : "\(delegated) agents"
+        PortfolioCounts(snapshot).label
     }
 
-    private func navigation(_ snapshot: PortfolioSnapshot) -> some View {
+    private func navigation(_ counts: PortfolioCounts) -> some View {
         let hint = workspace.demo ? "Open the orchestrator or tasks" : "Open the orchestrator, tasks or conversation history"
         return HStack(spacing: 5) {
             // Native menus reinterpret template images as untinted menu art.
             AstraIcon("workflow", size: 14)
-            Menu(Self.agentCount(snapshot)) {
-                if let current = snapshot.currentGraphAgents?.count, current < snapshot.tasks.count {
-                    Text("\(current) current · \(snapshot.tasks.count - current) previous")
+            Menu(counts.label) {
+                if let total = counts.total, total > counts.current {
+                    Text("\(counts.current) on graph · \(total) in Tasks")
                     Divider()
                 }
                 Button("Orchestrator", action: workspace.showPrimaryChat)
@@ -686,7 +704,7 @@ struct OrbitHeader: View {
             WorkspaceToolbarButton(symbol: "scan", label: "Recenter",
                                    help: "Recenter the graph and reset pan, zoom and tilt (⌥⌘0)",
                                    action: workspace.recenter)
-                .disabled(workspace.setupHomeID != nil || workspace.store.snapshot == nil)
+                .disabled(workspace.setupHomeID != nil || workspace.store.counts == nil)
                 .accessibilityIdentifier("workspace-recenter")
             if !workspace.demo {
                 WorkspaceToolbarButton(symbol: "square-terminal", label: "Terminal") {
@@ -695,8 +713,7 @@ struct OrbitHeader: View {
                 WorkspaceToolbarButton(symbol: "browser", label: "Browser") {
                     workspace.showTool(.browser)
                 }.accessibilityIdentifier("workspace-browser")
-                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings",
-                                       count: workspace.application.pendingCount) {
+                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings") {
                     workspace.sheet = .setup
                 }.accessibilityIdentifier("workspace-setup")
             }
@@ -748,7 +765,7 @@ struct OrbitSheet: View {
     @ViewBuilder private func destination(_ sheet: WorkspaceSheet) -> some View {
         switch sheet {
         case .activity:
-            OrbitInbox(workspace: workspace)
+            OrbitInbox(workspace: workspace, restoreStatusItem: restoreStatusItem)
         case .reviewGroup(let group, let key, let route):
             ReviewInspector(workspace: workspace, key: key, group: group,
                             close: { workspace.sheet = nil }, noticeRoute: route)
@@ -784,7 +801,7 @@ struct OrbitSheet: View {
         VStack(spacing: 14) {
             Text(task ? "Task no longer available" : "Workspace unavailable")
                 .font(.title3.bold()).textSelection(.enabled)
-            if let problem = workspace.startupError ?? workspace.store.error {
+            if let problem = workspace.displayedStartupError ?? workspace.store.error {
                 Text(problem).textSelection(.enabled)
             }
             HStack {

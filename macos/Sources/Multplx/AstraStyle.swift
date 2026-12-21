@@ -114,9 +114,19 @@ struct AstraButtonStyle: ButtonStyle {
             .foregroundStyle(primary ? AstraStyle.base : AstraStyle.text)
             .padding(.horizontal, 13)
             .frame(minHeight: 32)
-            .background(primary ? AstraStyle.text : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
-            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : (deferDimming ? 1 : 0.45))
+            // Press feedback belongs to the surface. Keep the label at full contrast.
+            .background {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(primary ? AstraStyle.text : AstraStyle.hover)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill((primary ? AstraStyle.base : AstraStyle.text)
+                                .opacity(enabled && configuration.isPressed ? 0.12 : 0))
+                    }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+            .opacity(enabled || deferDimming ? 1 : 0.45)
+            .transaction { $0.animation = nil }
             .contentShape(Rectangle())
     }
 }

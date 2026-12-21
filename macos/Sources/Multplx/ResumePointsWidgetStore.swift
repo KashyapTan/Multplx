@@ -157,17 +157,34 @@ extension View {
         } else { self }
     }
 
-    @ViewBuilder func resumeReader(_ visit: ResumePointsVisit?, messages: [ChatMessage]) -> some View {
-        if let visit {
-            ScrollViewReader { proxy in
-                self.onAppear {
-                    if let id = visit.scrollID(for: messages) { proxy.scrollTo(id, anchor: .top) }
-                }
-                .onPreferenceChange(ResumeVisibleMessage.self) { id in
-                    if let id, messages.contains(where: { $0.id == id }) { visit.message = id }
+    /// The same reader owns explicit resume jumps and new local submissions.
+    /// A refresh, streamed reply or delivery transition must leave readers in place.
+    @MainActor func resumeReader(_ visit: ResumePointsVisit?, messages: [ChatMessage], submissions: ChatDrafts) -> some View {
+        let latest = ChatSubmissionAnchor(owner: ObjectIdentifier(submissions), id: submissions.latestSubmissionID)
+        return ScrollViewReader { proxy in
+            self.onAppear {
+                if let id = visit?.scrollID(for: messages) { proxy.scrollTo(id, anchor: .top) }
+            }
+            .onChange(of: latest) { previous, next in
+                if let id = next.destination(after: previous, in: messages) {
+                    proxy.scrollTo(id, anchor: .bottom)
                 }
             }
-        } else { self }
+            .onPreferenceChange(ResumeVisibleMessage.self) { id in
+                if let visit, let id, messages.contains(where: { $0.id == id }) { visit.message = id }
+            }
+        }
+    }
+}
+
+struct ChatSubmissionAnchor: Equatable {
+    let owner: ObjectIdentifier
+    let id: String?
+
+    func destination(after previous: Self, in messages: [ChatMessage]) -> String? {
+        guard owner == previous.owner, let id, id != previous.id,
+              messages.contains(where: { $0.role == .user && $0.id == id }) else { return nil }
+        return id
     }
 }
 

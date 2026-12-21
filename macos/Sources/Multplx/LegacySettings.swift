@@ -202,6 +202,7 @@ struct LegacySettings: View {
     }
 
     private func run(_ action: LegacyAction, target: NativeTarget?) {
+        guard !busy else { return }
         busy = true
         message = ""
         status = nil

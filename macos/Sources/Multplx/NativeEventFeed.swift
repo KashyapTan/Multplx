@@ -166,6 +166,7 @@ private struct EventMark: Encodable, Sendable {
         guard sameScope, loaded.contains(row) || displayedDetail == row,
               let snapshot = host?.snapshot,
               let recipient = row.target, let id = row.questionID, row.status == "pending",
+              row.permissionAudit?.choice == nil, row.permissionAudit?.closedAtMs == nil,
               row.kind == row.category, row.kind == "question" || row.kind == "permission",
               // Decisions can outlive a session. Permission is for exactly
               // the provider turn that asked, even under the same assignment.
@@ -197,6 +198,8 @@ private struct EventMark: Encodable, Sendable {
             await refresh(category: category)
         }
     }
+
+    func refreshCurrentCategory() async { await refresh(category: category) }
 
     func refresh(category: String? = nil) async {
         if let selection, selection.owner != host?.snapshot?.ownerID || selection.home != host?.snapshot?.homeID
@@ -319,11 +322,23 @@ private struct EventMark: Encodable, Sendable {
     }
 }
 
+extension NativeQuestion {
+    /// Provider input goes back to an active turn. Only ordinary answers
+    /// require an open reporting path through the parent assignments.
+    func answerBlocker(for agent: NativeAgent?) -> String? {
+        guard kind == "question", !id.hasPrefix("codex-input."),
+              status == "pending" || status == "unavailable",
+              let agent, agent.target == target else { return nil }
+        return agent.reportingBlocker
+    }
+}
+
 extension NativeHostSnapshot {
     func actionable(_ question: NativeQuestion) -> Bool {
         guard pendingForCurrentOwner(question),
-              let agent = agents.first(where: { $0.target == question.target }), agent.allowsConversation else { return false }
-        return questions.lazy.filter { $0.target == question.target && $0.id == question.id }.count == 1
+              let agent = agents.first(where: { $0.target == question.target }), agent.allowsConversation,
+              question.answerBlocker(for: agent) == nil else { return false }
+        return questions.filter { $0.target == question.target && $0.id == question.id } == [question]
     }
 
     func pendingForCurrentOwner(_ question: NativeQuestion) -> Bool {
@@ -349,8 +364,18 @@ private extension NativeEventPage {
                   !request.scoped || (row.origin.conversationID == request.target.conversationID
                       && row.origin.homeID == request.target.homeID && row.origin.taskID == request.target.taskID),
                   request.category == nil || row.category == request.category else { throw NativeHostError.invalidFrame }
+            if let action = row.applicationAction {
+                guard row.kind == "application", row.category == "permission",
+                      !action.id.isEmpty, row.correlationID == action.id, row.questionID == nil,
+                      action.conversationID == row.origin.conversationID, action.requesterID == row.actorID,
+                      (row.status == "pending") == (row.target != nil) else { throw NativeHostError.invalidFrame }
+            }
             if let current = row.target {
-                guard current.ownerID == snapshot.ownerID, current.belongsToAssignment(row.origin),
+                // Application changes are made by the workspace on behalf of
+                // the subject. A provider prompt can never use this route.
+                let validTarget = row.applicationAction == nil
+                    ? current.belongsToAssignment(row.origin) : current == snapshot.main?.target
+                guard current.ownerID == snapshot.ownerID, validTarget,
                       snapshot.agents.contains(where: { $0.target == current }) else { throw NativeHostError.stale }
             }
         }

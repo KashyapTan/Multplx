@@ -20,10 +20,27 @@ private enum ComposerMetrics {
     var busy: Bool { sending || importing }
     var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
     @ObservationIgnored var changed: (() -> Void)?
+    @ObservationIgnored var archiveVersion: UUID? = UUID()
+    // A saved draft releases staged files only after its archive transaction.
+    @ObservationIgnored var archived = false
 
     func discardAttachments(using store: ChatAttachmentStore) {
-        for attachment in attachments { store.discard(attachment) }
+        if !archived {
+            for attachment in attachments { store.discard(attachment) }
+        }
         attachments.removeAll()
+    }
+}
+
+@MainActor private final class ComposerEditor {
+    weak var view: NSTextView?
+
+    func clear() {
+        guard let view else { return }
+        view.breakUndoCoalescing()
+        view.undoManager?.removeAllActions()
+        view.string = ""
+        view.setSelectedRange(NSRange(location: 0, length: 0))
     }
 }
 
@@ -53,12 +70,14 @@ struct MessageComposer: View {
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
+    var onQueue: ((String, [ChatAttachment]) throws -> Void)? = nil
+    var onCheckDelivery: (() -> Void)? = nil
     var onDraftStateChanged: (Bool) -> Void = { _ in }
     let onSend: (String, [ChatAttachment]) async throws -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatTextSize) private var chatTextSize
     private var textSize: CGFloat { max(12, chatTextSize - 3) }
+    @State private var editorControl = ComposerEditor()
     @State private var localDraft = MessageDraft()
     private var content: MessageDraft { retainedDraft ?? localDraft }
     private var draft: String {
@@ -93,13 +112,16 @@ struct MessageComposer: View {
         let context: LibraryContext?
         let presented: Bool
         let refresh: UUID?
+        let nativeRevision, applicationRevision: UInt64?
     }
 
     private var request: ToolRequest? {
         guard tools.open, !tools.presented || tools.tab != .history, let recipient else { return nil }
         return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
                            projectID: recipient.projectID, permission: recipient.preferences?.permission,
-                           context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh)
+                           context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh,
+                           nativeRevision: host?.snapshot?.nativeRevision,
+                           applicationRevision: host?.snapshot?.applicationRevision)
     }
 
     var body: some View {
@@ -122,7 +144,7 @@ struct MessageComposer: View {
                 AttachmentRow(attachments: attachments, onRemove: remove)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
-                    .transition(.opacity)
+                    .transition(.identity)
             }
 
             HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
@@ -176,20 +198,24 @@ struct MessageComposer: View {
             if content.unconfirmed && !content.busy {
                 HStack {
                     VStack(alignment: .leading) {
-                        if let id = content.deliveryID {
+                        if content.deliveryID != nil {
                             Text("Check delivery before sending again.")
-                            Text(id).font(.caption.monospaced()).textSelection(.enabled)
                         } else {
                             Text("Review the draft for missing attachments.")
                         }
                     }
                     Spacer()
-                    Button("I’ve checked") {
-                        content.deliveryID = nil
-                        content.missingAttachment = false
-                        content.error = nil
+                    if content.deliveryID != nil, let onCheckDelivery {
+                        Button("Check delivery", action: onCheckDelivery)
+                            .accessibilityIdentifier(editorID + "-check-delivery")
+                    } else {
+                        Button("I’ve checked") {
+                            content.deliveryID = nil
+                            content.missingAttachment = false
+                            content.error = nil
+                        }
+                        .accessibilityIdentifier(editorID + "-acknowledge")
                     }
-                    .accessibilityIdentifier(editorID + "-acknowledge")
                 }
                 .font(.callout)
             }
@@ -217,7 +243,6 @@ struct MessageComposer: View {
                 }
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: attachments.map(\.id))
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
@@ -257,7 +282,7 @@ struct MessageComposer: View {
     }
 
     private var editor: some View {
-        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused,
+        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused, control: editorControl,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
@@ -370,6 +395,16 @@ struct MessageComposer: View {
         let text = trimmedText
         let draft = content
         let pending = draft.attachments
+        if let onQueue {
+            do {
+                try onQueue(text, pending)
+                editorControl.clear()
+                if !focused { focusRequest += 1 }
+            } catch {
+                draft.error = error.localizedDescription
+            }
+            return
+        }
         draft.sending = true
         draft.error = nil
         // Save the uncertainty marker before the first possible host effect.
@@ -453,7 +488,7 @@ struct MessageComposer: View {
         if attachment.isSkill {
             content.error = nil
             focusRequest += 1
-        } else {
+        } else if !content.archived {
             store.discard(attachment)
         }
     }
@@ -633,6 +668,7 @@ private struct AttachmentPreview: View {
 private struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    let control: ComposerEditor
     let placeholder: String
     let identifier: String
     let focusOnAppear: Bool
@@ -678,6 +714,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.textContainerInset = NSSize(width: 0, height: ComposerMetrics.verticalTextInset)
         editor.setAccessibilityLabel(placeholder)
         editor.setAccessibilityIdentifier(identifier)
+        control.view = editor
         editor.delegate = context.coordinator
         editor.focusOnAppear = focusOnAppear
         editor.onAttachments = onAttachments
@@ -691,7 +728,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.onAttachments = onAttachments
         editor.onStop = onStop
         editor.setAccessibilityLabel(placeholder)
-        editor.isEditable = context.environment.isEnabled
+        if editor.isEditable != context.environment.isEnabled {
+            editor.isEditable = context.environment.isEnabled
+        }
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
             window.makeFirstResponder(nil)
         }
@@ -776,6 +815,10 @@ private struct ComposerTextInput: NSViewRepresentable {
     }
 
     private final class Editor: NSTextView {
+        // A successful submit starts a fresh undo history without touching
+        // any other editor sharing this window.
+        private let history = UndoManager()
+        override var undoManager: UndoManager? { history }
         var focusOnAppear = false
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
         var onStop: (() -> Void)?

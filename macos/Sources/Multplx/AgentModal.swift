@@ -25,9 +25,17 @@ struct AgentModal: View {
     @State private var tab = Tab.chat
     @State private var artifact: PortfolioArtifact?
 
-    private var node: GraphNode { selection.matches(current) ? current ?? selection.node : selection.node }
+    private var node: GraphNode { changed ? selection.node : current ?? selection.node }
     private var sameWorkspace: Bool { !readOnly && host.home.path == snapshot.home }
-    private var changed: Bool { !selection.matches(current) }
+    private var changed: Bool {
+        // Preview avatars are also inspected outside a mounted SwiftUI tree.
+        // Only a live assignment change needs recovery or submission proof.
+        if selection.matches(current) { return false }
+        guard !readOnly, let expected = selection.node.hostAgent, let live = current?.hostAgent,
+              selection.node.id == current?.id, expected.provider == live.provider else { return true }
+        if selection.matches(current, afterRecoveryIn: host) { return false }
+        return !controller.isCurrentFollowUp(from: expected.target, to: live.target)
+    }
     private var provider: String? {
         (node.hostAgent?.provider ?? node.native?.provider ?? node.task?.provider).map(GraphModel.display)
     }
@@ -157,7 +165,7 @@ struct AgentModal: View {
     private var actions: some View {
         HStack(spacing: 0) {
             WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") { focus(); dismiss() }
-                .disabled(changed)
+                .disabled(changed || node.graphHidden)
             WorkspaceToolbarButton(symbol: "x", label: "Close details") { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
@@ -174,7 +182,7 @@ struct AgentModal: View {
             empty("Direct messages unavailable", detail: "The provider reported only this agent’s status.")
         } else if let agent = node.hostAgent, !changed, host.home.path == snapshot.home {
             NativeChatConversation(controller: controller, agent: agent,
-                writable: sameWorkspace && !stale && agent.allowsConversation && host.isReady)
+                writable: sameWorkspace && !stale && agent.allowsConversation && host.hasLiveSnapshot)
         } else {
             empty("Conversation unavailable", detail: readOnly ? "Sample workspace · Read only" :
                   "The current workspace has no verified conversation for this assignment.")

@@ -11,6 +11,15 @@ private actor ApplicationPeer: NativeHostTransport {
     private var values: [String: Any] = [:]
     private var signal: (@Sendable (NativeHostChange) -> Void)?
     private var proposal = true
+    private var main = AgentFixture.target("main")
+    private var validation: String?
+    func advanceTurn(_ turn: String?, validation: String? = nil) {
+        main = AgentFixture.target("main", turn: turn)
+        self.validation = validation
+        cursor += 1
+    }
+    private var denyNext = false
+    func failNextDecision() { denyNext = true }
     private(set) var decisions = [Bool]()
     private var pendingRequest: [String: Any] = [
         "operation": "set", "summary": "Change indicator", "arguments": ["menu_bar.attention": false]
@@ -54,10 +63,27 @@ private actor ApplicationPeer: NativeHostTransport {
             return try JSONSerialization.data(withJSONObject: contents)
         }
         if op == "hello" || op == "snapshot" {
-            var snapshot = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(AgentFixture.snapshot())) as? [String: Any])
+            var native = AgentFixture.snapshot()
+            native.agents[0] = NativeAgent(target: main, name: "Main", role: "orchestrator", provider: "codex",
+                                           state: main.turnID == nil ? "idle" : "busy")
+            var snapshot = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(native)) as? [String: Any])
             snapshot["cursor"] = cursor
             snapshot["application_revision"] = revision
+            snapshot["inbox_counts"] = ["questions": 0, "approvals": proposal ? 1 : 0, "unread_results": 0]
             return try reply("snapshot", ["snapshot": snapshot])
+        }
+        if op == "read_events" {
+            let action = NativeApplicationAction(id: "proposal", actor: "Agent main",
+                                                 operation: pendingRequest["operation"] as? String ?? "",
+                                                 targetName: "Details", validation: validation, conversationID: "leaf", requesterID: "main")
+            let event = NativeEvent(id: "app-proposal", origin: AgentFixture.target("leaf"),
+                                    target: proposal ? main : nil, category: "permission",
+                                    kind: "application", status: proposal ? "pending" : (approved ? "applied" : "denied"),
+                                    text: "Review a proposed change", actor: "agent", actorID: "main",
+                                    correlationID: "proposal", applicationAction: action)
+            let events = try JSONSerialization.jsonObject(with: JSONEncoder().encode([event]))
+            return try reply("events", ["page": ["home_id": "home-main", "owner_id": "owner", "cursor": cursor,
+                "counts": ["questions": 0, "approvals": proposal ? 1 : 0, "unread_results": 0], "events": events]])
         }
         try #require(op == "settings")
         let action = try #require(envelope["action"] as? [String: Any])
@@ -73,11 +99,12 @@ private actor ApplicationPeer: NativeHostTransport {
             #expect(imported["chat.text_size"] as? Int == 17)
             values = imported.merging(values) { _, saved in saved }
             values["application.worker_access"] = false
+            values["application.worker_mcp_proposals"] = false
             values["application.cli_access"] = false
         case "read":
             if holdRead { await withCheckedContinuation { resumeRead = $0 } }
             let pending: [[String: Any]] = proposal ? [
-                pendingRequest.merging(["id": "proposal", "actor": "Agent main"]) { _, value in value }
+                pendingRequest.merging(["id": "proposal", "actor": "Agent main", "conversation_id": "leaf", "requester_id": "main"]) { _, value in value }
             ] : []
             let history: [[String: Any]] = approved ? [
                 ["id": "proposal", "actor": "Agent main", "operation": "set", "time_ms": 123,
@@ -92,7 +119,14 @@ private actor ApplicationPeer: NativeHostTransport {
             edits.append(Set(update.keys))
             values.merge(update) { _, new in new }
         case "decide":
+            let destination = try #require(envelope["target"])
+            let target = try JSONDecoder().decode(NativeTarget.self, from: JSONSerialization.data(withJSONObject: destination))
+            #expect(target == main)
             try #require(proposal && request["id"] as? String == "proposal")
+            if denyNext {
+                denyNext = false
+                return try reply("error", ["code": "invalid_state", "message": "Finish the active work first."])
+            }
             proposal = false
             approved = try #require(request["allow"] as? Bool)
             decisions.append(approved)
@@ -431,8 +465,26 @@ extension NativeSessionTests {
         model.bind(workspace)
         await host.refresh()
         try await waitForSettings { model.current }
-        let view = HostedView(ApplicationReview(model: model) { _ in Issue.record("Unexpected handoff") }
-            .environment(\.accessibilityEnabled, true))
+        let feed = host.events
+        await feed.refresh()
+        let event = try #require(feed.rows.first)
+        feed.pin(event)
+        let reviewed = try #require(model.proposal(for: event))
+        #expect(workspace.activityCounts.approvals == 1)
+        #expect(workspace.attentionCount == 1)
+        #expect(model.pendingCount(for: AgentFixture.target("leaf")) == 1)
+        #expect(model.pendingCount(for: AgentFixture.target("main")) == 1)
+        #expect(model.pendingCount(for: AgentFixture.target("other")) == 0)
+        let view = HostedView(VStack {
+            ApplicationReview(model: model)
+            if let current = model.proposal(for: event) {
+                ApplicationProposalReview(model: model, proposal: current, validation: nil, validate: { _ in
+                    feed.detail == event && reviewed == current
+                }, completion: { action, issue in
+                    #expect(action == nil && issue == nil)
+                })
+            }
+        }.environment(\.accessibilityEnabled, true))
         defer { view.close() }
         func visible(_ text: String) -> Bool {
             view.widgetElements().contains { $0.label.contains(text) || $0.value.contains(text) }
@@ -441,14 +493,10 @@ extension NativeSessionTests {
         func control(_ id: String) -> HostedWidgetElement? {
             view.widgetElements().first { $0.id == id }
         }
-        try await view.wait(for: "proposal") { visible("Requested by Agent main") }
-        #expect(control("settings-allow-change") == nil)
-        try await view.pressWidget("Review")
-        try await view.pressWidget("Close")
-        try await view.pressWidget("Review")
-        try await view.wait(for: "decision buttons") { control("settings-deny-change")?.isEnabled == true }
+        try await view.wait(for: "decision buttons") { control("orbit-inbox-deny-change")?.isEnabled == true }
+        #expect(control("settings-review-change") == nil && control("settings-allow-change") == nil)
         #expect(await peer.decisions.isEmpty)
-        let allow = try #require(control("settings-allow-change"))
+        let allow = try #require(control("orbit-inbox-allow-change"))
         switch operation {
         case "set":
             #expect(visible("Show an attention dot in the menu bar."))
@@ -473,6 +521,10 @@ extension NativeSessionTests {
         if operation != "set" { try await view.pressWidget("Decline") }
         try await view.wait(for: "proposal removed") { model.current && model.pendingCount == 0 }
         #expect(await peer.decisions == [operation == "set"])
+        #expect(workspace.activityCounts.approvals == 0)
+        #expect(model.pendingCount(for: AgentFixture.target("leaf")) == 0)
+        await feed.refresh()
+        #expect(feed.rows.first?.status == (operation == "set" ? "applied" : "denied"))
         if operation == "set" {
             #expect(!model.menuBarAttention)
             try await view.pressWidget("Change history")
@@ -480,15 +532,97 @@ extension NativeSessionTests {
             try await view.pressWidget("Undo")
             try await view.wait(for: "restored preference") { model.current && model.menuBarAttention }
             try await view.wait(for: "worker switch") { control("settings-worker-access")?.isEnabled == true }
+            #expect(control("settings-worker-mcp-proposals") == nil)
             try #require(control("settings-worker-access")).press()
             try await view.wait(for: "worker access") {
                 model.current && model.state?.values["application.worker_access"] == .boolean(true)
             }
             #expect(await peer.edits == [["application.worker_access"]])
             #expect(model.state?.values["application.cli_access"] == .boolean(false))
+            #expect(model.state?.values["application.worker_mcp_proposals"] == .boolean(false))
+            try await view.wait(for: "worker proposal switch") { control("settings-worker-mcp-proposals")?.isEnabled == true }
+            try #require(control("settings-worker-mcp-proposals")).press()
+            try await view.wait(for: "worker proposal consent") {
+                model.current && model.state?.values["application.worker_mcp_proposals"] == .boolean(true)
+            }
+            #expect(await peer.edits == [["application.worker_access"], ["application.worker_mcp_proposals"]])
         } else {
             #expect(model.menuBarAttention && model.state?.history.isEmpty == true)
             #expect(await peer.edits.isEmpty)
         }
+    }
+}
+
+@MainActor
+struct InboxApplicationReviewTests {
+    @Test(arguments: [true, false])
+    func existingProposalRoutesToChildAndResolvesOnlyAfterExplicitAction(allow: Bool) async throws {
+        let domain = "InboxReview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        await host.refresh()
+        try await waitForSettings { workspace.application.current }
+        await peer.advanceTurn("running")
+        await host.refresh()
+        let notice = WorkspaceNotice.application(home: "home-main", id: "proposal")
+        #expect(!notice.key.contains("proposal") && !notice.body.contains("Agent main"))
+        #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
+        let view = HostedView(OrbitInbox(workspace: workspace).environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "first review above the Inbox") {
+            view.inboxSheetShows("Review a proposed change") && host.events.isCurrent
+        }
+        let scroll = try #require(view.views(NSScrollView.self).first { $0.bounds.width > 500 })
+        #expect(view.window.attachedSheet?.defaultButtonCell == nil)
+        try await view.pressInboxButton("orbit-inbox-detail-close")
+        try await view.wait(for: "dismissed only the child") {
+            view.window.attachedSheet == nil && host.events.detail == nil
+        }
+        #expect(await peer.decisions.isEmpty)
+        #expect(workspace.activityCounts.approvals == 1)
+        #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
+        try await view.wait(for: "reopened the same proposal") {
+            view.inboxSheetShows("Review a proposed change") && host.events.detail?.applicationAction?.id == "proposal"
+        }
+        try #require(workspace.application.current)
+        let reopened = try #require(host.events.detail)
+        try #require(workspace.application.proposal(for: reopened) != nil)
+        try #require(reopened.target?.turnID == "running")
+        let sheet = try #require(view.window.attachedSheet)
+        await peer.advanceTurn(nil, validation: allow ? nil : "The task now has pending work.")
+        await host.refresh()
+        try await view.wait(for: "updated target in original review") {
+            host.events.detail?.target == AgentFixture.target("main") && workspace.application.current
+        }
+        #expect(view.window.attachedSheet === sheet)
+        if !allow {
+            try await view.wait(for: "updated validation while reviewing") {
+                view.inboxSheetShows("The task now has pending work.")
+            }
+            #expect(view.inboxSheetButton("orbit-inbox-allow-change") == nil)
+        }
+        if allow {
+            await peer.failNextDecision()
+            try await view.pressInboxButton("orbit-inbox-allow-change")
+            try await view.wait(for: "rejected approval stays open") {
+                view.inboxSheetShows("Finish the active work first.")
+            }
+            #expect(await peer.decisions.isEmpty)
+            #expect(workspace.activityCounts.approvals == 1)
+        }
+        try await view.pressInboxButton(allow ? "orbit-inbox-allow-change" : "orbit-inbox-deny-change")
+        try await view.wait(for: "confirmed decision closes the child") {
+            view.window.attachedSheet == nil && workspace.activityCounts.approvals == 0 && host.events.isCurrent
+        }
+        #expect(await peer.decisions == [allow])
+        #expect(view.views(NSScrollView.self).contains { $0 === scroll })
+        #expect(host.events.rows.map(\.status) == [allow ? "applied" : "denied"])
+        #expect(workspace.inbox.pendingCount(for: AgentFixture.target("main"), in: workspace) == 0)
+        #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
+        #expect(workspace.inbox.destination(in: workspace) == nil)
     }
 }

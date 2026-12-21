@@ -199,7 +199,7 @@ private struct GitHubAccessView: View {
                 DisclosureGroup("Organizations (\(access.organizations.count))") {
                     ForEach(access.organizations, id: \.self) { Text($0) }
                 }
-                ForEach(access.warnings.indices, id: \.self) { Text(access.warnings[$0]).foregroundStyle(.orange) }
+                ForEach(AstraStringItem.rows(access.warnings)) { Text($0.text).foregroundStyle(.orange) }
                 if usesCLI {
                     Text("Select repositories to read during this connection.").font(.caption)
                 }
@@ -299,7 +299,7 @@ private struct GitHubAlertNotice: View {
 
     var body: some View {
         if !notices.enabled {
-            Text("Also enables workspace alerts for questions and pull requests. Alerts include task titles.")
+            Text(notices.issue ?? "Also enables workspace alerts for questions and pull requests. Alerts include task titles.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -310,6 +310,7 @@ private struct GitHubCard: View {
     let pull: GitHubPull
     let target: NativeTarget?
     @Environment(\.scenePhase) private var phase
+    @State private var checkingAlerts = false
     private var reader: CompanionGitHubReader { workspace.github }
 
     var body: some View {
@@ -320,21 +321,26 @@ private struct GitHubCard: View {
                 if let result = reader.snapshot(pull) {
                     GitHubSnapshotDetails(reader: reader, pull: pull, result: result)
                     if let target {
+                        let watching = reader.watching(pull)
                         Button {
+                            guard !checkingAlerts, reader.watching(pull) == watching else { return }
+                            checkingAlerts = true
                             Task {
-                                if !workspace.notices.enabled && !reader.watching(pull) {
+                                defer { checkingAlerts = false }
+                                if !workspace.notices.enabled && !watching {
                                     await workspace.notices.setEnabled(true)
                                 }
-                                if connection == reader.connection {
-                                    reader.watch(pull, target: target, notices: workspace.notices)
-                                }
+                                guard connection == reader.connection, reader.watching(pull) == watching,
+                                      watching || workspace.notices.enabled else { return }
+                                reader.watch(pull, target: target, notices: workspace.notices)
                             }
                         } label: {
                             HStack(spacing: 6) {
-                                AstraIcon(reader.watching(pull) ? "bell-off" : "bell", size: 14)
-                                Text(reader.watching(pull) ? "Stop updates" : "Notify me of changes")
+                                AstraIcon(watching ? "bell-off" : "bell", size: 14)
+                                Text(checkingAlerts ? "Checking alerts…" : (watching ? "Stop updates" : "Notify me of changes"))
                             }
                         }
+                        .disabled(checkingAlerts)
                         .help("Check for changes while this pull request is visible")
                         if reader.watching(pull) {
                             Text("Checks for changes while visible.").font(.caption).foregroundStyle(.secondary)
@@ -419,7 +425,7 @@ struct GitHubSnapshotDetails: View {
                 Text("\(stale ? "Stale · " : "")Checked \(result.observed.formatted())")
                     .font(.caption).foregroundStyle(stale ? Color.orange : Color.secondary)
             }
-            ForEach(result.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+            ForEach(AstraStringItem.rows(result.warnings)) { Text($0.text).foregroundStyle(.orange) }
             rows("Checks", result.checks)
             rows("Commit statuses", result.statuses)
             rows("Submitted reviews", result.reviews.map { review in
@@ -436,8 +442,8 @@ struct GitHubSnapshotDetails: View {
                 Text("\(label) · None reported").foregroundStyle(.secondary)
             } else {
                 DisclosureGroup("\(label) · \(values.count)") {
-                    ForEach(values.indices, id: \.self) { index in
-                        Text(values[index]).frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(AstraStringItem.rows(values)) { row in
+                        Text(row.text).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .help("Show or hide \(label.lowercased())")

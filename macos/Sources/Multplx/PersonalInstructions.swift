@@ -140,11 +140,14 @@ final class PersonalInstructions {
         busy = true
         issue = nil
         defer { busy = false }
+        guard !Task.isCancelled else { issue = "Save cancelled. Your edits are still here."; return }
         let submitted = draft
+        var received = false
         let action = Request.Action(kind: "save_personal_instructions", authSource: selected.source.rawValue,
                                     expected: document.revision, text: submitted)
         do {
             let receipt: NativeReceipt = try await host.request("settings", Request(target: target, action: action))
+            received = true
             guard receipt.status == "saved", profile == selected else { throw NativeHostError.stale }
             let checked = try await read(selected)
             guard checked.exists, checked.text.utf8.elementsEqual(submitted.utf8),
@@ -156,9 +159,10 @@ final class PersonalInstructions {
         } catch {
             let code = (error as? NativeHostError)?.code
             // Never retry a potentially completed write using an old revision.
-            conflict = code == "conflict" || code == "stale_target" || code == "unconfirmed"
+            let uncertain = received || MutationOutcome.afterDispatch(error) == .uncertain
+            conflict = code == "conflict" || code == "stale_target" || uncertain
             if conflict {
-                let reason = code == "unconfirmed" ? "Couldn’t confirm the save." : "The file or profile changed."
+                let reason = uncertain ? "Couldn’t confirm the save." : "The file or profile changed."
                 issue = reason + " Copy any edits you need, then cancel and reopen the file."
             } else {
                 issue = Self.message(code)

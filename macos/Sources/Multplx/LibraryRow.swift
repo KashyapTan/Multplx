@@ -38,6 +38,18 @@ struct LibraryMenus: View {
     }
 }
 
+extension LibraryModel {
+    func disclosure(_ id: String, review: Bool = false) -> Binding<Bool> {
+        Binding(get: { (review ? self.reviewExpanded : self.accessExpanded).contains(id) }, set: { expanded in
+            if review {
+                if expanded { self.reviewExpanded.insert(id) } else { self.reviewExpanded.remove(id) }
+            } else {
+                if expanded { self.accessExpanded.insert(id) } else { self.accessExpanded.remove(id) }
+            }
+        })
+    }
+}
+
 struct LibraryRow: View {
     let workspace: Workspace
     let model: LibraryModel
@@ -45,7 +57,8 @@ struct LibraryRow: View {
     let scope: String
     let rescan: @MainActor () -> Void
     var navigate: ((SetupSection) -> Void)?
-    @State private var expanded = false
+    private var expanded: Bool { model.expanded.contains(item.id) }
+    private var connected: Bool { model.current(workspace.host) }
     private var selection: LibraryAudience? { model.selected[item.id] }
     private var selected: Binding<Bool> {
         Binding(get: { selection != nil }, set: { model.select(item, $0) })
@@ -63,7 +76,7 @@ struct LibraryRow: View {
                 if choice.roles.isEmpty || choice.providers.isEmpty {
                     menus
                 } else {
-                    AstraDisclosure(choice.accessSummary) {
+                    AstraDisclosure(choice.accessSummary, isExpanded: model.disclosure(item.id)) {
                         menus
                     }
                     .font(.callout)
@@ -71,24 +84,30 @@ struct LibraryRow: View {
             }
             if expanded {
                 Divider()
-                if !item.compatible.isEmpty {
-                    Text("Compatible with \(LibraryAudience.names(item.compatible))")
+                Text(item.management).fontWeight(.medium)
+                Text(item.sharing)
+                if let effective = item.effective {
+                    LibraryAccess(effective: effective, agents: workspace.host.snapshot?.agents ?? [], liveChats: item.liveChats)
+                        .accessibilityIdentifier("library-access-" + item.name)
                 }
                 if item.imported && !item.active && !item.exclusionRequested && !item.assigned {
                     grantedAccess
                 }
-                LibraryDetails(item: item, includeDestinations: !item.blockedDestinations)
+                LibraryDetails(item: item, includeDestinations: item.providerPluginOnly || !item.blockedDestinations)
                 linkedFiles
-                if let native = item.native, native.available && !native.selectable && !item.enabled && !item.exclusionRequested {
+                if let native = item.native, native.available && (!native.selectable || item.effective?["assigned"]?.isEmpty == false)
+                    && !item.enabled && !item.exclusionRequested {
                     LibraryChatUse(workspace: workspace, item: item, catalog: model.catalog?.items ?? [], projectID: model.projectID)
                 }
             }
             if item.imported || (item.native != nil && item.enabled) {
                 if item.native == nil && item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
                     LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model)
+                        .disabled(!connected)
                 }
                 if item.native == nil && item.serviceAuth != nil {
                     LibraryServiceAuthentication(workspace: workspace, item: item, model: model)
+                        .disabled(!connected)
                 }
                 management
             }
@@ -119,13 +138,31 @@ struct LibraryRow: View {
     }
 
     @ViewBuilder private var notices: some View {
-        if let problem = item.blocked ?? item.authentication {
+        if let pending = model.held[item.id] {
+            Text(verbatim: pending.reason).fontWeight(.medium)
+        }
+        if item.providerPluginOnly {
+            if let match = model.nativeMatch(for: item), let native = match.native {
+                Text("A matching name is available through \(LibraryAudience.label(native.provider)). Check the provider entry for access.")
+                Button("View provider entry") { model.reveal(match) }
+                    .accessibilityIdentifier("library-native-match-" + item.name)
+            } else {
+                Text("Check access in \(LibraryAudience.label(item.source)). No separate import is needed for native tools.")
+            }
+        }
+        if let problem = item.blocked ?? item.authentication, item.native?.preview != true,
+           !item.providerPluginOnly || expanded {
             ToolNotice(message: problem).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("library-problem-" + item.name)
         } else if item.changed {
             Text("Review the updated source before use.")
         }
-        if let native = item.native {
+        if let native = item.native, native.preview != true {
+            if native.available && item.blocked == nil && !native.selectable && !native.hasExclusions &&
+                !item.exclusionRequested && !item.changed && item.effective?["unknown"] == nil {
+                Text("Available through \(LibraryAudience.label(native.provider)). No import needed.")
+                    .accessibilityIdentifier("library-native-" + item.name)
+            }
             Text(item.nativeAssignmentLabel(project: model.projectID))
                 .accessibilityIdentifier("library-assignment-" + item.name)
             if let recovery = native.recovery, item.blocked == nil {
@@ -139,10 +176,10 @@ struct LibraryRow: View {
                 Button(full ? "Refresh full directory" : "Retry verification") {
                     Task { await model.discover(host: workspace.host, force: true, provider: native.provider, full: full) }
                 }
-                .disabled(model.refreshing)
+                .disabled(!connected || model.loadingProviders.contains(native.provider))
                 .accessibilityIdentifier("library-recheck-" + item.name)
             }
-        } else if item.blockedDestinations || item.configurationIssue {
+        } else if item.native == nil && !item.providerPluginOnly && (item.blockedDestinations || item.configurationIssue) {
             LibraryDestinationIssues(item: item)
             if item.compatible.isEmpty || item.configurationIssue {
                 if !expanded, let path = item.sourcePath { LibrarySourcePath(path: path) }
@@ -177,14 +214,14 @@ struct LibraryRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Toggle(item.name, isOn: selected).toggleStyle(.checkbox).labelsHidden()
-                    .disabled(item.compatible.isEmpty && !item.imported).accessibilityIdentifier("library-select-" + item.name)
+                    .disabled(selection == nil && item.compatible.isEmpty && !item.imported).accessibilityIdentifier("library-select-" + item.name)
                     .accessibilityLabel("Select \(item.name) from \(LibraryAudience.label(item.source))")
                     .help("Select \(item.name) for review with other tools")
                 ExtensionDisclosure(name: item.name, status: nil, attention: false, expanded: expanded) {
-                    expanded.toggle()
+                    model.toggleDetails(item)
                 }
                 .accessibilityIdentifier("library-details-" + item.name)
-                Text(item.status).font(.callout.weight(.medium)).fixedSize()
+                Text(item.status).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(item.active ? AstraStyle.text : AstraStyle.muted)
                     .accessibilityIdentifier("library-status-" + item.name)
             }
@@ -256,6 +293,7 @@ struct LibraryRow: View {
             if item.native?.excludable != true && (item.savedEnabled || (item.native != nil && item.enabled)) {
                 Button(item.native == nil ? "Disable" : "Unassign") { Task { await model.disable(item, host: workspace.host) } }
                     .accessibilityIdentifier("library-toggle-" + item.name)
+                    .disabled(!connected)
                     .help(item.native != nil ? "Turn off this assignment. The provider still controls access." :
                           item.environment.isEmpty ? "Turn off \(item.name)" : "Turn off \(item.name) and clear its saved credentials")
             }
@@ -264,9 +302,16 @@ struct LibraryRow: View {
                     model.beginReview(of: item)
                 }.accessibilityIdentifier((item.changed ? "library-review-changes-" : "library-toggle-") + item.name)
             }
+            if let navigate, item.imported && item.source == "multplx" && item.kind == "mcp" {
+                Button("Edit server…") {
+                    workspace.host.toolDiscovery.mcpFocus = item.id
+                    navigate(.mcp)
+                }.accessibilityLabel("Edit \(item.name) in MCPs")
+                    .accessibilityIdentifier("library-edit-server-" + item.name)
+            }
             if item.imported {
                 AstraIconButton("Remove \(item.name) from Multplx", icon: "trash") { model.removing = item }
-                    .accessibilityIdentifier("library-remove-" + item.name)
+                    .accessibilityIdentifier("library-remove-" + item.name).disabled(!connected)
             }
         }
     }
@@ -303,13 +348,13 @@ struct LibraryDetails: View {
             } else {
                 ToolDetail(item: item)
                 if item.kind == "mcp" && item.active {
-                    Text("Shared MCP connection · Each tool call requires approval.")
+                    Text("Shared MCP connection · Full access permits validated calls. Provider and organization rules still apply.")
                 }
             }
             if item.manual { Text("Add manually to a chat draft.") }
             if item.disabled && item.blocked == nil { Text("Enable at the source and rescan.") }
-            ForEach(item.warnings.indices, id: \.self) { index in
-                let warning = item.warnings[index]
+            ForEach(AstraStringItem.rows(item.warnings)) { row in
+                let warning = row.text
                 let directory = "Working directory — "
                 if warning.hasPrefix(directory) {
                     let path = String(warning.dropFirst(directory.count))

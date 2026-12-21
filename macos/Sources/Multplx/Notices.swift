@@ -25,6 +25,23 @@ struct WorkspaceNotice: Equatable {
                     task: main ? nil : PortfolioTask.key(for: target), inboxRoute: "inbox-\(prompt.kind):" + key)
     }
 
+    static func application(home: String, id: String) -> Self {
+        decision(home: home, id: id, category: "permission", kind: "application",
+                 title: "Change requested", body: "Review the proposed change in Inbox.")
+    }
+
+    static func model(_ request: NativeModelRequest) -> Self {
+        decision(home: request.target.homeID, id: request.id, category: "question", kind: "model",
+                 title: "Model selection requested", body: "Choose models for pending tasks in Inbox.")
+    }
+
+    private static func decision(home: String, id: String, category: String, kind: String,
+                                 title: String, body: String) -> Self {
+        let digest = SHA256.hash(data: Data((home + "\u{0}" + id).utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = kind + "-" + digest
+        return Self(key: key, title: title, body: body, task: nil, inboxRoute: "inbox-" + category + ":" + key)
+    }
+
     static func results(home: String) -> Self {
         let digest = SHA256.hash(data: Data(home.utf8)).map { String(format: "%02x", $0) }.joined()
         return Self(key: "results-" + digest, title: "Results ready to review",
@@ -63,6 +80,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
 
     @Published private(set) var enabled: Bool
     @Published private(set) var issue: String?
+    @Published private(set) var requestingAuthorization = false
     private var authorization = UUID()
     private var deferredRoute: (() -> Void)?
     var navigate: ((String?) -> Void)? {
@@ -72,6 +90,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         }
     }
     private var workspace: [WorkspaceNotice] = []
+    private var applications: [WorkspaceNotice]?
+    private var models: [WorkspaceNotice]?
     private var results: WorkspaceNotice?
     private var reviews: [WorkspaceNotice] = []
     private var currentResults: () -> Bool = { true }
@@ -97,8 +117,13 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
     }
 
     func setEnabled(_ value: Bool) async {
+        // A second window can request the same permission while macOS has
+        // the first dialog open. Turning alerts off supersedes that dialog.
+        guard !value || (!requestingAuthorization && !enabled) else { return }
         let token = UUID()
         authorization = token
+        requestingAuthorization = value
+        defer { if authorization == token { requestingAuthorization = false } }
         issue = nil
         var allowed = false
         if value {
@@ -106,6 +131,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
             do {
                 allowed = try await delivery.authorize()
                 guard token == authorization else { return }
+                guard !Task.isCancelled else { issue = "Notification change cancelled."; return }
                 if !allowed { issue = "Allow Multplx in System Settings → Notifications." }
             } catch {
                 guard token == authorization else { return }
@@ -148,13 +174,38 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         reconcile()
     }
 
+    func updateApplications(_ items: [WorkspaceNotice]) {
+        guard items != applications else { return }
+        if applications == nil { removeClosed("application-", keeping: items) }
+        applications = items
+        reconcile()
+    }
+
+    func updateModels(_ items: [WorkspaceNotice]) {
+        guard items != models else { return }
+        if models == nil { removeClosed("model-", keeping: items) }
+        models = items
+        reconcile()
+    }
+
+    // Reconcile decisions that settled while the app was closed. Other
+    // notification groups are refreshed independently.
+    private func removeClosed(_ prefix: String, keeping items: [WorkspaceNotice]) {
+        let closed = Set(delivered.filter { $0.hasPrefix(prefix) }).subtracting(items.map(\.key))
+        guard !closed.isEmpty else { return }
+        if delivery.available { delivery.remove(Array(closed)) }
+        delivered.removeAll { closed.contains($0) }
+        defaults.set(delivered, forKey: "deliveredNotices")
+    }
+
     func updateGitHub(_ items: [WorkspaceNotice]) {
         github = items
         reconcile()
     }
 
     private func reconcile() {
-        let items = workspace + github + reviews + [results].compactMap { $0 }
+        let decisions = (applications ?? []) + (models ?? [])
+        let items = workspace + github + decisions + reviews + [results].compactMap { $0 }
         if delivery.available {
             let removed = Set(pending.map(\.key)).subtracting(items.map(\.key))
             if !removed.isEmpty {

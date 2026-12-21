@@ -27,6 +27,13 @@ import SwiftUI
     var recent: [String] { index?.recent ?? [] }
     var hasChoices: Bool { index?.entries.isEmpty == false }
     var refresh: UUID?
+    private var lastRefresh: UUID?
+    private var attempted: LibraryContext?
+    private var loadID = UUID()
+    private var lastPermission: String?
+    private var lastProject: String?
+    private var lastProvider: String?
+    private(set) var discoveryStatus: String?
 
     var open: Bool { presented || token != nil }
 
@@ -35,6 +42,8 @@ import SwiftUI
         query = token?.query ?? ""
         token = nil
         refresh = nil
+        lastRefresh = nil
+        attempted = nil
         tab = .all
         highlight = 0
         presented = true
@@ -47,12 +56,20 @@ import SwiftUI
     }
 
     func load(host: NativeHostStore?, agent: NativeAgent?, draft: MessageDraft? = nil) async {
-        target = nil
-        context = nil
+        let request = UUID()
+        loadID = request
+        let retain = host?.isReady == true && target != nil && target == agent?.target &&
+            host.map { LibraryContext($0) } == context && lastPermission == agent?.preferences?.permission &&
+            lastProvider == agent?.provider && lastProject == agent?.projectID
+        if !retain || !open {
+            target = nil
+            context = nil
+            index = nil
+            filter()
+        }
         discovering = false
+        discoveryStatus = nil
         needsDiscovery = false
-        index = nil
-        filter()
         warning = nil
         loading = false
         guard open, !presented || tab != .history else { return }
@@ -63,14 +80,14 @@ import SwiftUI
         loading = true
         let scope = LibraryContext(host)
         let catalog = try? await LibraryCatalog.read(host: host, target: current, projectID: agent.projectID)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadID == request else { return }
         let legacy: SkillCatalog? = try? await ExtensionSettings.read(.skills, host: host, target: current)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadID == request else { return }
         let selection = ComposerChoice.Selection(draft)
         let prepared = await Task.detached(priority: .userInitiated) {
             ComposerIndex(items: catalog?.items ?? [], legacy: legacy?.skills ?? [], agent: agent, selection: selection)
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadID == request else { return }
         loading = false
         guard ExtensionSettings.current(host) == current, LibraryContext(host) == scope,
               host.snapshot?.agents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
@@ -83,8 +100,10 @@ import SwiftUI
         }
         target = agent.target
         context = scope
-        index = prepared
-        filter()
+        lastPermission = agent.preferences?.permission
+        lastProject = agent.projectID
+        lastProvider = agent.provider
+        replace(with: prepared)
         guard let catalog else { return }
         let missing = catalog.nativeObservedAt?[agent.provider] == nil
         // Typing a path, email or shell variable should not launch a CLI.
@@ -95,11 +114,34 @@ import SwiftUI
             }) == true
             return
         }
-        guard missing || refresh != nil else { return }
+        let force = refresh != nil && refresh != lastRefresh
+        guard (missing && attempted != scope) || force else { return }
+        lastRefresh = refresh
+        attempted = scope
         discovering = true
+        let progress = Task {
+            var previous = catalog.nativeRevision
+            while !Task.isCancelled && discovering && loadID == request {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let state = try? await LibraryProgress.read(host: host, target: current),
+                      !Task.isCancelled, loadID == request, scope == LibraryContext(host) else { continue }
+                discoveryStatus = state.nativeDiscovery[agent.provider].map(LibraryProgress.label)
+                guard state.nativeRevision != previous,
+                      let partial = try? await LibraryCatalog.read(host: host, target: current,
+                                                                  projectID: agent.projectID) else { continue }
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    ComposerIndex(items: partial.items, legacy: legacy?.skills ?? [], agent: agent, selection: selection)
+                }.value
+                guard !Task.isCancelled, loadID == request, scope == LibraryContext(host) else { return }
+                previous = partial.nativeRevision
+                replace(with: prepared)
+            }
+        }
+        defer { progress.cancel() }
         let refreshed = try? await catalog.discoverIfMissing(host: host, target: current, projectID: agent.projectID,
-                                                             provider: agent.provider, force: refresh != nil)
-        guard !Task.isCancelled else { return }
+                                                             provider: agent.provider, force: force)
+        progress.cancel()
+        guard !Task.isCancelled, loadID == request else { return }
         discovering = false
         guard let refreshed, LibraryContext(host) == scope else {
             target = nil
@@ -115,7 +157,11 @@ import SwiftUI
         let replacement = await Task.detached(priority: .userInitiated) {
             ComposerIndex(items: refreshed.items, legacy: legacy?.skills ?? [], agent: agent, selection: selection)
         }.value
-        guard !Task.isCancelled, LibraryContext(host) == scope else { return }
+        guard !Task.isCancelled, loadID == request, LibraryContext(host) == scope else { return }
+        replace(with: replacement)
+    }
+
+    private func replace(with replacement: ComposerIndex) {
         let selected = results.indices.contains(highlight) ? results[highlight].id : nil
         index = replacement
         filter()
@@ -252,11 +298,11 @@ struct ComposerSuggestions: View {
     var body: some View {
         let rows = tools.results
         VStack(alignment: .leading, spacing: 5) {
-            if tools.loading {
+            if tools.loading && !tools.hasChoices {
                 HStack { ProgressView().controlSize(.small); Text("Loading skills and tools…") }
             } else {
                 if tools.discovering {
-                    Text("Checking provider tools…").font(.caption).foregroundStyle(.secondary)
+                    Text(tools.discoveryStatus ?? "Checking provider tools…").font(.caption).foregroundStyle(.secondary)
                 }
                 if let warning = tools.warning {
                     Text(warning).font(.caption).foregroundStyle(.orange)

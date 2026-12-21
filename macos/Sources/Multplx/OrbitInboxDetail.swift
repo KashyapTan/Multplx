@@ -5,6 +5,11 @@ struct OrbitInboxDetail: View {
     let selection: InboxSelection
     let busy: Bool
     let mark: (NativeEvent, Bool) -> Void
+    var resolved: (ApplicationHandoff?) -> Void = { _ in }
+
+    @State private var submitted = false
+    @State private var decisionIssue: String?
+    @State private var originalProposal: ApplicationState.Proposal?
 
     @State private var artifact: PortfolioArtifact?
     @State private var navigationError = false
@@ -14,13 +19,13 @@ struct OrbitInboxDetail: View {
     var body: some View {
         let displayed = selection.displayed(in: feed)
         let event = displayed ?? selection.event
-        let available = displayed != nil && event.target == selection.event.target
+        let available = displayed != nil && selection.acceptsTarget(event)
             && workspace.host.hasLiveSnapshot && feed.problem == nil
         let source = event.source(in: workspace.host.snapshot)
         AstraScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text(verbatim: source?.name ?? event.origin.taskID).font(.headline)
+                    Text(verbatim: event.applicationAction?.actor ?? source?.name ?? event.origin.taskID).font(.headline)
                     Text(verbatim: event.inboxStatus).foregroundStyle(.secondary)
                     Spacer()
                     if let date = event.inboxDate {
@@ -31,13 +36,24 @@ struct OrbitInboxDetail: View {
                         copied = NSPasteboard.general.setString(event.text, forType: .string)
                     }
                 }
-                Text(verbatim: "\(event.origin.taskID) · Brief \(event.origin.revision) · \(event.author(in: workspace.host.snapshot))")
-                    .foregroundStyle(.secondary).textSelection(.enabled)
+                if let issue = decisionIssue ?? workspace.host.problem?.message ?? feed.problem?.message {
+                    Text(verbatim: issue).foregroundStyle(.orange).textSelection(.enabled)
+                    Button("Refresh Inbox") {
+                        Task {
+                            if !workspace.host.isReady { await workspace.host.refresh() }
+                            workspace.application.refresh()
+                            await feed.refreshCurrentCategory()
+                            if feed.isCurrent { decisionIssue = nil }
+                        }
+                    }
+                }
                 if displayed == nil && feed.hasPage {
                     Text("Saved copy. Check Inbox for updates.")
                         .foregroundStyle(.secondary)
                 }
-                if event.category == "result" {
+                if let action = event.applicationAction {
+                    application(event, action: action, available: available)
+                } else if event.category == "result" {
                     OrbitInboxResult(event: event, snapshot: workspace.host.snapshot)
                     if let file = event.artifact(in: workspace.store.snapshot) {
                         Button {
@@ -56,11 +72,11 @@ struct OrbitInboxDetail: View {
                         .accessibilityIdentifier("orbit-inbox-artifact")
                     }
                 } else {
-                    PermissionRequestText(text: selection.question?.text ?? event.text,
+                    PermissionRequestText(text: event.status == "unavailable" ? event.text : (selection.question?.text ?? event.text),
                                           review: CodexPermissionReview(event, provider: source?.provider))
                         .font(.system(size: 17, weight: .medium))
                 }
-                if event.category == "question" || event.category == "permission" {
+                if event.applicationAction == nil && (event.category == "question" || event.category == "permission") {
                     decision(event, available: available)
                 } else if event.category == "result" || event.category == "update" {
                     receipt(event, available: available)
@@ -85,14 +101,73 @@ struct OrbitInboxDetail: View {
             .padding(.horizontal, 8).padding(.vertical, 14)
             .frame(maxWidth: 790, alignment: .leading).frame(maxWidth: .infinity)
         }
+        .onChange(of: responseConfirmed) { _, confirmed in
+            if confirmed { resolved(nil) }
+        }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
     }
 
+    private var responseConfirmed: Bool {
+        guard submitted, let question = selection.question, workspace.host.isReady,
+              let snapshot = workspace.host.snapshot,
+              question.target.ownerID == snapshot.ownerID else { return false }
+        return !snapshot.questions.contains(question)
+    }
+
+    @ViewBuilder private func application(_ event: NativeEvent, action: NativeApplicationAction, available: Bool) -> some View {
+        let model = workspace.application
+        Text(verbatim: event.text).font(.system(size: 17, weight: .medium)).textSelection(.enabled)
+        if let reason = action.reason { Text(verbatim: reason).foregroundStyle(.secondary) }
+        if let target = action.targetName {
+            Text(verbatim: "Target · " + target).textSelection(.enabled)
+        }
+        if event.status == "pending" {
+            // Never adopt another account or arguments across a transient
+            // application refresh. The current projection is checked at click.
+            let live = model.proposal(for: event)
+            if let proposal = originalProposal ?? live {
+                ApplicationProposalReview(model: model, proposal: proposal, validation: action.validation) { allow in
+                    guard let current = selection.current(in: feed), current == event, selection.acceptsTarget(current),
+                          model.proposal(for: current) == proposal else { return false }
+                    return !allow || current.applicationAction?.validation == nil
+                } completion: { handoff, issue in
+                    decisionIssue = issue
+                    if issue == nil { resolved(handoff) }
+                }
+                .onAppear { if originalProposal == nil { originalProposal = proposal } }
+                .disabled(!available || workspace.demo || live != proposal)
+                if !model.busy && feed.isCurrent && (live != proposal || !selection.acceptsTarget(event)) {
+                    Text("This request changed. Close it and review the current details before deciding.")
+                        .foregroundStyle(.secondary)
+                }
+            } else if model.busy {
+                ProgressView("Checking change…").controlSize(.small)
+            } else {
+                Text(verbatim: model.issue ?? "This request changed. Refresh to check its status.")
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                Button("Refresh request") { model.refresh() }
+            }
+        } else {
+            if let validation = action.validation { Text(verbatim: validation).textSelection(.enabled) }
+            if let time = action.decidedAtMs {
+                Text(verbatim: "Decision · " + Date(timeIntervalSince1970: Double(time) / 1_000).formatted())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     @ViewBuilder private func decision(_ event: NativeEvent, available: Bool) -> some View {
-        if let question = selection.question, event.status == "pending", event.target == selection.event.target {
+        if event.status == "pending", event.kind == "question",
+           let source = event.source(in: workspace.host.snapshot), source.target == event.target,
+           let id = event.questionID, !id.hasPrefix("codex-input."), let reason = source.reportingBlocker {
+            Text(verbatim: reason).foregroundStyle(.secondary).textSelection(.enabled)
+        } else if let audit = event.permissionAudit, event.kind == "permission",
+           audit.choice != nil || audit.closedAtMs != nil {
+            InboxPermissionHistory(audit: audit)
+        } else if let question = selection.question, event.status == "pending", event.target == selection.event.target {
             // Keep the editor mounted during a refresh. Sending still requires
             // a current pin and the exact live prompt at the time of the action.
-            let review = InboxReview(selection: selection, feed: feed)
+            let review = InboxReview(selection: selection, feed: feed, submitted: { submitted = true })
             let canRespond = available && feed.displayedQuestion(for: event) == question && feed.matchesPinnedRecipient(event)
             if question.kind == "permission" {
                 Text(verbatim: "Request \(question.id) · Execution \(question.target.executionID)")
@@ -121,7 +196,9 @@ struct OrbitInboxDetail: View {
 
     @ViewBuilder private func receipt(_ event: NativeEvent, available: Bool) -> some View {
         HStack(spacing: 12) {
-            if event.acknowledged {
+            if busy {
+                ProgressView("Saving…").controlSize(.small)
+            } else if event.acknowledged {
                 AstraLabel("Acknowledged by you", icon: "circle-check").foregroundStyle(.secondary)
             } else {
                 if event.category == "result" && !event.read {
@@ -137,8 +214,26 @@ struct OrbitInboxDetail: View {
     }
 }
 
-/// The host's verification, recorded delivery by the direct parent and the
-/// user's personal reading state are independent observations.
+private struct InboxPermissionHistory: View {
+    let audit: NativePermissionAudit
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+            InboxFact("Your choice", audit.decision ?? "No decision recorded")
+            if let time = audit.decidedAtMs {
+                InboxFact("Decided", Date(timeIntervalSince1970: Double(time) / 1_000).formatted())
+            }
+            if let time = audit.closedAtMs {
+                InboxFact("Request closed", Date(timeIntervalSince1970: Double(time) / 1_000).formatted())
+            }
+        }
+        .textSelection(.enabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit-inbox-permission-history")
+    }
+}
+
+/// Verification, recorded acceptance and personal reading state are independent.
 struct OrbitInboxResult: View {
     let event: NativeEvent
     let snapshot: NativeHostSnapshot?
@@ -149,7 +244,7 @@ struct OrbitInboxResult: View {
                 .fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 InboxFact("Evidence", event.verified ? "Verified" : "Unverified")
-                InboxFact("Parent review", event.delivered ? "Accepted by parent" : "No acceptance recorded")
+                InboxFact("Acceptance", event.acceptanceLabel)
                 if let evidence = event.evidence(in: snapshot) {
                     InboxFact("Summary", evidence.summary)
                 }
@@ -185,6 +280,12 @@ private struct InboxEventMetadata: View {
         let target = event.origin
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
             InboxFact("Event", event.id)
+            InboxFact("Task", target.taskID)
+            InboxFact("Brief", String(target.revision))
+            if let action = event.applicationAction {
+                InboxFact("Operation", action.operation)
+                InboxFact("Proposal", action.id)
+            }
             InboxFact("Conversation", target.conversationID)
             InboxFact("Attempt", target.attemptID)
             InboxFact("Generation", String(target.generation))

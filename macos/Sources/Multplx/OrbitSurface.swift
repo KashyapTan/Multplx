@@ -40,6 +40,14 @@ final class OrbitSurface: NSView {
     private(set) var link: CADisplayLink?
     private(set) var selected: String?
     private var model: GraphModel?
+    private struct Appearance: Equatable {
+        let identity: OrbitPress.Identity
+        let parent: Int?
+        let title, subtitle, status: String
+        let index: Int
+        let question: Bool
+    }
+    private var nodeAppearances: [Appearance] = []
     private var indices: [String: Int] = [:]
     private var badges = Set<Int>()
     private var hover: Int?
@@ -64,6 +72,21 @@ final class OrbitSurface: NSView {
 
     func update(model: GraphModel, scene: OrbitScene, paused: Bool, reduced: Bool,
                 focus: GraphFocusRequest?, resetSequence: Int) {
+        // Keep hit targets current even when only a transcript changed.
+        // Rebuilding accessibility children on every token interrupts focus.
+        let next = scene.bodies.compactMap { body -> Appearance? in
+            guard let node = model.byID[body.id] else { return nil }
+            return Appearance(identity: OrbitPress.Identity(node), parent: body.parent,
+                              title: node.title, subtitle: node.subtitle, status: node.statusLabel,
+                              index: model.orbitIndex(for: node.id),
+                              question: node.attention.contains { $0.kind == .question })
+        }
+        if next == nodeAppearances, paused == suspended, reduced == reduceMotion,
+           focus == lastFocus, resetSequence == self.resetSequence {
+            self.model = model
+            return
+        }
+        nodeAppearances = next
         if let id = selected, self.model?.byID[id]?.hostAgent?.target != model.byID[id]?.hostAgent?.target {
             selected = nil
         }

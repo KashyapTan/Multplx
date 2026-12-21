@@ -5,22 +5,57 @@ struct ProviderDiagnostics: Decodable, Sendable {
         let operation, category, capability, recommendation: String
         let retryable: Bool
         let atMs: UInt64
+        let stage: String?
+        let elapsedMs, timeoutMs, correlationID: UInt64?
         enum CodingKeys: String, CodingKey {
             case operation, category, capability, recommendation, retryable, atMs = "at_ms"
+            case stage, elapsedMs = "elapsed_ms", timeoutMs = "timeout_ms", correlationID = "correlation_id"
         }
 
         // Never export arbitrary wire strings. Only the host's stable diagnostic
         // codes and derived values are eligible for the portable report.
         var safeCategory: String {
             switch category {
-            case "signed_out", "invalid_auth", "credential_mode", "workspace_trust", "environment", "certificate", "proxy", "timeout", "outage",
+            case "account_changed", "cursor_alias", "cursor_package", "cursor_runtime", "cursor_entitlement",
+                 "signed_out", "invalid_auth", "credential_mode", "workspace_trust", "environment", "certificate", "proxy", "timeout", "outage",
                  "transport", "metadata", "organization_policy", "permission", "hooks", "tools", "installation",
                  "model", "quota", "billing", "recovery", "busy", "protocol", "oversize", "configuration": category
             default: "unknown"
             }
         }
         var safeOperation: String {
-            ["verification", "usage", "execution", "discovery"].contains(operation) ? operation : "unknown"
+            ["verification", "usage", "execution", "discovery", "installation", "recovery"].contains(operation)
+                ? operation : "unknown"
+        }
+
+        var safeStage: String {
+            guard let stage, ["package", "profile", "prepare", "driver", "provider", "session_check",
+                              "launch", "handshake", "discovery", "login", "cancel_login"].contains(stage)
+            else { return "unknown" }
+            return stage
+        }
+
+        private var safeNextStep: String {
+            switch safeCategory {
+            case "cursor_alias", "cursor_runtime", "cursor_package", "installation": "Recheck the CLI installation."
+            case "cursor_entitlement", "model": "Review model access."
+            case "account_changed": "Restore the original CLI account and workspace."
+            case "signed_out", "invalid_auth", "credential_mode": "Check the original CLI login."
+            case "permission", "organization_policy", "hooks": "Review provider policy."
+            case "billing", "quota": "Check spending limits and refresh usage."
+            case "certificate", "proxy": "Review network settings and certificate trust."
+            case "timeout", "transport", "recovery": "Check CLI activity and pending work before retrying."
+            default: "Review provider diagnostics."
+            }
+        }
+
+        var technicalDetails: [String] {
+            var lines = ["Component: Provider CLI", "Stage: " + safeStage, "Code: " + safeCategory]
+            if let elapsedMs { lines.append("Elapsed: \(elapsedMs) ms") }
+            if let timeoutMs { lines.append("Timeout: \(timeoutMs) ms") }
+            if let correlationID { lines.append("Host reference: \(correlationID)") }
+            lines.append("Next step: " + safeNextStep)
+            return lines
         }
     }
 
@@ -49,7 +84,7 @@ struct ProviderDiagnostics: Decodable, Sendable {
             switch failure.safeCategory {
             case "certificate": return "Certificate verification failed"
             case "proxy": return "Proxy failed"
-            case "timeout": return "Connection timed out"
+            case "timeout" where failure.timeoutMs == nil: return "Connection timed out"
             case "outage": return "Provider unavailable"
             case "transport": return "Connection interrupted"
             default: break
@@ -116,13 +151,15 @@ struct ProviderHealth {
         if info?.preview != nil { return "CLI sign-in verified" }
         switch account.status {
         case .connected, .planReview: return "Signed in"
-        case .verificationRequired: return "Verify original account"
+        case .verificationRequired:
+            return info?.executionHold == .accountChanged ? "Account or workspace changed" : "Verify original account"
         case .signedOut: return "Signed out"
         case .connecting: return "Checking sign-in"
         default:
             switch diagnostics?.lastFailure?.safeCategory {
             case "metadata" where provider == .cursor: return "Signed in · Account details unavailable"
             case "metadata": return "Account details unavailable"
+            case "account_changed": return "Account or workspace changed"
             case "invalid_auth": return "Sign-in rejected"
             case "signed_out": return "Signed out"
             default: return "Unverified"
@@ -131,6 +168,10 @@ struct ProviderHealth {
     }
 
     var readiness: String {
+        if info?.executionHold?.installationHold == true {
+            return info?.executionHold == .recoveryRunning ? "Checking saved work" : "Installation review required"
+        }
+        if info?.executionHold == .providerPolicy { return "Review provider policy" }
         switch account.status {
         case .connected:
             if diagnostics?.upgradeBlocked == true { return "Installation review required" }
@@ -165,6 +206,12 @@ struct ProviderHealth {
             "Models: \(info?.models.count ?? 0)", "Usage: " + usage.title,
             "Verified: " + ProviderDiagnostics.date(info?.verifiedAtMs)
         ]
+        if let hold = info?.executionHold {
+            lines.append("Execution hold: " + hold.rawValue)
+            if hold.installationHold {
+                lines.append("Recovery offered: \(info?.recoveryExpected?.isEmpty == false)")
+            }
+        }
         if let diagnostics {
             lines += ["Checked: " + ProviderDiagnostics.date(diagnostics.checkedAtMs),
                       "CLI selected: \(diagnostics.executable != nil)",
@@ -173,6 +220,7 @@ struct ProviderHealth {
             if let failure = diagnostics.lastFailure {
                 lines += ["Last failure: " + failure.safeOperation + " / " + failure.safeCategory,
                           "Failed: " + ProviderDiagnostics.date(failure.atMs), "Retryable: \(failure.retryable)"]
+                lines += failure.technicalDetails
             }
         }
         if let inventory {

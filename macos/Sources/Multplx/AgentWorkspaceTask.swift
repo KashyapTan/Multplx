@@ -38,7 +38,7 @@ struct AgentWorkspaceTask: View {
         }
         if !scope.changed {
             ForEach(controller.questions(for: agent), id: \.chatIdentity) { question in
-                if question.status == "pending", question.target == scope.target {
+                if question.status == "pending", question.target == scope.target, question.answerBlocker(for: agent) == nil {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(question.kind == "question" ? "Your answer is needed" : "Permission requested")
                             .font(.headline)

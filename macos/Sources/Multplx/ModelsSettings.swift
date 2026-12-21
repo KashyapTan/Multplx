@@ -200,7 +200,8 @@ struct ModelsPane: View {
         } else { nil }
         let setup = connections.setup(for: provider)
         let summary: String
-        if status == .connected, info?.executionBlocked == true { summary = "Action required" }
+        if info?.executionHold?.installationHold == true { summary = "Installation review" }
+        else if status == .connected, info?.executionBlocked == true { summary = "Action required" }
         else if setup.phase == .ready { summary = info?.approvalWarning != nil || info?.reason != nil ? "Ready with limits" : "Ready" }
         else if setup.phase == .checking { summary = "Checking…" }
         else if info?.preview != nil { summary = "Signed in" }
@@ -213,7 +214,8 @@ struct ModelsPane: View {
             (details || pending || connections.notice(provider) != nil || setup.phase == .account))
         let guided = !connections.signingOut && connections.pendingSignOut == nil &&
             ((!identified && showSetup) || status == .planReview || info?.needsMigration == true)
-        let reason = setup.offers(.verifyAccount) ? setup.detail : connections.message(provider) ?? account.detail
+        let reason = setup.offers(.verifyAccount) || info?.executionHold?.installationHold == true
+            ? setup.detail : connections.message(provider) ?? account.detail
         let sharedError = setup.phase == .unavailable && setup.detail == host.problem?.message
         let important = pending || connections.notice(provider) != nil || status == .unknown ||
             status == .verificationRequired || info?.state == "changed" || (status == .connected && info?.executionBlocked == true)
@@ -311,7 +313,8 @@ struct ModelsPane: View {
         } else if connections.active == provider {
             Button("Cancel") { connections.cancel() }
                 .accessibilityLabel("Cancel " + provider.displayName)
-        } else if status == .verificationRequired {
+        } else if status == .verificationRequired || connections.info(provider)?.executionBlocked == true ||
+                    connections.recovering == provider {
             ProviderSetupPrimary(connections: connections, setup: connections.setup(for: provider), settings: true)
         } else if provider == .codex && status == .connected {
             VerifyCodexButton(host: host, connections: connections)

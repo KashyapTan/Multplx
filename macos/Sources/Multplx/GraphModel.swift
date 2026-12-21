@@ -24,6 +24,7 @@ struct GraphNode: Identifiable {
     let status: Status
     let statusLabel: String
     let isHistorical: Bool
+    var graphHidden = false
     var task: PortfolioTask?
     var native: PortfolioNativeChild?
     var primary: PortfolioPrimary?
@@ -56,7 +57,15 @@ struct GraphModel {
         orbitIndices[id] ?? -1
     }
 
-    init(_ snapshot: PortfolioSnapshot) {
+    var displayedNodes: [GraphNode] { nodes.filter { !$0.graphHidden } }
+
+    init(_ snapshot: PortfolioSnapshot, visibility: [NativeTarget: Bool] = [:]) {
+        let current: Set<String>?
+        if !visibility.isEmpty, let candidates = snapshot.graphCandidates {
+            current = PortfolioSnapshot.graphMembership(snapshot.tasks, candidates: candidates, overrides: visibility)
+        } else {
+            current = snapshot.currentGraphAgents
+        }
         let attention = Dictionary(grouping: snapshot.attention, by: \.taskKey)
         let tasks = Dictionary(snapshot.tasks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let scoped = Set(snapshot.domains.compactMap(\.coordinatorKey))
@@ -120,13 +129,18 @@ struct GraphModel {
                 || task.role.lowercased().contains("orchestrator")
             let role = coordinator ? "Coordinator" : Self.roleLabel(task.role)
             let status = Self.taskStatus(task, attention: attention)
-            let historical = snapshot.currentGraphAgents.map { !$0.contains(task.id) } ?? task.isHistory
+            let hidden = task.nativeAgent.map { visibility[$0.target] ?? $0.graphHidden } ?? false
+            // Chat also consumes these records. A hidden live conversation
+            // stays current there and is excluded only by graph renderers.
+            let membership = hidden ? snapshot.graphCandidates : current
+            let historical = membership.map { !$0.contains(task.id) } ?? task.isHistory
             let label: String
             if attention.contains(where: { $0.kind == .question }) {
                 label = "Answer needed"
             } else if let agent = task.nativeAgent, task.state == "completed", !agent.archived,
                       task.observationQuality == "current", let accepted = agent.parentDelivered {
-                label = accepted ? "Accepted by parent" : "Awaiting parent acceptance"
+                let disposition = agent.acceptedByUser == true ? "Accepted by you" : "Accepted by parent"
+                label = accepted ? disposition : "Awaiting parent acceptance"
             } else {
                 label = task.statusLabel
             }
@@ -135,7 +149,7 @@ struct GraphModel {
                 subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.displayName)",
                 role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
                 status: status, statusLabel: label,
-                isHistorical: historical && attention.isEmpty, task: task, attention: attention
+                isHistorical: historical && attention.isEmpty, graphHidden: hidden, task: task, attention: attention
             )
         }
 

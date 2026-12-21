@@ -21,10 +21,15 @@ actor ChatPeer: NativeHostTransport {
     var writes: [Write] = []
     private var next: NativeHostSnapshot?
     private var drop = false
+    private var disconnectOnce = false
 
     init(_ snapshot: NativeHostSnapshot) { self.snapshot = snapshot }
     func afterWrite(_ next: NativeHostSnapshot) { self.next = next }
     func loseReply() { drop = true }
+    func restart(with replacement: NativeHostSnapshot) {
+        disconnectOnce = true
+        snapshot = replacement
+    }
 
     func exchange(_ request: Data, id: String,
                   observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
@@ -32,6 +37,10 @@ actor ChatPeer: NativeHostTransport {
         let decoder = JSONDecoder()
         switch try decoder.decode(Header.self, from: request).op {
         case "hello", "snapshot":
+            if disconnectOnce {
+                disconnectOnce = false
+                throw NativeHostError.disconnected
+            }
             struct Response: Encodable {
                 let v = 1
                 let type = "snapshot"
@@ -129,8 +138,10 @@ enum ChatFixture {
         } catch let failure as ChatFailure {
             #expect(failure.isDeliveryUnconfirmed)
         }
-        #expect(!chat.isReady)
+        #expect(chat.isReady)
         #expect(chat.outcome(for: main)?.contains("unconfirmed") == true)
+        #expect(chat.messages.last?.text == "Keep this")
+        #expect(chat.messages.last?.localDelivery == .uncertain)
         await chat.refresh()
         #expect(await peer.writes.count == 1)
     }
@@ -181,5 +192,78 @@ enum ChatFixture {
         #expect(writes.map(\.questionID) == ["p", "q"])
         #expect(writes[0].allow == false && writes[0].text == nil)
         #expect(writes[1].allow == nil && writes[1].text == "Omit pricing")
+    }
+}
+
+extension NativeChatTests {
+    @Test func verifiedRestartRebindsDisplayAndDraftButNeverAnEarlierSend() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func projection(owner: String, epoch: UInt64) -> NativeHostSnapshot {
+            func agent(_ id: String, parent: String?) -> NativeAgent {
+                let target = NativeTarget(homeID: id, ownerID: owner, epoch: epoch, conversationID: id,
+                                          taskID: id, attemptID: "attempt", generation: 1, revision: 2,
+                                          executionID: "idle", sessionID: nil, turnID: nil)
+                return NativeAgent(target: target, name: id, role: parent == nil ? "orchestrator" : "researcher",
+                                   provider: "codex", state: "idle", parentID: parent)
+            }
+            return NativeHostSnapshot(ownerID: owner, homeID: "main", cursor: epoch, service: "foreground",
+                                      readOnly: false, observedAtMs: epoch,
+                                      agents: [agent("main", parent: nil), agent("worker", parent: "main")],
+                                      providers: ChatFixture.projection([]).providers)
+        }
+
+        let initial = projection(owner: "first", epoch: 1)
+        let next = projection(owner: "second", epoch: 2)
+        let peer = ChatPeer(initial)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await chat.refresh()
+        let main = try #require(chat.main)
+        let worker = try #require(initial.agents.last)
+        let draft = chat.drafts.drafts(for: main.target).draft
+        draft.text = "Review the latest changes"
+        let other = chat.drafts.drafts(for: worker.target).draft
+        other.text = "Worker only"
+
+        func workerTarget(_ snapshot: NativeHostSnapshot) throws -> WorkerChatTarget {
+            let portfolio = try PortfolioSnapshot(native: snapshot, home: host.home)
+            let task = try #require(portfolio.tasks.first { $0.nativeTarget?.conversationID == "worker" })
+            return WorkerChatTarget(task: task, statePath: portfolio.statePath)
+        }
+        var selection = ChatSelection()
+        let original = try workerTarget(initial)
+        let selected = selection.select(original, in: chat)
+        try #require(selected)
+        selection.hasWorkerDraft = true
+        let route = selection.routeID
+        await peer.restart(with: next)
+        await chat.refresh()
+        #expect(!chat.isReady)
+        await chat.refresh()
+        try #require(chat.isReady)
+        let restored = try #require(chat.displayedAgent(for: main.target))
+        let currentWorker = try #require(chat.displayedAgent(for: worker.target))
+        #expect(restored == next.main && currentWorker == next.agents.last)
+        #expect(chat.drafts.drafts(for: restored.target).draft === draft)
+        #expect(chat.drafts.drafts(for: currentWorker.target).draft === other)
+        #expect(chat.agent(for: main.target) == nil && chat.agent(for: worker.target) == nil)
+        #expect(!chat.canManageQueue(main.target) && !chat.canSend(worker))
+        let staleSelection = selection.select(original, in: chat)
+        #expect(!staleSelection)
+        let destination = try workerTarget(next)
+        let reselected = selection.select(destination, in: chat)
+        try #require(reselected)
+        #expect(selection.routeID == route && selection.selectedWorker?.task.nativeTarget == currentWorker.target)
+        await #expect(throws: NativeHostError.stale) {
+            try await chat.send("Old request", attachments: [], target: main.target, mode: "queue")
+        }
+        #expect(await peer.writes.isEmpty)
+        try await chat.enqueue(draft.text, attachments: [], target: restored.target, mode: "queue", from: draft).value
+        #expect(await peer.writes.map(\.target) == [restored.target])
+        #expect(await peer.writes.first?.text == "Review the latest changes")
+        #expect(other.text == "Worker only")
     }
 }

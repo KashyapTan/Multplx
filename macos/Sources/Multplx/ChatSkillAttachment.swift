@@ -59,6 +59,10 @@ extension ChatAttachment {
 extension LibraryItem {
     func inScope(of agent: NativeAgent) -> Bool {
         guard projectID == nil || projectID == agent.projectID else { return false }
+        if native != nil, effective?["assigned"]?.contains(agent.id) == true { return true }
+        if native?.selectable == false, effective?["available"]?.contains(agent.id) == true {
+            return true
+        }
         // A scoped exclusion describes who loses a provider default, not a
         // positive assignment to the excluded role or conversation.
         if native?.selectable == false && native?.hasExclusions == true && exclusionRequested { return true }
@@ -76,12 +80,16 @@ extension LibraryItem {
     /// This filters navigation only. The host rechecks grants and permissions
     /// at dispatch, including the project checkout and current revision.
     func canUse(in agent: NativeAgent) -> Bool {
-        guard inScope(of: agent) else { return false }
+        guard inScope(of: agent), native?.preview != true else { return false }
+        if let status = accessStatus(for: agent),
+           !["available", "assigned", "connected", "configured"].contains(status),
+           !(status == "unknown" && unverifiedCommand) { return false }
         if let native {
             guard native.provider == agent.provider, native.available || unverifiedCommand,
                   blocked == nil, !disabled, !changed, !native.excluded(for: agent),
                   native.hasExclusions || !exclusionRequested else { return false }
             return !native.selectable || (active && providers.contains(agent.provider))
+                || effective?["assigned"]?.contains(agent.id) == true
         }
         guard active, compatible.contains(agent.provider), providers.contains(agent.provider),
               roles.contains(agent.role) else { return false }
@@ -139,7 +147,7 @@ struct LibraryChatUse: View {
                     .accessibilityIdentifier("library-chat-issue-" + item.name)
             } else {
                 Menu(addsToDraft ? "Add to draft" : "Open chat") {
-                    Text(addsToDraft ? "Review the draft before sending." : "Ask the agent to use \(item.name). Approve calls in Inbox.")
+                    Text(addsToDraft ? "Review the draft before sending." : "Ask the agent to use \(item.name). Review any required approvals in Inbox.")
                     Divider()
                     ForEach(eligible) { agent in
                         Button(agent.id == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {

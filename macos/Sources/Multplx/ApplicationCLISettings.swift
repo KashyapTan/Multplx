@@ -1,3 +1,4 @@
+import HostBridge
 import SwiftUI
 
 struct ApplicationCLISettings: View {
@@ -52,7 +53,7 @@ struct ApplicationCLISettings: View {
                     try Task.checkCancellation()
                     guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
                     paired = true
-                    status = "Connected to mx for up to five minutes. Review each change here."
+                    status = "Connected to mx for up to five minutes. Review each change in Inbox."
                     while true {
                         let input = try await connection.request()
                         try Task.checkCancellation()
@@ -123,6 +124,19 @@ enum ApplicationCLIBridge {
             value = try result.projected()
         } catch let error as NativeHostError where error.code == "invalid_state" {
             value = .object(["error": .string(error.message)])
+        } catch let error as NativeHostError {
+            let input = request.action.request.request
+            guard case .string(let action) = input["action"], case .string(let operation) = input["operation"],
+                  HostOperation.isApplicationInspection(action: action, operation: operation) else { throw error }
+            // Complete this turn in the paired stream. A late host reply is
+            // bound to its original request ID and cannot answer another turn.
+            switch error.code {
+            case "inspection_timeout", "timeout":
+                value = .object(["error": .string("Inspection timed out. Try again later.")])
+            case "busy", "overloaded":
+                value = .object(["error": .string("Inspection is busy. Try again shortly.")])
+            default: throw error
+            }
         }
         guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
         return try JSONEncoder().encode(value)

@@ -120,20 +120,17 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
 /// Local UI state only. Persist the entire immutable intent before crossing
 /// the transport boundary. A crash at any later point leaves a locked request.
 @MainActor @Observable final class TaskCreationModel {
-    private struct Archive: Codable {
-        var draft: TaskCreationBatch?
-        var pending: [TaskCreationBatch] = []
-    }
-
-    private var archive = Archive()
+    private var archive = TaskDraftArchive()
+    private(set) var closing = false
+    private(set) var needsSave = false
     private(set) var sending = false
     private(set) var checking = false
     private(set) var receipt: NativeReceipt?
     private(set) var problem: String?
     private(set) var storageProblem: String?
     private(set) var selectedRequest: String?
-    @ObservationIgnored private var file: URL?
-    @ObservationIgnored private var previous: Data?
+    @ObservationIgnored private var writer: TaskDraftWriter?
+    @ObservationIgnored private var generation: UInt64 = 0
 
     var draft: TaskCreationBatch? { archive.draft }
     var pending: [TaskCreationBatch] { archive.pending }
@@ -143,22 +140,22 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
     }
 
     func open(_ host: NativeHostStore) {
-        guard file == nil, let snapshot = host.snapshot, let main = snapshot.main else { return }
+        guard writer == nil, let snapshot = host.snapshot, let main = snapshot.main else { return }
         let directory = host.home.deletingLastPathComponent().appending(path: "TaskDrafts")
         let hash = SHA256.hash(data: Data(main.target.homeID.utf8)).map { String(format: "%02x", $0) }.joined()
         let url = directory.appending(path: hash + ".json")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            previous = try read(url)
+            let previous = try TaskDraftWriter.read(url)
             if let previous {
-                let state = try JSONDecoder().decode(Archive.self, from: previous)
+                let state = try JSONDecoder().decode(TaskDraftArchive.self, from: previous)
                 guard (state.pending + [state.draft].compactMap { $0 }).allSatisfy({
                     $0.target.homeID == main.target.homeID && $0.target.taskID == "main" && !$0.items.isEmpty
                 }) else { throw CocoaError(.fileReadCorruptFile) }
                 archive = state
             }
-            file = url
+            writer = TaskDraftWriter(file: url, previous: previous)
             storageProblem = nil
             if draft == nil {
                 selectedRequest = pending.last?.id
@@ -175,14 +172,14 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
     }
 
     func edit(_ batch: TaskCreationBatch) {
-        guard !sending, selectedRequest == nil, batch.id == draft?.id, !batch.items.isEmpty else { return }
+        guard !sending, !closing, selectedRequest == nil, batch.id == draft?.id, !batch.items.isEmpty else { return }
         archive.draft = batch
         problem = nil
-        save()
+        stage()
     }
 
     func show(_ id: String?) {
-        guard !sending, receipt == nil else { return }
+        guard !sending, !closing, receipt == nil, id == nil || !needsSave else { return }
         selectedRequest = id
         problem = nil
     }
@@ -196,10 +193,10 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
     }
 
     func discardDraft(_ snapshot: NativeHostSnapshot) {
-        guard !sending, selectedRequest == nil else { return }
+        guard !sending, !closing, selectedRequest == nil else { return }
         archive.draft = Self.blank(snapshot)
         problem = nil
-        save()
+        stage()
     }
 
     func issue(_ host: NativeHostStore) -> String? {
@@ -209,8 +206,29 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
         return draft?.issue(in: snapshot)
     }
 
+    // Claim the exact visible draft before scheduling transport. A second
+    // click cannot enqueue a fresh task, even if the first is refused quickly.
+    @discardableResult func startSubmission(_ host: NativeHostStore) -> Task<Void, Never>? {
+        guard !sending, !closing, selectedRequest == nil, storageProblem == nil, let batch = draft else { return nil }
+        sending = true
+        problem = nil
+        return Task {
+            defer { sending = false }
+            await send(batch, host: host)
+        }
+    }
+
     func submit(_ host: NativeHostStore) async {
-        guard !sending, selectedRequest == nil, let batch = draft, let snapshot = host.snapshot else { return }
+        guard !Task.isCancelled else {
+            if !sending && selectedRequest == nil { problem = "Creation cancelled. Your draft is still here." }
+            return
+        }
+        await startSubmission(host)?.value
+    }
+
+    private func send(_ batch: TaskCreationBatch, host: NativeHostStore) async {
+        guard !Task.isCancelled else { problem = "Creation cancelled. Your draft is still here."; return }
+        guard let snapshot = host.snapshot else { problem = "Reconnect before creating tasks."; return }
         if let issue = issue(host) { problem = issue; return }
         let payload = batch.payload
         do {
@@ -222,17 +240,20 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
             problem = error.localizedDescription
             return
         }
-        archive.pending.append(batch)
-        archive.draft = nil
-        guard save() else {
-            archive.pending.removeLast()
-            archive.draft = batch
+        var next = archive
+        next.pending.append(batch)
+        next.draft = nil
+        guard await persist(next) else { return }
+        // Workspace changes and cancellation can arrive during the disk write.
+        // No bytes have been sent yet, so the exact draft is still editable.
+        if let issue = Task.isCancelled ? "Creation cancelled. Your draft is still here." : issue(host) {
+            problem = issue
+            await persist(archive)
             return
         }
-        sending = true
+        archive = next
         selectedRequest = batch.id
         problem = nil
-        defer { sending = false }
         do {
             let result: NativeReceipt = try await host.request("batch", payload, id: batch.id)
             guard result.id == batch.id, result.status == "saved" else { throw NativeHostError.invalidFrame }
@@ -245,7 +266,7 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
             archive.draft = restored
             selectedRequest = nil
             problem = error.message
-            save()
+            await persist(archive)
         } catch {
             archive.draft = Self.blank(snapshot)
             problem = "Delivery unconfirmed. Check Tasks before creating similar work. Nothing will be resent."
@@ -259,9 +280,10 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
     }
 
     func inspect(_ host: NativeHostStore) async {
-        guard !sending, selectedRequest != nil, let batch = displayed, receipt == nil else { return }
+        guard !sending, !closing, selectedRequest != nil, let batch = displayed, receipt == nil else { return }
         sending = true
         checking = true
+        problem = nil
         defer { sending = false; checking = false }
         await host.refresh()
         guard host.isReady, let target = host.snapshot?.main?.target,
@@ -282,61 +304,41 @@ struct TaskCreationBatch: Codable, Equatable, Identifiable {
         }
     }
 
-    func finish() -> Bool {
-        guard !sending else { return false }
+    func finish() async -> Bool {
+        guard !sending, !closing else { return false }
+        closing = true
+        defer { closing = false }
         if receipt != nil {
-            let prior = archive.pending
-            archive.pending.removeAll { $0.id == selectedRequest }
-            if save() { return true }
-            archive.pending = prior
-            return false
+            var next = archive
+            next.pending.removeAll { $0.id == selectedRequest }
+            guard await persist(next) else { return false }
+            archive = next
+            return true
         }
-        if selectedRequest != nil || file == nil { return true }
-        return storageProblem == nil || save()
+        guard needsSave else { return true }
+        return await persist(archive)
     }
 
     private static let rejected: Set<String> = [
-        "stale_target", "invalid_state", "unsupported", "overloaded", "frame_too_large", "hello_required"
+        "stale_target", "invalid_state", "unsupported", "overloaded", "frame_too_large", "hello_required", "not_sent"
     ]
 
-    private func read(_ url: URL) throws -> Data? {
-        let directory = url.deletingLastPathComponent()
-        var info = stat()
-        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-              info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw CocoaError(.fileReadNoPermission) }
-        if lstat(url.path, &info) != 0 {
-            if errno == ENOENT { return nil }
-            throw CocoaError(.fileReadNoPermission)
+    private func stage() {
+        generation &+= 1
+        needsSave = true
+        writer?.stage(archive) { [weak self, generation] failure in
+            guard let self, generation == self.generation else { return }
+            self.storageProblem = failure
+            self.needsSave = failure != nil
         }
-        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
-        defer { close(fd) }
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o077 == 0 else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        return try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()
     }
 
-    @discardableResult private func save() -> Bool {
-        do {
-            guard let file, try read(file) == previous else {
-                storageProblem = "These drafts changed in another window. Copy your text before closing."
-                return false
-            }
-            let data = try JSONEncoder().encode(archive)
-            let temporary = file.deletingLastPathComponent().appending(path: UUID().uuidString)
-            let fd = Darwin.open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-            defer { close(fd); unlink(temporary.path) }
-            try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: data)
-            guard rename(temporary.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-            previous = data
-            storageProblem = nil
-            return true
-        } catch {
-            storageProblem = "Couldn’t save the draft. Check storage and try again."
-            return false
-        }
+    @discardableResult private func persist(_ next: TaskDraftArchive) async -> Bool {
+        guard let writer else { return false }
+        generation &+= 1
+        needsSave = true
+        storageProblem = await writer.persist(next)
+        needsSave = storageProblem != nil
+        return !needsSave
     }
 }

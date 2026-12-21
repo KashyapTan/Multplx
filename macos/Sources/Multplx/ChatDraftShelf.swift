@@ -9,6 +9,56 @@ import Observation
     private var chats: [ChatDraftKey: ChatDrafts] = [:]
     private var directory: URL
     private var attachments: ChatAttachmentStore
+    @ObservationIgnored private var latest: NativeHostSnapshot?
+    @ObservationIgnored private var followUps: [ChatDraftKey: ChatDraftKey] = [:]
+
+    func reconcile(_ snapshot: NativeHostSnapshot) {
+        latest = snapshot
+        for agent in snapshot.agents {
+            adoptFollowUp(agent, loadArchive: false)
+            chats[ChatDraftKey(agent.target)]?.reconcile(agent)
+        }
+    }
+
+    /// Only this user's accepted Send can open the next revision on behalf
+    /// of the current editor. A parent revision can also increment revision.
+    private func adoptFollowUp(_ agent: NativeAgent, loadArchive: Bool) {
+        let next = ChatDraftKey(agent.target)
+        guard agent.target.taskID != "main", let old = next.previousRevision, followUps[old] == nil else { return }
+        if loadArchive, chats[old] == nil, let file = try? old.file(in: directory),
+           FileManager.default.fileExists(atPath: file.path) {
+            let previous = ChatDrafts()
+            previous.bind(to: old, directory: directory, attachments: attachments)
+            chats[old] = previous
+        }
+        guard let id = agent.followUpMessageID, !id.isEmpty,
+              let source = chats[old], source.deliveries.contains(where: { $0.id == id }),
+              chats[next]?.hasSavedInput != true else { return }
+        do {
+            try source.move(to: next, directory: directory)
+            chats[next] = source
+            chats[old] = nil
+            followUps[old] = next
+        } catch {
+            source.problem = "The previous draft couldn’t move safely. Its original copy is retained."
+        }
+    }
+
+    /// A separately revised assignment must never adopt an earlier draft
+    /// just because the conversation and attempt have not changed.
+    func previousDrafts(for target: NativeTarget) -> ChatDrafts? {
+        guard target.taskID != "main", let old = ChatDraftKey(target).previousRevision,
+              let source = chats[old], source.hasSavedInput else { return nil }
+        return source
+    }
+
+    func follows(_ target: NativeTarget, from original: NativeTarget) -> Bool {
+        guard target.ownerID == original.ownerID, target.epoch == original.epoch,
+              target.revision > original.revision else { return false }
+        var key = ChatDraftKey(original)
+        while let successor = followUps[key] { key = successor }
+        return key == ChatDraftKey(target)
+    }
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Multplx/Drafts"),
          attachments: ChatAttachmentStore = ChatAttachmentStore()) {
@@ -63,12 +113,22 @@ import Observation
         guard let target else { return startup }
         let key = ChatDraftKey(target)
         if let existing = chats[key] { return existing }
+        if let agent = latest?.agents.first(where: { $0.target.belongsToAssignment(target) }) {
+            adoptFollowUp(agent, loadArchive: true)
+            if let adopted = chats[key] {
+                adopted.reconcile(agent)
+                return adopted
+            }
+        }
         let drafts = ChatDrafts()
         if target.taskID == "main", target.conversationID == "main" {
             drafts.draft = startup.draft
             startup = ChatDrafts()
         }
         drafts.bind(to: key, directory: directory, attachments: attachments)
+        if let agent = latest?.agents.first(where: { $0.target.belongsToAssignment(target) }) {
+            drafts.reconcile(agent)
+        }
         chats[key] = drafts
         return drafts
     }
@@ -76,7 +136,15 @@ import Observation
 
 struct ChatDraftKey: Codable, Hashable, Sendable {
     let home, conversation, task, attempt: String
-    let generation, revision: UInt64
+    let generation: UInt64
+    private(set) var revision: UInt64
+
+    var previousRevision: Self? {
+        guard revision > 0 else { return nil }
+        var prior = self
+        prior.revision -= 1
+        return prior
+    }
 
     init(_ target: NativeTarget) {
         home = target.homeID
@@ -95,29 +163,55 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     }
 }
 
-@Observable final class ChatDrafts {
+@Observable @MainActor final class ChatDrafts {
     fileprivate(set) var draft = MessageDraft()
     private(set) var alternates: [MessageDraft] = []
     private(set) var edit: MessageDraft?
     private(set) var heldID: String?
     private(set) var storageProblem: String?
     var current: MessageDraft { edit ?? draft }
-    var managing = false
+    private(set) var deliveries: [ChatDelivery] = []
+    private(set) var latestSubmissionID: String?
+    private(set) var operation: String?
+    private(set) var queueFailure: String?
+    private var queueScope: ChatActionScope?
+    var managing: Bool { operation != nil }
+
+    func beginOperation(_ label: String, for target: NativeTarget) {
+        queueScope = ChatActionScope(target)
+        operation = label
+        queueFailure = nil
+    }
+
+    func endOperation(for target: NativeTarget, failure: String? = nil) {
+        guard queueScope == ChatActionScope(target) else { return }
+        operation = nil
+        queueFailure = failure
+    }
+
+    @ObservationIgnored private var lastWrite: Task<SaveResult, Never>?
+    @ObservationIgnored private var generation: UInt64 = 0
+    private nonisolated static let disk = DispatchQueue(label: "multplx.draft-storage", qos: .userInitiated)
+
+    nonisolated static func flushPendingWrites() {
+        disk.sync {}
+    }
+
     var expanded = false
     var problem: String?
-    @ObservationIgnored private var store = ChatAttachmentStore()
-    @ObservationIgnored private var storage: (key: ChatDraftKey, file: URL)?
+    @ObservationIgnored private var storage: (key: ChatDraftKey, file: URL, writer: Writer)?
 
     fileprivate func bind(to key: ChatDraftKey, directory: URL, attachments: ChatAttachmentStore) {
-        store = attachments
         do {
             let file = try key.file(in: directory)
             let manager = FileManager.default
             try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
-            if let archive = try Self.archive(for: key, file: file) {
+            let startup = draft.hasContent || draft.busy
+            let loaded = try Self.disk.sync { try Self.archive(for: key, file: file) }
+            if let archive = loaded {
                 let restored = archive.draft.restore(attachments)
-                if draft.hasContent || draft.busy {
+                if startup {
                     // A typed startup draft and a recovered draft can coexist.
                     alternates.append(restored)
                 } else {
@@ -126,19 +220,25 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
                 alternates.append(contentsOf: archive.alternates.map { $0.restore(attachments) })
                 edit = archive.edit?.restore(attachments)
                 heldID = archive.heldID
+                deliveries = (archive.deliveries ?? []).map { $0.restore(attachments) }
             }
-            storage = (key, file)
+            storage = (key, file, Writer(previous: loaded, store: attachments))
             observe(draft)
             alternates.forEach(observe)
             if let edit { observe(edit) }
-            if draft.hasContent { save() }
+            if startup { save() }
         } catch {
             storageProblem = "The saved draft couldn’t be opened. New changes are kept only in this window."
         }
     }
 
     private func observe(_ message: MessageDraft) {
-        message.changed = { [weak self] in self?.save() }
+        message.archived = true
+        message.changed = { [weak self, weak message] in
+            message?.archiveVersion = UUID()
+            // Legacy held edits still require their marker to be durable before submission.
+            self?.save(immediate: message?.deliveryID != nil)
+        }
     }
 
     func switchDraft() {
@@ -163,13 +263,12 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     func finishEditing(_ id: String) {
         guard id == heldID else { return }
         edit?.changed = nil
-        edit?.discardAttachments(using: store)
         edit = nil
         heldID = nil
         save()
     }
 
-    private static func isPrivate(_ url: URL, type: mode_t) -> Bool {
+    nonisolated static func isPrivate(_ url: URL, type: mode_t) -> Bool {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return false }
         return info.st_uid == geteuid() && (info.st_mode & S_IFMT) == type && (info.st_mode & 0o077) == 0
@@ -177,11 +276,12 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     }
 
     fileprivate var hasSavedInput: Bool {
-        draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty
+        draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty || !deliveries.isEmpty
     }
 
     fileprivate func canLeave(_ key: ChatDraftKey) -> Bool {
         guard let storage, storage.key == key, storageProblem == nil else { return false }
+        if lastWrite != nil, Self.disk.sync(execute: { storage.writer.result == .failed }) { return false }
         // A send can finish while the worker is hidden and remove its draft.
         guard hasSavedInput else { return !current.busy && !managing }
         return Self.isPrivate(storage.file.deletingLastPathComponent(), type: S_IFDIR)
@@ -190,53 +290,65 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
 
     fileprivate func move(to key: ChatDraftKey, directory: URL) throws {
         let file = try key.file(in: directory)
-        guard let previous = storage, previous.file.deletingLastPathComponent() == directory,
-              Self.isPrivate(directory, type: S_IFDIR), !FileManager.default.fileExists(atPath: file.path) else {
-            throw ChatFailure.unavailable("The previous draft could not be moved safely. Its original copy is retained.")
+        guard let previous = storage, previous.file.deletingLastPathComponent() == directory else {
+            throw ChatAttachmentError.invalidStorage
         }
-        storage = (key, file)
-        save()
-        guard storageProblem == nil else {
-            storage = previous
-            throw ChatFailure.unavailable("The recovered draft could not be saved. Its original copy is retained.")
+        do {
+            try Self.disk.sync {
+                try previous.writer.move(from: previous.key, file: previous.file, to: key, destination: file)
+            }
+            storage = (key, file, previous.writer)
+        } catch {
+            throw ChatFailure.unavailable("The draft couldn’t move safely. Its original copy is retained.")
         }
-        if Self.isPrivate(previous.file, type: S_IFREG) { _ = unlink(previous.file.path) }
     }
 
-    private func save() {
-        guard let (key, file) = storage else { return }
-        let directory = file.deletingLastPathComponent()
-        do {
-            guard Self.isPrivate(directory, type: S_IFDIR) else { throw ChatAttachmentError.invalidStorage }
-            if hasSavedInput {
-                let archive = Archive(key: key, draft: SavedMessage(draft), alternates: alternates.map(SavedMessage.init),
-                                      heldID: heldID, edit: edit.map(SavedMessage.init))
-                let temporary = directory.appending(path: UUID().uuidString)
-                let data = try JSONEncoder().encode(archive)
-                guard FileManager.default.createFile(atPath: temporary.path, contents: data,
-                                                     attributes: [.posixPermissions: 0o600]) else {
-                    throw ChatAttachmentError.invalidStorage
+    /// Serialize immutable snapshots off the editor thread. A send must cross
+    /// its own durability barrier before it can make any host request.
+    private func save(immediate: Bool = true, claim: Claim? = nil) {
+        guard let (key, file, writer) = storage else { return }
+        let archive = Archive(key: key, draft: SavedMessage(draft), alternates: alternates.map(SavedMessage.init),
+                              heldID: heldID, edit: edit.map(SavedMessage.init), deliveries: deliveries.map(SavedDelivery.init))
+        generation &+= 1
+        let ticket = generation
+        if immediate {
+            lastWrite = nil
+            saved(Self.disk.sync { writer.save(archive, to: file, claim: claim) })
+            return
+        }
+        let (result, completion) = AsyncStream<SaveResult>.makeStream()
+        Self.disk.async {
+            completion.yield(writer.save(archive, to: file, claim: claim))
+            completion.finish()
+        }
+        lastWrite = Task { [weak self] in
+            for await outcome in result {
+                if let self, self.generation == ticket {
+                    self.saved(outcome)
+                    self.lastWrite = nil
                 }
-                guard rename(temporary.path, file.path) == 0 else {
-                    try? FileManager.default.removeItem(at: temporary)
-                    throw ChatAttachmentError.invalidStorage
-                }
-            } else if unlink(file.path) != 0 && errno != ENOENT {
-                throw ChatAttachmentError.invalidStorage
+                return outcome
             }
-            storageProblem = nil
-        } catch {
-            storageProblem = "Changes couldn’t be saved on this Mac. Keep the app open to retain the draft."
+            return .failed
         }
     }
+
+    private func saved(_ result: SaveResult) {
+        let issue = result == .failed ? "Changes couldn’t be saved on this Mac. Keep the app open to retain the draft." : nil
+        if storageProblem != issue { storageProblem = issue }
+        if result == .changed { problem = Self.changedMessage }
+    }
+
+    private static let changedMessage = "This message changed in another window. Check that conversation before sending again."
 
     // Read metadata without binding a composer, rewriting its archive,
     // restoring attachments or moving the startup draft into another chat.
-    static func counts(for key: ChatDraftKey, in directory: URL) -> DraftCounts {
+    nonisolated static func counts(for key: ChatDraftKey, in directory: URL) -> DraftCounts {
         do {
             let file = try key.file(in: directory)
             var info = stat()
             if lstat(directory.path, &info) != 0 && errno == ENOENT { return DraftCounts() }
+            flushPendingWrites()
             guard let archive = try archive(for: key, file: file) else { return DraftCounts() }
             let saved = ([archive.draft] + archive.alternates).filter {
                 !$0.text.isEmpty || !$0.files.isEmpty || $0.deliveryID != nil || $0.missingAttachment
@@ -249,7 +361,7 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
 
     // Both the composer and the read-only count require exactly the same
     // private file, recipient key and held-edit pairing.
-    private static func archive(for key: ChatDraftKey, file: URL) throws -> Archive? {
+    nonisolated static func archive(for key: ChatDraftKey, file: URL) throws -> Archive? {
         guard isPrivate(file.deletingLastPathComponent(), type: S_IFDIR) else {
             throw ChatAttachmentError.invalidStorage
         }
@@ -257,58 +369,135 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
         if lstat(file.path, &info) != 0 && errno == ENOENT { return nil }
         guard isPrivate(file, type: S_IFREG) else { throw ChatAttachmentError.invalidStorage }
         let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
-        guard archive.key == key, (archive.edit == nil) == (archive.heldID == nil) else {
+        let ids = archive.deliveries?.map(\.id) ?? []
+        guard archive.key == key, (archive.edit == nil) == (archive.heldID == nil),
+              !ids.contains(""), Set(ids).count == ids.count else {
             throw ChatAttachmentError.invalidStorage
         }
         return archive
     }
+}
 
-    private struct Archive: Codable {
-        let key: ChatDraftKey
-        let draft: SavedMessage
-        let alternates: [SavedMessage]
-        let heldID: String?
-        let edit: SavedMessage?
+extension ChatDrafts {
+    func stage(_ delivery: ChatDelivery, from source: MessageDraft?, replacing failedID: String?) throws {
+        guard storage != nil, !deliveries.contains(where: { $0.id == delivery.id }) else {
+            throw ChatFailure.unavailable(storageProblem ?? "Check this message before sending again.")
+        }
+        let claim: Claim? = source.map { .draft(SavedMessage($0)) } ?? failedID.map(Claim.retry)
+        if let source {
+            guard source === draft, !source.busy, !source.unconfirmed,
+                  source.attachments == delivery.attachments,
+                  source.text.trimmingCharacters(in: .whitespacesAndNewlines) == delivery.text else {
+                throw NativeHostError.stale
+            }
+            // Keep the mounted NSTextView and move ownership in one archive write.
+            source.changed = nil
+            source.text = ""
+            source.attachments = []
+            source.error = nil
+            observe(source)
+        } else if let failedID {
+            guard let index = deliveries.firstIndex(where: {
+                $0.id == failedID && $0.state == .failed && !$0.missingAttachment
+            }) else { throw NativeHostError.stale }
+            deliveries.remove(at: index)
+        }
+        deliveries.append(delivery)
+        latestSubmissionID = delivery.id
+        save(immediate: false, claim: claim)
     }
 
-    private struct SavedMessage: Codable {
-        let text: String
-        let deliveryID: String?
-        let missingAttachment: Bool
-        let files: [File]
-
-        enum File: Codable {
-            case registered(String)
-            case staged(UUID, String, Bool, Int)
+    func beginSend(_ id: String) async throws {
+        guard transition(id, from: [.pending], to: .sending), let barrier = lastWrite else {
+            throw NativeHostError.stale
         }
-
-        init(_ message: MessageDraft) {
-            text = message.text
-            deliveryID = message.deliveryID
-            missingAttachment = message.missingAttachment
-            files = message.attachments.map { attachment in
-                if let handle = attachment.reference { return .registered(handle) }
-                return .staged(attachment.id, attachment.name, attachment.isImage, attachment.byteCount)
-            }
+        switch await barrier.value {
+        case .saved: return
+        case .changed:
+            // Another viewer took ownership. Never offer a fresh-ID retry here.
+            deliveries.removeAll { $0.id == id }
+            problem = Self.changedMessage
+            throw ChatFailure.unavailable(Self.changedMessage)
+        case .failed:
+            throw ChatFailure.unavailable("Couldn’t save this message. Check available storage and retry.")
         }
+    }
 
-        func restore(_ store: ChatAttachmentStore) -> MessageDraft {
-            let message = MessageDraft()
-            message.text = text
-            message.deliveryID = deliveryID
-            message.missingAttachment = missingAttachment
-            message.attachments = files.compactMap { file in
-                switch file {
-                case .registered(let handle): return ChatAttachment(reference: handle)
-                case .staged(let id, let name, let isImage, let bytes):
-                    return store.restored(id: id, name: name, isImage: isImage, byteCount: bytes)
-                }
-            }
-            if message.attachments.count != files.count {
-                message.error = "A saved attachment changed or is unavailable. Check the draft and attach it again."
-                message.missingAttachment = true
-            }
-            return message
+    @discardableResult
+    func transition(_ id: String, from expected: Set<ChatDeliveryState>, to state: ChatDeliveryState,
+                    detail: String? = nil) -> Bool {
+        guard let index = deliveries.firstIndex(where: { $0.id == id }), expected.contains(deliveries[index].state)
+        else { return false }
+        var delivery = deliveries[index]
+        delivery.state = state
+        delivery.detail = detail
+        deliveries[index] = delivery
+        save(immediate: false, claim: state == .sending ? .send(id) : nil)
+        return true
+    }
+
+    func restoreFailed(_ id: String) {
+        guard !managing, !draft.busy, edit == nil,
+              let index = deliveries.firstIndex(where: { $0.id == id && $0.state == .failed }) else { return }
+        let delivery = deliveries.remove(at: index)
+        if draft.hasContent || draft.unconfirmed { alternates.append(draft) }
+        let buffer = MessageDraft()
+        buffer.text = delivery.text
+        buffer.attachments = delivery.attachments
+        buffer.missingAttachment = delivery.missingAttachment
+        observe(buffer)
+        draft = buffer
+        save(immediate: false, claim: .retry(id))
+    }
+
+    func discardDelivery(_ id: String) {
+        guard let index = deliveries.firstIndex(where: { $0.id == id }) else { return }
+        deliveries.remove(at: index)
+        save(immediate: false)
+    }
+
+    /// An edit can leave the queue before the next snapshot. A confirmed
+    /// receipt is then our only copy of the revised prompt. A newer host
+    /// row always wins, and an already settled delivery stays removed.
+    func retainEdit(_ id: String, text: String, files: [String], in agent: NativeAgent) {
+        guard storage?.key == ChatDraftKey(agent.target),
+              !agent.queue.contains(where: { $0.clientMessageID == id }),
+              !agent.messages.contains(where: { $0.role == "user" && $0.id == id }),
+              let index = deliveries.firstIndex(where: { $0.id == id }) else { return }
+        deliveries[index] = deliveries[index].projected(text: text, files: files, state: .accepted)
+        save(immediate: false)
+    }
+
+    fileprivate func reconcile(_ agent: NativeAgent) {
+        if let queueScope, queueScope != ChatActionScope(agent.target) {
+            self.queueScope = nil
+            operation = nil
+            queueFailure = nil
         }
+        guard !deliveries.isEmpty else { return }
+        // A reservation can roll back to the queue. Provider handoff also
+        // remains in flight until a terminal user row or settlement receipt.
+        let presented = Set(agent.messages.lazy.filter(\.settlesSubmission).map(\.id))
+        let queued = Dictionary(agent.queue.compactMap { item in
+            item.clientMessageID.map { ($0, item) }
+        }, uniquingKeysWith: { first, _ in first })
+        let reserved = Dictionary(agent.messages.lazy.filter {
+            $0.role == "user" && !$0.settlesSubmission
+        }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remaining = deliveries.compactMap { item -> ChatDelivery? in
+            if presented.contains(item.id) {
+                return nil
+            }
+            if let row = queued[item.id] {
+                return item.projected(text: row.text, files: row.attachments, state: .queued)
+            }
+            if let row = reserved[item.id] {
+                return item.projected(text: row.text, files: row.attachments, state: .accepted)
+            }
+            return item
+        }
+        guard deliveries != remaining else { return }
+        deliveries = remaining
+        save(immediate: false)
     }
 }

@@ -6,15 +6,26 @@ private actor ModelPeer: NativeHostTransport {
     var snapshot: NativeHostSnapshot
     private(set) var writes: [Data] = []
     private var loseReceipt = false
+    private var offline = false
+    private var reject = false
+    private var pending: AsyncStream<Void>?
 
     init(_ snapshot: NativeHostSnapshot) { self.snapshot = snapshot }
     func publish(_ state: NativeHostSnapshot) { snapshot = state }
     func dropReceipt() { loseReceipt = true }
+    func rejectNextWrite() { reject = true }
+    func setOffline(_ offline: Bool) { self.offline = offline }
+    func holdNextReply() -> AsyncStream<Void>.Continuation {
+        let (stream, finish) = AsyncStream<Void>.makeStream()
+        pending = stream
+        return finish
+    }
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let frame = try JSONSerialization.jsonObject(with: request) as? [String: Any]
         switch frame?["op"] as? String {
         case "hello", "snapshot":
+            if offline { throw NativeHostError.disconnected }
             var state = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
             // Masked labels are intentionally omitted from cached Swift snapshots.
             if var providers = state["providers"] as? [[String: Any]], !providers.isEmpty {
@@ -24,6 +35,14 @@ private actor ModelPeer: NativeHostTransport {
             return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "snapshot", "id": id, "snapshot": state])
         case "choose_models":
             writes.append(request)
+            if let gate = pending {
+                pending = nil
+                for await _ in gate { break }
+            }
+            if reject {
+                reject = false
+                return Data(#"{"v":1,"type":"error","id":"\#(id)","code":"blocked","message":"Review selections"}"#.utf8)
+            }
             if loseReceipt {
                 loseReceipt = false
                 throw NativeHostError.disconnected
@@ -275,5 +294,197 @@ struct ModelRequestTests {
             ["task_id": "first", "option_id": "b"],
             ["task_id": "second", "option_id": "c"]
         ])
+    }
+
+    private func current(_ snapshot: NativeHostSnapshot) throws -> ModelReview {
+        try #require(ModelReview(snapshot.modelRequests[0], in: snapshot))
+    }
+
+    @Test func preservesBothProvidersAcrossMetadataRefreshAndReorderedCatalog() throws {
+        var snapshot = fixture()
+        let request = snapshot.modelRequests[0]
+        var draft = try ModelPickerDraft(current(snapshot))
+        draft["first"] = .init(taskID: "first", optionID: "a", effort: "high")
+        draft["second"] = choices[1]
+        let original = draft.choices
+        snapshot.providers[0].version = "new"
+        snapshot.providers[0].accountDisplay = "ke…@ex…"
+        snapshot.agents[1] = .init(target: request.target, name: "New label", role: "coordinator",
+                                   provider: "codex", state: "idle")
+        let cosmetic = try current(snapshot)
+        #expect(draft.review.sameAuthority(as: cosmetic))
+        draft.reconcile(cosmetic)
+        #expect(draft.review.sender == "New label")
+        #expect(draft.choices == original)
+
+        var items = request.items
+        items[0].suggested = ["b"]
+        snapshot.modelRequests = [.init(id: request.id, revision: "new", target: request.target,
+                                        items: items.reversed(), options: request.options.reversed())]
+        draft.reconcile(try current(snapshot))
+        #expect(draft.choices == Array(original.reversed()))
+        #expect(draft.changes.isEmpty)
+        let response = try #require(ModelResponse(draft.review.request, choices: draft.choices, cancel: false))
+        #expect(response.revision == "new")
+    }
+
+    @Test func transientProviderAndModelGapsHoldOnlyTheAffectedChoice() throws {
+        let original = try current(fixture())
+        var draft = ModelPickerDraft(original)
+        for choice in choices { draft[choice.taskID] = choice }
+        var snapshot = fixture()
+        snapshot.providers = [.init(id: "cursor", state: "connecting", executionBlocked: true)]
+        let checking = try current(snapshot)
+        draft.reconcile(checking)
+        #expect(draft.choices == [choices[0]])
+        #expect(draft.changes["second"] == .provider)
+        #expect(!checking.permits(choices))
+        #expect(checking.matches(for: original.request.items[1], search: "cursor").isEmpty)
+        draft.reconcile(original)
+        #expect(draft.choices == choices)
+
+        draft.reconcile(try current(fixture(empty: true)))
+        #expect(draft.choices.isEmpty)
+        #expect(draft.changes["first"] == .model)
+        draft.reconcile(original)
+        #expect(draft.choices == choices)
+
+        draft.reconcile(checking)
+        draft.reconcile(try current(fixture(account: "replacement")))
+        #expect(draft.changes["second"] == .account)
+        #expect(draft.choices == [choices[0]])
+        draft.reconcile(original)
+        #expect(draft["second"] == nil)
+        draft["second"] = choices[1]
+        #expect(draft.choices == choices)
+    }
+
+    @Test func changedAssignmentAndEffortRequireNewSelectionsOnlyForAffectedTasks() throws {
+        var snapshot = fixture()
+        let original = try current(snapshot)
+        let request = original.request
+        var draft = ModelPickerDraft(original)
+        for choice in choices { draft[choice.taskID] = choice }
+        var items = request.items
+        items[1] = .init(id: "second", name: "Other work", role: "researcher", reason: "Review this change")
+        snapshot.modelRequests = [.init(id: request.id, revision: "r2", target: request.target,
+                                        items: items, options: request.options)]
+        draft.reconcile(try current(snapshot))
+        #expect(draft.choices == [choices[0]])
+        #expect(draft.changes["second"] == .assignment)
+        draft["second"] = choices[1]
+        var options = request.options
+        options[1] = .init(id: "b", provider: "codex", model: "gpt-6-luna", efforts: ["low"])
+        snapshot.modelRequests = [.init(id: request.id, revision: "r3", target: request.target,
+                                        items: items, options: options)]
+        draft.reconcile(try current(snapshot))
+        #expect(draft.choices == [choices[1]])
+        #expect(draft.changes["first"] == .model)
+        draft["first"] = choices[0]
+        #expect(draft["first"] == nil)
+        draft["first"] = .init(taskID: "first", optionID: "b", effort: "low")
+        #expect(draft.choices.count == 2)
+        draft.reconcile(try current(fixture(generation: 2)))
+        #expect(draft.choices.isEmpty)
+        #expect(draft.changes.values.allSatisfy { $0 == .assignment })
+    }
+
+    @Test func explicitRejectionRefreshesWithoutRetryingOrClaimingUncertainDelivery() async throws {
+        let peer = ModelPeer(fixture())
+        let (chat, original) = try await open(peer)
+        let decisions = chat.modelDecisions
+        await peer.publish(fixture(revision: "replacement"))
+        await peer.rejectNextWrite()
+        #expect(!(await decisions.send(original, choices: choices, cancel: false)))
+        #expect(decisions.unconfirmed.isEmpty)
+        #expect(chat.snapshot?.modelRequests.first?.revision == "replacement")
+        #expect(await peer.writes.count == 1)
+    }
+
+    @Test func outstandingWriteAndMissingReceiptAreBoundToTheBatchAcrossRevisions() async throws {
+        let peer = ModelPeer(fixture())
+        let (chat, original) = try await open(peer)
+        let decisions = chat.modelDecisions
+        await peer.dropReceipt()
+        let gate = await peer.holdNextReply()
+        defer { gate.finish() }
+        let first = Task { await decisions.send(original, choices: choices, cancel: false) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await peer.writes.isEmpty {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await peer.publish(fixture(revision: "changed"))
+        await chat.refresh()
+        let updated = try current(#require(chat.snapshot))
+        #expect(decisions.sending.contains(updated.request))
+        #expect(!(await decisions.send(updated, choices: choices, cancel: false)))
+        #expect(!(await decisions.send(updated, choices: [], cancel: true)))
+        gate.finish()
+        #expect(!(await first.value))
+        #expect(decisions.unconfirmed.contains(updated.request))
+        await peer.publish(fixture(revision: "changed-again"))
+        await chat.refresh()
+        let latest = try current(#require(chat.snapshot))
+        #expect(!(await decisions.send(latest, choices: choices, cancel: false)))
+        #expect(await peer.writes.count == 1)
+        await decisions.reconcile(latest)
+        #expect(await decisions.send(latest, choices: choices, cancel: false))
+        #expect(await peer.writes.count == 2)
+    }
+
+    @Test func externallyResolvedBatchUsesWorkerEvidenceAndCannotBeResubmitted() async throws {
+        var snapshot = fixture()
+        let target = AgentFixture.target("leaf")
+        let request = snapshot.modelRequests[0]
+        let item = NativeModelRequest.Item(id: target.taskID, name: "Review", role: "reviewer", reason: "Choose")
+        snapshot.modelRequests = [.init(id: request.id, revision: request.revision, target: request.target,
+                                        items: [item], options: request.options)]
+        snapshot.agents[2] = .init(target: target, name: item.name, role: item.role, provider: "pending",
+                                   state: "blocked", parentID: "scope")
+        let peer = ModelPeer(snapshot)
+        let (chat, review) = try await open(peer)
+        let decisions = chat.modelDecisions
+        snapshot.modelRequests = []
+        for (state, outcome) in [("cancelled", "The task was cancelled."),
+                                 ("completed", "The task is complete."),
+                                 ("busy", "A model has already been selected.")] {
+            snapshot.agents[2] = .init(target: target, name: item.name, role: item.role, provider: "cursor",
+                                       state: state, parentID: "scope", requestedModel: "selected")
+            await peer.publish(snapshot)
+            await chat.refresh()
+            #expect(decisions.status(for: review) == .closed(outcome))
+            #expect(!(await decisions.send(review, choices: [item.initialChoice(for: request.options[0])], cancel: false)))
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func mountedPickerKeepsSelectionsAcrossOfflineAndSubmitsLatestRevisionOnce() async throws {
+        let peer = ModelPeer(fixture())
+        let (chat, review) = try await open(peer)
+        let view = HostedView(ModelRequestPicker(review: review, decisions: chat.modelDecisions)
+            .environment(\.colorScheme, .dark), width: 488, height: 458)
+        defer { view.close() }
+        try await view.wait(for: "model search") { view.views(NSTextField.self).contains(where: \.isEditable) }
+        try view.click(CGPoint(x: 100, y: 255))
+        try await Task.sleep(for: .milliseconds(100))
+        try view.click(CGPoint(x: 100, y: 348))
+        try await Task.sleep(for: .milliseconds(100))
+        await peer.setOffline(true)
+        await chat.refresh()
+        #expect(chat.modelDecisions.status(for: review) == .waiting)
+        try view.click(CGPoint(x: 412, y: 423))
+        #expect(await peer.writes.isEmpty)
+        await peer.publish(fixture(revision: "reconnected"))
+        await peer.setOffline(false)
+        await chat.refresh()
+        try await Task.sleep(for: .milliseconds(100))
+        try view.click(CGPoint(x: 412, y: 423))
+        try await view.wait(for: "updated models saved") { chat.snapshot?.modelRequests.isEmpty == true }
+        #expect(await peer.writes.count == 1)
+        let data = try #require(await peer.writes.first)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["revision"] as? String == "reconnected")
+        #expect((body["choices"] as? [[String: String]])?.compactMap { $0["option_id"] } == ["b", "c"])
     }
 }

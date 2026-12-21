@@ -12,6 +12,9 @@ struct TaskFilter: Equatable, Sendable {
     fileprivate func matches(_ task: PortfolioTask, term: String) -> Bool {
         guard project == nil || task.project.id == project else { return false }
         guard !term.isEmpty else { return true }
+        if task.nativeAgent?.graphHidden == true, "Hidden from graph".localizedCaseInsensitiveContains(term) {
+            return true
+        }
         let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel,
                       task.summary ?? "", task.latestChange ?? "", task.requestedModel ?? "",
                       task.actualModel ?? "", task.provider ?? "", task.nativeTarget?.conversationID ?? ""]
@@ -68,7 +71,7 @@ struct TaskSections: Sendable {
     static func icon(_ task: PortfolioTask) -> String {
         if task.decisions.contains(where: \.isOpen) { return "circle-question-mark" }
         if task.reviewURL != nil { return "git-pull-request" }
-        if task.isReconciliation { return "circle-alert" }
+        if task.isReconciliation || task.state == "failed" { return "circle-alert" }
         if task.isHistory { return "circle-check" }
         if task.dependencies.contains(where: \.blocking) || task.state.hasPrefix("wait") || task.state == "queued" {
             return "clock-3"
@@ -163,11 +166,22 @@ struct TaskBrowser: View {
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
         .task(id: query) {
+            // Keep a selected assignment mounted through completion, cancellation
+            // or archival, so its receipt and Restore control remain reachable.
+            let prior = current?.id
+            let reveal = !history && prior != nil && snapshot.tasks.contains { $0.id == prior && $0.isHistory }
             let sections = await PortfolioWork.run { [snapshot] in
-                TaskSections(snapshot: snapshot, filter: query.filter, history: query.history)
+                TaskSections(snapshot: snapshot, filter: query.filter, history: query.history || reveal)
             }
             guard !Task.isCancelled else { return }
-            loaded = (query, sections)
+            if reveal, let prior, sections.archived.contains(where: { $0.id == prior }),
+               loaded?.sections.current(selected: selected, history: false)?.id == prior {
+                selected = prior
+                history = true
+                loaded = (TaskQuery(revision: query.revision, filter: query.filter, history: true), sections)
+            } else {
+                loaded = (query, sections)
+            }
         }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
         .sheet(item: $replying) { ReplySheet(item: $0, answer: answer) }
@@ -289,6 +303,9 @@ struct TaskBrowser: View {
             Button { selected = task.id } label: {
                 HStack(spacing: 11) {
                     AstraIcon(TaskSections.icon(task))
+                    if task.nativeAgent?.graphHidden == true {
+                        AstraIcon("eye-off", size: 14).accessibilityLabel("Hidden from graph")
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(task.title).font(.system(size: 14, weight: .medium)).lineLimit(2)
                         Text("\(task.project.displayName) · \(task.statusLabel)").font(.system(size: 12))

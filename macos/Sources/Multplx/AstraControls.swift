@@ -1,5 +1,35 @@
 import SwiftUI
 
+/// Some providers return repeated strings without separate row identifiers.
+/// Keep duplicates distinct without tying the next row to an array offset.
+struct AstraStringItem: Identifiable, Hashable {
+    let text: String
+    private let occurrence: Int
+    var id: Self { self }
+
+    static func rows(_ values: [String]) -> [Self] {
+        var occurrences = [String: Int]()
+        return values.map { text in
+            let occurrence = occurrences[text, default: 0]
+            occurrences[text] = occurrence + 1
+            return Self(text: text, occurrence: occurrence)
+        }
+    }
+}
+
+struct AstraRefreshIndicator: View {
+    let refreshing: Bool
+    let label: String
+
+    var body: some View {
+        Color.clear.frame(width: 18, height: 18).overlay {
+            if refreshing {
+                ProgressView().controlSize(.small).accessibilityLabel(label)
+            }
+        }
+    }
+}
+
 /// Keep the action name on the native button. The template itself is decorative.
 struct AstraIconButton: View {
     let title: String
@@ -196,13 +226,23 @@ struct AstraPresentationFocus: NSViewRepresentable {
 
     final class Anchor: NSView {
         var activation: NSEvent.EventType?
+        private weak var presentationWindow: NSWindow?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window else { return }
+            guard let window, presentationWindow !== window else { return }
+            presentationWindow = window
             let event = activation ?? NSApp.currentEvent?.type
+            let first = window.firstResponder
+            let timestamp = NSApp.currentEvent?.timestamp
             DispatchQueue.main.async { [weak self, weak window] in
-                guard let window, self?.window === window, NSApp.currentEvent?.type != .keyDown else { return }
+                // An intervening click, Tab or programmatic focus change wins
+                // over the automatic selection captured on first attachment.
+                guard let window, self?.window === window,
+                      first == nil || first === window || window.firstResponder === first,
+                      NSApp.currentEvent?.type != .keyDown else { return }
+                if let next = NSApp.currentEvent, next.timestamp != timestamp,
+                   [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyUp].contains(next.type) { return }
                 window.resolveInitialFocus(event, assistiveNavigation: NSWorkspace.shared.isVoiceOverEnabled
                                            || NSWorkspace.shared.isSwitchControlEnabled)
             }

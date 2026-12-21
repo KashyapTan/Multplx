@@ -1,38 +1,104 @@
 import Foundation
 import Observation
 
+/// The toolbar only needs membership counts, even while a worker streams messages.
+struct PortfolioCounts: Equatable {
+    let current: Int
+    let total: Int?
+
+    init(_ snapshot: PortfolioSnapshot) {
+        if let members = snapshot.currentGraphAgents {
+            current = members.count
+            total = snapshot.tasks.count
+        } else {
+            current = GraphModel(snapshot).nodes.count { !$0.isRoot && !$0.isHistorical }
+            total = nil
+        }
+    }
+
+    var label: String { current == 1 ? "1 agent" : "\(current) agents" }
+}
+
+/// Inputs consumed by PortfolioSnapshot.init(native:home:). Keep all target and
+/// evidence fields. The host validates each frame and owns cursor advancement,
+/// provider snapshots, Inbox counts and the separate observation clock.
+private struct PortfolioInput: Equatable {
+    let owner, home, service: String
+    let readOnly: Bool
+    let agents: [NativeAgent]
+    let projects: [NativeProject]
+    let groups: [NativeProjectGroup]
+    let questions: [NativeQuestion]
+    let evidence: [NativeEvidence]
+
+    init(_ source: NativeHostSnapshot) {
+        owner = source.ownerID
+        home = source.homeID
+        service = source.service
+        readOnly = source.readOnly
+        agents = source.agents
+        projects = source.projects
+        groups = source.groups
+        questions = source.questions
+        evidence = source.evidence
+    }
+}
+
 // A view of the same host snapshot used by Chat. Do not create a second
 // writer, launcher, broadcaster, polling loop or independent source of truth.
 @MainActor
 @Observable final class PortfolioStore {
     private(set) var snapshot: PortfolioSnapshot?
+    private(set) var counts: PortfolioCounts?
+    @ObservationIgnored private var projected: PortfolioInput?
     private var projectionError: String?
     private let host: NativeHostStore?
     @ObservationIgnored var onSnapshot: ((PortfolioSnapshot) -> Void)?
 
-    var error: String? { projectionError ?? host?.problem?.message }
+    var error: String? {
+        if let projectionError { return projectionError }
+        guard let host, let problem = host.problem, host.connectionState != .recovering else { return nil }
+        return problem.message
+    }
     var isStale: Bool { projectionError != nil || host?.isReady == false }
     var hasLiveProjection: Bool { projectionError == nil && host?.hasLiveSnapshot != false }
     var showsStaleWarning: Bool { !hasLiveProjection && snapshot != nil }
-    var observationAge: TimeInterval? { snapshot?.generatedAt.map { max(0, -$0.timeIntervalSinceNow) } }
+    var lastObservation: Date? {
+        if projectionError == nil, let observed = host?.lastObservation { return observed }
+        return snapshot?.generatedAt
+    }
+    var observationAge: TimeInterval? { lastObservation.map { max(0, -$0.timeIntervalSinceNow) } }
 
     init(preview: Bool = false, host: NativeHostStore? = nil) {
         self.host = preview ? nil : host
         snapshot = preview ? .preview : nil
+        counts = snapshot.map(PortfolioCounts.init)
         self.host?.addObserver { [weak self] current in self?.apply(current) }
     }
 
     private func apply(_ current: NativeHostSnapshot) {
         guard let host else { return }
+        let input = PortfolioInput(current)
+        guard input != projected || projectionError != nil else { return }
         do {
             var updated = try PortfolioSnapshot(native: current, home: host.home)
             let ids = updated.tasks.map(\.id) + updated.nativeChildren.map(\.id)
-            updated.orbitIndices = OrbitDeck.assign(ids, home: updated.home, defaults: .standard)
-            projectionError = nil
+            if let deck = snapshot?.orbitIndices, deck.count == ids.count + 1,
+               ids.allSatisfy({ deck[$0] != nil }) {
+                updated.orbitIndices = deck
+            } else {
+                updated.orbitIndices = OrbitDeck.assign(ids, home: updated.home, defaults: .standard)
+            }
+            projected = input
+            if projectionError != nil { projectionError = nil }
+            let newCounts = PortfolioCounts(updated)
+            if newCounts != counts { counts = newCounts }
             snapshot = updated
             onSnapshot?(updated)
         } catch {
-            projectionError = "Couldn’t verify the workspace overview. Reconnect before acting."
+            if projectionError == nil {
+                projectionError = "Couldn’t verify the workspace overview. Reconnect before acting."
+            }
         }
     }
 

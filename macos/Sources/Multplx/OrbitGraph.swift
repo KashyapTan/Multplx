@@ -33,20 +33,22 @@ struct OrbitGraph: View {
     let onOpen: (GraphNode) -> Void
 
     @State private var filters = OrbitFilters()
+    @State private var sceneCache = OrbitSceneCache()
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
     @AppStorage(MacPreference.orbitReduceMotion.rawValue) private var reduceMotion = false
     @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        let model = GraphModel(snapshot)
-        let scene = filters.scene(model)
+        let model = GraphModel(snapshot, visibility: host?.graphVisibility.pending ?? [:])
+        let scene = sceneCache.scene(model, filters: filters)
         OrbitCanvas(model: model, scene: scene, paused: paused || findAgent || !enabled,
                     reduced: reduceMotion || systemReducedMotion || voiceOver,
                     focus: focus, resetSequence: resetSequence, open: onOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
-                if let id = filters.scope ?? filters.revealed, let node = model.byID[id] {
+                if let id = filters.scope ?? filters.revealed, let node = model.byID[id], !node.graphHidden {
                     Button { filters.clearFocus() } label: {
                         AstraLabel(node.title, icon: "circle-x").lineLimit(1)
                     }
@@ -97,7 +99,21 @@ private struct OrbitCanvas: NSViewRepresentable {
     }
 }
 
-struct OrbitFilters {
+/// Messages and provider changes can update the selected conversation
+/// without changing any orbit. Keep only the latest geometry, never agents.
+final class OrbitSceneCache {
+    private var previous: (branches: [GraphLayout.Branch], filters: OrbitFilters, scene: OrbitScene)?
+
+    func scene(_ model: GraphModel, filters: OrbitFilters) -> OrbitScene {
+        let branches = filters.branches(model)
+        if let previous, previous.filters == filters, previous.branches == branches { return previous.scene }
+        let scene = filters.scene(branches: branches)
+        previous = (branches, filters, scene)
+        return scene
+    }
+}
+
+struct OrbitFilters: Equatable {
     var includeHistory = false
     var collapsed: Set<String> = []
     var scope: String?
@@ -109,8 +125,10 @@ struct OrbitFilters {
     }
 
     mutating func reconcile(_ model: GraphModel) {
-        if let revealed, model.byID[revealed]?.isHistorical != true { self.revealed = nil }
-        if let scope, model.byID[scope] == nil ||
+        if let revealed, model.byID[revealed]?.isHistorical != true || model.byID[revealed]?.graphHidden == true {
+            self.revealed = nil
+        }
+        if let scope, model.byID[scope]?.graphHidden != false ||
             (!includeHistory && model.byID[scope]?.isHistorical == true && scope != revealed) {
             self.scope = nil
         }
@@ -120,7 +138,7 @@ struct OrbitFilters {
     /// or reopen collapsed branches outside the requested path.
     mutating func reveal(_ id: String, in model: GraphModel) {
         clearFocus()
-        guard let node = model.byID[id] else { return }
+        guard let node = model.byID[id], !node.graphHidden else { return }
         if node.isHistorical && !includeHistory { revealed = id }
         var visited = Set<String>()
         var parent = node.parentID
@@ -131,6 +149,7 @@ struct OrbitFilters {
     }
 
     mutating func focusBranch(_ node: GraphNode, in model: GraphModel) {
+        guard !node.graphHidden else { return }
         reveal(node.id, in: model)
         scope = node.isRoot ? nil : node.id
         collapsed.remove(node.id)
@@ -144,12 +163,20 @@ struct OrbitFilters {
     }
 
     func scene(_ model: GraphModel) -> OrbitScene {
-        // Host updates can reorder records without changing the hierarchy.
-        let branches = model.nodes.map { node in
+        scene(branches: branches(model))
+    }
+
+    fileprivate func branches(_ model: GraphModel) -> [GraphLayout.Branch] {
+        model.displayedNodes.map { node in
             let branch = Self.branch(node)
             guard branch.id == revealed else { return branch }
             return GraphLayout.Branch(id: branch.id, parentID: branch.parentID, isHistorical: false)
-        }.sorted { $0.id < $1.id }
+        }
+    }
+
+    fileprivate func scene(branches input: [GraphLayout.Branch]) -> OrbitScene {
+        // Host updates can reorder records without changing the hierarchy.
+        let branches = input.sorted { $0.id < $1.id }
         let history: Set<String> = if let scope, scope == revealed { [scope] } else { [] }
         let layout = GraphLayout(rootID: GraphModel.rootID, branches: branches,
                                  showHistory: includeHistory, revealedHistory: history, collapsed: collapsed)
@@ -160,6 +187,7 @@ struct OrbitFilters {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return model.nodes }
         return model.nodes.filter { node in
+            if node.graphHidden && "Hidden from graph".localizedCaseInsensitiveContains(value) { return true }
             let design = OrbitCatalog.name(index: model.orbitIndices[node.id] ?? -1)
             return [node.title, node.subtitle, node.role, node.statusLabel, node.task?.taskID ?? "", design]
                 .contains { $0.localizedCaseInsensitiveContains(value) }
@@ -179,8 +207,9 @@ struct OrbitFinder: View {
     var body: some View {
         let matches = OrbitFilters.matches(model, query: query)
         let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let previous = browsing ? matches.filter(\.isHistorical) : []
-        let parents = Set(model.nodes.compactMap { OrbitFilters.branch($0).parentID })
+        let previous = browsing ? matches.filter { $0.isHistorical && !$0.graphHidden } : []
+        let hidden = browsing ? matches.filter(\.graphHidden) : []
+        let parents = Set(model.displayedNodes.compactMap { OrbitFilters.branch($0).parentID })
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Find agent").font(.headline)
@@ -196,8 +225,14 @@ struct OrbitFinder: View {
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if matches.isEmpty { Text("No matches").foregroundStyle(.secondary).padding() }
-                    ForEach(browsing ? matches.filter { !$0.isHistorical } : matches) { node in
+                    ForEach(browsing ? matches.filter { !$0.isHistorical && !$0.graphHidden } : matches) { node in
                         row(node, hasReports: parents.contains(node.id))
+                    }
+                    if !hidden.isEmpty {
+                        AstraLabel("Hidden from graph · \(hidden.count)", icon: "eye-off")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(hidden) { node in row(node, hasReports: false) }
                     }
                     if !previous.isEmpty {
                         Button {
@@ -224,9 +259,9 @@ struct OrbitFinder: View {
                 Toggle("Show history on graph", isOn: $filters.includeHistory)
                     .onChange(of: filters.includeHistory) { filters.clearFocus() }
                 Spacer()
-                Button("Show all") { filters = OrbitFilters(includeHistory: true) }
+                Button("Expand all") { filters = OrbitFilters(includeHistory: true) }
                     .buttonStyle(AstraButtonStyle())
-                    .help("Show all agents and expand every branch")
+                    .help("Include history and expand every branch. Hidden agents stay hidden.")
             }
         }
         .padding(18)
@@ -253,7 +288,9 @@ struct OrbitFinder: View {
                 .frame(height: 40).contentShape(Rectangle())
             }
             .accessibilityIdentifier("orbit-open-\(node.id)")
-            if hasReports {
+            if node.graphHidden {
+                AstraIcon("eye-off").accessibilityLabel("Hidden from graph")
+            } else if hasReports {
                 let hidden = filters.collapsed.contains(node.id)
                 AstraIconButton(hidden ? "Expand branch" : "Collapse branch", icon: hidden ? "plus" : "minus") {
                     _ = GraphLayout.setCollapsed(!hidden, branch: node.id, in: &filters.collapsed)

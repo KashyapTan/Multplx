@@ -38,15 +38,16 @@ struct WorkspaceToolbarButton: View {
                 }
                 .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
                 .background {
-                    if isEnabled && (hovering || focused) {
-                        RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius).fill(.primary.opacity(0.10))
-                    }
+                    RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius)
+                        .fill(.primary.opacity(isEnabled && (hovering || focused) ? 0.10 : 0))
+                        .transaction { $0.animation = nil }
+                        .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focused($focused)
-        .onHover { hovering = $0 }
+        .onHover { if hovering != $0 { hovering = $0 } }
         .help(help ?? label)
         .accessibilityLabel(label)
         .accessibilityValue(count > 0 ? String(count) : "")

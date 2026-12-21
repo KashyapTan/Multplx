@@ -36,7 +36,7 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
     }
 
     @MainActor
-    func register(host: NativeHostStore, target: NativeTarget) async throws -> String {
+    func register(host: NativeHostStore, target: NativeTarget, id: String = UUID().uuidString) async throws -> String {
         guard host.isReady, host.snapshot?.agents.contains(where: { $0.target == target }) == true else {
             throw ChatAttachmentError.recipientChanged
         }
@@ -48,8 +48,10 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
         }
         guard let url, ChatAttachmentStore(home: host.home).validated(self) else { throw ChatAttachmentError.invalidFile }
         let payload = AddAttachment(target: target, path: url.path)
-        let receipt: NativeReceipt = try await host.request("add_attachment", payload)
-        guard let handle = receipt.attachmentID, !handle.isEmpty else { throw ChatAttachmentError.unavailable }
+        let receipt: NativeReceipt = try await host.request("add_attachment", payload, id: id)
+        guard let handle = receipt.attachmentID, !handle.isEmpty else {
+            throw ChatFailure.uncertain("The workspace did not confirm the saved attachment. Check delivery.")
+        }
         return handle
     }
 

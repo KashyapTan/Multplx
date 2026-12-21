@@ -209,8 +209,7 @@ import SwiftUI
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 182), spacing: 12, alignment: .topLeading)], spacing: 12) {
-            ForEach(group.pins.indices, id: \.self) { index in
-                let pin = group.pins[index]
+            ForEach(Array(group.pins.enumerated()), id: \.element) { index, pin in
                 let member = progress.members[index]
                 let agent = workspace.host.snapshot.flatMap { pin.match(in: $0) }
                 VStack(alignment: .leading, spacing: 5) {

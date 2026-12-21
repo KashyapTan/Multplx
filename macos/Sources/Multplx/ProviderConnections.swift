@@ -2,6 +2,17 @@ import AppKit
 import Combine
 
 @MainActor final class ProviderConnections: ObservableObject {
+    // A chat stream advances the host cursor on every frame. Only changes
+    // to the reviewed connection or its availability affect these controls.
+    private struct Presentation: Equatable {
+        let providers: [NativeProviderInfo]
+        let recipient: String?
+        let target: NativeTarget?
+        let ready, live: Bool
+        let problem: NativeHostError?
+    }
+    private var lastPresentation: Presentation?
+
     private struct Request: Encodable, Sendable {
         let target: NativeTarget
         let provider: String
@@ -50,6 +61,7 @@ import Combine
     private var lastLookup: Task<Void, Never>?
     private let choose: @MainActor (ChatHarness) async -> URL?
     @Published private(set) var refreshingUsage: ChatHarness?
+    @Published private(set) var recovering: ChatHarness?
     @Published private(set) var verifying: AccountReview?
     @Published private var usageFailure: [ChatHarness: String] = [:]
     private var pendingUsage: [ChatHarness: AccountReview] = [:]
@@ -79,11 +91,18 @@ import Combine
     func bind(host: NativeHostStore) {
         guard self.host == nil else { return }
         self.host = host
-        host.addObserver { [weak self] _ in
-            self?.objectWillChange.send()
-            self?.observeLogin()
-            self?.reconcileSignOut()
-            for harness in ChatHarness.allCases { self?.discover(harness) }
+        host.addObserver { [weak self] snapshot in
+            guard let self, let host = self.host else { return }
+            let presentation = Presentation(providers: snapshot.providers, recipient: snapshot.main?.provider,
+                                            target: snapshot.main?.target, ready: host.isReady,
+                                            live: host.hasLiveSnapshot, problem: host.problem)
+            if self.lastPresentation != presentation {
+                self.lastPresentation = presentation
+                self.objectWillChange.send()
+            }
+            self.observeLogin()
+            self.reconcileSignOut()
+            for harness in ChatHarness.allCases { self.discover(harness) }
         }
     }
 
@@ -199,7 +218,8 @@ import Combine
                       browser: active == harness ? browser : nil, active: active == harness,
                       cancelling: cancelled,
                       notice: notice(harness), hostError: host?.problem?.message,
-                      harness: harness, blocked: active != nil && active != harness)
+                      harness: harness, blocked: active != nil && active != harness,
+                      recovering: recovering == harness)
     }
 
     func connectSelected(_ reviews: [ProviderSetup]) {
@@ -233,13 +253,58 @@ import Combine
         reviewedProviders.removeAll()
     }
 
+    func canSelect(_ action: ProviderSetup.Action, from review: ProviderSetup) -> Bool {
+        let provider = review.harness
+        guard !changingPlan, !signingOut, pendingSignOut == nil, refreshingUsage == nil else { return false }
+        switch action {
+        case .cancel, .open: return active == provider
+        case .guide: return true
+        case .check: return active == nil && (host?.isReady == true || host?.hasLiveSnapshot != true)
+        default: break
+        }
+        guard host?.isReady == true, active == nil, recovering == nil else { return false }
+        switch action {
+        case .verifyAccount: return reviewAccount(provider)?.source == .cli
+        case .approvePlan: return provider == .cursor && reviewAccount(provider) != nil
+        case .refreshUsage: return canRefreshUsage(provider)
+        case .recoverInstallation: return review.recovery != nil
+        default: return true
+        }
+    }
+
     func select(_ action: ProviderSetup.Action, from review: ProviderSetup) {
         let harness = review.harness
-        guard setup(for: harness) == review, review.offers(action) else { return }
+        guard setup(for: harness) == review, review.offers(action), canSelect(action, from: review) else { return }
         switch action {
+        case .recoverInstallation:
+            // Needs a separate confirmation bound to the exact review.
+            return
+        case .recheckInstallation:
+            Task { await self.updateInstallation(review, confirmed: false) }
+        case .refreshUsage:
+            guard let account = reviewAccount(harness) else { return }
+            Task {
+                guard self.setup(for: harness) == review else { return }
+                self.messages[harness] = "Refreshing usage…"
+                let confirmed = await self.refreshUsage(harness, reviewed: account)
+                guard self.matches(account) else {
+                    self.messages[harness] = "Usage refresh could not be confirmed. Check the current connection."
+                    return
+                }
+                if confirmed {
+                    self.messages[harness] = self.info(harness)?.reason ?? "Usage refreshed."
+                } else {
+                    self.messages[harness] = self.usageMessage(harness) ?? "Usage refresh could not be confirmed. Try again."
+                }
+            }
         case .verifyAccount:
             guard let account = reviewAccount(harness) else { return }
-            Task { await self.verify(account) }
+            Task {
+                guard self.setup(for: harness) == review else { return }
+                if !(await self.verify(account)), self.verifying == nil, self.notice(harness) == nil {
+                    self.messages[harness] = "Verification could not start. Check the current connection."
+                }
+            }
         case .approvePlan:
             guard let account = reviewSignOut(.cursor) else { return }
             Task { await self.changePlan(account, approved: true) }
@@ -257,6 +322,52 @@ import Combine
             }
         case .cancel: cancel()
         case .connect, .review, .choose, .install: prepare(harness, action: action)
+        }
+    }
+
+    func updateInstallation(_ review: ProviderSetup, confirmed: Bool) async {
+        let provider = review.harness
+        guard recovering == nil, active == nil, !signingOut, pendingSignOut == nil,
+              !changingPlan, refreshingUsage == nil, let host, host.isReady,
+              let target = host.snapshot?.main?.target else { return }
+        guard setup(for: provider) == review else {
+            messages[provider] = "The installation or saved work changed. Review the current status."
+            return
+        }
+        let action: UpdateRequest.Action
+        if confirmed {
+            guard let request = review.recovery, request.target == target else { return }
+            action = request.action.confirmed()
+        } else {
+            guard review.offers(.recheckInstallation) else { return }
+            action = .init(kind: "recheck")
+        }
+        recovering = provider
+        messages[provider] = confirmed ? "Verifying the installation and saved work…" : "Rechecking the installation…"
+        defer { recovering = nil }
+        do {
+            let receipt: NativeReceipt = try await host.request("update", UpdateRequest(target: target, action: action))
+            guard host.isReady, host.snapshot?.main?.target == target, let current = info(provider),
+                  review.stillBound(to: current, target: target) else { throw NativeHostError.stale }
+            if receipt.status == "pending" {
+                messages[provider] = "Verification is pending. Check Updates & recovery before resuming."
+            } else if receipt.status != "saved" {
+                messages[provider] = "Recovery is unconfirmed. Check Updates & recovery before resuming."
+            } else if current.executionHold?.installationHold == true {
+                messages[provider] = "Installation checked. Further review is required."
+            } else if current.executionBlocked {
+                messages[provider] = current.reason ?? "Review the remaining provider requirements before resuming."
+            } else {
+                messages[provider] = "Installation verified. Review the queue before resuming saved work."
+            }
+        } catch {
+            if host.isReady { await host.refresh() }
+            guard host.snapshot?.main?.target == target else {
+                messages[provider] = nil
+                return
+            }
+            messages[provider] = (error as? NativeHostError)?.message
+                ?? "Couldn’t confirm the installation. Check Updates & recovery before resuming."
         }
     }
 
@@ -299,7 +410,7 @@ import Combine
     /// Keeps the account controls mounted during a routine cursor refresh.
     /// Every action rechecks readiness and the reviewed account at submission.
     func displayedAccount(_ provider: ChatHarness) -> AccountReview? {
-        guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil,
+        guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil, recovering != provider,
               let host, host.hasLiveSnapshot,
               let target = host.snapshot?.main?.target, let original = info(provider),
               original.state == "connected" || status(provider) == .verificationRequired,
@@ -343,7 +454,8 @@ import Combine
     }
 
     func canRefreshUsage(_ provider: ChatHarness) -> Bool {
-        [.connected, .planReview].contains(status(provider)) && reviewAccount(provider) != nil
+        info(provider)?.executionHold?.installationHold != true &&
+            [.connected, .planReview].contains(status(provider)) && reviewAccount(provider) != nil
     }
 
     func usageMessage(_ provider: ChatHarness) -> String? {
@@ -351,13 +463,17 @@ import Combine
     }
 
     func refreshUsage(_ provider: ChatHarness) async {
-        guard [.connected, .planReview].contains(status(provider)),
-              let host, let current = reviewAccount(provider) else { return }
+        _ = await refreshUsage(provider, reviewed: nil)
+    }
+
+    private func refreshUsage(_ provider: ChatHarness, reviewed: AccountReview?) async -> Bool {
+        guard canRefreshUsage(provider), let host, let current = reviewAccount(provider),
+              reviewed.map({ matches($0) }) != false else { return false }
         let review = pendingUsage[provider] ?? current
         guard matches(review) else {
             pendingUsage[provider] = nil
             usageFailure[provider] = "The account or workspace changed. Check usage again."
-            return
+            return false
         }
         refreshingUsage = provider
         defer { refreshingUsage = nil }
@@ -368,12 +484,17 @@ import Combine
             if response.status == "pending" {
                 pendingUsage[provider] = review
                 usageFailure[provider] = "Usage refresh is pending. Check again for the result."
-                return
+                return false
             }
             clearUsage(provider)
             guard response.status == "saved", matches(review) else { throw NativeHostError.stale }
             if let sample = info(provider)?.usage {
                 guard sample.observedAtMs >= (previous ?? 0) else { throw NativeHostError.stale }
+                if reviewed != nil && sample.observedAtMs == previous {
+                    usageFailure[provider] = "No newer usage reading was reported. Check the provider dashboard for limits."
+                    return false
+                }
+                return true
             } else {
                 usageFailure[provider] = "The provider didn’t report current usage. Check your provider dashboard for limits."
             }
@@ -382,6 +503,7 @@ import Combine
             usageFailure[provider] = "Couldn’t refresh usage. Check provider diagnostics before relying on an earlier reading."
             await host.refresh()
         }
+        return false
     }
 
     /// For SwiftUI identity only. A verifying host replaces the account with
@@ -401,6 +523,7 @@ import Combine
     func verify(_ review: AccountReview) async -> Bool {
         let provider = review.provider
         guard let host, !changingPlan, active == nil, refreshingUsage == nil, pendingSignOut == nil, !signingOut,
+              recovering != provider, info(provider)?.executionHold?.installationHold != true,
               review.source == .cli, [.connected, .verificationRequired, .planReview].contains(status(provider)), matches(review) else { return false }
         verifying = review
         refreshingUsage = provider

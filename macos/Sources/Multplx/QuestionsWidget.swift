@@ -166,8 +166,8 @@ import SwiftUI
                     Text("No shared choice. Answer individually here or in Inbox.")
                 } else {
                     Text(count > 1 ? "Choose a shared option" : "Choose or write your own answer")
-                    ForEach(choices.indices, id: \.self) { index in
-                        let choice = choices[index]
+                    ForEach(AstraStringItem.rows(choices)) { item in
+                        let choice = item.text
                         Button { review.draft = choice } label: {
                             Text(verbatim: choice).multilineTextAlignment(.leading)
                         }.buttonStyle(AstraButtonStyle())
@@ -215,10 +215,13 @@ import SwiftUI
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }.font(.caption).foregroundStyle(.secondary)
             Text(verbatim: row.question.text).textSelection(.enabled)
-            ForEach(row.question.choices.indices, id: \.self) { index in
-                Text(verbatim: "• " + row.question.choices[index]).foregroundStyle(.secondary)
+            ForEach(AstraStringItem.rows(row.question.choices)) { choice in
+                Text(verbatim: "• " + choice.text).foregroundStyle(.secondary)
             }
-            if account != nil && !review.submitting && !row.canAnswer(via: controller) {
+            if let current = controller.snapshot?.questions.first(where: { $0.chatIdentity == row.id }),
+               let reason = current.answerBlocker(for: controller.agent(for: target)) {
+                Text(verbatim: reason).foregroundStyle(.orange).textSelection(.enabled)
+            } else if account != nil && !review.submitting && !row.canAnswer(via: controller) {
                 Text("Unavailable or changed. Check delivery in Inbox or remove and review again.")
                     .foregroundStyle(.orange)
             }

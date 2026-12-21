@@ -39,6 +39,9 @@ struct AgentWorkspace<Details: View>: View {
             header
             sections(tabs)
             Divider()
+            if !inspecting, let failure = host.graphVisibility.errors[agent.target] {
+                notice(failure)
+            }
             if scope.changed {
                 if let recovered = controller.displayedAgent(for: scope.target),
                    recovered.target.isRecovery(of: scope.target), host.hasLiveSnapshot {
@@ -114,8 +117,16 @@ struct AgentWorkspace<Details: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
+                let pending = workspace.inbox.pendingCount(for: agent.target, in: workspace)
+                if pending > 0 {
+                    WorkspaceToolbarButton(symbol: "inbox", label: "Review pending decisions",
+                                           count: pending) { workspace.showInbox() }
+                        .accessibilityIdentifier("agent-open-inbox")
+                        .accessibilityValue("\(pending) pending")
+                }
+                AgentGraphControl(agent: agent, readOnly: !writable, compact: true)
                 WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") { focus(); dismiss() }
-                    .disabled(scope.changed)
+                    .disabled(scope.changed || (host.graphVisibility.pending[agent.target] ?? agent.graphHidden))
                 WorkspaceToolbarButton(symbol: "details", label: "Agent details",
                                        help: inspecting ? "Return to \(tab.rawValue)" : "Inspect the agent and manage its session") { inspecting.toggle() }
                     .accessibilityIdentifier("agent-tab-details")

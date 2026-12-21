@@ -71,6 +71,9 @@ struct RuntimeSetup: View {
     let restoreStatusItem: () -> String
     @Environment(\.dismiss) private var dismiss
     @State private var section: SetupSection
+    private let returnsToInbox: Bool
+    @State private var showsInbox = false
+    @State private var approvedAction: ApplicationHandoff?
     @State private var projects: ProjectSettingsModel
     @State private var instructions: PersonalInstructions
     let displayLimit: CGSize?
@@ -90,10 +93,12 @@ struct RuntimeSetup: View {
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
          section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil,
-         reviewProvider: ChatHarness? = nil) {
+         reviewProvider: ChatHarness? = nil, approvedAction: ApplicationHandoff? = nil) {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
+        returnsToInbox = approvedAction != nil
+        _approvedAction = State(initialValue: approvedAction)
         _reviewProvider = State(initialValue: reviewProvider)
         _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
         _instructions = State(initialValue: PersonalInstructions(host: workspace.host, demo: workspace.demo))
@@ -120,10 +125,10 @@ struct RuntimeSetup: View {
                 Text("Settings")
                     .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if workspace.application.pendingCount > 0, section != .preferences {
-                    Button("Review changes (\(workspace.application.pendingCount))") { select(.preferences) }
+                if workspace.application.pendingCount > 0, !returnsToInbox {
+                    Button("Open Inbox") { showsInbox = true }
                         .disabled(instructions.locked)
-                        .accessibilityIdentifier("settings-review-changes")
+                        .accessibilityIdentifier("settings-open-inbox")
                 }
                 Button { dismiss() } label: {
                     AstraIcon("x", size: 15)
@@ -157,6 +162,17 @@ struct RuntimeSetup: View {
         .disabled(workspace.widgets.quitting)
         .interactiveDismissDisabled(instructions.locked || workspace.widgets.quitting)
         .environment(workspace.host)
+        .sheet(isPresented: $showsInbox) {
+            // Keep a paired command line session alive while reviewing.
+            OrbitInbox(workspace: workspace, restoreStatusItem: restoreStatusItem)
+                .frame(width: size.width * 0.95, height: size.height * 0.95)
+                .workspaceScale(workspace.zoom.scale)
+        }
+        .onAppear {
+            guard let action = approvedAction else { return }
+            approvedAction = nil
+            perform(action)
+        }
     }
 
     @ViewBuilder private var page: some View {
@@ -186,7 +202,7 @@ struct RuntimeSetup: View {
                         AstraLabel("Open Tool library", icon: "library")
                     }.accessibilityIdentifier("library-open")
                 }
-                if section == .mcp { MCPSettings(workspace: workspace).id(workspace.home) }
+                if section == .mcp { MCPSettings(workspace: workspace, navigate: select).id(workspace.home) }
                 else { SkillsSettings(workspace: workspace).id(workspace.home) }
             }
         case .workspace:
@@ -199,7 +215,7 @@ struct RuntimeSetup: View {
                 LegacySettings(host: workspace.host, requested: $inspectLegacy)
             }
         case .preferences:
-            UserPreferencesSettings(model: instructions, application: workspace.application, handoff: perform) {
+            UserPreferencesSettings(model: instructions, application: workspace.application) {
                 select(.models)
             }
             .sheet(item: $history) { HistorySheet(model: $0, historyHome: HistoryImportButton.historyHome(workspace)) }
@@ -240,7 +256,7 @@ struct RuntimeSetup: View {
     }
 
     private func perform(_ action: ApplicationHandoff) {
-        guard !workspace.demo, workspace.sheet?.isSettings == true, !instructions.locked else { return }
+        guard returnsToInbox, !workspace.demo, !instructions.locked else { return }
         switch action {
         case .section(let destination): select(destination)
         case .recenter: workspace.recenter()

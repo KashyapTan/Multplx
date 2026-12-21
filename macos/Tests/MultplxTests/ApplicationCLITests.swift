@@ -1,11 +1,16 @@
 import CryptoKit
 import Darwin
 import Foundation
+import HostBridge
 import Testing
 @testable import Multplx
 
 private actor ApplicationCLIPeer: NativeHostTransport {
     var count = 0
+    private var ids: Set<String> = []
+    private let failure: String?
+    init(failure: String? = nil) { self.failure = failure }
+
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let object = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
         let op = try #require(object["op"] as? String)
@@ -27,6 +32,13 @@ private actor ApplicationCLIPeer: NativeHostTransport {
         #expect(external["action"] as? String == "external")
         let inner = try #require(external["request"] as? [String: Any])
         count += 1
+        let inserted = ids.insert(id).inserted
+        #expect(inserted)
+        if count == 1, let failure {
+            try await Task.sleep(for: .milliseconds(20))
+            if failure == "timeout" { throw NativeHostError.timedOut }
+            return Data(#"{"v":1,"id":"\#(id)","type":"error","code":"\#(failure)","message":"private detail"}"#.utf8)
+        }
         if inner["action"] as? String == "read" {
             return Data(#"{"v":1,"id":"\#(id)","type":"settings","value":{"revision":1},"private":"redacted"}"#.utf8)
         }
@@ -36,6 +48,66 @@ private actor ApplicationCLIPeer: NativeHostTransport {
 
 struct ApplicationCLITests {
     private let code = "0123456789abcdef0123456789abcdef"
+
+    @Test func pairedInspectionsUseDirectReadDeadlinesOnlyForKnownOperations() throws {
+        for ordinary: TimeInterval in [15, 20] {
+            for (operation, deadline) in [
+                ("mcp", 90.0), ("mcp_page", 90), ("library_scan", 90), ("library_list", 90),
+                ("native_page", 90), ("library_preview_local", 90), ("library_preview_edit_local", 90),
+                ("detect_provider", 120), ("models", ordinary), ("skills", ordinary)
+            ] {
+                let input = Data(#"{"action":"inspect","operation":"\#(operation)","arguments":{"provider":"codex"}}"#.utf8)
+                let payload = try ApplicationCLIBridge.payload(input, target: AgentFixture.target("main"))
+                let bytes = try NativeRequest(id: "test", operation: "settings", payload: payload).bytes()
+                let policy = HostOperation(nil, ordinary: ordinary, request: bytes)
+                #expect(policy.name == "settings." + operation)
+                #expect(policy.deadline == deadline && policy.readOnly)
+                #expect(policy.provider == nil)
+            }
+        }
+        for input in [
+            #"{"action":"invoke","operation":"mcp"}"#,
+            #"{"action":"inspect","operation":"library_auth"}"#,
+            #"{"action":"set","values":{"operation":"detect_provider"}}"#
+        ] {
+            let payload = try ApplicationCLIBridge.payload(Data(input.utf8), target: AgentFixture.target("main"))
+            let bytes = try NativeRequest(id: "test", operation: "settings", payload: payload).bytes()
+            let policy = HostOperation("settings", ordinary: 15, request: bytes)
+            #expect(policy.name == "settings.application")
+            #expect(policy.deadline == 15 && !policy.readOnly)
+        }
+    }
+
+    @MainActor @Test func inspectionFailuresStayLocalToOnePairedTurn() async throws {
+        for failure in ["timeout", "inspection_timeout", "busy", "overloaded"] {
+            let peer = ApplicationCLIPeer(failure: failure)
+            let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+            await host.refresh()
+            let target = try #require(ExtensionSettings.current(host))
+            let inspect = Data(#"{"action":"inspect","operation":"mcp"}"#.utf8)
+            let result = try await ApplicationCLIBridge.respond(inspect, host: host, target: target)
+            let message = failure.contains("timeout") ? "Inspection timed out. Try again later."
+                                                      : "Inspection is busy. Try again shortly."
+            #expect(try JSONDecoder().decode(ApplicationValues.self, from: result) == ["error": .string(message)])
+            #expect(host.isReady)
+            let read = Data(#"{"action":"read"}"#.utf8)
+            let next = try await ApplicationCLIBridge.respond(read, host: host, target: target)
+            #expect(try JSONDecoder().decode(ApplicationValues.self, from: next) == ["revision": .integer(1)])
+            #expect(await peer.count == 2)
+        }
+    }
+
+    @MainActor @Test func uncertainProposalIsNeverReplayedOrReportedAsAnInspection() async throws {
+        let peer = ApplicationCLIPeer(failure: "timeout")
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        await host.refresh()
+        let target = try #require(ExtensionSettings.current(host))
+        let proposal = Data(#"{"action":"set","values":{"appearance.theme":"black"},"revision":1}"#.utf8)
+        await #expect(throws: NativeHostError.self) {
+            try await ApplicationCLIBridge.respond(proposal, host: host, target: target)
+        }
+        #expect(await peer.count == 1)
+    }
 
     @Test func rejectsMalformedCodeAndUnavailablePeer() async throws {
         #expect(!ApplicationCLIConnection.valid("../" + code))

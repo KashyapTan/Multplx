@@ -111,12 +111,9 @@ struct SkillsSettingsPane: View {
                 }.font(.callout).foregroundStyle(AstraStyle.muted).monospacedDigit()
             }
             Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
+            AstraRefreshIndicator(refreshing: model.busy, label: "Updating skills")
             AstraIconButton("Refresh skills", icon: "refresh") {
-                Task {
-                    if !host.isReady { await host.refresh() }
-                    await model.refresh(host: host)
-                }
+                Task { await model.refresh(host: host) }
             }
                 .accessibilityIdentifier("skills-refresh")
                 .disabled(panel != nil || model.busy)
@@ -165,9 +162,8 @@ struct SkillsSettingsPane: View {
     @ViewBuilder private func rows(_ catalog: SkillCatalog) -> some View {
         if !catalog.warnings.isEmpty {
             AstraDisclosure(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
-                ForEach(catalog.warnings.indices, id: \.self) { index in
-                    let warning = catalog.warnings[index]
-                    ToolNotice(message: warning, pasteboard: pasteboard)
+                ForEach(AstraStringItem.rows(catalog.warnings)) { warning in
+                    ToolNotice(message: warning.text, pasteboard: pasteboard)
                 }
             }.padding(14)
             Divider()
@@ -188,7 +184,7 @@ struct SkillsSettingsPane: View {
         let expected = model.target
         ForEach(skills) { skill in
             SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard,
-                             busy: !editable || panel != nil,
+                             busy: !editable || panel != nil, pending: model.proposedEnabled(for: skill),
                              canUse: skill.source != "library" || skill.providers.contains(host.snapshot?.main?.provider ?? ""),
                              manage: { action, copy in
                 Task { await model.begin(action, skill: copy, host: host, expected: expected) }
@@ -209,6 +205,7 @@ struct SkillSettingsRow: View {
     let checkout: String?
     let pasteboard: NSPasteboard
     let busy: Bool
+    var pending: Bool? = nil
     var canUse = true
     var manage: @MainActor (SkillsSettingsModel.Action, ManagedSkill) -> Void = { _, _ in }
     let useInChat: @MainActor () -> Void
@@ -217,13 +214,15 @@ struct SkillSettingsRow: View {
     private var title: String { checkout.map { skill.name + " · " + $0 } ?? skill.name }
 
     private var status: String? {
+        if let pending { return pending ? "Enabling…" : "Disabling…" }
         if !skill.available { return "Unavailable" }
         if !skill.reason.isEmpty { return "Review" }
         return skill.explicitOnly == true ? "On request" : nil
     }
 
     var rowLabel: String {
-        ["\(title) from \(skill.sourceLabel).", skill.available ? (skill.enabled ? "Enabled." : "Disabled.") : "Unavailable.",
+        ["\(title) from \(skill.sourceLabel).", pending.map { $0 ? "Enabling." : "Disabling." }
+            ?? (skill.available ? (skill.enabled ? "Enabled." : "Disabled.") : "Unavailable."),
          skill.reason.isEmpty ? nil : "Needs attention.",
          skill.explicitOnly == true ? "Requires an explicit request." : nil]
             .compactMap { $0 }.joined(separator: " ")
@@ -239,7 +238,7 @@ struct SkillSettingsRow: View {
                 if skill.source == "library" {
                     Text(skill.enabled ? "Enabled" : "Disabled").font(.callout).foregroundStyle(AstraStyle.muted)
                 } else {
-                    Toggle("Enable \(title)", isOn: Binding(get: { skill.enabled && skill.available }, set: { setEnabled($0) }))
+                    Toggle("Enable \(title)", isOn: Binding(get: { (pending ?? skill.enabled) && skill.available }, set: { setEnabled($0) }))
                         .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
                         .accessibilityIdentifier("skills-toggle-" + skill.controlID)
                         .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
@@ -309,10 +308,10 @@ struct SkillSettingsRow: View {
                     Text("This skill applies only to this checkout. Edit it in the project.")
                 }
             }
-            ForEach(skill.aliases.indices, id: \.self) { index in
+            ForEach(Array(AstraStringItem.rows(skill.aliases).enumerated()), id: \.element) { index, alias in
                 HStack {
                     Text("Linked location \(index + 1)")
-                    WorkspacePathButton(path: skill.aliases[index], actionLabel: "Copy linked path \(index + 1)",
+                    WorkspacePathButton(path: alias.text, actionLabel: "Copy linked path \(index + 1)",
                                         pasteboard: pasteboard)
                 }
             }
@@ -344,7 +343,7 @@ private struct SkillReviewView: View {
     let host: NativeHostStore
 
     private var stale: Bool {
-        review.target != ExtensionSettings.current(host) || model.target != review.target
+        !model.busy && (review.target != ExtensionSettings.current(host) || model.target != review.target)
     }
 
     private var editing: Bool { review.action == .edit }

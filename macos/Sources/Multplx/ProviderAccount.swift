@@ -23,7 +23,7 @@ extension NativeProviderInfo {
     var supportsSetup: Bool { canUseCLI }
     var needsMigration: Bool { canUseCLI && accountSource == .workspace && account?.isEmpty == false }
     var canPreview: Bool {
-        canUseCLI && version?.isEmpty == false && (account == nil || needsMigration) &&
+        canUseCLI && executionHold?.installationHold != true && version?.isEmpty == false && (account == nil || needsMigration) &&
             (["installed", "failed", "signed_out"].contains(state) || (needsMigration && state == "verification_required"))
     }
 
@@ -34,7 +34,7 @@ extension NativeProviderInfo {
     }
 
     func models(for role: String) -> [String] {
-        guard !executionBlocked || denialExpiry() != nil, roles?.contains(role) ?? (id == "codex" && !explicitSource) else { return [] }
+        guard !executionBlocked || ((executionBlockReason == nil || executionHold == .usageLimit) && denialExpiry() != nil), roles?.contains(role) ?? (id == "codex" && !explicitSource) else { return [] }
         return ProviderAccount(self).models
     }
 

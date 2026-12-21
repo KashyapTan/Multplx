@@ -162,8 +162,8 @@ import SwiftUI
                     event("Original question", row.question)
                     if !row.choices.isEmpty {
                         AstraDisclosure("Original choices (\(row.choices.count))") {
-                            ForEach(row.choices.indices, id: \.self) { index in
-                                Text(verbatim: "• " + row.choices[index]).foregroundStyle(.secondary)
+                            ForEach(AstraStringItem.rows(row.choices)) { choice in
+                                Text(verbatim: "• " + choice.text).foregroundStyle(.secondary)
                             }
                         }
                     }

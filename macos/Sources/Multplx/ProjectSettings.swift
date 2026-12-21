@@ -10,7 +10,6 @@ struct ProjectSettings: View {
         GeometryReader { bounds in
             content(compact: bounds.size.height < 430)
         }
-        .disabled(model.busy)
         .task(id: home) {
             model.bind(home: home, host: host)
             await model.refresh()
@@ -23,9 +22,9 @@ struct ProjectSettings: View {
                 Text("Projects").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if model.busy { ProgressView().controlSize(.small) }
-                AstraIconButton("Refresh projects", icon: "refresh") { Task { await model.refresh() } }
+                AstraIconButton("Refresh projects", icon: "refresh") { Task { await model.refresh() } }.disabled(model.busy)
                 Button { model.begin(.register) } label: { AstraLabel("Add project", icon: "plus") }
-                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.target == nil || model.edit != nil)
+                    .buttonStyle(AstraButtonStyle(primary: true)).disabled(model.busy || model.target == nil || model.edit != nil)
             }
             if let error = model.error ?? model.connectionIssue {
                 AstraLabel(error, icon: "circle-alert").lineLimit(4).textSelection(.enabled)
@@ -36,9 +35,9 @@ struct ProjectSettings: View {
                 AstraLabel(notice, icon: "circle-info").textSelection(.enabled).padding(10).astraCard()
             }
             if let edit = model.edit {
-                editor(edit)
+                editor(edit).disabled(model.busy)
             } else if model.catalog != nil {
-                groups(compact: compact)
+                groups(compact: compact).disabled(model.busy)
             }
             if let catalog = model.catalog, !compact || model.edit == nil {
                 HStack {
@@ -135,7 +134,7 @@ struct ProjectSettings: View {
 
     private func row(_ project: NativeProject) -> some View {
         let name = model.checkoutName(project)
-        let target = model.target
+        let target = model.busy ? nil : model.target
         let current = model.catalog?.main?.projectID == project.id
         return HStack {
             VStack(alignment: .leading, spacing: 5) {

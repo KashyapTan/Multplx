@@ -64,6 +64,8 @@ struct AgentTeamStop: Identifiable {
             do {
                 let receipt = try await AgentAction.stop.perform(on: member.target, host: host, id: member.requestID)
                 outcomes.append("\(label) · \(GraphModel.display(receipt.status)) · \(receipt.message)")
+            } catch let error as NativeHostError where ["blocked", "invalid_state", "stale_target"].contains(error.code) {
+                outcomes.append("\(label) · Stop declined. \(error.message)")
             } catch {
                 outcomes.append("\(label) · Stop unconfirmed. \(error.localizedDescription)")
             }
@@ -110,7 +112,14 @@ struct AgentTeamStopButton: View {
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
-                Text("Each request is independent. A saved request does not confirm the turn stopped.")
+                if sending {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Requesting stops for the reviewed turns…")
+                    }.accessibilityElement(children: .combine)
+                } else {
+                    Text("Each request is independent. A saved request does not confirm the turn stopped.")
+                }
                 HStack {
                     Spacer()
                     Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)

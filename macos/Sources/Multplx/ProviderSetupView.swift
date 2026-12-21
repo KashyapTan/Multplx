@@ -132,7 +132,6 @@ struct ProviderSetupControls: View {
                                 }
                                 .accessibilityLabel("Verify " + copy.label)
                             }
-                            Text(verbatim: copy.path).font(.caption).textSelection(.enabled)
                             if copy.requiresDownload == true {
                                 Text("Verification downloads the official Cursor release for comparison.").font(.caption)
                             }
@@ -187,30 +186,45 @@ struct ProviderSetupPrimary: View {
     @ObservedObject var connections: ProviderConnections
     let setup: ProviderSetup
     var settings = false
+    @State private var confirmation: ProviderSetup?
 
     var body: some View {
-        if let primary = setup.primary {
-            Button { connections.select(primary.action, from: setup) } label: {
+        if connections.recovering == setup.harness {
+            if settings { ProgressView().controlSize(.small).accessibilityLabel("Checking installation") }
+        } else if let primary = setup.primary {
+            Button {
+                if primary.action == .recoverInstallation { confirmation = setup }
+                else { connections.select(primary.action, from: setup) }
+            } label: {
                 AstraLabel(primary.title, icon: icon(primary.action))
             }
             .buttonStyle(AstraButtonStyle(primary: true))
             .accessibilityLabel(Text(verbatim: primary.title))
             .accessibilityIdentifier(identifier(primary.action))
-            .disabled(connections.changingPlan || connections.signingOut || connections.pendingSignOut != nil || connections.refreshingUsage != nil)
+            .disabled(!connections.canSelect(primary.action, from: setup))
+            .alert("Recover installation?", isPresented: Binding(presenting: $confirmation),
+                   presenting: confirmation) { review in
+                Button("Recover") { Task { await connections.updateInstallation(review, confirmed: true) } }
+                    .disabled(review != setup || !connections.canSelect(.recoverInstallation, from: review))
+                Button("Cancel", role: .cancel) {}
+            } message: { review in
+                Text(verbatim: review.recovery?.action.confirmation ?? "Review the current installation.")
+            }
         }
     }
 
     private func icon(_ action: ProviderSetup.Action) -> String {
         switch action {
-        case .check: "refresh"
+        case .check, .recheckInstallation, .refreshUsage: "refresh"
         case .open: "open-external"
-        case .verifyAccount, .approvePlan: "shield-check"
+        case .verifyAccount, .approvePlan, .recoverInstallation: "shield-check"
         case .install: "download"
         default: "credentials"
         }
     }
 
     private func identifier(_ action: ProviderSetup.Action) -> String {
+        if action == .recoverInstallation { return "provider-recover-" + setup.harness.rawValue }
         if action == .approvePlan { return "provider-cursor-plan-on" }
         if action == .check && setup.phase != .account { return "provider-check-again" }
         if action == .open { return "provider-open-login" }

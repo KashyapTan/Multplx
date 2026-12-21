@@ -155,6 +155,7 @@ private struct ServiceEntry: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            if busy { ProgressView("Updating service access…").controlSize(.small) }
             if let failure { Text(failure).foregroundStyle(.orange) }
         }
         .disabled(busy)

@@ -18,6 +18,8 @@ struct PortfolioSnapshot: Sendable {
     var orbitIndices: [String: Int]? = nil
     /// Native graph membership, independent of the task browser's completion filter.
     var currentGraphAgents: Set<String>?
+    /// Current work before visibility preferences and parent context.
+    var graphCandidates: Set<String>?
 }
 
 struct PortfolioFreshness: Sendable {

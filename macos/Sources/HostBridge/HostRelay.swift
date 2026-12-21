@@ -7,6 +7,8 @@ struct Wire: Decodable {
     let op: String?
     let type: String?
     let cursor: UInt64?
+    let relay_exit: Int32?
+    let relay_signal: Bool?
     let owner_id: String?
     struct Owner: Decodable {
         let owner_id: String
@@ -32,6 +34,23 @@ struct Wire: Decodable {
             throw BridgeFailure.invalid
         }
         return frame
+    }
+
+    static func rejected(_ id: String, status: Int32? = nil, signal: Bool = false, duplicate: Bool = false) -> Data? {
+        var frame: [String: Any] = ["v": 1, "type": "error", "id": id, "retryable": true,
+                                    "code": "overloaded", "message": "The workspace is busy. Try again shortly."]
+        if duplicate {
+            frame["code"] = "uncertain"
+            frame["message"] = "The previous request is still unconfirmed. Review activity before retrying."
+            frame["retryable"] = false
+        }
+        if let status {
+            frame["code"] = "disconnected"
+            frame["message"] = "The background workspace stopped. Check delivery before trying again."
+            frame["relay_exit"] = status
+            frame["relay_signal"] = signal
+        }
+        return try? JSONSerialization.data(withJSONObject: frame)
     }
 
     // Only an authenticated relay can upgrade a foreground snapshot. Preserve
@@ -93,9 +112,12 @@ final class HostRelay: @unchecked Sendable {
         // Synchronous admission prevents the dispatch queue itself from
         // becoming an unbounded buffer. A stalled child cannot block this queue.
         io.sync {
-            guard !closing, let frame = try? Wire.decode(request, request: true), let id = frame.id,
-                  pending[id] == nil, pending.count < 32, bytes + request.count <= 4 * Wire.limit
+            guard !closing, let frame = try? Wire.decode(request, request: true), let id = frame.id
             else { return reply(nil) }
+            let policy = HostOperation(frame.op, ordinary: 20, request: request)
+            guard pending[id] == nil else { return reply(Wire.rejected(id, duplicate: true)) }
+            guard pending.count < policy.capacity, bytes + request.count <= 4 * Wire.limit
+            else { return reply(Wire.rejected(id)) }
             if child == nil {
                 guard frame.op == "hello" else { return reply(nil) }
                 do { try start(launch()) }
@@ -135,8 +157,9 @@ final class HostRelay: @unchecked Sendable {
             io.sync { closeInput() }
         }
         process.terminationHandler = { [self] terminated in
-            let success = terminated.terminationReason == .exit && terminated.terminationStatus == 0
-            drain.notify(queue: io) { [self] in finished(success: success) }
+            let signal = terminated.terminationReason == .uncaughtSignal
+            let status = terminated.terminationStatus
+            drain.notify(queue: io) { [self] in finished(status: status, signal: signal) }
         }
         try process.run()
         child = process
@@ -202,15 +225,17 @@ final class HostRelay: @unchecked Sendable {
         input = nil
     }
 
-    private func finished(success: Bool) {
+    private func finished(status: Int32, signal: Bool) {
         child = nil
         owner = nil
         lease = nil
         closing = false
-        for call in pending.values { call.reply(nil) }
+        for (id, call) in pending {
+            call.reply(call.shutdownOwner == nil ? Wire.rejected(id, status: status, signal: signal) : nil)
+        }
         pending.removeAll()
         bytes = 0
-        if let (reply, receipt) = shutdown, success {
+        if let (reply, receipt) = shutdown, !signal, status == 0 {
             reply(receipt)
         } else {
             shutdown?.0(nil)

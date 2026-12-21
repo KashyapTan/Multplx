@@ -16,8 +16,10 @@ import subprocess
 import sys
 import time
 
-CASES = {"enterprise", "start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup"}
-FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope", "finish-leaf", "foreign-queue"}
+CASES = {"enterprise", "start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup",
+         "bulk-skills"}
+FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
+         "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
@@ -177,6 +179,12 @@ class Fixture:
         if profile == "library":
             library_inputs(root)
             self.profiles.extend(root / "user" / name for name in (".codex", ".claude", ".cursor"))
+        if profile == "bulk-skills":
+            profile_dir = root / "user/.codex"
+            self.profiles.append(profile_dir)
+            skill(profile_dir, "annual-report")
+            for index in range(1, 32):
+                skill(profile_dir, f"annual-report-{index:02}")
         if profile in ("projects", "library"):
             for name in ("store-api", "store-web"):
                 repo = root / "Local Checkouts" / name

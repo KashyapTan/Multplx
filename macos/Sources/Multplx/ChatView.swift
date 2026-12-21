@@ -36,7 +36,10 @@ struct ChatSelection {
         if let chat, chat.agent(for: requested)?.target != requested { return false }
         let previous = worker ?? interruptedWorker
         let original = previous?.task.nativeTarget
-        let returning = original?.belongsToAssignment(requested) == true
+        let sameOwner = original?.ownerID == requested.ownerID && original?.epoch == requested.epoch
+        let returning = original.map {
+            $0.belongsToAssignment(requested) && (sameOwner || chat?.displayedAgent(for: $0)?.target == requested)
+        } ?? false
         if hasWorkerDraft && !returning {
             guard let original, let chat else { return false }
             // A confirmed recovery can rotate the attempt and migrate its shelf.
@@ -44,7 +47,7 @@ struct ChatSelection {
             guard chat.drafts.canLeave(retained) else { return false }
         }
         if worker == nil || !returning { routeID = UUID() }
-        worker = returning && hasWorkerDraft ? previous : target
+        worker = returning && sameOwner && hasWorkerDraft ? previous : target
         interruptedWorker = nil
         if !returning { hasWorkerDraft = chat?.drafts.hasInput(for: requested) == true }
         return true
@@ -199,8 +202,10 @@ struct NativeChatConversation: View {
                                       refresh: controller.refresh)
                         .chatConversationColumn().padding(.bottom, 8)
                 }
+                // A submission scrolls its row to the viewport edge. Keep
+                // that edge clear of the controls even before the reply.
                 ChatSessionControls(controller: controller, agent: agent, writable: writable)
-                    .chatConversationColumn()
+                    .chatConversationColumn().padding(.top, 8)
             } else {
                 Spacer()
                 if let problem = controller.problem {
@@ -231,11 +236,12 @@ struct NativeChatConversation: View {
                 }
             }
             if writable, agent.map({ controller.showsComposer(for: $0) }) ?? true {
-                ChatQueueComposer(controller: controller, agent: agent, canSend: agent.map(controller.canSend) ?? false,
+                ChatQueueComposer(controller: controller, agent: agent, canSend: agent.map(controller.canDisplaySend) ?? false,
                                   onDraftStateChanged: onDraftStateChanged)
                     .chatConversationColumn().padding(.bottom, 25)
             }
         }
+        .modelRequestSheet(decisions: controller.modelDecisions)
     }
 
     private func transcript(_ agent: NativeAgent) -> some View {
@@ -264,13 +270,14 @@ struct NativeChatConversation: View {
                     }
                     ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20,
                                     resumeViewport: resumeVisit == nil ? nil : geometry.size.height) { message in
-                        if writable && controller.canDisplaySend(agent) {
-                            ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
-                                try await controller.replay($0, to: agent.target)
-                            }.disabled(!controller.isReady)
+                        if writable {
+                            ConversationMessageActions(controller: controller, agent: agent, message: message)
                         }
                     }
-                    if let workspace { CompanionGitHubCards(workspace: workspace, agent: agent) }
+                    if let workspace {
+                        CompanionGitHubCards(workspace: workspace, agent: agent)
+                        ChatInboxLink(workspace: workspace, target: agent.target)
+                    }
                     ForEach(modelRequests) { request in
                         ModelRequestButton(request: request, controller: controller).disabled(!writable)
                     }
@@ -290,7 +297,27 @@ struct NativeChatConversation: View {
             }
             .defaultScrollAnchor(.bottom)
             .chatMessageSurface()
-            .resumeReader(resumeVisit, messages: messages)
+            .resumeReader(resumeVisit, messages: messages, submissions: controller.drafts.drafts(for: agent.target))
+        }
+    }
+}
+
+/// Approvals stay in Inbox. Only advertise requests from this conversation.
+struct ChatInboxLink: View {
+    let workspace: Workspace
+    let target: NativeTarget
+
+    var body: some View {
+        let count = workspace.application.pendingCount(for: target)
+        if count > 0 {
+            let title = count == 1 ? "Review 1 request in Inbox" : "Review \(count) requests in Inbox"
+            Button { workspace.showInbox() } label: {
+                AstraLabel(title, icon: "inbox")
+            }
+            .buttonStyle(AstraButtonStyle())
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityIdentifier("chat-inbox-requests")
+            .help("Open Inbox to review changes requested by this agent")
         }
     }
 }

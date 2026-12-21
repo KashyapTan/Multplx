@@ -12,6 +12,8 @@ struct ChatMessage: Identifiable, Equatable {
     var activity: ChatTurnActivity?
     var turnID: String?
     var status: String?
+    var localDelivery: ChatDeliveryState?
+    var deliveryDetail: String?
 }
 
 extension NativeMessage {
@@ -43,7 +45,7 @@ enum ChatTranscript {
     /// activity and recovery notices remain in the full scoped conversation.
     static func recent(_ messages: [ChatMessage]) -> [ChatMessage] {
         Array(messages.lazy.filter {
-            $0.role != .recovery && (!$0.text.isEmpty || !$0.attachments.isEmpty)
+            $0.role != .recovery && (!$0.text.isEmpty || !$0.attachments.isEmpty || $0.localDelivery != nil)
         }.suffix(4))
     }
 
@@ -53,7 +55,8 @@ enum ChatTranscript {
 
     /// Render only the host's public rows. Group related system steps between
     /// user turns without promoting a single failed step into a failed turn.
-    static func rows(for agent: NativeAgent, pending: ChatMessage? = nil) -> [ChatMessage] {
+    static func rows(for agent: NativeAgent, pending: ChatMessage? = nil,
+                     deliveries: [ChatDelivery] = []) -> [ChatMessage] {
         var rows = [ChatMessage]()
         var work: ChatTurnActivity?
         var seen = Set<String>()
@@ -112,6 +115,16 @@ enum ChatTranscript {
             rows.append(work.row)
         }
         // Never deduplicate by text. Repeated intentional sends can be identical.
+        let localIDs = Set(deliveries.map(\.id))
+        for item in agent.queue {
+            guard let id = item.clientMessageID, !localIDs.contains(id), seen.insert(id).inserted else { continue }
+            rows.append(ChatMessage(id: id, role: .user, text: item.text,
+                                    attachments: item.attachments.map(ChatAttachment.init(reference:)),
+                                    status: item.held ? "held" : "queued"))
+        }
+        for delivery in deliveries where seen.insert(delivery.id).inserted {
+            rows.append(delivery.row(in: agent))
+        }
         if let pending, !seen.contains(pending.id) { rows.append(pending) }
         return rows
     }
