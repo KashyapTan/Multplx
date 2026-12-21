@@ -401,6 +401,25 @@ impl Prompt {
 }
 
 impl Adapter {
+    // Retire all prompts with the completed call. A later call may reuse
+    // its item ID and server, but must acquire fresh consent.
+    pub(in crate::providers::codex) fn finish_mcp_prompts(&mut self, item: &str) -> Vec<Output> {
+        let mut out = Vec::new();
+        self.requests.prompts.retain(|id, prompt| {
+            if prompt
+                .source
+                .as_ref()
+                .is_some_and(|source| source.item == item)
+            {
+                out.push(reply(&prompt.rpc, decline(true)));
+                out.push(event(Event::Resolved(id.clone())));
+                return false;
+            }
+            true
+        });
+        out
+    }
+
     fn live_source(&self, prompt: &Prompt) -> bool {
         prompt.source.as_ref().is_none_or(|source| {
             (self.config.writable || self.config.full_access)

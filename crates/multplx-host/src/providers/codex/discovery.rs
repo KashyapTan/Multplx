@@ -240,9 +240,10 @@ impl Inventory {
             row.installed = Some(true);
             row.enabled = server["runtimeStatus"].as_str().map(|s| s != "disabled");
             row.authenticated = match server["authStatus"].as_str() {
+                // The runtime may reject a cached OAuth grant or bearer token.
+                _ if server["runtimeStatus"] == "authenticationRequired" => Some(false),
                 Some("oAuth" | "bearerToken") => Some(true),
                 Some("notLoggedIn") => Some(false),
-                _ if server["runtimeStatus"] == "authenticationRequired" => Some(false),
                 _ => None,
             };
             row.partial = !server["toolsError"].is_null();

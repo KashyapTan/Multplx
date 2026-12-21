@@ -194,7 +194,8 @@ fn empty_form_requires_explicit_approval_and_an_active_server() {
     p.apply(form(json!(3), json!({}))).unwrap();
     let id = prompt(&p, "fixture");
     tool(&mut p, "first", false);
-    p.apply(approve(&id)).unwrap();
+    assert!(p.events.contains(&Event::Resolved(id.clone())));
+    assert_eq!(p.apply(approve(&id)), Err(Error::Stale));
     assert_eq!(p.current()["result"]["action"], "decline");
     p.apply(form(json!(4), json!({}))).unwrap();
     assert_eq!(p.current()["id"], 4);
@@ -292,7 +293,7 @@ fn mcp_bounds_titled_choices_and_replacement_are_checked_on_reply() {
     let original = prompt(&p, "Maximum 8");
     tool(&mut p, "first", false);
     tool(&mut p, "replacement", true);
-    p.apply(answer(&original, "note")).unwrap();
+    assert_eq!(p.apply(answer(&original, "note")), Err(Error::Stale));
     assert_eq!(p.current(), &json!({"id":32,"result":{"action":"decline"}}));
     tool(&mut p, "concurrent", true);
     p.apply(form(json!(33), json!({}))).unwrap();
@@ -340,4 +341,163 @@ fn sensitive_commands_and_answers_are_never_echoed() {
     })
     .unwrap();
     assert_eq!(p.current(), &json!({"id":30,"result":{"answers":{}}}));
+}
+
+#[test]
+fn an_expired_call_cannot_authorize_a_reused_mcp_item_id() {
+    let mut p = tool_turn();
+    let before = p.sent.len();
+    p.apply(question(json!("10"))).unwrap();
+    let unrelated = prompt(&p, "Which group?");
+    p.apply(form(
+        json!(10),
+        json!({"note":{"type":"string"},"team":{"type":"string"}}),
+    ))
+    .unwrap();
+    p.apply(answer(&prompt(&p, "note"), "DO_NOT_ECHO")).unwrap();
+    let old = prompt(&p, "team");
+    assert_eq!(p.sent.len(), before);
+    tool(&mut p, "first", false);
+    assert!(p.events.contains(&Event::Resolved(old.clone())));
+    assert!(!p.events.contains(&Event::Resolved(unrelated.clone())));
+    assert_eq!(p.current(), &json!({"id":10,"result":{"action":"decline"}}));
+    tool(&mut p, "first", true);
+    p.apply(form(json!(11), json!({"team":{"type":"string"}})))
+        .unwrap();
+    let fresh = prompt(&p, "team");
+    assert_ne!(old, fresh);
+    assert_eq!(p.apply(answer(&old, "late")), Err(Error::Stale));
+    p.apply(answer(&fresh, "new")).unwrap();
+    assert_eq!(
+        p.current(),
+        &json!({"id":11,"result":{"action":"accept","content":{"team":"new"}}})
+    );
+    assert_eq!(p.sent.len(), before + 2);
+    p.apply(answer(&unrelated, "First")).unwrap();
+    prompt(&p, "What should I add?");
+    assert!(
+        !serde_json::to_string(&p.sent)
+            .unwrap()
+            .contains("DO_NOT_ECHO")
+    );
+}
+
+#[test]
+fn overlapping_question_and_mcp_form_keep_rpc_types_and_partial_answers_separate() {
+    let mut p = tool_turn();
+    let before = p.sent.len();
+    let Input::Frame(mut q) = question(json!(71)) else {
+        unreachable!()
+    };
+    q["params"]["questions"][0]["isOther"] = json!(true);
+    p.apply(Input::Frame(q)).unwrap();
+    let question_id = prompt(&p, "or your own answer");
+    let Input::Frame(mut f) = form(
+        json!("71"),
+        json!({
+            "amount":{"type":"number","minimum":0.5,"maximum":1.5,"title":"Share","description":"Fraction"},
+            "region":{"type":"string","enum":["w","e"],"enumNames":["West","East"]}
+        }),
+    ) else {
+        unreachable!()
+    };
+    f["params"]["mode"] = json!("openai/form");
+    f["params"]["requestedSchema"]["required"] = json!(["amount", "region"]);
+    p.apply(Input::Frame(f)).unwrap();
+    let amount = prompt(&p, "Fraction");
+    assert_ne!(amount, question_id);
+    p.apply(answer(&question_id, "Third")).unwrap();
+    let note = prompt(&p, "What should I add?");
+    p.apply(answer(&amount, "true")).unwrap();
+    p.apply(answer(&prompt(&p, "requested format"), "2"))
+        .unwrap();
+    p.apply(answer(&prompt(&p, "Maximum 1.5"), "1.25")).unwrap();
+    let region = prompt(&p, "West");
+    assert_eq!(p.sent.len(), before);
+    p.notify(
+        "serverRequest/resolved",
+        json!({"threadId":"thread","requestId":71}),
+    )
+    .unwrap();
+    assert_eq!(p.events.last(), Some(&Event::Resolved(note.clone())));
+    assert_eq!(p.apply(answer(&note, "Late")), Err(Error::Stale));
+    p.apply(answer(&region, "w")).unwrap();
+    assert_eq!(p.sent.len(), before + 1);
+    assert_eq!(
+        p.current(),
+        &json!({"id":"71","result":{"action":"accept","content":{"amount":1.25,"region":"w"}}})
+    );
+}
+
+#[test]
+fn unsafe_or_unanswerable_schema_declines_the_whole_request_without_prompting() {
+    let mut p = tool_turn();
+    for (id,schema) in [
+        json!({"properties":{"note":{"type":"string"}},"required":["other"]}),
+        json!({"properties":{"note":{"type":"string"}},"required":[12]}),
+        json!({"properties":{"note":{"type":"string","minLength":1.5}}}),
+        json!({"properties":{"rate":{"type":"number","minimum":4,"maximum":3}}}),
+        json!({"properties":{"location":{"type":"string","format":"uri"}}}),
+        json!({"properties":{"tag":{"type":"string","enum":["repeat","repeat"]}}}),
+        json!({"properties":{"tag":{"type":"string","enum":[]}}}),
+        json!({"properties":{"items":{"type":"array","items":{"type":"string"}}}}),
+        json!({"properties":{"record":{"type":"object"}}}),
+        json!({"properties":{"otp":{"type":"integer"}}}),
+        json!({"properties":{"pin":{"type":"string"}}}),
+        json!({"properties":{"note":{"type":"string","title":"x".repeat(2048),"description":"y".repeat(2048)}}}),
+    ].into_iter().enumerate() {
+        let Input::Frame(mut f)=form(json!(id),json!({})) else {unreachable!()};
+        f["params"]["requestedSchema"].as_object_mut().unwrap().extend(schema.as_object().unwrap().clone());
+        p.apply(Input::Frame(f)).unwrap();
+        assert_eq!(p.current(),&json!({"id":id,"result":{"action":"decline"}}));
+    }
+    for (i, questions) in [
+        json!([]),
+        json!([{"id":"a","question":"Which?"},{"id":"a","question":"Why?"}]),
+        json!([{"id":"a","question":"Which?","options":[{"label":"A"},{"label":"A"}]}]),
+        json!([{"id":"a","question":"Which?","options":vec![json!({"label":"a"});17]}]),
+        json!([{"id":"token","question":"Which?"}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = json!(100 + i);
+        p.apply(request(
+            id.clone(),
+            "item/tool/requestUserInput",
+            json!({"itemId":"q","questions":questions}),
+        ))
+        .unwrap();
+        assert_eq!(p.current(), &json!({"id":id,"result":{"answers":{}}}));
+    }
+    assert!(
+        !p.events
+            .iter()
+            .any(|e| matches!(e, Event::Permission { .. }))
+    );
+}
+
+#[test]
+fn unbound_tool_and_malformed_confirmation_are_never_authorized() {
+    let mut p = tool_turn();
+    tool(&mut p, "first", false);
+    p.notify("item/started", json!({"threadId":"thread","turnId":"t","item":{
+       "id":"sensitive","type":"mcpToolCall","server":"fixture","tool":"get_token","status":"inProgress"
+    }})).unwrap();
+    p.apply(form(json!(20), json!({}))).unwrap();
+    assert_eq!(p.current(), &json!({"id":20,"result":{"action":"decline"}}));
+    let invalid = request(
+        json!(21),
+        "item/commandExecution/requestApproval",
+        json!({
+          "itemId":"command","kind":"humanCommand","command":"echo fixture","cwd":"/checkout",
+          "availableDecisions":{"accept":true}
+        }),
+    );
+    assert_eq!(p.apply(invalid), Err(Error::Policy));
+    assert!(
+        !p.events
+            .iter()
+            .any(|e| matches!(e, Event::Permission { .. }))
+    );
 }

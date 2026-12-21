@@ -752,3 +752,133 @@ fn personal_pro_uses_the_same_identity_and_explicit_provider_allowance() {
     );
     p.until("thread/start");
 }
+
+#[test]
+fn unavailable_discovery_is_distinct_from_a_verified_empty_inventory() {
+    for unavailable in [false, true] {
+        let mut p = discovery();
+        for (method, empty_reply) in [
+            ("app/list", empty()),
+            ("app/installed", json!({"apps":[]})),
+            ("plugin/installed", json!({"marketplaces":[]})),
+            ("mcpServerStatus/list", empty()),
+            ("skills/list", defaults("skills/list", false)),
+        ] {
+            assert_eq!(p.method(), method);
+            if unavailable {
+                fail(&mut p, -32000, "expired credentials: DO_NOT_ECHO").unwrap();
+            } else {
+                p.result(empty_reply).unwrap();
+            }
+        }
+        let [.., Event::NativeInventory(items), Event::Probed] = p.events.as_slice() else {
+            panic!()
+        };
+        if unavailable {
+            assert_eq!(items.len(), 1);
+            assert!(items[0].partial && items[0].id.is_empty());
+        } else {
+            assert!(items.is_empty());
+        }
+        assert!(!p.sent.iter().any(|v| matches!(
+            v["method"].as_str(),
+            Some("thread/start" | "account/login/start")
+        )));
+    }
+}
+
+#[test]
+fn incomplete_pages_and_malformed_neighbors_preserve_scoped_usable_rows() {
+    let mut p = discovery();
+    p.result(json!({"data":[
+        {"id":"docs","name":"Docs","isAccessible":true},
+        {"name":"missing id"},
+        {"id":"http://DO_NOT_ECHO","name":"unsafe"},
+        {"id":"bad/name","name":"https://DO_NOT_ECHO"}
+    ],"nextCursor":"repeat"}))
+        .unwrap();
+    p.result(json!({"data":[{"id":"late","name":"Late"}],"nextCursor":"repeat"}))
+        .unwrap();
+    assert_eq!(p.method(), "app/installed");
+    p.result(json!({"apps":[{"id":"docs","enabled":false,"callable":false}]}))
+        .unwrap();
+    p.result(json!({"marketplaceLoadErrors":[{"message":"DO_NOT_ECHO"}],"marketplaces":[
+        {"error":"DO_NOT_ECHO"},
+        {"plugins":[{"name":"no id"},{"id":"plain","name":"Plain","installed":true,"enabled":false},
+            {"id":"docs@team","interface":{"displayName":"Docs suite"},"installed":true,"enabled":true}]}
+    ]})).unwrap();
+    p.result(json!({"data":[
+        {"name":"bad/DO_NOT_ECHO"},
+        {"name":"docs","environmentId":"remote","pluginId":"docs@team","connectorId":"docs",
+         "runtimeStatus":"connected","authStatus":"bearerToken","tools":{
+            "wrong":{"name":"DO_NOT_ECHO"},
+            "read":{"name":"read","_meta":{"connector_id":"docs"}}}},
+        {"name":"expired","runtimeStatus":"connected","authStatus":"notLoggedIn","tools":{"cached":{"name":"cached"}}},
+        {"name":"down","runtimeStatus":"failed"},
+        {"name":"offline","runtimeStatus":"disabled"},
+        {"name":"incomplete","toolsError":"DO_NOT_ECHO","tools":{"retry":{"name":"retry"}}}
+    ]})).unwrap();
+    p.result(json!({"data":[
+        {"cwd":"/other","skills":[{"name":"DO_NOT_ECHO","enabled":true}]},
+        {"cwd":"/checkout","errors":[{"message":"DO_NOT_ECHO"}],"skills":[
+            {"name":"guide","scope":"admin","enabled":true},
+            {"name":"disabled","scope":"system","enabled":false}]}
+    ]}))
+    .unwrap();
+    let [.., Event::NativeInventory(items), Event::Probed] = p.events.as_slice() else {
+        panic!()
+    };
+    let row = |name: &str| items.iter().find(|i| i.name == name).unwrap();
+    assert_eq!(row("Late").id, "app:late");
+    assert_eq!(row("Docs").accessible, Some(false));
+    assert!(!row("Plain").excludable);
+    assert!(row("Docs suite").excludable);
+    assert!(row("read").authenticated == Some(true) && row("read").accessible == Some(true));
+    assert_eq!(
+        row("read").parents,
+        ["plugin:docs@team", "app:docs", &row("docs").id]
+    );
+    assert!(!row("docs").excludable);
+    for name in [
+        "expired",
+        "cached",
+        "down",
+        "offline",
+        "incomplete",
+        "retry",
+    ] {
+        assert_eq!(row(name).accessible, Some(false), "{name}");
+    }
+    assert_eq!(row("cached").authenticated, Some(false));
+    assert_eq!(row("offline").enabled, Some(false));
+    assert!(row("incomplete").partial && row("retry").partial);
+    assert_eq!(row("guide").invocation.as_deref(), Some("$guide"));
+    assert!(row("disabled").invocation.is_none());
+    assert!(
+        !serde_json::to_string(items)
+            .unwrap()
+            .contains("DO_NOT_ECHO")
+    );
+}
+
+#[test]
+fn expired_runtime_authentication_blocks_cached_oauth_tools() {
+    let mut p = discovery();
+    p.result(empty()).unwrap();
+    p.result(json!({"apps":[]})).unwrap();
+    p.result(json!({"marketplaces":[]})).unwrap();
+    p.result(json!({"data":[
+        {"name":"expired","runtimeStatus":"authenticationRequired","authStatus":"oAuth","tools":{"lookup":{"name":"lookup"}}},
+        {"name":"other","runtimeStatus":"connected","authStatus":"oAuth","tools":{"list":{"name":"list"}}}
+    ]})).unwrap();
+    p.result(defaults("skills/list", false)).unwrap();
+    let [.., Event::NativeInventory(items), Event::Probed] = p.events.as_slice() else {
+        panic!()
+    };
+    assert_eq!(items.len(), 4);
+    for row in items {
+        let active = matches!(row.name.as_str(), "other" | "list");
+        assert_eq!(row.authenticated, Some(active));
+        assert_eq!(row.accessible, Some(active));
+    }
+}

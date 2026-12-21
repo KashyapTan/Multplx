@@ -331,6 +331,8 @@ impl Adapter {
                 }
                 let mut out = if kind == "fileChange" {
                     self.file_change(&id, active.then_some(&v["changes"]))
+                } else if !active && kind == "mcpToolCall" {
+                    self.finish_mcp_prompts(&id)
                 } else {
                     Vec::new()
                 };
