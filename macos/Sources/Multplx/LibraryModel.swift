@@ -7,6 +7,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
     let native: LibraryNative?
     let effective: [String: [String]]?
     let origin, nativeHint: String?
+    let savedOnly: Bool?
     let liveChats: [String]?
     let alternateSources, alternatePlugins: [String]?
     let summary, detail: String
@@ -33,7 +34,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
         case sourceValues = "source_values", localStdio = "local_stdio", autostart, startupStatus = "startup_status"
         case envFile = "env_file", envFileExternal = "env_file_external"
         case alternateSources = "alternate_sources", alternatePlugins = "alternate_plugins"
-        case origin, effective, nativeHint = "native_hint", liveChats = "live_chats"
+        case origin, effective, nativeHint = "native_hint", liveChats = "live_chats", savedOnly = "saved_only"
         case native, plugin, sourcePath = "source_path", conversationID = "conversation_id"
         case skillExecutableIndices = "skill_executable_indices"
     }
@@ -984,14 +985,17 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                 discoveryNotice = "The provider account changed. Select its tools again for this account."
                 continue
             }
+            // A saved rule can precede provider discovery after a restart.
+            // Keep the last verified row and binding through every placeholder.
+            let current = replacement(id)
+            let verifying = current?.native != nil && (current?.savedOnly == true || current?.native?.preview == true)
             if let pending = held[id] {
                 if pending.interrupted && !waiting && accountChanged {
                     held[id] = LibraryHeldSelection(item: original, binding: binding,
                                                     reason: "A destination account changed.", excluding: pending.excluding)
                     continue
                 }
-                guard pending.interrupted, !waiting, !accountChanged, let new = replacement(id),
-                      new.native?.preview != true else { continue }
+                guard pending.interrupted, !waiting, !accountChanged, !verifying, let new = current else { continue }
                 if let reason = new.change(from: original) {
                     held[id] = LibraryHeldSelection(item: original, binding: binding, reason: reason, excluding: pending.excluding)
                 } else {
@@ -1003,10 +1007,11 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             let reason: String?
             if waiting { reason = "Waiting for account verification." }
             else if accountChanged { reason = "A destination account changed." }
-            else if let new = replacement(id) { reason = new.change(from: original) }
+            else if verifying { reason = "Waiting for provider verification." }
+            else if let current { reason = current.change(from: original) }
             else { reason = "Not in the latest inventory. Retry this source." }
             if let reason {
-                let unavailable = replacement(id) == nil || replacement(id)?.native?.preview == true
+                let unavailable = current == nil || verifying
                 held[id] = LibraryHeldSelection(item: original, binding: binding, reason: reason,
                                                excluding: exclusions.contains(id) || (!reviewing && original.exclusionRequested),
                                                interrupted: waiting || (!accountChanged && unavailable))

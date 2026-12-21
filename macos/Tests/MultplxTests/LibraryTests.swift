@@ -1384,6 +1384,60 @@ extension ExtensionSettingsTests {
         #expect(model.held.count == 1 && model.held["codexnative-0"]?.reason.contains("configuration") == true)
     }
 
+    @Test(arguments: [false, true])
+    func librarySavedOnlyRulesWaitForVerifiedBulkReview(accountless: Bool) async throws {
+        var rows = (0..<36).map { nativeLibraryRow("rule-\($0)", saved: true) }
+        let original = try libraryScan(rows)
+        let pending = try libraryScan(rows.map { row in
+            var rule = row
+            rule["saved_only"] = true
+            rule["enabled"] = false
+            rule["blocked"] = "Refresh provider access."
+            rule["native"] = ["provider": "codex", "selectable": false, "restricted": false, "partial": true] as [String: Any]
+            return rule
+        })
+        rows[0]["revision"] = "new"
+        rows[1]["project_id"] = "another"
+        rows[2]["blocked"] = "Access revoked"
+        rows[3]["roles"] = ["implementer"]
+        let peer = ExtensionSettingsPeer([original, pending, pending, pending, try libraryScan(rows), pending, original],
+                                         discoveryAccount: "original")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.customize(.init(destinations: ["codex"], recipients: ["researcher"]))
+        model.beginReview()
+        try #require(model.review.count == rows.count && model.canApply)
+        await peer.advance()
+        if accountless { await peer.switchAccount(nil) }
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.reviewing && !model.canApply && model.held.count == rows.count)
+        if accountless {
+            await peer.switchAccount("original")
+            await host.refresh()
+        }
+        await model.scan(host: host)
+        await model.refreshNative(host: host)
+        #expect(model.review.isEmpty && !model.canApply && model.held.count == rows.count)
+        #expect(model.held.values.allSatisfy { $0.interrupted && $0.original.active })
+        await model.apply(host: host)
+        await model.refreshNative(host: host)
+        #expect(model.selected.count == rows.count && model.review.count == 32 && model.canApply)
+        #expect(model.commonAccess?.roles == ["researcher"])
+        #expect(Set(model.held.keys) == Set((0..<4).map { "codexrule-\($0)" }))
+        #expect(model.held.values.allSatisfy { !$0.interrupted })
+        await model.refreshNative(host: host)
+        #expect(model.review.isEmpty && !model.canApply)
+        await peer.switchAccount("replacement")
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.selected.isEmpty && model.held.isEmpty && !model.reviewing && !model.canApply)
+        #expect(await peer.kinds == ["library_scan", "library_scan", "library_scan", "library_list",
+                                     "library_list", "library_list", "library_scan"])
+    }
+
     @Test func libraryLiveObservationDoesNotGrantOrRevokeAssignment() throws {
         let agent = ChatFixture.agent(provider: "claude")
         func tool(_ status: String, live: Bool, kind: String = "tool") throws -> Multplx.LibraryItem {

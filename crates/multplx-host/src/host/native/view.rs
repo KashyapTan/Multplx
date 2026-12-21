@@ -519,13 +519,19 @@ impl Inventory {
             }
         }
         for (index, id) in ids.into_iter().enumerate().skip(offset) {
-            let item = self.row(project, id).ok_or(STALE)?.render(project);
+            let row = self.row(project, id).ok_or(STALE)?;
+            let mut item = json!(row.render(project));
+            // A pending choice needs this marker even when per-agent access
+            // details do not fit. Count it before deciding the page boundary.
+            if row.saved_only || (row.historical && row.saved.is_some()) {
+                item["saved_only"] = json!(true);
+            }
             bytes += serde_json::to_vec(&item).map_err(|_| STALE)?.len() + 1;
             if bytes > BUDGET {
                 view["native_cursor"] = json!(format!("{page}.{index}.{}", self.preview_prefix()));
                 break;
             }
-            view["items"].as_array_mut().ok_or(STALE)?.push(json!(item));
+            view["items"].as_array_mut().ok_or(STALE)?.push(item);
         }
         self.enrich(&mut view, project);
         Ok(view)

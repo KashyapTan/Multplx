@@ -938,3 +938,89 @@ fn explicit_claude_plugin_settings_include_disabled_entries_without_marketplace_
     assert_eq!(disabled["harnesses"][0]["status"], "disabled");
     assert_eq!(row(&page, "Files")["harnesses"][0]["status"], "configured");
 }
+
+#[test]
+fn saved_marker_survives_paging_when_access_details_do_not_fit() {
+    let mut inventory = Inventory::default();
+    let account = setup::Account::default();
+    let owner = owner("codex", &account);
+    let binding = binding(&account);
+    inventory
+        .connections
+        .insert("codex".into(), (owner.clone(), binding.clone()));
+    for n in 0..1000 {
+        let service = entry("mcp", &format!("Service-{n}"));
+        let id = digest(&(&owner, &service.kind, &service.id));
+        inventory.assignments.insert(
+            key(&id, None),
+            Assignment {
+                provider: "codex".into(),
+                owner: owner.clone(),
+                binding: binding.clone(),
+                revision: digest(&id),
+                id,
+                project_id: None,
+                conversation_id: None,
+                roles: vec!["implementer".into()],
+                enabled: true,
+                suspended: false,
+                item: service,
+            },
+        );
+    }
+    // Local entries come first. Many chat recipients consume the optional
+    // access budget before enrichment reaches the saved provider entries.
+    inventory.agents.members = (0..150)
+        .map(|n| Member {
+            project_id: None,
+            ..member(&format!("conversation-{n:032}"))
+        })
+        .collect();
+    let files = (0..32)
+        .map(|n| {
+            json!({
+                "id":format!("local-{n}"),"kind":"mcp","source":"multplx",
+                "imported":true,"enabled":true,"saved_enabled":true,
+                "providers":["codex"],"roles":["implementer"]
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut page = inventory
+        .append(json!({"items":files,"warnings":[]}), None, None)
+        .unwrap();
+    assert_eq!(
+        page["items"][0]["effective"]["assigned"]
+            .as_array()
+            .unwrap()
+            .len(),
+        150
+    );
+    assert!(page["items"][0]["saved_only"].is_null());
+    assert!(page["native_cursor"].is_string());
+    let mut seen = BTreeSet::new();
+    let mut omitted = false;
+    loop {
+        assert!(page.to_string().len() <= MAX_FRAME_BYTES - 4096);
+        let before = seen.len();
+        for item in page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["native"].is_object())
+        {
+            assert_eq!(item["saved_only"], true);
+            assert!(item["blocked"].is_string());
+            omitted |= item.get("effective").is_none();
+            assert!(seen.insert(item["id"].as_str().unwrap().to_owned()));
+        }
+        assert!(seen.len() > before);
+        let Some(cursor) = page["native_cursor"].as_str() else {
+            break;
+        };
+        page = inventory
+            .append(json!({"items":[],"warnings":[]}), None, Some(cursor))
+            .unwrap();
+    }
+    assert!(omitted);
+    assert_eq!(seen.len(), inventory.assignments.len());
+}

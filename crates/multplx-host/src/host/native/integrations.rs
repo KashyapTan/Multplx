@@ -450,7 +450,7 @@ impl Inventory {
                     json!({"origin":native_origin(item,Some(scan)),
                         "effective":self.effective_native(id,provider,scan,item,project)})
                 } else if let Some(rule) = self.saved_rule(project, id) {
-                    json!({"origin":native_origin(&rule.item,None),"saved_only":true,"effective":{}})
+                    json!({"origin":native_origin(&rule.item,None),"effective":{}})
                 } else {
                     continue;
                 }
