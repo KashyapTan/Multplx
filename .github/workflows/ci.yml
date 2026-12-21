@@ -647,11 +647,12 @@ jobs:
           fi
 
   # PRs run the same checks in parallel, with no distributable upload.
+  # Two source builds can take 35 minutes before the install and upgrade tests.
   homebrew-pr:
     name: Homebrew full installation
     if: github.event_name == 'pull_request'
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - &checkout_package
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -688,7 +689,7 @@ jobs:
       - tests-timing-aggregate
       - invariants
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     outputs:
       digest: ${{ steps.package.outputs.digest }}
       tag: ${{ steps.package.outputs.tag }}
