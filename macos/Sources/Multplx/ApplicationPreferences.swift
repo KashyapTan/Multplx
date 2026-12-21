@@ -261,6 +261,7 @@ final class ApplicationPreferences {
     func decide(_ proposal: ApplicationState.Proposal, allow: Bool,
                 reviewed: ApplicationHandoff? = nil, perform: @escaping (ApplicationHandoff) -> Void = { _ in }) {
         guard state?.pending.contains(proposal) == true,
+              !allow || !proposal.hasHiddenServerArguments,
               !allow || !proposal.needsToolReview || ReviewedTool.validated(proposal) != nil,
               !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else { return }
         submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) {

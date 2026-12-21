@@ -131,6 +131,10 @@ private struct ApplicationProposalReview: View {
             } else {
                 ApplicationFields(fields: proposal.arguments, previous: model.state?.values ?? [:])
             }
+            let hiddenArguments = proposal.hasHiddenServerArguments
+            if hiddenArguments {
+                Text("Some server arguments are private. Decline this request and configure the server in Settings without credentials in its arguments.")
+            }
             let stale = reviewed == .unavailable || reviewed != model.handoff(proposal)
             if stale {
                 Text("This request is unavailable or the account has changed. Review it again or decline.")
@@ -146,7 +150,7 @@ private struct ApplicationProposalReview: View {
                 Button("Decline") { model.decide(proposal, allow: false) }
                     .accessibilityIdentifier("settings-deny-change")
                 Button("Allow once") { model.decide(proposal, allow: true, reviewed: reviewed, perform: perform) }
-                    .disabled(stale || missingReview)
+                    .disabled(stale || missingReview || hiddenArguments)
                     .buttonStyle(AstraButtonStyle(primary: true))
                     .accessibilityIdentifier("settings-allow-change")
             }.disabled(!model.current)
@@ -177,8 +181,7 @@ struct ApplicationFields: View {
             return items.enumerated().flatMap { index, item -> [Row] in
                 let field = name + "[\(index)]"
                 if name == "server.args", case .string(let argument) = item {
-                    let prior = index > 0 ? items[index - 1].scalar as? String : nil
-                    switch ToolArgument(argument, previous: prior) {
+                    switch ToolArgument.requested(items, at: index) {
                     case .path(let option, let path):
                         let label = option.isEmpty ? field : field + " " + option + "="
                         return [Row(name: label, text: path, path: true)]

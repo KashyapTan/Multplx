@@ -400,7 +400,7 @@ extension ApplicationPreferencesTests {
 }
 
 extension NativeSessionTests {
-    @Test(arguments: ["set", "locate_project", "set_skill", "review_session"]) @MainActor
+    @Test(arguments: ["set", "locate_project", "set_skill", "review_session", "safeServer", "privateServer"]) @MainActor
     func applicationReviewRequiresExplicitDecision(operation: String) async throws {
         let name = "ApplicationReviewTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -408,6 +408,14 @@ extension NativeSessionTests {
         defaults.set(17, forKey: "chatTextSize")
         let peer = ApplicationPeer()
         switch operation {
+        case "safeServer", "privateServer":
+            let args = operation == "safeServer"
+                ? ["--config=/fixture/Project #2/config.json", "--pass-through", "/fixture/input"]
+                : ["--cookie", "/fixture/private-credential"]
+            try await peer.prepare("add_mcp", arguments: ["server": .object([
+                "name": .string("example"), "command": .string("/fixture/serve"), "transport": .string("stdio"),
+                "targets": .list([.string("codex")]), "args": .list(args.map(ApplicationValue.string))
+            ])])
         case "locate_project":
             try await peer.prepare(operation, arguments: ["project_id": .string("demo"), "path": .string("/fixture/private")])
         case "set_skill":
@@ -447,6 +455,14 @@ extension NativeSessionTests {
             #expect(visible("true → false"))
             try #require(allow.isEnabled)
             try allow.press()
+        case "safeServer":
+            #expect(allow.isEnabled && visible("--config=") && visible("Show path") && !visible("Private value"))
+            #expect(!visible("fixture"))
+        case "privateServer":
+            #expect(!allow.isEnabled && visible("Decline this request") && !visible("private-credential"))
+            let proposal = try #require(model.state?.pending.first)
+            model.decide(proposal, allow: true)
+            try #require(!model.busy)
         case "locate_project":
             #expect(allow.isEnabled && visible("Copy path") && !visible("/fixture/private"))
         case "set_skill":

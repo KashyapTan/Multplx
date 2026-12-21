@@ -75,7 +75,22 @@ struct ReviewedTool: Decodable, Identifiable {
     }
 }
 
+extension ToolArgument {
+    static func requested(_ items: [ApplicationValue], at index: Int) -> Self {
+        guard case .string(let argument) = items[index] else { return .hidden }
+        let prior = index > 0 ? items[index - 1].scalar as? String : nil
+        return Self(argument, previous: prior, serverRequest: true)
+    }
+}
+
 extension ApplicationState.Proposal {
+    var hasHiddenServerArguments: Bool {
+        guard operation == "add_mcp" || operation == "library_add_local",
+              case .object(let server) = arguments["server"], let value = server["args"] else { return false }
+        guard case .list(let items) = value else { return true }
+        return items.indices.contains { ToolArgument.requested(items, at: $0) == .hidden }
+    }
+
     var needsToolReview: Bool {
         ["library_apply", "library_add_local", "native_apply", "library_remove", "set_skill", "edit_skill", "remove_skill",
          "set_mcp_enabled", "remove_mcp"].contains(operation)
