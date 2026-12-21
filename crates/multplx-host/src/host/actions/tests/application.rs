@@ -635,7 +635,7 @@ fn mcp_enablement_binds_the_host_review_pin_and_keeps_it_private() {
         &main,
         "add",
         "add_mcp",
-        json!({"server":{"targets":["codex"],"transport":"stdio",
+        json!({"server":{"targets":["codex","claude","cursor"],"transport":"stdio",
         "name":"test","command":executable}}),
     );
     let list = json!({"action":"inspect","operation":"mcp"});
@@ -676,8 +676,37 @@ fn mcp_enablement_binds_the_host_review_pin_and_keeps_it_private() {
         .is_err()
     );
     approve(&mut host, &main, "enable-again", "set_mcp_enabled", args);
-    let activated = agent(&mut host, &main, "activated", list);
+    let activated = agent(&mut host, &main, "activated", list.clone());
     assert_eq!(activated["items"][0]["codexEnabled"], true);
+    let disable =
+        json!({"name":"test","revision":activated["items"][0]["revision"],"enabled":false});
+    let preview = agent(
+        &mut host,
+        &main,
+        "off",
+        json!({"action":"preview","operation":"set_mcp_enabled","arguments":disable}),
+    );
+    assert_eq!(preview["reviewed_tools"][0]["providers"], json!(["codex"]));
+    approve(&mut host, &main, "disable", "set_mcp_enabled", disable);
+    let off = agent(&mut host, &main, "disabled", list.clone());
+    assert_eq!(off["items"][0]["codexEnabled"], false);
+    let remove = json!({"name":"test","revision":off["items"][0]["revision"]});
+    let preview = agent(
+        &mut host,
+        &main,
+        "delete",
+        json!({"action":"preview","operation":"remove_mcp","arguments":remove}),
+    );
+    let reviewed = &preview["reviewed_tools"][0];
+    assert_eq!(reviewed["remove"], true);
+    let profiles = reviewed["providers"].as_array().unwrap();
+    assert_eq!(profiles.len(), 3);
+    for provider in ["codex", "claude", "cursor"] {
+        assert!(profiles.contains(&json!(provider)));
+    }
+    approve(&mut host, &main, "remove", "remove_mcp", remove);
+    assert_eq!(agent(&mut host, &main, "removed", list)["items"], json!([]));
+    assert!(executable.is_file());
 }
 
 #[test]
@@ -1097,4 +1126,206 @@ fn skill_edits_review_literal_references_and_never_record_credentials() {
     let after = read(&mut host);
     assert_eq!(after["history"][0]["operation"], "edit_skill");
     assert!(!after.to_string().contains("MY_API_KEY"));
+}
+
+#[test]
+fn stale_permission_and_concurrency_approvals_cannot_overwrite_new_defaults() {
+    let (_tmp, mut host, main) = fixture();
+    for (setting, key, old, first, second) in [
+        (
+            "permissions",
+            "permission",
+            json!("full_access"),
+            json!("workspace_edit"),
+            json!("read_only"),
+        ),
+        ("concurrency", "limit", json!(8), json!(6), json!(4)),
+    ] {
+        let operation = format!("save_{setting}");
+        let inspect = json!({"action":"inspect","operation":setting});
+        let initial = agent(&mut host, &main, setting, inspect.clone());
+        assert_eq!(initial[key], old);
+        let request =
+            json!({"action":"invoke","operation":operation,"arguments":{"expected":old,key:first}});
+        let pending = agent(
+            &mut host,
+            &main,
+            &format!("first-{setting}"),
+            request.clone(),
+        );
+        assert_eq!(pending["status"], "pending");
+        approve(
+            &mut host,
+            &main,
+            &operation,
+            &operation,
+            json!({"expected":old,key:second}),
+        );
+        let decision = json!({"action":"decide","id":pending["id"],"allow":true});
+        let cursor = host.store.cursor();
+        assert!(app(&mut host, &format!("late-{setting}"), decision).is_err());
+        assert_eq!(cursor, host.store.cursor());
+        denied(&mut host, &main, &format!("repeat-{setting}"), request);
+        let current = agent(&mut host, &main, &format!("current-{setting}"), inspect);
+        assert_eq!(current[key], second);
+    }
+}
+
+#[test]
+fn provider_and_update_proposals_cannot_claim_account_or_activation_authority() {
+    let (_tmp, mut host, main) = fixture();
+    for operation in ["providers", "usage"] {
+        let view = agent(
+            &mut host,
+            &main,
+            operation,
+            json!({"action":"inspect","operation":operation}),
+        );
+        assert!(
+            view["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["provider"] == "codex")
+        );
+        assert!(!view.to_string().contains("cli:fixture"));
+        assert!(!view.to_string().contains(&"a".repeat(64)));
+    }
+    for (operation, arguments) in [
+        ("connect", json!({"provider":"codex"})),
+        (
+            "rollback",
+            json!({"component":"codex","expected":"fixture"}),
+        ),
+    ] {
+        let preview = agent(
+            &mut host,
+            &main,
+            operation,
+            json!({"action":"preview","operation":operation,"arguments":arguments}),
+        );
+        assert_eq!(preview["requires_approval"], true);
+        assert_eq!(preview["arguments"], arguments);
+    }
+    for (operation, arguments) in [
+        ("connect", json!({"provider":"codex","preview":false})),
+        (
+            "rollback",
+            json!({"component":"unknown","expected":"fixture"}),
+        ),
+        (
+            "recover",
+            json!({"component":"codex","expected":"fixture","approve_codex_hooks":true}),
+        ),
+    ] {
+        denied(
+            &mut host,
+            &main,
+            "invalid",
+            json!({"action":"invoke","operation":operation,"arguments":arguments}),
+        );
+    }
+    assert!(host.runs.is_empty());
+    assert_eq!(read(&mut host)["pending"], json!([]));
+}
+
+#[test]
+fn native_inventory_explains_unavailability_and_reviews_exclusion_replacement() {
+    let (_tmp, mut host, main) = fixture();
+    let mut state = host.store.state().clone();
+    let item = |name: &str| NativeCapability {
+        name: name.into(),
+        id: format!("app:private-{name}"),
+        kind: "app".into(),
+        ..Default::default()
+    };
+    crate::host::native::record(
+        &mut state.native,
+        "codex",
+        &state.providers["codex"],
+        vec![
+            NativeCapability {
+                enabled: Some(false),
+                ..item("Disabled")
+            },
+            NativeCapability {
+                authenticated: Some(false),
+                ..item("Signed out")
+            },
+            NativeCapability {
+                accessible: Some(false),
+                ..item("Denied")
+            },
+            NativeCapability {
+                partial: true,
+                ..item("Partial")
+            },
+            NativeCapability {
+                excludable: true,
+                enabled: Some(true),
+                accessible: Some(true),
+                ..item("Managed")
+            },
+        ],
+    );
+    host.store.commit(state).unwrap();
+    let list = json!({"action":"inspect","operation":"library_list"});
+    let inventory = agent(&mut host, &main, "inventory", list.clone());
+    assert!(!inventory.to_string().contains("private-"));
+    let row = |view: &Value, name: &str| {
+        view["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    for (name, reason) in [
+        ("Disabled", "Disabled"),
+        ("Signed out", "Sign in"),
+        ("Denied", "Unavailable"),
+        ("Partial", "incomplete"),
+    ] {
+        assert!(
+            row(&inventory, name)["reason"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+    }
+    let change = |r: &Value, enabled: bool, role: &str| json!({"choices":[{"id":r["id"],"revision":r["revision"],"providers":["codex"],"roles":[role],"enabled":enabled}]});
+    let selected = row(&inventory, "Managed");
+    let exclude = change(&selected, false, "reviewer");
+    denied(
+        &mut host,
+        &main,
+        "wrong-route",
+        json!({"action":"invoke","operation":"library_apply","arguments":exclude}),
+    );
+    let preview = |host: &mut Host, id: &str, arguments: &Value| {
+        agent(
+            host,
+            &main,
+            id,
+            json!({"action":"preview","operation":"native_apply","arguments":arguments}),
+        )["reviewed_tools"][0]
+            .clone()
+    };
+    assert!(
+        preview(&mut host, "exclude", &exclude)["effect"]
+            .as_str()
+            .unwrap()
+            .contains("Exclude")
+    );
+    approve(&mut host, &main, "save-exclusion", "native_apply", exclude);
+    let saved = row(&agent(&mut host, &main, "saved", list), "Managed");
+    assert_eq!(saved["saved_enabled"], false);
+    let restore = change(&saved, true, "implementer");
+    let review = preview(&mut host, "restore", &restore);
+    assert_eq!(review["roles"], json!(["implementer"]));
+    let effect = review["effect"].as_str().unwrap();
+    assert!(
+        effect.contains("Restore") && effect.contains("Replaces") && effect.contains("reviewer")
+    );
 }

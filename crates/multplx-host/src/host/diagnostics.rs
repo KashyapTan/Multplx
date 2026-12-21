@@ -98,6 +98,14 @@ impl Failure {
                 true,
                 "Check provider service status and retry later.",
             ),
+            // Losing the transport during a turn does not prove that the
+            // provider never received it. Do not invite a blind retry.
+            Transport if operation == "execution" => (
+                "transport",
+                "Connection",
+                false,
+                "Check the CLI connection and reconcile pending work in the conversation before retrying.",
+            ),
             Transport => (
                 "transport",
                 "Connection",
@@ -135,6 +143,13 @@ impl Failure {
                 "Integrations",
                 false,
                 "Review the provider’s integration policy and refresh tool discovery.",
+            ),
+            // Driver controls can become stale even on a current installation.
+            Stale if operation == "execution" => (
+                "recovery",
+                "Execution",
+                false,
+                "Refresh the conversation and verify the current turn and pending actions before continuing.",
             ),
             Unsupported | Stale => (
                 "installation",
@@ -221,17 +236,20 @@ impl Host {
         let (custom_certificate, proxy) = environment::network_status();
         let recovery = self.validate_session_recovery(provider);
         let state = self.store.state();
+        let checked_at_ms = now();
         let usage = state
             .verified_account(provider)
+            .filter(|account| account.source() == super::AuthSource::Cli)
             .filter(|account| {
                 installation
                     .as_ref()
                     .is_some_and(|cli| cli.sha256 == account.digest)
             })
-            .and_then(|account| account.usage.as_ref());
+            .and_then(|account| account.usage.as_ref())
+            .filter(|reading| (1..=checked_at_ms).contains(&reading.observed_at_ms));
         Ok(json!({
             "provider": provider,
-            "checked_at_ms": now(),
+            "checked_at_ms": checked_at_ms,
             "executable": installation.as_ref().and_then(|i| i.path.to_str()),
             "origin": installation.as_ref().map(|i| &i.origin),
             "custom_certificate": custom_certificate,
@@ -248,6 +266,247 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{Reply, Request, Target, VERSION};
+
+    fn open_host() -> (tempfile::TempDir, Host, Target) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut host = Host::open(&temp.path().join("workspace")).unwrap();
+        let hello = json!({"v":VERSION, "op":"hello", "id":"hello"});
+        let request = Request::decode(hello.to_string().as_bytes()).unwrap();
+        let Ok(Reply::Snapshot { snapshot, .. }) = host.handle(&request) else {
+            panic!("hello failed")
+        };
+        let target = snapshot
+            .agents
+            .into_iter()
+            .find(|a| a.target.task_id == "main")
+            .unwrap()
+            .target;
+        (temp, host, target)
+    }
+
+    fn inspect(host: &mut Host, target: &Target, id: &str, action: Value) -> Result<Value, Fault> {
+        let frame =
+            json!({"v":VERSION, "id":id, "op":"settings", "target":target, "action":action});
+        let request = Request::decode(frame.to_string().as_bytes()).unwrap();
+        let Reply::Settings {
+            value,
+            id: returned,
+        } = host.handle(&request)?
+        else {
+            panic!("expected settings reply")
+        };
+        assert_eq!(returned, id);
+        Ok(value)
+    }
+
+    #[test]
+    fn diagnostics_actions_match_the_failed_operation_and_never_echo_input() {
+        let (_temp, mut host, target) = open_host();
+        let before = host.store.cursor();
+        let cases = [
+            (
+                "cursor",
+                Error::CursorWorkspace,
+                "workspace_trust",
+                "Workspace trust",
+                false,
+                "trust its contents",
+            ),
+            (
+                "codex",
+                Error::Policy,
+                "permission",
+                "Permissions",
+                false,
+                "permission mode",
+            ),
+            (
+                "codex",
+                Error::CodexPermissionHook,
+                "hooks",
+                "Hooks",
+                false,
+                "administrator",
+            ),
+            (
+                "claude",
+                Error::ClaudeInventory,
+                "tools",
+                "Integrations",
+                false,
+                "refresh tool discovery",
+            ),
+            (
+                "codex",
+                Error::Unsupported,
+                "installation",
+                "CLI",
+                false,
+                "compatible version",
+            ),
+            ("cursor", Error::Busy, "busy", "Provider", true, "finish"),
+            (
+                "cursor",
+                Error::CursorAmbient("private-fixture-command"),
+                "configuration",
+                "Configuration",
+                false,
+                "validate the profile",
+            ),
+            (
+                "codex",
+                Error::Stale,
+                "recovery",
+                "Execution",
+                false,
+                "current turn",
+            ),
+            (
+                "claude",
+                Error::Transport,
+                "transport",
+                "Connection",
+                false,
+                "reconcile pending work",
+            ),
+        ];
+        for (index, (provider, error, category, capability, retryable, advice)) in
+            cases.into_iter().enumerate()
+        {
+            host.last_failure
+                .insert(provider.into(), Failure::execution(&error));
+            host.diagnostics
+                .insert(provider.into(), "private-fixture-provider-output".into());
+            let action = json!({"kind":"provider_diagnostics","provider":provider});
+            let report = inspect(&mut host, &target, &format!("check-{index}"), action)
+                .map_err(|e| e.1)
+                .unwrap();
+            assert_eq!(report["provider"], provider);
+            let failure = &report["last_failure"];
+            assert_eq!(failure["operation"], "execution");
+            assert_eq!(failure["category"], category);
+            assert_eq!(failure["capability"], capability);
+            assert_eq!(failure["retryable"], retryable);
+            assert!(failure["recommendation"].as_str().unwrap().contains(advice));
+            assert!(
+                failure["at_ms"].as_u64().unwrap() <= report["checked_at_ms"].as_u64().unwrap()
+            );
+            assert!(!report.to_string().contains("private-fixture"));
+        }
+        assert_eq!(host.store.cursor(), before);
+        assert!(host.runs.is_empty());
+        let verification = Failure::probe(&Error::Stale, false, false);
+        assert_eq!(verification.category, "installation");
+        let discovery = Failure::probe(&Error::Transport, true, true);
+        assert!(discovery.retryable);
+        assert!(discovery.recommendation.contains("network"));
+    }
+
+    #[test]
+    fn diagnostics_keep_verified_observation_times_but_withhold_private_context() {
+        let (temp, mut host, target) = open_host();
+        let candidate = temp.path().join("private-fixture-cli");
+        std::fs::write(&candidate, b"inert test data").unwrap();
+        host.registry.adopt("codex", &candidate).unwrap();
+        let digest = host.registry.digest("codex").unwrap();
+        let observed = now() - 120_000;
+        let sample = serde_json::from_value(json!({
+            "observed_at_ms":observed, "allowed":true,
+            "details":{"organization":"private-fixture-workspace","remaining":"123.456"}
+        }))
+        .unwrap();
+        let mut state = host.store.state().clone();
+        state.providers.insert(
+            "codex".into(),
+            crate::host::setup::Account {
+                identity: "cli:private-fixture-binding".into(),
+                cli_profile: Some("private-fixture-profile".into()),
+                display: Some("private-fixture-label".into()),
+                usage: Some(sample),
+                digest: digest.clone(),
+                ..Default::default()
+            },
+        );
+        host.store.commit(state).unwrap();
+        host.last_failure.insert(
+            "codex".into(),
+            Failure::probe(
+                &Error::CodexPreference("private-fixture-preference"),
+                false,
+                false,
+            ),
+        );
+        let local = json!({"kind":"provider_diagnostics","provider":"codex"});
+        let projected = inspect(&mut host, &target, "local", local.clone())
+            .map_err(|e| e.1)
+            .unwrap();
+        assert!(projected["executable"].is_string());
+        assert_eq!(projected["last_usage_at_ms"], observed);
+        assert_eq!(projected["last_failure"]["operation"], "verification");
+        let action = json!({"kind":"application", "request":{
+            "action":"external", "request":{"action":"inspect", "operation":"diagnostics",
+            "arguments":{"provider":"codex"}}}});
+        // The CLI is not authorized in a new workspace. A diagnostic read
+        // must respect that boundary even if it omits all private fields.
+        assert!(matches!(inspect(&mut host, &target, "external", action),
+            Err(Fault(_, message)) if message.contains("authorization")));
+        let request = crate::application::Request::Inspect {
+            operation: "diagnostics".into(),
+            arguments: [("provider".into(), json!("codex"))].into(),
+        };
+        let mut next = host.store.state().clone();
+        let remote = host
+            .agent_application(&mut next, &target, "agent", &request)
+            .unwrap();
+        let rows = remote["providers"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["last_failure"], projected["last_failure"]);
+        assert_eq!(rows[0]["last_usage_at_ms"], observed);
+        assert!(rows[0].get("executable").is_none());
+        assert!(!remote.to_string().contains("private-fixture"));
+        assert!(!remote.to_string().contains("123.456"));
+        assert!(!remote.to_string().contains(temp.path().to_str().unwrap()));
+        for (index, (verified, pin, timestamp)) in [
+            (false, digest.as_str(), observed),
+            (true, "old-release", observed),
+            (true, digest.as_str(), 0),
+            (true, digest.as_str(), u64::MAX),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut state = host.store.state().clone();
+            let account = state.providers.get_mut("codex").unwrap();
+            account.verification_required = !verified;
+            account.digest = pin.to_owned();
+            account.usage.as_mut().unwrap().observed_at_ms = timestamp;
+            host.store.commit(state).unwrap();
+            let result = inspect(&mut host, &target, &format!("stale-{index}"), local.clone())
+                .map_err(|e| e.1)
+                .unwrap();
+            assert!(result["last_usage_at_ms"].is_null());
+        }
+        // A binding without a CLI profile pin, or a legacy private account
+        // with the same CLI digest, must never lend its last reading.
+        for identity in ["cli:private-fixture-binding", "private-fixture-legacy"] {
+            let mut state = host.store.state().clone();
+            let account = state.providers.get_mut("codex").unwrap();
+            account.identity = identity.into();
+            account.cli_profile = None;
+            account.usage.as_mut().unwrap().observed_at_ms = observed;
+            host.store.commit(state).unwrap();
+            let result = host.current_diagnostics("codex").map_err(|e| e.1).unwrap();
+            assert!(result["last_usage_at_ms"].is_null());
+        }
+        let mut stale = target;
+        stale.revision += 1;
+        assert!(matches!(
+            inspect(&mut host, &stale, "wrong-target", local),
+            Err(Fault("stale_target", _))
+        ));
+        assert!(host.runs.is_empty());
+    }
 
     #[test]
     fn local_check_never_starts_a_provider_or_exports_profile_data() {
