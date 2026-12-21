@@ -522,3 +522,43 @@ fn old_private_state_is_quarantined_across_a_restart() {
     assert_eq!(state.chats[MAIN].account.as_deref(), Some("legacy"));
     assert!(host.runs.is_empty());
 }
+
+#[test]
+fn login_renewal_advice_is_scoped_to_a_confirmed_rejection() {
+    use crate::providers::{Error, Event, Observation};
+    for provider in ["codex", "claude", "cursor"] {
+        let mut saved = account("cli:original");
+        let observe = |saved: &mut Account, event| {
+            if provider == "cursor" {
+                saved
+                    .invalidate_plan(&event, None)
+                    .map_err(|e| e.1)
+                    .unwrap()
+            } else {
+                saved.fence_identity(provider, &event)
+            }
+        };
+        assert!(!observe(&mut saved, Observation::Failure(Error::Outage)));
+        assert_eq!(saved.login_advice(), None);
+        assert!(observe(
+            &mut saved,
+            Observation::Event(Event::Blocked(Error::InvalidAuth))
+        ));
+        assert_eq!(saved.login_advice(), Some(RENEW));
+        let restored: Account = serde_json::from_value(json!(&saved)).unwrap();
+        assert!(restored.verification_required);
+        assert_eq!(restored.login_advice(), None);
+        assert!(observe(
+            &mut saved,
+            Observation::Event(Event::Account("cli:other".into()))
+        ));
+        assert_eq!(saved.login_advice(), None);
+        assert!(observe(
+            &mut saved,
+            Observation::Failure(Error::InvalidAuth)
+        ));
+        assert_eq!(saved.login_advice(), Some(RENEW));
+        assert!(observe(&mut saved, Observation::Event(Event::SignedOut)));
+        assert_eq!(saved.login_advice(), None);
+    }
+}

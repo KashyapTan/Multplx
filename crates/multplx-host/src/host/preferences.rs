@@ -396,8 +396,7 @@ impl Account {
             self.set_plan(false)?;
             // A revoked charge approval cannot repair a stale login.
             // Recheck the original identity first, then review the plan.
-            self.verification_required = true;
-            self.usage = None;
+            self.hold_login(observation);
         }
         Ok(drift)
     }

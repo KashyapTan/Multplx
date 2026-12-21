@@ -39,7 +39,11 @@ impl Adapter {
     pub(super) fn catalog_limit(&self) -> usize {
         if self.config.existing_codex.is_none() {
             MAX_FRAME_BYTES
-        } else if self.waiting.values().any(|r| *r == Rpc::Plugins) {
+        } else if self
+            .waiting
+            .values()
+            .any(|r| matches!(r, Rpc::Plugins | Rpc::InstalledPlugins))
+        {
             MARKETPLACE
         } else {
             // Full app/list/updated notifications can arrive even in a turn.
@@ -84,7 +88,13 @@ impl Adapter {
             return Err(Error::Oversize);
         }
         let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Oversize)?;
-        if envelope.error.is_some() {
+        if envelope.error.is_some()
+            || bytes.len() > NOTIFICATION
+                && !matches!(
+                    envelope.id.and_then(|id| self.catalog_rpc(id)),
+                    Some(Rpc::Plugins | Rpc::InstalledPlugins)
+                )
+        {
             return Err(Error::Oversize);
         }
         let (id, rpc, result) = match (
@@ -114,7 +124,7 @@ impl Adapter {
             }
             _ => return Err(Error::Oversize),
         };
-        if rpc == Rpc::Plugins {
+        if matches!(rpc, Rpc::Plugins | Rpc::InstalledPlugins) {
             let result = if self.project_plugins(result).is_some() {
                 json!({"marketplaces":[{"plugins":[]}]})
             } else {
@@ -123,6 +133,10 @@ impl Adapter {
             return Ok(json!({"id":id,"result":result}));
         }
         if bytes.len() > DECODE {
+            if matches!(rpc, Rpc::Apps | Rpc::Installed) {
+                let result = self.project_apps(result, rpc == Rpc::Installed);
+                return Ok(json!({"id":id,"result":result}));
+            }
             if matches!(rpc, Rpc::Skills | Rpc::Mcp) {
                 return Err(Error::Oversize);
             }
@@ -134,6 +148,46 @@ impl Adapter {
         self.accepts_large_catalog(&frame)
             .then_some(frame)
             .ok_or(Error::Oversize)
+    }
+
+    // A single app page can carry many megabytes of branding. Borrow the
+    // rows, project only fields used by discovery and let its pagination
+    // checks consume the original cursor, including repeat detection.
+    fn project_apps(&mut self, result: &RawValue, installed: bool) -> Option<Value> {
+        let page: AppPage = serde_json::from_str(result.get()).ok()?;
+        let rows = if installed { page.apps } else { page.data }?;
+        for chunk in rows.0.chunks(128) {
+            let mut projected = Vec::with_capacity(chunk.len());
+            for row in chunk {
+                let Ok(app) = serde_json::from_str::<App>(row.get()) else {
+                    self.discovery.partial = true;
+                    continue;
+                };
+                projected.push(json!({
+                    "id": small(app.id), "name": small(app.name),
+                    "runtimeName": small(app.runtime_name),
+                    "enabled":app.enabled, "callable":app.callable,
+                    "isEnabled":app.is_enabled, "isInstalled":app.is_installed,
+                    "isAccessible":app.is_accessible, "isAuthenticated":app.is_authenticated
+                }));
+            }
+            self.discovery.apps(&Value::Array(projected), installed);
+        }
+        let mut result = if installed {
+            json!({"apps":[]})
+        } else {
+            json!({"data":[]})
+        };
+        if let Some(cursor) = page.next_cursor {
+            // Allow JSON escapes but never allocate an oversized opaque token.
+            let token = (cursor.get().len() <= 6 * 4096 + 2)
+                .then(|| serde_json::from_str::<String>(cursor.get()).ok())
+                .flatten()
+                .filter(|token| token.len() <= 4096);
+            self.discovery.partial |= token.is_none();
+            result["nextCursor"] = json!(token);
+        }
+        Some(result)
     }
 
     fn project_plugins(&mut self, result: &RawValue) -> Option<()> {
@@ -176,6 +230,32 @@ fn small(v: Option<&RawValue>) -> Option<String> {
         .flatten()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppPage<'a> {
+    #[serde(borrow)]
+    data: Option<Rows<'a, 32768>>,
+    #[serde(borrow)]
+    apps: Option<Rows<'a, 32768>>,
+    #[serde(borrow)]
+    next_cursor: Option<&'a RawValue>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct App<'a> {
+    #[serde(borrow)]
+    id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    name: Option<&'a RawValue>,
+    #[serde(borrow)]
+    runtime_name: Option<&'a RawValue>,
+    enabled: Option<bool>,
+    callable: Option<bool>,
+    is_enabled: Option<bool>,
+    is_installed: Option<bool>,
+    is_accessible: Option<bool>,
+    is_authenticated: Option<bool>,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Plugin<'a> {
@@ -313,6 +393,100 @@ mod tests {
             matches!(&events[0], Output::Event(Event::NativeInventory(rows)) if rows.iter().any(|r|r.id=="plugin:guide@local" && r.installed==Some(true)))
         );
     }
+    #[test]
+    fn oversized_app_and_installed_catalogs_keep_cursor_and_account_status() {
+        let mut a = adapter();
+        a.request(Rpc::Apps, json!({}));
+        let asset = "x".repeat(9 * MAX_FRAME_BYTES);
+        let page = format!(
+            r#"{{"id":1,"result":{{"data":[{{"name":"Authorized","id":"work","isEnabled":true,"isInstalled":false,"isAccessible":true,"isAuthenticated":true,"description":"{asset}"}}],"nextCursor":"second"}}}}"#
+        );
+        let compact = a.large_frame(page.as_bytes()).unwrap();
+        assert!(compact.to_string().len() < 128);
+        let next = a.frame(compact).unwrap();
+        assert!(
+            matches!(&next[..], [Output::Send(v)] if v["method"]=="app/list" && v["params"]["cursor"]=="second")
+        );
+        drop(page);
+        a.frame(json!({"id":2,"result":{"data":[{"id":"late","name":"Late"}],"nextCursor":null}}))
+            .unwrap();
+        assert!(matches!(a.waiting.get(&3), Some(Rpc::Installed)));
+        let installed = format!(
+            r#"{{"id":3,"result":{{"apps":[{{"id":"docs","runtimeName":"Guide","enabled":true,"callable":false,"future":"{asset}"}}]}}}}"#
+        );
+        let compact = a.large_frame(installed.as_bytes()).unwrap();
+        assert!(compact.to_string().len() < 128);
+        a.frame(compact).unwrap();
+        drop(installed);
+        assert!(matches!(a.waiting.get(&4), Some(Rpc::InstalledPlugins)));
+        assert_eq!(a.frame_limit(), MARKETPLACE);
+        let plugins = format!(
+            r#"{{"id":4,"result":{{"marketplaces":[{{"plugins":[{{"id":"tool@org","name":"Example","installed":true,"enabled":true,"description":"{asset}"}}]}}]}}}}"#
+        );
+        let compact = a.large_frame(plugins.as_bytes()).unwrap();
+        assert!(compact.to_string().len() < 128);
+        a.frame(compact).unwrap();
+        assert_eq!(a.frame_limit(), NOTIFICATION);
+        assert!(matches!(a.waiting.get(&5), Some(Rpc::Servers)));
+        a.frame(json!({"id":5,"result":{"data":[]}})).unwrap();
+        let out = a.frame(json!({"id":6,"result":{"data":[]}})).unwrap();
+        let Output::Event(Event::NativeInventory(rows)) = &out[0] else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 4);
+        assert!(!rows.iter().any(|row| row.partial));
+        assert!(rows.iter().any(|row| row.id == "app:work"
+            && row.installed == Some(false)
+            && row.enabled == Some(true)
+            && row.authenticated == Some(true)
+            && row.accessible == Some(true)));
+        assert!(rows.iter().any(|row| row.id == "app:late"));
+        assert!(rows.iter().any(|row| row.id == "app:docs"
+            && row.name == "Guide"
+            && row.installed == Some(true)
+            && row.accessible == Some(false)));
+        assert!(rows.iter().any(|row| row.id == "plugin:tool@org"
+            && row.installed == Some(true)
+            && row.enabled == Some(true)));
+    }
+
+    #[test]
+    fn oversized_app_page_marks_incomplete_rows_and_preserves_valid_entries() {
+        let mut a = adapter();
+        a.request(Rpc::Apps, json!({}));
+        let page = format!(
+            r#"{{"id":1,"result":{{"data":[{{"id":"good","name":"Valid"}},{{"id":"ignored","isAccessible":"bad"}}],"nextCursor":"{}"}}}}"#,
+            "x".repeat(DECODE)
+        );
+        let compact = a.large_frame(page.as_bytes()).unwrap();
+        assert!(compact.to_string().len() < 128);
+        a.frame(compact).unwrap();
+        assert!(a.discovery.partial);
+        assert!(matches!(a.waiting.get(&2), Some(Rpc::Installed)));
+        let out = a
+            .discovered(Rpc::NativeSkills, &json!({"data":[]}))
+            .unwrap();
+        assert!(
+            matches!(&out[0],Output::Event(Event::NativeInventory(rows)) if rows.len()==1 && rows[0].id=="app:good" && rows[0].partial)
+        );
+    }
+
+    #[test]
+    fn installed_marketplace_size_exception_is_bound_to_its_request() {
+        let mut a = adapter();
+        a.request(Rpc::InstalledPlugins, json!({}));
+        a.request(Rpc::Apps, json!({}));
+        let mut bytes = Vec::with_capacity(NOTIFICATION + 1);
+        for (id, accepted) in [(1, true), (2, false), (99, false)] {
+            bytes.clear();
+            bytes.extend_from_slice(
+                format!(r#"{{"id":{id},"result":{{"marketplaces":[]}}}}"#).as_bytes(),
+            );
+            bytes.resize(NOTIFICATION + 1, b' ');
+            assert_eq!(a.large_frame(&bytes).is_ok(), accepted);
+        }
+    }
+
     #[test]
     fn large_catalog_cannot_swallow_a_turn_or_answer_a_different_request() {
         let mut a = adapter();

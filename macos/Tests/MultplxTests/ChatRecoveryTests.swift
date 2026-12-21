@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -175,5 +176,80 @@ extension ChatRecoveryTests {
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
         await #expect(throws: NativeHostError.self) { try await chat.replaceSession(agent.target) }
         #expect(await peer.writes.isEmpty)
+    }
+}
+
+@MainActor @Suite struct ChatAccountReviewTests {
+    private func account(_ harness: ChatHarness, state: String = "verification_required") -> NativeProviderInfo {
+        var info = NativeProviderInfo(id: harness.rawValue, state: state)
+        info.supportsCLILogin = true
+        info.authSource = "cli"
+        info.account = "private-binding"
+        info.reason = "unrelated diagnostic"
+        info.version = "1"
+        info.models = ["test-model"]
+        return info
+    }
+
+    @Test(arguments: ChatHarness.allCases)
+    func reviewOpensOnlyThePausedProviderAndDoesNotResume(_ provider: ChatHarness) async throws {
+        let main = ChatFixture.agent(provider: provider == .codex ? "claude" : "codex")
+        var worker = ChatFixture.agent("worker", state: "interrupted", turn: nil, provider: provider.rawValue)
+        worker.paused = true
+        worker.reason = "Renew the original CLI login before resuming."
+        worker.queue = [.init(id: "pending", text: "Keep paused", held: false)]
+        var snapshot = ChatFixture.projection([main, worker])
+        snapshot.providers = ChatHarness.allCases.map { account($0) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: folder.appending(path: "home"), transport: peer)
+        let workspace = Workspace(demo: true, host: host)
+        workspace.chat.bind(host: host)
+        await host.refresh()
+        let controls = ChatSessionControls(controller: workspace.chat, agent: worker, writable: true)
+        let view = HostedView(controls.environment(workspace).environment(\.accessibilityEnabled, true),
+                              width: 760, height: 120)
+        defer { view.close() }
+        try await view.pressWidget("Review \(provider.displayName) account")
+        try await view.wait(for: "provider settings") { workspace.sheet != nil }
+        guard case .accountReview(let selected) = workspace.sheet else {
+            Issue.record("The paused chat opened the wrong settings pane")
+            return
+        }
+        #expect(selected == provider)
+        #expect(workspace.sheet?.isSettings == true)
+        let labels = view.widgetElements().flatMap { [$0.label, $0.value, $0.help] }.joined(separator: " ")
+        #expect(!labels.contains("private-binding"))
+        #expect(!labels.contains("unrelated diagnostic"))
+        #expect(workspace.chat.agent(for: worker.target) == worker)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func reviewRequiresLivePausedMessagesAndUnambiguousVerification() async throws {
+        var main = ChatFixture.agent(state: "interrupted", turn: nil)
+        main.paused = true
+        main.queue = [.init(id: "pending", text: "Keep paused", held: false)]
+        var snapshot = ChatFixture.projection([main])
+        snapshot.providers = [account(.codex)]
+        let (chat, _) = try await ChatFixture.open(snapshot)
+        #expect(chat.accountReview(for: main.target) == .codex)
+        #expect(chat.accountReview(for: ChatFixture.agent(revision: 1, turn: nil).target) == nil)
+        var unknown = account(.codex)
+        unknown.authSource = nil
+        for info in [account(.codex, state: "connected"), account(.claude), unknown] {
+            snapshot.providers = [info]
+            let (other, _) = try await ChatFixture.open(snapshot)
+            #expect(other.accountReview(for: main.target) == nil)
+        }
+        snapshot.providers = [account(.codex)]
+        var offline = ChatFixture.projection([main], readOnly: true)
+        offline.providers = snapshot.providers
+        let (readOnly, _) = try await ChatFixture.open(offline)
+        #expect(readOnly.accountReview(for: main.target) == nil)
+        main.paused = false
+        snapshot.agents = [main]
+        let (active, _) = try await ChatFixture.open(snapshot)
+        #expect(active.accountReview(for: main.target) == nil)
     }
 }

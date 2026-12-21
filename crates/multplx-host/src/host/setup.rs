@@ -32,6 +32,9 @@ pub(super) struct Account {
     pub codex_workspace_approved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verification_required: bool,
+    /// Display advice only for the current, confirmed credential rejection.
+    #[serde(skip)]
+    pub(super) login_rejected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,7 +402,7 @@ impl Host {
                             "Review your previous sign-in and the installed CLI account before moving saved work.".into()
                         }
                     } else {
-                        state.upgrades.blocked(&p.id).unwrap_or_else(|| accounts::VERIFY.into())
+                        state.upgrades.blocked(&p.id).unwrap_or_else(|| account.login_advice().unwrap_or(accounts::VERIFY).into())
                     }
                 }));
             } else if let Some(account) = state.verified_account(&p.id) {
@@ -625,7 +628,11 @@ impl Host {
                         return Err(reason.into());
                     }
                 }
-                if !refresh && state.providers[provider].verification_required {
+                if !refresh
+                    && let Some(saved) = state.providers.get_mut(provider)
+                    && saved.verification_required
+                {
+                    saved.login_rejected = false;
                     Self::hold_queues(state, provider);
                 }
                 operation.provider = provider.clone();
@@ -960,8 +967,7 @@ impl Host {
                     && account.cli_profile.as_deref() == Some(profile)
                     && Some(&account.identity) == config.account.as_ref()
                 {
-                    account.verification_required = true;
-                    account.usage = None;
+                    account.hold_login(&crate::providers::Observation::Failure(error));
                     if config.provider == "cursor"
                         && matches!(error, Error::Auth | Error::InvalidAuth)
                     {

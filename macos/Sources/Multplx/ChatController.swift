@@ -130,6 +130,14 @@ extension NativeAgent {
         return matches.first
     }
 
+    func accountReview(for target: NativeTarget) -> ChatHarness? {
+        guard isReady, target.turnID == nil, let agent = queueAgent(target),
+              agent.canResumeQueue, agent.allowsConversation, !agent.queue.isEmpty,
+              let info = provider(agent), info.accountSource == .cli,
+              ProviderAccount(info).status == .verificationRequired else { return nil }
+        return ChatHarness(rawValue: agent.provider)
+    }
+
     func providerReady(_ agent: NativeAgent) -> Bool {
         provider(agent)?.models(for: agent.role).isEmpty == false
     }

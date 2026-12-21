@@ -226,6 +226,21 @@ impl Peer {
             }
             "configRequirements/read" => json!({"requirements":null}),
             "account/read" if self.controls.join("hold-account-read").exists() => return,
+            "account/read"
+                if self.controls.join("auth-revoked").exists()
+                    || self.controls.join("auth-outage").exists() =>
+            {
+                let message = if self.controls.join("auth-revoked").exists() {
+                    "access token has been revoked (fixture-detail)"
+                } else {
+                    "authentication service HTTP 503 (fixture-detail)"
+                };
+                println!(
+                    "{}",
+                    json!({"id":id,"error":{"code":-32603,"message":message}})
+                );
+                return;
+            }
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }

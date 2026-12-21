@@ -481,8 +481,12 @@ impl Host {
         let state = self.store.state();
         let target = state.chats[MAIN].agent.target.clone();
         let mut input = json!(args);
-        if input.to_string().len() > 32 * 1024 || settings::sensitive(&input.to_string()) {
-            return Err("Use a smaller request without credentials.".into());
+        let encoded = input.to_string();
+        let invalid_input = "Use a smaller request without credentials.";
+        if encoded.len() > 32 * 1024
+            || (!matches!(op.route, Settings) && settings::sensitive(&encoded))
+        {
+            return Err(invalid_input.into());
         }
         let mut binding =
             json!({"request":[name,args,target.home_id,target.generation,target.revision]});
@@ -502,6 +506,22 @@ impl Host {
                 input["kind"] = json!(name);
                 let action: SettingsAction = serde_json::from_value(input).map_err(|_| invalid)?;
                 match &action {
+                    // Only decoded skill instructions can contain documentation
+                    // references. Use the editor's scanner on the original text,
+                    // before preview, persistence or approval.
+                    SettingsAction::EditSkill {
+                        skill_id,
+                        revision,
+                        instructions,
+                    } => {
+                        if settings::sensitive(skill_id)
+                            || settings::sensitive(revision)
+                            || crate::library::skills::sensitive(&instructions.0)
+                        {
+                            return Err("Remove credentials before submitting skill text.".into());
+                        }
+                    }
+                    _ if settings::sensitive(&encoded) => return Err(invalid_input.into()),
                     SettingsAction::SaveModels { defaults, expected } => {
                         state.validate_defaults(defaults, expected)?;
                         if settings::defaults(&self.home)? != settings::parse_defaults(expected)? {
@@ -518,11 +538,6 @@ impl Host {
                         if usize::from(*expected) != state.tree.concurrency() =>
                     {
                         return Err(CHANGED.into());
-                    }
-                    SettingsAction::EditSkill { instructions, .. }
-                        if crate::library::skills::sensitive(&instructions.0) =>
-                    {
-                        return Err("Remove credentials before submitting skill text.".into());
                     }
                     SettingsAction::AddMcp { server } => {
                         settings::validate_mcp_add(server)?;

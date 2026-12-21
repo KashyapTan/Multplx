@@ -604,3 +604,148 @@ fn mid_turn_peer_loss_fences_only_the_uncertain_worker_even_after_restart() {
                 ))
     );
 }
+
+fn authentication_failure(revoked: bool) {
+    let lab = Lab::new();
+    let mut h = setup(&lab);
+    h.select_model();
+    h.queue("initial request");
+    let before = h.idle();
+    let account = &codex(&before)["account"];
+    let session = &main_target(&before)["session_id"];
+    assert!(account.is_string() && session.is_string());
+    let (marker, category, state, capability) = if revoked {
+        (
+            "auth-revoked",
+            "invalid_auth",
+            "verification_required",
+            "Credentials",
+        )
+    } else {
+        ("auth-outage", "outage", "connected", "Service")
+    };
+    let check_diagnostics = |h: &mut Host, operation: &str| {
+        let report = extensions::read(h, json!({"kind":"provider_diagnostics","provider":"codex"}));
+        let failure = &report["last_failure"];
+        assert_eq!(failure["operation"], operation);
+        assert_eq!(failure["category"], category);
+        assert_eq!(failure["capability"], capability);
+        assert_eq!(failure["retryable"], !revoked);
+        assert!(
+            failure["recommendation"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        );
+        let public = report.to_string();
+        assert!(!public.contains("fixture-detail"));
+        assert!(!public.contains("retain this exact request"));
+    };
+    lab.mark(marker);
+    let request = json!({"op":"send","id":"held","target":main_target(&before),"mode":"queue","text":"retain this exact request"});
+    let receipt = h.accept(request.clone());
+    let blocked = h.until(|s| agent(s, "main")["paused"] == true);
+    let chat = agent(&blocked, "main");
+    let queue = &chat["queue"];
+    assert_eq!(queue.as_array().unwrap().len(), 1);
+    assert_eq!(queue[0]["text"], request["text"]);
+    assert_eq!(chat["messages"], agent(&before, "main")["messages"]);
+    assert_eq!(codex(&blocked)["state"], state);
+    assert_eq!(codex(&blocked)["account"], *account);
+    assert_eq!(main_target(&blocked)["session_id"], *session);
+    assert_eq!(
+        codex(&blocked)["execution_blocked"]
+            .as_bool()
+            .unwrap_or(false),
+        revoked
+    );
+    let reason = chat["reason"].as_str().unwrap();
+    if revoked {
+        assert!(reason.contains("original account") && reason.contains("CLI login"));
+        assert!(reason.contains("verify"));
+        assert_eq!(codex(&blocked)["reason"], reason);
+    } else {
+        assert!(reason.contains("temporarily unavailable"));
+        assert!(!reason.contains("login"));
+    }
+    assert_eq!(h.accept(request.clone()), receipt);
+    assert!(!blocked.to_string().contains("fixture-detail"));
+    check_diagnostics(&mut h, "execution");
+    if revoked {
+        assert!(codex(&blocked)["usage"].is_null());
+        h.reject(json!({"op":"resume","target":main_target(&blocked),"account":account}));
+    }
+    let verify = json!({"op":"verify_account","provider":"codex","target":main_target(&blocked),"account":account});
+    let declined = h.reject(verify.clone());
+    assert_eq!(declined["code"], "invalid_state");
+    assert!(
+        declined["message"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    );
+    assert!(!declined.to_string().contains("fixture-detail"));
+    check_diagnostics(&mut h, "verification");
+    let still_blocked = h.read("snapshot");
+    assert_eq!(codex(&still_blocked)["state"], state);
+    assert_eq!(codex(&still_blocked)["account"], *account);
+    assert_eq!(main_target(&still_blocked)["session_id"], *session);
+    assert_eq!(agent(&still_blocked, "main")["paused"], true);
+    assert_eq!(agent(&still_blocked, "main")["queue"], *queue);
+    assert_eq!(lab.inputs(), ["initial request"]);
+    assert!(!lab.events().iter().any(|e| e["event"] == "thread/resume"));
+    fs::remove_file(lab.controls.join(marker)).unwrap();
+    if revoked {
+        // The original CLI account has renewed its sign-in externally.
+        // A different account must never inherit the paused message.
+        lab.mark("switch-org");
+        h.reject(verify.clone());
+        let wrong = h.read("snapshot");
+        assert_ne!(agent(&wrong, "main")["reason"], reason);
+        assert_ne!(codex(&wrong)["reason"], reason);
+        assert_eq!(codex(&wrong)["account"], *account);
+        assert_eq!(main_target(&wrong)["session_id"], *session);
+        assert_eq!(agent(&wrong, "main")["queue"], *queue);
+        assert_eq!(lab.inputs(), ["initial request"]);
+        fs::remove_file(lab.controls.join("switch-org")).unwrap();
+        h.accept(verify);
+    }
+    let restored = h.read("snapshot");
+    assert_eq!(codex(&restored)["account"], *account);
+    assert_eq!(codex(&restored)["state"], "connected");
+    assert_eq!(agent(&restored, "main")["queue"], *queue);
+    assert_eq!(lab.inputs(), ["initial request"]);
+    let retry =
+        json!({"op":"resume","id":"resume-held","target":main_target(&restored),"account":account});
+    let retry_receipt = h.accept(retry.clone());
+    let done = h.idle();
+    assert_eq!(h.accept(request), receipt);
+    assert_eq!(h.accept(retry), retry_receipt);
+    assert!(replied(&done, "main", "retain this exact request"));
+    assert_eq!(codex(&done)["account"], *account);
+    assert_eq!(main_target(&done)["session_id"], *session);
+    h.quit();
+    lab.no_children();
+    cli::no_auth_changes(&lab);
+    assert_eq!(
+        lab.inputs(),
+        ["initial request", "retain this exact request"]
+    );
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "thread/resume")
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the Codex peer"]
+fn revoked_login_requires_original_account_verification_before_retry() {
+    authentication_failure(true);
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the Codex peer"]
+fn temporary_auth_outage_preserves_verified_identity_and_retries_once() {
+    authentication_failure(false);
+}

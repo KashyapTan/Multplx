@@ -89,10 +89,12 @@ struct RuntimeSetup: View {
     @AppStorage(MacPreference.privateChatLinks.rawValue) private var privateLinks = false
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
-         section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil) {
+         section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil,
+         reviewProvider: ChatHarness? = nil) {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
+        _reviewProvider = State(initialValue: reviewProvider)
         _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
         _instructions = State(initialValue: PersonalInstructions(host: workspace.host, demo: workspace.demo))
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))

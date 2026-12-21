@@ -999,3 +999,98 @@ fn active_native_items_lead_bounded_tool_pages_past_2048_entries() {
     assert!(crossed);
     assert_eq!(ids.len(), count);
 }
+
+#[test]
+fn skill_edits_review_literal_references_and_never_record_credentials() {
+    let (tmp, mut host, main) = fixture();
+    let source = tmp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: task-example\ndescription: Fixture description\n---\nOriginal instructions.",
+    )
+    .unwrap();
+    approve(
+        &mut host,
+        &main,
+        "import",
+        "import_skill",
+        json!({"path":source}),
+    );
+    let skills = agent(
+        &mut host,
+        &main,
+        "skills",
+        json!({"action":"inspect","operation":"skills"}),
+    );
+    let row = &skills["items"][0];
+    let edit = |action: &str, body: &str| {
+        json!({"action":action,"operation":"edit_skill",
+        "arguments":{"skill_id":row["id"],"revision":row["revision"],"instructions":body}})
+    };
+
+    let before = read(&mut host);
+    let cursor = host.store.cursor();
+    for body in [
+        "Use $MY_API_KEY\nTOKEN=private-fixture",
+        "API_KEY=${env:API_KEY:-private-fixture}",
+        "Authorization: Bearer private-fixture",
+        "See /tools/api-key-helper\npassword = \"private-fixture\"",
+        "sk-private-fixture",
+    ] {
+        for action in ["validate", "preview", "invoke"] {
+            let input = edit(action, body);
+            let request = crate::application::Request::untrusted(input.clone()).unwrap();
+            assert!(!format!("{request:?}").contains("private-fixture"));
+            let fault = host
+                .call(
+                    &main,
+                    "blocked",
+                    "mx_application",
+                    json!({"request":input.to_string()}),
+                )
+                .unwrap_err();
+            assert!(!fault.1.contains("private-fixture"));
+        }
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(read(&mut host), before);
+    assert!(
+        !serde_json::to_string(host.store.state())
+            .unwrap()
+            .contains("private-fixture")
+    );
+
+    let text = "Use $MY_API_KEY and /tools/api-key-helper.\nAPI_KEY=${env:API_KEY}\nTOKEN=<placeholder>\nAuthorization: Bearer $MY_API_KEY";
+    for action in ["validate", "preview"] {
+        let preview = agent(&mut host, &main, action, edit(action, text));
+        assert_eq!(preview["requires_approval"], true);
+        assert_eq!(preview["arguments"]["instructions"], text);
+    }
+    let proposal = agent(&mut host, &main, "edit", edit("invoke", text));
+    assert_eq!(proposal["status"], "pending");
+    let path = host
+        .home
+        .join("artifacts/settings/config/skills/task-example/SKILL.md");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("Original instructions.")
+    );
+    assert_eq!(
+        read(&mut host)["pending"][0]["arguments"]["instructions"],
+        text
+    );
+    let public = agent(&mut host, &main, "pending", json!({"action":"read"}));
+    assert!(!public.to_string().contains("MY_API_KEY"));
+    app(
+        &mut host,
+        "save",
+        json!({"action":"decide","id":proposal["id"],"allow":true}),
+    )
+    .unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().ends_with(text));
+    let after = read(&mut host);
+    assert_eq!(after["history"][0]["operation"], "edit_skill");
+    assert!(!after.to_string().contains("MY_API_KEY"));
+}

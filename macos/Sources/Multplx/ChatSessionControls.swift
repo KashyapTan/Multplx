@@ -4,6 +4,7 @@ struct ChatSessionControls: View {
     @ObservedObject var controller: ChatController
     let agent: NativeAgent
     let writable: Bool
+    @Environment(Workspace.self) private var workspace: Workspace?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var replacement: NativeTarget?
     @State private var recovery: NativeTarget?
@@ -20,6 +21,7 @@ struct ChatSessionControls: View {
     }
 
     var body: some View {
+        let review = writable && workspace != nil ? controller.accountReview(for: agent.target) : nil
         HStack(spacing: 10) {
             if ChatActivityIndicator.shouldShow(active: agent.isWorking,
                                                  primaryVisible: agent.target.taskID == "main", reduceMotion: reduceMotion) {
@@ -39,7 +41,14 @@ struct ChatSessionControls: View {
                 AstraIconButton("Check delivery", icon: "refresh") { Task { await controller.refresh() } }
                     .accessibilityIdentifier("chat-check-delivery")
             }
-            if writable && controller.canReplaceSession(agent.target) {
+            if let review, let workspace {
+                Button("Review \(review.displayName) account") {
+                    guard controller.accountReview(for: agent.target) == review else { return }
+                    workspace.sheet = .accountReview(review)
+                }
+                .help("Open Models & accounts to verify the original \(review.packageName) account. Messages stay paused.")
+                .accessibilityIdentifier("chat-review-account-\(review.rawValue)")
+            } else if writable && controller.canReplaceSession(agent.target) {
                 Button("New session…") { replacement = agent.target }
                     .help("Keep this conversation and its queue while replacing the provider session.")
                     .accessibilityIdentifier("chat-replace-session")
@@ -57,7 +66,7 @@ struct ChatSessionControls: View {
                 .disabled(!writable || !controller.canManageQueue(agent.target))
                 .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
                 .accessibilityIdentifier("chat-stop")
-            } else if agent.canResumeQueue {
+            } else if review == nil && agent.canResumeQueue {
                 let intent = AgentResume(agent.target, in: controller.snapshot)
                 Button {
                     guard let intent else { return }

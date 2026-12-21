@@ -7,6 +7,7 @@ enum SectionTab { case chat, agents, tasks }
 
 enum WorkspaceSheet: Identifiable {
     case setup, modelSetup, librarySetup, activity, conversations(ChatHarness)
+    case accountReview(ChatHarness)
     case tasks, companion, agent(GraphAgentSelection)
     case reviewGroup(ReviewGroup, String, String)
 
@@ -14,6 +15,7 @@ enum WorkspaceSheet: Identifiable {
         switch self {
         case .setup: "workspace-setup"
         case .modelSetup: "model-setup"
+        case .accountReview(let provider): "account-review-\(provider.rawValue)"
         case .librarySetup: "library-setup"
         case .activity: "workspace-activity"
         case .reviewGroup(_, _, let route): route
@@ -31,7 +33,7 @@ enum WorkspaceSheet: Identifiable {
 
     var isSettings: Bool {
         switch self {
-        case .setup, .modelSetup, .librarySetup: true
+        case .setup, .modelSetup, .accountReview, .librarySetup: true
         default: false
         }
     }
@@ -729,6 +731,9 @@ struct OrbitSheet: View {
                 case .modelSetup:
                     RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
                                  section: .models, displayLimit: viewport)
+                case .accountReview(let provider):
+                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                                 section: .models, displayLimit: viewport, reviewProvider: provider)
                 default:
                     destination(sheet)
                         .workspaceScale(workspace.zoom.scale)
@@ -770,7 +775,7 @@ struct OrbitSheet: View {
                            send: workspace.send, answer: workspace.answer,
                            focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
             } else { unavailable() }
-        case .setup, .modelSetup, .librarySetup:
+        case .setup, .modelSetup, .accountReview, .librarySetup:
             EmptyView()
         }
     }
