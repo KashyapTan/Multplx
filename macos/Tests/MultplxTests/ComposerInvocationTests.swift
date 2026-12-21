@@ -335,3 +335,105 @@ struct ComposerInvocationTests {
         #expect(history.allSatisfy { !$0.title.contains("PRIVATE") && $0.output?.contains("PRIVATE") != true })
     }
 }
+
+extension ComposerInvocationTests {
+    @Test func toolBrowserPagesSkillsAndReturnsOnlyTheChosenCommand() async throws {
+        var rows = (0..<ComposerTools.pageSize).map { row(name: "report-\($0)", native: "$report-\($0)") }
+        rows.append(row(name: "report-weekly", native: "$report-weekly"))
+        rows.append(row(name: "lookup", kind: "tool", native: "@lookup"))
+        let peer = ExtensionSettingsPeer([
+            .catalog(try catalog(rows)), .catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
+        ])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let agent = try #require(host.snapshot?.main)
+        let draft = MessageDraft()
+        draft.text = "Review trends"
+        let tools = ComposerTools()
+        tools.show()
+        await tools.load(host: host, agent: agent, draft: draft)
+
+        // Mount the real browser in a hidden window instead of displaying a
+        // separate popover outside the test host.
+        var choices = [ComposerChoice]()
+        let view = HostedView(ComposerToolBrowser(tools: tools, agent: agent, draft: draft) { choices.append($0) }
+            .environment(\.accessibilityEnabled, true), width: 404, height: 434)
+        defer { view.close() }
+        func pageShows(_ range: String) -> Bool {
+            view.widgetElements().contains { $0.id == "composer-tool-pages" && $0.value == range }
+        }
+        let size = ComposerTools.pageSize
+        let first = "1–\(size) of \(size + 1)"
+        let last = "\(size + 1)–\(size + 1) of \(size + 1)"
+        func choice(_ name: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "composer-tool-" + name && $0.role == .button && $0.isEnabled }
+        }
+        // These three states have different commands at index zero.
+        try await view.clickButton("Tools")
+        try await view.wait(for: "one tool") { tools.count == 1 && choice("lookup") != nil }
+        try await view.clickButton("Skills")
+        try await view.wait(for: "first page of skills") { pageShows(first) && choice("report-0") != nil }
+        try await view.pressWidget("Next")
+        try await view.wait(for: "last page") { pageShows(last) && choice("report-weekly") != nil }
+        #expect(tools.results.map(\.name) == ["report-weekly"])
+        #expect(choices.isEmpty && draft.text == "Review trends")
+        var keyboard = [ComposerChoice]()
+        tools.accept { keyboard.append($0) }
+        #expect(keyboard.map(\.invocation) == [.request("$report-weekly")])
+
+        let frame = try #require(choice("report-weekly")?.frame)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let hit = view.host.accessibilityHitTest(center) as AnyObject
+        #expect(hit.accessibilityIdentifier?() == "composer-tool-report-weekly")
+        let point = view.host.convert(view.window.convertPoint(fromScreen: center), from: nil)
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        try #require(!frame.isEmpty && scroll.convert(scroll.visibleRect, to: view.host).contains(point))
+        try view.click(point)
+        try await view.wait(for: "single selection") { choices.count == 1 }
+        let selected = try #require(choices.first)
+        #expect(selected.skill && selected.name == "report-weekly")
+        #expect(choices == keyboard)
+        let action = try #require(selected.invocation)
+        try action.apply(to: draft, replacing: tools.replacement)
+        #expect(draft.text == "$report-weekly Review trends")
+        #expect(!draft.sending && draft.deliveryID == nil)
+        #expect(await peer.kinds == ["library_list", "skills"])
+    }
+
+    @Test func historyPreservesWorkerSearchAndDraftWhileShowingCurrentActivity() async throws {
+        var agent = ChatFixture.agent("child")
+        agent.messages = [
+            .init(id: "selected", role: "user", text: "Check", status: "sent", attachments: [reference]),
+            .init(id: "exec:tool:skill-read:1", role: "system", text: "Automatic skill read · lint", status: "completed")
+        ]
+        let draft = MessageDraft()
+        draft.text = "Review @lint"
+        draft.attachments = [ChatAttachment(reference: reference)]
+        let tools = ComposerTools()
+        tools.update(token(draft.text))
+        tools.show()
+        let view = HostedView(ComposerToolBrowser(tools: tools, agent: agent, draft: draft) { _ in
+            Issue.record("Reviewing history selected a tool")
+        }.environment(\.accessibilityEnabled, true), width: 404, height: 434)
+        defer { view.close() }
+        func visible(_ phrase: String) -> Bool {
+            view.widgetElements().contains { $0.label.contains(phrase) || $0.value.contains(phrase) }
+        }
+        try await view.wait(for: "worker and provider guidance") {
+            visible("For " + agent.name) && visible("Use $name")
+        }
+        try await view.clickButton("History")
+        try await view.wait(for: "skill history and current turn") {
+            visible("Activity in this chat") && visible("This turn · Automatic skill read · lint")
+                && visible("Selecting or mentioning a tool doesn’t confirm a run.")
+        }
+        let refresh = try #require(view.widgetElements().first { $0.label == "Refresh skills and tools" })
+        #expect(!refresh.isEnabled)
+        try await view.clickButton("All")
+        try await view.wait(for: "retained search") { tools.tab == .all && tools.query == "lint" }
+        try await view.clickButton("Close skills and tools")
+        try await view.wait(for: "dismissed picker") { !tools.presented }
+        #expect(draft.text == "Review @lint" && !draft.busy)
+        #expect(draft.attachments.map(\.reference) == [reference])
+    }
+}

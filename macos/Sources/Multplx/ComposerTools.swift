@@ -270,13 +270,18 @@ struct ComposerSuggestions: View {
                             LazyVStack(spacing: 3) {
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                                     entry(row, highlighted: tools.highlight == index && row.enabled)
-                                        .id(index)
                                 }
                             }
                         }
                         .frame(height: inline ? CGFloat(min(rows.count, 3) * 51) : nil)
-                        .onChange(of: tools.highlight) { _, index in proxy.scrollTo(index) }
-                        .onChange(of: rows.first?.id) { _, _ in proxy.scrollTo(0, anchor: .top) }
+                        // A position can name a different command after filtering or paging.
+                        // Keep scroll targets and accessibility actions tied to the same item.
+                        .onChange(of: tools.highlight) { _, index in
+                            if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
+                        }
+                        .onChange(of: rows.first?.id) { _, first in
+                            if let first { proxy.scrollTo(first, anchor: .top) }
+                        }
                     }
                 }
                 if tools.count > ComposerTools.pageSize {
