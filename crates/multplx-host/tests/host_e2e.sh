@@ -50,8 +50,8 @@ if [[ $mode != --build-only ]]; then
   export MULTPLX_TEST_CLAUDE_SHA256="${pin%% *}"
   pin="$(shasum -a 256 "$MULTPLX_TEST_CURSOR_PEER")"
   export MULTPLX_TEST_CURSOR_NODE_SHA256="${pin%% *}"
-  export MULTPLX_TEST_CLI_PROFILE=1
 fi
+export MULTPLX_TEST_CLI_PROFILE=1
 pin="$(shasum -a 256 "$peer")"
 export MULTPLX_TEST_CODEX_SHA256="${pin%% *}"
 if [[ $mode == --coverage ]]; then
@@ -64,25 +64,28 @@ if [[ $mode == --build-only ]]; then
   printf '%s\n' "$host" "$peer"
 else
   unset MX_CAPACITY_CASE MX_CAPACITY_COUNT
-  shared_providers=1
-  if [[ $(uname -s) == Darwin ]]; then shared_providers=2; fi
   "${runner[@]}" -p multplx-host --features host-fixtures --test host_e2e -- \
-    --include-ignored --test-threads=1 --color=never --format=pretty | awk -v shared_providers="$shared_providers" '
+    --include-ignored --test-threads=1 --color=never --format=pretty | awk '
       { print }
-      /^test controlled::accounts::claude_private_login .* ok$/ { claude = 1 }
-      /^test controlled::accounts::cursor_private_login .* ok$/ { cursor = 1 }
+      /^test controlled::accounts::claude_cli_login .* ok$/ { claude = 1 }
+      /^test controlled::accounts::cursor_cli_login .* ok$/ { cursor = 1 }
       /^test controlled::accounts::(claude|cursor)_(scoped_decision|stop_resume_and_steer|nested_question_and_answer) .* ok$/ { sessions++ }
       /^test controlled::accounts::recovery::(claude|cursor)_(crash_does_not_replay|changed_identity_cannot_receive_retained_work) .* ok$/ { recovery++ }
       /^test controlled::accounts::recovery::cursor_(replaced_profile|requires_current_consent).* ok$/ { consent++ }
       /^test controlled::accounts::borrowed_profiles_never_fall_back_to_private_login .* ok$/ { borrowed = 1 }
-      /^test controlled::accounts::expired_private_(claude|cursor) .* ok$/ { expired++ }
+      /^test controlled::accounts::expired_cli_(claude|cursor) .* ok$/ { expired++ }
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
       /^test controlled::cli::four_workers_share_cli_profile .* ok$/ { workers = 1 }
-      /^test controlled::library::(codex|claude|cursor)_private .* ok$/ { matrix++ }
+      /^test controlled::library::(codex|claude|cursor)_clean_cli .* ok$/ { matrix++ }
       /^test controlled::library::startup::.* ok$/ { startup++ }
       /^test controlled::library::compatibility::.* ok$/ { compatibility++ }
-      /^test controlled::library::(codex|claude)_cli .* ok$/ { shared++ }
+      /^test controlled::library::(codex|claude|cursor)_cli .* ok$/ { shared++ }
       /^test controlled::library::(skip_|denied_|project_|checkout_).* ok$/ { controls++ }
+      /^test controlled::enterprise::(codex|claude|cursor)_orchestrator .* ok$/ { pairs += 3 }
+      /^test controlled::enterprise::cursor_workspace_trust_.* ok$/ { trust = 1 }
+      /^test controlled::enterprise::claude_discovery_.* ok$/ { connector = 1 }
+      /^test controlled::enterprise::native_apps_.* ok$/ { apps = 1 }
+      /^test controlled::enterprise::timeout_before_submission_.* ok$/ { retry = 1 }
       /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
@@ -91,8 +94,9 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
-        if (!(startup == 3 && compatibility == 2 && expired == 2 && workers)) exit 1
-        if (!(matrix == 3 && shared == shared_providers && controls == 4)) exit 1
+        if (!(pairs == 9 && apps && retry && trust && connector)) exit 1
+        if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
+        if (!(matrix == 3 && shared == 3 && controls == 4)) exit 1
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1
         if (!(personal >= 4 && capacity && stale && nested && crash && update && continuity >= 4)) exit 1
       }

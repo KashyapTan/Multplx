@@ -343,7 +343,7 @@ extension MultplxUITests {
         let app = try await launchLibrary(reviewSetup: true)
         let invite = app.buttons["library-invite"]
         XCTAssertFalse(invite.exists)
-        try await connect(app)
+        try await connect(app, chooseFile: true)
         try requireSetup(invite.existsOrWait(timeout: 8), "Missing invitation after account verification")
         XCTAssertFalse(app.windows["Multplx"].sheets.firstMatch.exists)
         draft("Private draft", in: app)
@@ -369,7 +369,7 @@ extension MultplxUITests {
     @MainActor @objc
     func testLibraryInviteRequiresFreshReviewAfterTheSkillChanges() async throws {
         let app = try await launchLibrary(reviewSetup: true)
-        try await connect(app)
+        try await connect(app, chooseFile: true)
         try libraryClick("library-invite", in: app)
         try librarySearch("annual-report", in: app)
         try libraryStatus("annual-report", "Available", in: app)
@@ -405,6 +405,86 @@ extension MultplxUITests {
         XCTAssertEqual(remove.label, "Remove skill annual-report")
         remove.click()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        try await observed([])
+    }
+
+    @MainActor @objc
+    func testLibraryBulkAssignmentAutocompleteAndRemovalLeaveSourcesAvailable() async throws {
+        let app = try await launch(connectedChat: true, profile: "library")
+        try openLibrary(in: app)
+        func showLocalSkills() throws {
+            for (category, value) in [("Source", "Local files"), ("Type", "Skill")] {
+                try libraryClick("library-filters", in: app)
+                let submenu = app.menuItems[category]
+                try requireSetup(submenu.existsOrWait(timeout: 5), "Missing library filter " + category)
+                submenu.hover()
+                let item = app.menuItems[value]
+                try requireSetup(item.existsOrWait(timeout: 5), "Missing filter option " + value)
+                item.click()
+            }
+        }
+        try await waitForEvent("app/list")
+        try librarySearch("Slack", in: app)
+        XCTAssertTrue(element("library-status-Slack", app).existsOrWait(timeout: 10))
+        let query = app.textFields["library-search"]
+        try requireSetup(ownsForeground(app), "Lost foreground before clearing library search")
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        try showLocalSkills()
+        try libraryStatus("annual-report", "Available", in: app)
+        try libraryClick("library-select-visible", in: app)
+        XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
+        try libraryClick("library-review", in: app)
+        try libraryClick("library-apply", in: app)
+        for name in ["annual-report", "format-notes"] {
+            try libraryStatus(name, "Enabled", in: app)
+        }
+        closeSheet(app, "Done")
+        primary(app)
+        let editor = element("chat-composer", app)
+        let row = app.buttons["composer-tool-annual-report"]
+        let remove = app.buttons["chat-skill-remove"]
+        for prefix in ["/", "@"] {
+            draft("Keep " + prefix + "annual", in: app)
+            try requireSetup(row.existsOrWait(timeout: 8) && row.isEnabled, "Missing skill suggestion")
+            if prefix == "/" {
+                editor.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+            } else {
+                row.click()
+            }
+            try requireSetup(remove.existsOrWait(timeout: 5), "Autocomplete did not attach a skill")
+            XCTAssertEqual(remove.label, "Remove skill annual-report")
+            XCTAssertEqual(editor.value as? String, "Keep ")
+            remove.click()
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+        }
+        button("chat-composer-tools", app).click()
+        let search = app.textFields["composer-tool-search"]
+        try requireSetup(search.existsOrWait(timeout: 5) && ownsForeground(app), "Tool search unavailable")
+        search.click()
+        search.typeText("annual-report")
+        try requireSetup(row.existsOrWait(timeout: 8), "Missing skill in tool picker")
+        XCTAssertFalse(app.buttons["composer-tool-format-notes"].exists)
+        row.click()
+        try requireSetup(remove.existsOrWait(timeout: 5), "Picker did not attach a skill")
+        remove.click()
+        button("chat-composer-tools", app).click()
+        button("composer-tool-history", app).click()
+        XCTAssertTrue(element("composer-activity", app).existsOrWait(timeout: 5))
+        button("Close skills and tools", app).click()
+        try await observed([])
+        closeSheet(app)
+        try openLibrary(in: app)
+        try showLocalSkills()
+        try libraryClick("library-select-visible", in: app)
+        XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
+        try libraryClick("library-remove-selected", in: app)
+        try reviewShows("Original files", in: app)
+        try libraryClick("library-confirm-remove", in: app)
+        for name in ["annual-report", "format-notes"] {
+            try libraryStatus(name, "Available", in: app)
+        }
         try await observed([])
     }
 

@@ -61,6 +61,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var projects: [NativeProject] = []
     @NativeList var groups: [NativeProjectGroup] = []
     var inboxCounts: NativeEventCounts?
+    var applicationRevision: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -68,6 +69,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case agents, questions, evidence, providers, projects, groups
         case modelRequests = "model_requests"
         case inboxCounts = "inbox_counts"
+        case applicationRevision = "application_revision"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -125,9 +127,10 @@ struct NativePreferences: Codable, Equatable, Sendable {
     var providers: [String]?
     var canReduceAccess: Bool?
     var workerPermission, workerPermissionLimit: String?
+    var options: [String: String]?
 
     enum CodingKeys: String, CodingKey {
-        case model, effort, permission, permissions, editable, revision, reason, providers
+        case model, effort, permission, permissions, editable, revision, reason, providers, options
         case canReduceAccess = "can_reduce_access"
         case workerPermission = "worker_permission", workerPermissionLimit = "worker_permission_limit"
     }
@@ -178,20 +181,37 @@ struct NativeEvidence: Codable, Equatable, Sendable, Identifiable {
 struct NativeAccountUsage: Codable, Equatable, Sendable {
     let observedAtMs: UInt64
     let allowed: Bool?
+    var details: UsageDetails?
     let primary, secondary, primaryResetAt, secondaryResetAt, primaryMinutes, secondaryMinutes: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case primary, secondary, allowed, observedAtMs = "observed_at_ms"
+        case primary, secondary, allowed, details, observedAtMs = "observed_at_ms"
         case primaryResetAt = "primary_reset_at", secondaryResetAt = "secondary_reset_at"
         case primaryMinutes = "primary_minutes", secondaryMinutes = "secondary_minutes"
     }
 
     var allowance: String {
-        switch allowed {
+        if let restriction = details?.restriction { return restriction }
+        if allowed != false, let balance = details?.balance { return balance }
+        if allowed == nil && details?.hasUsage == true { return "Provider-managed usage" }
+        return switch allowed {
         case true: "Included usage available at last check"
         case false: "Included usage limit reached"
         case nil: "Included usage unverified"
         }
+    }
+}
+
+/// An ephemeral, non-billable check from the host. Never cache the account binding or label.
+struct NativeAccountPreview: Decodable, Equatable, Sendable {
+    let account: String
+    let accountDisplay, organization: String?
+    let matchesLegacy: Bool?
+    let verifiedAtMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case account, organization, accountDisplay = "account_display"
+        case matchesLegacy = "matches_legacy", verifiedAtMs = "verified_at_ms"
     }
 }
 
@@ -210,9 +230,14 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var planApproved = false
     var roles: [String]?
     var usage: NativeAccountUsage?
+    var verifiedAtMs: UInt64?
     var efforts: [String: [String]] = [:]
+    var controls: [String: [ModelControl]] = [:]
+    var preview: NativeAccountPreview?
+    var executionBlocked = false
     enum CodingKeys: String, CodingKey {
-        case id, state, models, reason, account, version, efforts, usage
+        case verifiedAtMs = "verified_at_ms"
+        case id, state, models, reason, account, version, efforts, usage, controls, preview
         case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
         case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
         case requiresPlanConsent = "requires_plan_consent", planApproved = "plan_approved"
@@ -220,7 +245,7 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
         case manualApprovalsUnavailable = "manual_approvals_unavailable"
         case supportsPrivateLogin = "supports_private_login", roles
         case canRetryPrivateLogin = "can_retry_private_login"
-        case cliProfile = "cli_profile"
+        case cliProfile = "cli_profile", executionBlocked = "execution_blocked"
     }
 }
 
@@ -242,11 +267,15 @@ extension NativeProviderInfo {
         requiresPlanConsent = try fields.decodeIfPresent(Bool.self, forKey: .requiresPlanConsent) ?? false
         planApproved = try fields.decodeIfPresent(Bool.self, forKey: .planApproved) ?? false
         roles = try fields.decodeIfPresent([String].self, forKey: .roles)
+        verifiedAtMs = try fields.decodeIfPresent(UInt64.self, forKey: .verifiedAtMs)
         usage = try fields.decodeIfPresent(NativeAccountUsage.self, forKey: .usage)
         version = try fields.decodeIfPresent(String.self, forKey: .version)
         connectID = try fields.decodeIfPresent(String.self, forKey: .connectID)
         loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
         models = try fields.decodeIfPresent([String].self, forKey: .models) ?? []
+        executionBlocked = try fields.decodeIfPresent(Bool.self, forKey: .executionBlocked) ?? false
+        preview = try fields.decodeIfPresent(NativeAccountPreview.self, forKey: .preview)
+        controls = try fields.decodeIfPresent([String: [ModelControl]].self, forKey: .controls) ?? [:]
         efforts = try fields.decodeIfPresent([String: [String]].self, forKey: .efforts) ?? [:]
     }
 
@@ -267,6 +296,8 @@ extension NativeProviderInfo {
         try fields.encodeIfPresent(version, forKey: .version)
         try fields.encode(models, forKey: .models)
         try fields.encode(efforts, forKey: .efforts)
+        if executionBlocked { try fields.encode(true, forKey: .executionBlocked) }
+        if !controls.isEmpty { try fields.encode(controls, forKey: .controls) }
     }
 }
 

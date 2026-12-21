@@ -100,9 +100,10 @@ impl Adapter {
                 {
                     return Err(Error::Stale);
                 }
-                if !v["apiKeySource"].is_null() && v["apiKeySource"] != "none" {
-                    return Err(Error::Billing);
-                }
+                self.identity
+                    .as_ref()
+                    .ok_or(Error::Auth)?
+                    .confirm_source(v)?;
                 let capabilities = v["capabilities"].as_array().ok_or(Error::Unsupported)?;
                 if !["interrupt_receipt_v1", "msg_lifecycle_v1"]
                     .iter()
@@ -117,11 +118,15 @@ impl Adapter {
                             .all(|name| name.as_str().is_some_and(|n| self.permitted(n)))
                     })
                     || !v["mcp_servers"].as_array().is_some_and(|servers| {
-                        servers.iter().all(|s| {
-                            s["name"] == "multplx"
-                                && s["source"] == "sdk"
-                                && s["status"] == "connected"
-                        }) && servers.len() == usize::from(!self.config.tools.is_empty())
+                        let mut sdk = servers.iter().filter(|s| s["name"] == "multplx");
+                        let valid = if self.config.tools.is_empty() {
+                            sdk.next().is_none()
+                        } else {
+                            sdk.next()
+                                .is_some_and(|s| s["source"] == "sdk" && s["status"] == "connected")
+                                && sdk.next().is_none()
+                        };
+                        valid && servers.iter().all(|s| s["name"].is_string())
                     })
                 {
                     return Err(Error::Policy);
@@ -136,7 +141,15 @@ impl Adapter {
                 return Err(Error::Policy);
             }
             "status" if v["status"] == "compacting" => "Compacting conversation",
-            "status" | "ui_invalidate" | "compact_boundary" | "session_state_changed" => {
+            "status"
+            | "ui_invalidate"
+            | "compact_boundary"
+            | "session_state_changed"
+            | "hook_started"
+            | "hook_progress"
+            | "hook_response"
+            | "mcp_server_status"
+            | "mcp_server_status_changed" => {
                 return Ok(vec![]);
             }
             "api_retry" => "Retrying the model request",
@@ -198,9 +211,8 @@ impl Adapter {
     fn assistant(&mut self, v: &Value) -> Reply {
         if let Some(err) = v["error"].as_str() {
             return Err(match err {
-                "authentication_failed" | "oauth_org_not_allowed" | "verification_required" => {
-                    Error::Auth
-                }
+                "oauth_org_not_allowed" => Error::OrganizationPolicy,
+                "authentication_failed" | "verification_required" => Error::Auth,
                 "billing_error" | "account_on_hold" => Error::Billing,
                 "rate_limit" => Error::Quota,
                 "model_not_found" => Error::Model,

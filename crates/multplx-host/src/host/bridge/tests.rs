@@ -41,6 +41,7 @@ fn launch_scope_is_a_ceiling_and_each_read_requires_a_current_copy() {
     let choices = rows
         .iter()
         .map(|row| LibraryChoice {
+            conversation_id: None,
             id: row["id"].as_str().unwrap().into(),
             revision: row["revision"].as_str().unwrap().into(),
             providers: vec!["codex".into()],
@@ -157,6 +158,7 @@ fn exact_review_and_scoped_cancellation() {
     host.bridge.running.insert(
         "test".into(),
         Job {
+            reads_skill: false,
             grant: None,
             target: target.clone(),
             call: "test".into(),
@@ -187,6 +189,7 @@ fn replacing_or_forgetting_credentials_invalidates_listed_and_pending_calls() {
         headers: Default::default(),
         literals: Default::default(),
         automatic: false,
+        options: Default::default(),
         url: "https://example.invalid/mcp".into(),
         bearer_env: Some("DIRECTORY_TOKEN".into()),
         allow: None,
@@ -230,6 +233,7 @@ fn rejected_grants_request_sign_in_and_never_forward_the_previous_accounts_resul
     let tmp = tempfile::tempdir().unwrap();
     let host = Host::open(&tmp.path().join("workspace")).unwrap();
     let mut job = Job {
+        reads_skill: false,
         target: host.store.state().chats[MAIN].agent.target.clone(),
         call: "call".into(),
         item: Some("service".into()),
@@ -315,6 +319,7 @@ fn running_lookup(host: &mut Host, target: &Target) -> Arc<AtomicBool> {
     host.bridge.running.insert(
         tools::request_id(target, "lookup"),
         Job {
+            reads_skill: false,
             target: target.clone(),
             call: "lookup".into(),
             item: Some("directory".into()),
@@ -421,4 +426,25 @@ fn stop_library_cancels_only_the_exact_job_and_suppresses_late_results() {
     assert!(!host.has_library_io(Some(&target)));
     assert!(host.has_library_io(Some(&other)));
     assert!(!neighbor.load(Ordering::Acquire));
+}
+
+#[test]
+fn skill_activity_reports_only_verified_public_fields() {
+    let value = Ok(json!({"name":"use-db", "text":"PRIVATE", "path":"/PRIVATE"}));
+    assert_eq!(
+        skill_activity(&value, false),
+        ("Automatic skill read · use-db".into(), "completed")
+    );
+    assert_eq!(
+        skill_activity(&value, true),
+        ("Selected skill read · use-db".into(), "completed")
+    );
+    assert_eq!(
+        skill_activity(&Ok(json!({"name":"/private/file"})), false).0,
+        "Automatic skill read"
+    );
+    assert_eq!(
+        skill_activity(&Err(Fault("stale", "PRIVATE".into())), false),
+        ("Skill read".into(), "failed")
+    );
 }

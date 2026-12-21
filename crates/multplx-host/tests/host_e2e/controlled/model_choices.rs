@@ -117,7 +117,7 @@ fn cross_provider_choice_leaves_other_work_on_its_saved_route() {
     let mut h = setup(&lab);
     let peer = std::env::var("MULTPLX_TEST_CLAUDE_PEER").unwrap();
     h.main(json!({"op":"adopt_provider","provider":"claude","path":peer}));
-    h.main(json!({"op":"connect","provider":"claude","auth_source":"private"}));
+    h.main(json!({"op":"connect","provider":"claude","auth_source":"cli"}));
     h.until(|s| {
         s["providers"]
             .as_array()

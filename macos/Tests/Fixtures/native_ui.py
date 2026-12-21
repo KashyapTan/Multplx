@@ -16,8 +16,8 @@ import subprocess
 import sys
 import time
 
-CASES = {"start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup"}
-FLAGS = {"finish-login", "finish-wait", "finish-main", "finish-scope", "finish-leaf", "foreign-queue"}
+CASES = {"enterprise", "start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup"}
+FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope", "finish-leaf", "foreign-queue"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
@@ -160,8 +160,8 @@ class Fixture:
             script.chmod(0o700)
         for name in (".zshrc", ".zprofile", ".bash_profile"):
             (root / "user" / name).write_text('echo startup >> "$HOME/forbidden"\n')
-        if profile == "signed-out":
-            (controls / "signed-out").touch()
+        if profile in ("signed-out", "enterprise"):
+            (controls / profile).touch()
         if profile == "conflict":
             # An unrelated file at the proposed root is never available for initialization.
             (root / "Workspace").write_text("Unrelated data.\n")

@@ -32,6 +32,9 @@ The production registry gates Claude and Cursor separately from controlled test 
 No protocol fixture verifies a real subscription, cost, permission to redistribute, sustained capacity or work continuing across Quit.
 An ad hoc signature cannot establish the protected distribution or authenticated background-service path.
 
+The library checks below record earlier adapter behavior, including private sign-ins and restricted startup flags.
+See [current native profiles](../mac-app.md#sharing-a-cli-profile) and [tool access](../mac-app.md#native-integrations-and-shared-tools) for connection and permission details.
+
 ### Controlled library checks
 
 Run `bash crates/multplx-host/tests/host_e2e.sh` to include the [library cases](../../crates/multplx-host/tests/host_e2e/controlled/library.rs).
@@ -40,10 +43,10 @@ The [local MCP server](../../crates/multplx-host/tests/fixtures/library_server.p
 Each origin supplies a skill, a supporting reference and a lookup server.
 The [peer](../../crates/multplx-host/examples/host_e2e/library.rs) must read the reference and use its value in an approved lookup to produce the expected answer.
 
-On macOS the suite pairs each of the three origins with private Codex, Claude Code and Cursor Agent destinations and shared Codex and Claude Code profiles.
-The main chat and a delegated researcher each run before and after host restart.
+On macOS the December 19 suite paired each of the three origins with private Codex, Claude Code and Cursor Agent destinations and shared Codex and Claude Code profiles.
+The main chat and a delegated researcher each ran before and after host restart.
 The server log distinguishes a start or list from a tool call.
-Separate cases check denial, changed and disabled sources, removal, role and project boundaries and read-only access.
+Separate cases checked denial, changed and disabled sources, removal, role and project boundaries and read-only access.
 On December 19, 2026 all eight focused `controlled::library::` cases passed on macOS.
 The five provider and profile combinations produced 60 approved lookups across the three origins and four turns.
 These fixtures cannot establish real account access, browser authorization or model selection of an appropriate tool.

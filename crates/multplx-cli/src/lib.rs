@@ -1,6 +1,7 @@
 //! Command-line dispatch for the Multplx Rust runtime.
 
 mod agent_transport;
+mod app;
 mod authority;
 mod bootstrap;
 mod chat_activity;
@@ -56,6 +57,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Pair with Multplx for Mac to read settings and propose changes.
+    App(app::Options),
     /// Inspect or revise a scoped coordinator domain.
     #[command(disable_help_flag = true)]
     Domain {
@@ -593,6 +596,7 @@ impl Cli {
     /// Runs the selected command.
     pub fn run(self) -> i32 {
         match self.command {
+            Command::App(options) => app::run(options),
             Command::RuntimeAbi => {
                 println!("{WRAPPER_RUNTIME_ABI}");
                 0

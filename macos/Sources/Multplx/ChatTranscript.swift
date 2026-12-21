@@ -118,16 +118,30 @@ enum ChatTranscript {
 }
 
 extension NativeMessage {
+    var skillRead: String? {
+        guard role == "system", id.contains(":tool:skill-read:") else { return nil }
+        for label in ["Selected skill read", "Automatic skill read", "Skill read"] {
+            if text == label { return label }
+            let prefix = label + " · "
+            guard text.hasPrefix(prefix) else { continue }
+            let name = text.dropFirst(prefix.count)
+            guard (1...128).contains(name.utf8.count), ActivityText.clean(text) == text,
+                  name.allSatisfy({ $0.isLetter || $0.isNumber || "._-".contains($0) }) else { return label }
+            return text
+        }
+        return nil
+    }
+
     /// Tool details stay in the expanded body. Never echo a provider title,
     /// tool id, argument, URL or result from an unrecognized record.
     func toolActivity(step: Int) -> ChatActivityEntry? {
         guard role == "system", id.contains(":tool:") else { return nil }
         let labels = ["Command", "File change", "File read", "File search", "Search",
                       "File move", "File deletion", "Web search", "Image generation",
-                      "Integration tool", "Workspace tool", "Tool call"]
+                      "Integration tool", "Workspace tool", "Tool call", "Skill invocation"]
         let prefix = "Command · exit "
         let code = text.hasPrefix(prefix) ? Int32(text.dropFirst(prefix.count)) : nil
-        let label = code != nil ? "Command" : labels.contains(text) ? text : "Tool call"
+        let label = skillRead ?? (code != nil ? "Command" : labels.contains(text) ? text : "Tool call")
         var title = "\(step). \(label)"
         var state = ChatActivityStatus.unknown
         var details = [String]()
@@ -143,11 +157,19 @@ extension NativeMessage {
             switch status {
             case "failed":
                 state = .failed
-                if code == nil { details.append("The provider reported a failure. No error details were saved.") }
+                if skillRead != nil {
+                    details.append("Couldn’t load the skill. Check its current version and agent access in Tools.")
+                } else if code == nil {
+                    details.append("The provider reported a failure. No error details were saved.")
+                }
             case "completed":
                 state = .completed
                 title += " · Completed"
-                if code == nil { details.append("The provider reported completion. No output was saved.") }
+                if skillRead != nil {
+                    details.append("Multplx supplied instructions to the agent. Helper runs are reported separately.")
+                } else if code == nil {
+                    details.append("The provider reported completion. No output was saved.")
+                }
             case "declined":
                 title += " · Declined"
                 details.append("The provider reported that this action was declined.")

@@ -189,6 +189,15 @@ fn read(mut response: http::Response<ureq::Body>) -> Outcome<Vec<u8>> {
         .map_err(|_| FAILED)
 }
 
+// A broken proxy or CA must not prevent local cancellation or disconnect.
+impl Http for Result<ureq::Agent, String> {
+    fn get(&self, url: &str) -> Outcome<Option<Vec<u8>>> {
+        Http::get(self.as_ref().map_err(|_| FAILED)?, url)
+    }
+    fn post(&self, url: &str, content_type: &str, body: &str) -> Outcome<Vec<u8>> {
+        Http::post(self.as_ref().map_err(|_| FAILED)?, url, content_type, body)
+    }
+}
 impl Http for ureq::Agent {
     fn get(&self, url: &str) -> Outcome<Option<Vec<u8>>> {
         let response = self

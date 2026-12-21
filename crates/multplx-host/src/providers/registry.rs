@@ -1,11 +1,8 @@
-//! Provider selection belongs to the private host. A request can name a
-//! candidate for import, never an executable to launch. Vendor account state
-//! stays in a separate private profile, shared only within this owner.
-//!
-//! The host serializes adoption with draining and execution. It persists both
-//! the digest and the adapter's account binding at successful Connect and
-//! checks both again before sending work. A new release needs a new probe.
-
+//! The workspace stores a verified reference to an installed CLI. Discovery
+//! and account binding are independent. Provider credentials remain in the
+//! CLI's own profile. Retain legacy receipts for recovery and never launch
+//! them as the user's active installation.
+mod install;
 mod package;
 mod profile;
 pub(crate) use package::discovery::detect;
@@ -24,6 +21,26 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
 type Slot = Result<Option<Installed>, Error>;
+
+/// Opaque evidence passed from the registry to the launch worker. A CLI
+/// alias or a companion script can change after a request was accepted.
+#[derive(Clone, PartialEq)]
+pub struct LaunchPin(Arc<Installed>);
+
+impl LaunchPin {
+    fn verify(&self, config: &Config) -> Result<(), Error> {
+        let installed = &self.0;
+        if installed.release.identity() != config.sha256
+            || installed.release.sha256 != config.launch_sha256()
+            || installed.executable() != config.executable
+            || installed.profile() != config.home
+            || installed.release.version != config.version
+        {
+            return Err(Error::Stale);
+        }
+        installed.check()
+    }
+}
 
 #[derive(Default, Clone)]
 pub struct Registry {
@@ -117,6 +134,11 @@ impl Registry {
 
     fn describe(&self, id: &str) -> ProviderInfo {
         let (state, version, reason) = match self.selected(id) {
+            Ok(Some(installed)) if !installed.direct() && installed.release.order != 0 => (
+                "changed",
+                None,
+                "Reconnect the installed CLI. Your previous profile and conversations are retained.",
+            ),
             Ok(Some(installed)) => (
                 "installed",
                 Some(installed.release.version.to_owned()),
@@ -131,7 +153,7 @@ impl Registry {
             Ok(None) if Release::available(id) => (
                 "missing",
                 None,
-                "No release is selected for this workspace. Connect to check for a supported copy.",
+                "Connect to detect your installed CLI or install it with Homebrew.",
             ),
             Ok(None) => (
                 "unavailable",
@@ -140,6 +162,10 @@ impl Registry {
             ),
         };
         ProviderInfo {
+            execution_blocked: false,
+            verified_at_ms: None,
+            controls: Default::default(),
+            preview: None,
             auth_source: None,
             personal_instructions_approved: false,
             manual_approvals_unavailable: false,
@@ -206,20 +232,44 @@ impl Registry {
             }
             Ok(())
         };
-        recheck()?;
         let base = location(&self.root, id);
-        let previous = self.selected(id)?;
-        let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
-        let release = Package::resolve(id, &source)?;
-        if expected_version.is_some_and(|version| source != path || release.version != version) {
-            return Err(Error::Stale);
-        }
+        let alias = if let Some(version) = expected_version {
+            detect(id).alias(path, version).ok_or(Error::Stale)?
+        } else {
+            path.to_owned()
+        };
         for directory in [
             self.root.join("artifacts"),
             self.root.join("artifacts/providers"),
             base.clone(),
         ] {
             private_directory(&directory).map_err(|_| Error::InvalidConfig)?;
+        }
+        if profile::standard() {
+            let installed = Installed::register(
+                &base,
+                id,
+                &alias,
+                expected_version.map(|v| (path, v)),
+                allow_replacement,
+                allow_downgrade,
+            )?;
+            self.slots
+                .write()
+                .map_err(|_| Error::Uncertain)?
+                .insert(id, Ok(Some(installed)));
+            return Ok(());
+        }
+        // Only pinned controlled peers and disposable test archives use
+        // private staging. A production CLI is always referenced directly.
+        if !cfg!(any(test, all(feature = "host-fixtures", debug_assertions))) {
+            return Err(Error::Unsupported);
+        }
+        let previous = self.selected(id)?;
+        let source = path.canonicalize().map_err(|_| Error::InvalidConfig)?;
+        let release = Package::resolve(id, &source)?;
+        if expected_version.is_some_and(|version| source != path || release.version != version) {
+            return Err(Error::Stale);
         }
         let staged = release.stage(&base, &source)?;
         if !allow_downgrade
@@ -261,6 +311,9 @@ impl Registry {
     ) -> Result<Config, Error> {
         target.validate().map_err(|_| Error::InvalidConfig)?;
         let installed = self.selected(provider)?.ok_or(Error::Unsupported)?;
+        if !installed.direct() && installed.release.order != 0 {
+            return Err(Error::Stale);
+        }
         if target.turn_id.is_some() || !cwd.is_absolute() || !cwd.is_dir() {
             return Err(Error::InvalidConfig);
         }
@@ -272,6 +325,9 @@ impl Registry {
             return Err(Error::Policy);
         }
         Ok(Config {
+            installation_pin: installed
+                .direct()
+                .then(|| LaunchPin(Arc::new(installed.clone()))),
             provider: provider.into(),
             executable: installed.executable(),
             version: installed.release.version.clone(),
@@ -299,7 +355,7 @@ fn location(root: &Path, id: &str) -> PathBuf {
 fn identity(id: &str, installed: &Installed) -> Installation {
     let release = &installed.release;
     Installation {
-        path: installed.executable(),
+        path: installed.alias(),
         resolved: installed.executable(),
         version: release.version.clone(),
         sha256: release.identity().to_owned(),

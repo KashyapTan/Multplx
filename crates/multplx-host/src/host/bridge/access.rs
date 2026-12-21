@@ -105,12 +105,13 @@ impl Scope {
         let mut entries = BTreeMap::new();
         let registered = root(projects, self.project.as_deref())?;
         let checkout = self.checkout(projects, target)?;
-        for item in library::approved_in_checkout(
+        for item in library::approved_for_conversation(
             home,
             registered.as_deref(),
             checkout.as_deref(),
             &self.provider,
             &self.role,
+            Some(&target.conversation_id),
             None,
         )? {
             if !self.eligible(&item) {
@@ -298,12 +299,13 @@ impl Access {
             let checkout = self.verify_project(projects, target)?;
             // A single read or call checks its specific entry only. The direct
             // lookup still checks source, approval, provider, role and project.
-            let approved = library::approved_in_checkout(
+            let approved = library::approved_for_conversation(
                 home,
                 self.registered.as_deref(),
                 checkout.as_deref(),
                 &self.scope.provider,
                 &self.scope.role,
+                Some(&target.conversation_id),
                 self.original(&action)?,
             )?;
             for item in approved {
@@ -457,6 +459,7 @@ mod tests {
                 headers: Default::default(),
                 literals: Default::default(),
                 automatic: false,
+                options: Default::default(),
                 url: "https://example.invalid/mcp".into(),
                 bearer_env: None,
                 allow: None,
@@ -472,6 +475,7 @@ mod tests {
             cwd: None,
             literals: Default::default(),
             automatic: false,
+            options: Default::default(),
             command: "/example".into(),
             args: vec![],
             sha256: "pin".into(),

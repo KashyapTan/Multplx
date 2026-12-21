@@ -16,9 +16,9 @@ mod review;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use catalog::approved;
+pub(crate) use catalog::{approved, approved_in_checkout};
 pub(crate) use catalog::{
-    approved_in_checkout, auth_scope, auth_target, conflicts_bridge_codex, skill_rows,
+    approved_for_conversation, auth_scope, auth_target, conflicts_bridge_codex, skill_rows,
 };
 pub(crate) use review::{execute, validate_choices};
 
@@ -34,6 +34,12 @@ pub(crate) mod skills;
 /// to keep this entry off for all destinations. No raw secrets in any field.
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(crate) struct Candidate {
+    // Display only in the desktop review. Never persist paths, pass them
+    // to a provider, or trust a path supplied by a settings client.
+    #[serde(skip)]
+    pub source_path: Option<String>,
+    #[serde(skip)]
+    pub plugin: Option<String>,
     pub source: String,
     pub origin: String,
     pub project: bool,
@@ -61,6 +67,8 @@ pub(crate) enum Payload {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(crate) struct Skill {
+    #[serde(skip)]
+    pub policy: Option<String>,
     pub instructions: String,
     pub references: BTreeMap<String, String>, // relative path to safe text
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +90,9 @@ pub(crate) enum Server {
         literals: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         automatic: bool,
+        // Available only on a freshly verified source definition.
+        #[serde(skip)]
+        options: mcp::Options,
         command: String,
         args: Vec<String>,
         sha256: String,
@@ -102,6 +113,9 @@ pub(crate) enum Server {
         literals: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         automatic: bool,
+        // Available only on a freshly verified source definition.
+        #[serde(skip)]
+        options: mcp::Options,
         url: String,
         bearer_env: Option<String>,
         allow: Option<Vec<String>>,
@@ -126,6 +140,7 @@ pub(crate) struct Approved {
 }
 
 pub(crate) struct SkillRow {
+    pub conversation_id: Option<String>,
     pub id: String,
     pub revision: String,
     pub name: String,
@@ -226,6 +241,8 @@ impl Scope {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_id: Option<String>,
     project: Option<Scope>,
     copy: Candidate,
     #[serde(default, skip_serializing_if = "Option::is_none")]

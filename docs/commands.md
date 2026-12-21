@@ -67,10 +67,34 @@ The terminal keys are:
 There is one main conversation per operational home, not one per selected project.
 An unavailable attachment route is reported rather than replaced with another main orchestrator.
 
+## Configure the running Mac app
+
+Use `mx app` in an interactive terminal on the same Mac as an open [Multplx workspace](mac-app.md#ask-an-agent-to-change-settings).
+Keep standard error connected to your terminal for the one-time code.
+
+1. Enable **Workspace settings → User Preferences → Agent changes → Command line access**.
+2. Start one of the commands below.
+   Within 90 seconds paste the code from your own command into **Agent changes** and choose **Connect**.
+   Keep the pane open during the session.
+3. Review each proposed change separately in the app and choose **Allow once** or **Decline**.
+   Check the result in the app.
+   Choose **Disconnect** or close the pane to stop.
+
+| Command | Purpose |
+| --- | --- |
+| `mx app discover` | List available operations and schemas. |
+| `mx app read` | Read effective settings and their revision. |
+| `mx app request` | Read a single JSON action from standard input. |
+| `mx app session` | Exchange one JSON action and result per line for up to five minutes or until input ends. |
+
+In a session, start with `{"action":"read"}`.
+To request a black background, replace `1` with the returned revision in `{"action":"set","revision":1,"values":{"appearance.theme":"black"}}`.
+Keep credentials and pairing codes out of requests and logs.
+
 ## Configure models, usage, MCP and skills
 
 These commands manage CLI settings.
-The [Mac app](mac-app.md#packages-and-sign-in) has its own workspace and can use an eligible Codex or Claude CLI profile with your permission.
+The [Mac app](mac-app.md#packages-and-sign-in) has its own workspace and can use a Codex, Claude Code or Cursor Agent CLI profile with your permission.
 Run them from any folder with the installed launcher.
 
 | Command | Purpose |

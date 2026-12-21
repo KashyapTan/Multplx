@@ -2,6 +2,8 @@ import SwiftUI
 
 struct UserPreferencesSettings: View {
     @Bindable var model: PersonalInstructions
+    var application: ApplicationPreferences?
+    var handoff: (ApplicationHandoff) -> Void = { _ in }
     let showAccounts: () -> Void
 
     var body: some View {
@@ -9,6 +11,10 @@ struct UserPreferencesSettings: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("User Preferences")
                     .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+
+                if let application, application.available {
+                    ApplicationReview(model: application, perform: handoff).disabled(model.locked)
+                }
 
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {

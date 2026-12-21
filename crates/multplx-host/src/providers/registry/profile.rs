@@ -1,7 +1,6 @@
-//! Opt-in CLI login. The host selects a single UID-owned profile,
-//! never a client path, environment variable, credential or session file.
-//! Only the reviewed provider receives its profile. HOME stays private.
-
+//! Resolve the CLI's selected profile without reading credential files.
+//! The provider receives its real HOME, the host keeps separate scratch space.
+use crate::providers::driver::environment;
 mod admissible;
 use super::{Config, Error, Registry, location};
 use crate::{
@@ -20,12 +19,13 @@ fn controlled(provider: &str) -> bool {
         && match provider {
             "codex" => option_env!("MULTPLX_TEST_CODEX_SHA256"),
             "claude" => option_env!("MULTPLX_TEST_CLAUDE_SHA256"),
+            "cursor" => option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256"),
             _ => None,
         }
         .is_some_and(|s| s.len() == 64)
 }
 
-fn standard() -> bool {
+pub(super) fn standard() -> bool {
     cfg!(all(
         target_os = "macos",
         target_arch = "aarch64",
@@ -68,7 +68,9 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Prefe
         profile,
         &config.cwd,
         &config.home,
-        config.personal_instructions_approved,
+        // An account preview cannot start a session or submit a turn.
+        config.personal_instructions_approved
+            || (config.probe && !config.native_login && config.account.is_none()),
     )?;
     let mut digest = Sha256::new();
     digest.update(profile.as_os_str().as_encoded_bytes());
@@ -81,8 +83,9 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Prefe
 
 impl Registry {
     pub(crate) fn supports_private_login(provider: &str) -> bool {
-        provider == "codex"
-            || matches!(provider, "claude" | "cursor") && super::Release::available(provider)
+        cfg!(any(test, all(feature = "host-fixtures", debug_assertions)))
+            && (provider == "codex"
+                || matches!(provider, "claude" | "cursor") && super::Release::available(provider))
     }
 
     pub(crate) fn supports_cli_login(provider: &str) -> bool {
@@ -122,16 +125,32 @@ impl Registry {
             if expected.is_none() {
                 private_directory(&fixture).map_err(|_| Error::Auth)?;
             }
+            config.native_home = Some(fixture.clone());
             if id == "codex" {
                 fixture
             } else {
                 fixture.join(format!(".{id}"))
             }
-        } else if standard() && installed.release.order != 0 {
-            standard_home()?.join(format!(".{id}"))
+        } else if standard() && installed.direct() {
+            let home = standard_home()?;
+            let profile = environment::profile(id, &home)?;
+            config.native_home = Some(home);
+            profile
         } else {
             return Err(Error::Unsupported);
         };
+        if expected.is_none()
+            && (config.native_login || controlled(id))
+            && profile
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&profile)
+                .map_err(|_| Error::Auth)?;
+        }
         config.home = base.join("cli-process");
         private_directory(&config.home).map_err(|_| Error::Policy)?;
         if id != "codex" {
@@ -164,6 +183,29 @@ impl Registry {
     // Check again on the launch worker before starting any provider. A
     // profile replacement or new unsafe setting invalidates the selection.
     pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
+        if let Some(pin) = &config.installation_pin {
+            pin.verify(config)?;
+        }
+        // Generic ACP and isolated adapter tests use no native profile.
+        // Only verified, pinned registrations may receive one.
+        let selected = config
+            .codex_home
+            .as_ref()
+            .or(config.claude_home.as_ref())
+            .or(config.cursor_home.as_ref());
+        if standard()
+            && (config.installation_pin.is_some()
+                || config.native_home.is_some()
+                || selected.is_some())
+        {
+            config.installation_pin.as_ref().ok_or(Error::Stale)?;
+            let home = standard_home()?;
+            if config.native_home.as_ref() != Some(&home)
+                || selected != Some(&environment::profile(&config.provider, &home)?)
+            {
+                return Err(Error::Policy);
+            }
+        }
         if matches!(config.provider.as_str(), "claude" | "cursor") {
             let is_claude = config.provider == "claude";
             if config.existing_codex.is_some()
@@ -179,11 +221,8 @@ impl Registry {
             if profile.is_some() != config.existing_native.is_some() {
                 return Err(Error::Policy);
             }
-            if let Some(selected) = profile
-                && (config.private_login
-                    || !Self::supports_cli_login(&config.provider)
-                    || standard()
-                        && *selected != standard_home()?.join(format!(".{}", config.provider)))
+            if profile.is_some()
+                && (config.private_login || !Self::supports_cli_login(&config.provider))
             {
                 return Err(Error::Policy);
             }
@@ -203,9 +242,6 @@ impl Registry {
             return Err(Error::Unsupported);
         }
         let profile = config.codex_home.as_deref().ok_or(Error::Policy)?;
-        if standard() && profile != standard_home()?.join(".codex") {
-            return Err(Error::Policy);
-        }
         let (pin, prefs) = binding(config, profile)?;
         if config.existing_codex.as_ref() != Some(&pin)
             || config.codex_store.as_ref() != Some(&prefs.store)

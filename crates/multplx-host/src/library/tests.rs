@@ -580,3 +580,50 @@ fn old_entries_keep_manual_bindings_until_explicit_reapproval() {
     .unwrap();
     assert_eq!(f.list()["items"][0]["enabled"], false);
 }
+
+#[test]
+fn conversation_grant_never_becomes_a_role_wide_grant_on_reopen() {
+    let f = Fixture::new();
+    let dir = skill(&f.user, "agents", "personal", "read");
+    let row = f.scan()["items"][0].clone();
+    assert_eq!(row["source_path"], json!(dir.join("SKILL.md")));
+    let mut selected = choice(&row, true);
+    selected["conversation_id"] = json!("conversation-2");
+    f.run(json!({"kind":"library_apply","choices":[selected]}))
+        .unwrap();
+    let saved = f.list()["items"][0].clone();
+    assert_eq!(saved["conversation_id"], "conversation-2");
+    assert!(
+        !fs::read_to_string(f.file())
+            .unwrap()
+            .contains("source_path")
+    );
+    let for_chat = |chat| {
+        approved_for_conversation(&f.root, None, None, "codex", "researcher", chat, None).unwrap()
+    };
+    assert!(for_chat(None).is_empty());
+    assert!(for_chat(Some("conversation-1")).is_empty());
+    assert_eq!(for_chat(Some("conversation-2")).len(), 1);
+    assert!(
+        approved_for_conversation(
+            &f.root,
+            None,
+            None,
+            "codex",
+            "reviewer",
+            Some("conversation-2"),
+            None
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let mut wrong = choice(&saved, true);
+    wrong["conversation_id"] = json!("../../elsewhere");
+    assert!(
+        f.run(json!({"kind":"library_apply","choices":[wrong]}))
+            .is_err()
+    );
+    fs::write(dir.join("guide.md"), "new").unwrap();
+    assert!(for_chat(Some("conversation-2")).is_empty());
+    assert_eq!(f.list()["items"][0]["changed"], true);
+}

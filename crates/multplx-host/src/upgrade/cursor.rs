@@ -1,4 +1,4 @@
-//! Recover a moved copy of the *same* private Cursor release. The selected
+//! Verify the exact private release or the bound native profile. The selected
 //! preferences describe the next turn and cannot prove the settings of the
 //! checkpoint. Capture the effective launch inputs only after a verified Ready.
 use super::*;
@@ -13,6 +13,8 @@ pub(crate) struct CursorProfile {
     scope: String,
     assignment: String,
     effort: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    options: BTreeMap<String, String>,
     model: String,
 }
 
@@ -49,15 +51,22 @@ impl CursorProfile {
             return None;
         }
         let account = config.account.as_deref()?;
-        if account.is_empty() || account.starts_with("cli:") {
+        if account.is_empty() || account.starts_with("cli:") != config.existing_native.is_some() {
             return None;
         }
+        // cli-process is disposable. Bind the verified native Cursor
+        // directory instead, retaining the legacy private digest shape.
+        let profile = if config.existing_native.is_some() {
+            config.cursor_home.as_ref()?
+        } else {
+            &config.home
+        };
         let scope = digest((
-            &config.sha256,
+            config.existing_native.as_ref().unwrap_or(&config.sha256),
             account,
             &config.role,
             config.writable,
-            directory(&config.home)?,
+            directory(profile)?,
             directory(&config.cwd)?,
             checkout.map(|c| (&c.lease, &c.project_id)),
         ));
@@ -70,16 +79,18 @@ impl CursorProfile {
             },
             assignment: String::new(),
             effort: config.effort.clone(),
+            options: config.options.clone(),
             model: config.model.clone()?,
         })
     }
 
-    fn matches(&self, agent: &Agent) -> bool {
-        let t = &agent.target;
+    fn matches(&self, agent: &Agent, upgrades: &Upgrades) -> bool {
+        let mut t = agent.target.clone();
+        t.execution_id = upgrades.session_execution(&agent.target).to_owned();
         t.session_id
             .as_deref()
             .zip(agent.actual_model.as_deref())
-            .is_some_and(|(session, model)| self.assignment == assignment(t, session, model))
+            .is_some_and(|(session, model)| self.assignment == assignment(&t, session, model))
     }
 
     pub(crate) fn accepts_launch(&self, model: &str, choices: &[String]) -> bool {
@@ -116,7 +127,7 @@ impl Upgrades {
             .all(|agent| {
                 self.cursor_profiles
                     .get(&agent.target.conversation_id)
-                    .is_some_and(|p| p.matches(agent))
+                    .is_some_and(|p| p.matches(agent, self))
             })
     }
 
@@ -129,11 +140,16 @@ impl Upgrades {
         let saved = self
             .cursor_profiles
             .get(&agent.target.conversation_id)
-            .filter(|p| p.matches(agent))
+            .filter(|p| p.matches(agent, self))
             .ok_or(STALE_PROFILE)?;
-        if !self
-            .prior_installation("cursor")
-            .is_some_and(|prior| prior.version == config.version && prior.sha256 == config.sha256)
+        let package = self.components.get("cursor").and_then(|c| {
+            if c.native && config.existing_native.is_some() && c.resume {
+                c.observed.as_ref()
+            } else {
+                c.active.as_ref()
+            }
+        });
+        if !package.is_some_and(|p| p.version == config.version && p.sha256 == config.sha256)
             || config.resume != agent.target.session_id
             || config.model != agent.actual_model
             || config.apply_preferences
@@ -144,6 +160,7 @@ impl Upgrades {
             return Err(STALE_PROFILE.into());
         }
         config.effort = saved.effort.clone();
+        config.options.clone_from(&saved.options);
         Ok(saved.clone())
     }
 }

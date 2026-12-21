@@ -9,7 +9,7 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
 static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-        (?: (?: secret | token | password | passwd | api[_-]?key | authorization | access[_-]?key )
+        (?: (?: secret | token | password | passwd | api[_-]?key | authorization | access[_-]?key | private[_-]?key | client[_-]?secret | cookie )
              ["']? [\t\ ]* [:=] [\t\ ]*
           | \bbearer [\t\ ]+ )
         "#,
@@ -18,11 +18,13 @@ static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?ix)^
-       (?:  \$ (?: \{[\w.]+\} | [\w.]+ )
+       (?:  \$ (?: \{(?:env:)?[\w.]+\} | [\w.]+ )
           | < [\w.\ -]+ > | \{\{ \s*[\w.-]+ \s*\}\}
           | (?:your|replace|insert|example|placeholder|dummy)[_-](?:api[_-]?)?(?:key|password|token|secret|value|me)(?:[_-]here)?
           | (?:example|placeholder|changeme|redacted|x{3,}|\*{3,}|\.\.\.)
           | (?:process\.env\.|env\.)\w+
+          | \$\(security\s+find-(?:generic|internet)-password(?:\s+(?:-[asw]|["']?[\w.@/-]+["']?))+\)
+          | (?:keyring\.)?get_password\(\s*["'][\w.-]+["']\s*,\s*["'][\w.-]+["']\s*\)
           | (?:os\.getenv|os\.environ\.get|os\.environ) [(\[] ["'][\w]+["'] [)\]]
           | \$\(cat\s+["']?(?:/|~/|\$)[\w./{}$-]+["']?\)
        ) ["']? (?:$|[\s,;}\)\x60])

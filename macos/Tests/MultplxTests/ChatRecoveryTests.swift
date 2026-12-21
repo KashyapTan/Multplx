@@ -146,3 +146,34 @@ extension ChatRecoveryTests {
         #expect(await peer.writes.map(\.op) == ["reconcile"])
     }
 }
+
+extension ChatRecoveryTests {
+    @Test func replacementStartsNoTurnAndPreservesTheQueue() async throws {
+        var original = ChatFixture.agent(state: "failed", turn: nil)
+        original.paused = true
+        original.queue = [.init(id: "first@1", text: "Saved", held: false)]
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([original]))
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
+            taskID: "main", attemptID: "a", generation: 3, revision: 2, executionID: "replaced:exec",
+            sessionID: nil, turnID: nil)
+        var next = NativeAgent(target: target, name: "main", role: "researcher", provider: "codex", state: "interrupted")
+        next.paused = true
+        next.queue = original.queue
+        await peer.afterWrite(ChatFixture.projection([next]))
+        #expect(chat.canReplaceSession(original.target))
+        try await chat.replaceSession(original.target)
+        #expect(chat.main?.queue == original.queue)
+        #expect(!chat.canReplaceSession(target))
+        #expect(!chat.canReplaceSession(original.target))
+        #expect(await peer.writes.map(\.op) == ["replace_session"])
+        #expect(await peer.writes.first?.text == nil)
+    }
+
+    @Test(arguments: ["uncertain", "busy", "starting", "stopping", "blocked"])
+    func unverifiedSessionsCannotBeReplaced(_ state: String) async throws {
+        let agent = ChatFixture.agent(state: state, turn: nil)
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
+        await #expect(throws: NativeHostError.self) { try await chat.replaceSession(agent.target) }
+        #expect(await peer.writes.isEmpty)
+    }
+}

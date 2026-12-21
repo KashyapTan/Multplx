@@ -5,7 +5,7 @@ import Foundation
 /// to the exact workspace and conversation, never a recycled name or graph slot.
 enum BusyFollowUp {
     static func preferenceKey(for target: NativeTarget) -> String {
-        if target.taskID == "main" { return "busyFollowUp" }
+        if target.taskID == "main" { return MacPreference.busyFollowUp.rawValue }
         let fields = [target.homeID, target.conversationID, target.taskID]
         let scope = fields.map { "\($0.utf8.count):\($0)" }.joined()
         let digest = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()

@@ -490,3 +490,121 @@ fn idle_watch_includes_shared_policy_from_both_approved_profile_roots() {
         .all(|p| p.starts_with(&f.home))
     );
 }
+
+#[test]
+fn plugin_files_and_skills_recheck_the_manifest_and_provider_policy() {
+    let f = Fixture::new();
+    let first = f.home.join(".claude/plugins/cache/store/docs/1.0");
+    let second = f.project.join(".cursor/plugins/local/reports");
+    let third = f.home.join(".codex/plugins/local/tools");
+    skill(&first, "guide");
+    skill(&second, "project");
+    skill(&third, "utility");
+    let manifest = first.join(".claude-plugin/plugin.json");
+    write(manifest.clone(), r#"{"name":"docs","version":"1.0"}"#);
+    write(
+        first.join(".mcp.json"),
+        r#"{"docs-svc":{"command":"true","cwd":"${CLAUDE_PLUGIN_ROOT}","env":{"API_TOKEN":"fixture-private"}}}"#,
+    );
+    write(
+        second.join(".cursor-plugin/plugin.json"),
+        r#"{"name":"reports","mcpServers":{"charts":{"url":"https://example.org/custom/path"}}}"#,
+    );
+    write(
+        third.join(".mcp.json"),
+        r#"{"mcpServers":{"remote":{"url":"https://example.org/stream","type":"sse"}}}"#,
+    );
+    let scan = f.scan();
+    assert_eq!(scan.items.len(), 6, "{:?}", scan.warnings);
+    assert!(
+        !serde_json::to_string(&scan.items)
+            .unwrap()
+            .contains("fixture-private")
+    );
+    for item in &scan.items {
+        assert!(item.payload.is_some(), "{} {:?}", item.name, item.blocked);
+        assert!(item.source_path.is_some());
+        assert!(item.plugin.is_some());
+        assert_eq!(item.project, item.source == "cursor");
+    }
+    let selected = find(&scan, "docs-svc");
+    assert_eq!(selected.plugin.as_deref(), Some("docs"));
+    assert!(
+        matches!(&selected.payload,Some(Payload::Mcp(Server::Stdio{cwd:Some(path),..})) if Some(path.as_str())==first.to_str())
+    );
+    let refresh = || refresh(&f.home, None, &[selected]).items.remove(0);
+    assert_eq!(refresh().fingerprint, selected.fingerprint);
+    write(manifest, r#"{"name":"docs","version":"2.0"}"#);
+    assert_ne!(refresh().fingerprint, selected.fingerprint);
+    write(
+        f.home.join(".claude/settings.json"),
+        r#"{"enabledPlugins":{"docs@store":false}}"#,
+    );
+    assert!(refresh().disabled && refresh().payload.is_none());
+    assert!(find(&f.scan(), "guide").disabled);
+}
+
+#[test]
+fn server_additions_do_not_strip_policy_or_expose_custom_initialization() {
+    for source in ["codex", "cursor", "claude"] {
+        let input = json!({"url":"https://example.org/service/mcp","type":"sse",
+            "managedBy":{"legacy":"not-in-catalog"},"startup_timeout_ms":1000,"tool_timeout_sec":3,
+            "initializationOptions":{"presentation":"not-in-catalog"}});
+        let item = servers::candidate(source, "test", &input, false, false);
+        assert!(item.payload.is_some(), "{:?}", item.blocked);
+        assert!(
+            !serde_json::to_string(&item)
+                .unwrap()
+                .contains("not-in-catalog")
+        );
+        for (k, v) in [
+            ("allowedTools", json!(["read"])),
+            ("startup_timeout_sec", json!(1)),
+            (
+                "initializationOptions",
+                json!({"credentials":{"token":"fixture-private"}}),
+            ),
+            ("customPolicy", json!(true)),
+            ("timeout", json!(-1)),
+        ] {
+            let mut raw = input.clone();
+            raw[k] = v;
+            let blocked = servers::candidate(source, "test", &raw, false, false);
+            assert!(blocked.payload.is_none(), "{source} {k}");
+            assert!(
+                !serde_json::to_string(&blocked)
+                    .unwrap()
+                    .contains("fixture-private")
+            );
+        }
+    }
+}
+
+#[test]
+fn provider_skill_collections_and_settings_are_reviewed_without_execution() {
+    let f = Fixture::new();
+    let system = f.home.join(".codex/skills/.system/alpha/SKILL.md");
+    let cursor = f.home.join(".cursor/skills-cursor/beta/SKILL.md");
+    for (name, path) in [("alpha", system), ("beta", cursor)] {
+        write(
+            path,
+            format!("---\nname: {name}\ndescription: Test\n---\nGuide"),
+        );
+    }
+    write(
+        f.project.join(".claude/settings.local.json"),
+        r#"{"mcpServers":{"extra":{"command":"true","env_file":"./.env"}}}"#,
+    );
+    let scan = f.scan();
+    for name in ["alpha", "beta", "extra"] {
+        let item = find(&scan, name);
+        assert!(item.payload.is_some(), "{name} {:?}", item.blocked);
+        assert_eq!(refresh(&f.home, Some(&f.project), &[item]).items.len(), 1);
+    }
+    let service = find(&scan, "extra");
+    assert!(service.project);
+    assert_eq!(
+        service.env_file.as_ref().unwrap().path,
+        f.project.join(".env").to_str().unwrap()
+    );
+}

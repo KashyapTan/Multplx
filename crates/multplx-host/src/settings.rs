@@ -5,6 +5,7 @@ mod history;
 mod servers;
 mod skills;
 use servers::inventory;
+pub(crate) use servers::validate_mcp_add;
 pub use servers::{apply_mcp_status, codex_servers, prepare_codex_profile};
 pub(crate) use servers::{
     conflicts_native_codex, prepare_cursor_profile, same_server, same_server_name,
@@ -15,7 +16,7 @@ pub use skills::{file_refs, resolve_skills, skill_guidance};
 use crate::protocol::{MAX_FRAME_BYTES, SettingsAction};
 use crate::store::{StoreError, private_directory_handle};
 use multplx_core::mcp;
-use multplx_core::model_selection::defaults::Defaults;
+use multplx_core::model_selection::defaults::{ModelDefaults, ModelSelection};
 use multplx_core::usage;
 use serde_json::{Value, json};
 
@@ -85,41 +86,61 @@ pub(crate) fn sensitive(text: &str) -> bool {
         .any(|prefix| lower.contains(prefix))
 }
 
-fn check_defaults(value: Defaults) -> Result<Defaults, String> {
-    for choice in [&value.primary, &value.worker, &value.researcher]
-        .into_iter()
-        .flatten()
-    {
-        if !PROVIDERS.contains(&choice.harness.as_str())
-            || sensitive(&choice.model)
-            || !choice
-                .model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-+".contains(&b))
+pub type Defaults = ModelDefaults<ModelSetting>;
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSetting {
+    pub harness: String,
+    pub model: String,
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, String>,
+}
+
+impl ModelSelection for ModelSetting {
+    fn validate(&self) -> Result<(), String> {
+        // The CLI validates launch flags. Native choices are checked against
+        // the verified provider catalog at save and again at launch.
+        let valid = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 512
+                && !sensitive(id)
+                && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        };
+        if !PROVIDERS.contains(&self.harness.as_str())
+            || self
+                .binding
+                .as_ref()
+                .is_some_and(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+            || !valid(&self.model)
+            || self.model.starts_with('-')
+            || !valid(&self.effort)
+            || self.options.len() > 128
+            || self.options.iter().any(|(k, v)| !valid(k) || !valid(v))
+            || (self.model == "default" && !self.options.is_empty())
         {
             return Err(INVALID.into());
         }
+        Ok(())
     }
-    Ok(value)
 }
 
 pub fn defaults(root: &Path) -> Result<Defaults, String> {
     let config = workspace(root, false)?.join("config");
-    check_defaults(
-        Defaults::load(&config)
-            .map_err(|_| "Model preferences are unreadable. The original file was retained.")?,
-    )
+    Defaults::load(&config)
+        .map_err(|_| "Model preferences are unreadable. The original file was retained.".into())
+}
+
+pub(crate) fn parse_defaults(value: &Value) -> Result<Defaults, String> {
+    Defaults::parse(&serde_json::to_vec(value).map_err(|_| INVALID)?).map_err(|_| INVALID.into())
 }
 
 fn save(home: &Path, desired: &Value, expected: &Value) -> Result<Value, String> {
-    let parse = |value: &Value| {
-        check_defaults(
-            Defaults::parse(&serde_json::to_vec(value).map_err(|_| INVALID)?)
-                .map_err(|_| INVALID)?,
-        )
-    };
-    let next = parse(desired)?;
-    let previous = parse(expected)?;
+    let next = parse_defaults(desired)?;
+    let previous = parse_defaults(expected)?;
     next.save(&home.join("config"), Some(&previous))
         .map_err(|_| "The model settings changed or could not be saved. Refresh before editing.")?;
     Ok(Value::Null)
@@ -130,6 +151,8 @@ pub struct Selection {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub binding: Option<String>,
+    pub options: std::collections::BTreeMap<String, String>,
 }
 
 fn primary(role: &str) -> bool {
@@ -159,6 +182,8 @@ pub(crate) fn selected(choices: &Defaults, role: &str, provider: &str) -> Select
         provider: choice.harness.clone(),
         model: explicit(&choice.model),
         effort: explicit(&choice.effort),
+        binding: choice.binding.clone(),
+        options: choice.options.clone(),
     }
 }
 
@@ -176,6 +201,9 @@ pub(crate) fn assignment(
         choice.provider = parent_provider.to_owned();
     }
     if !model.is_empty() {
+        if choice.model.as_deref() != Some(model) {
+            choice.options.clear();
+        }
         choice.model = Some(model.to_owned());
     }
     choice
@@ -186,7 +214,12 @@ pub(crate) fn assignment(
 pub(crate) fn delegation_defaults(choices: &Defaults, parent_provider: &str) -> Value {
     let route = |role| {
         let choice = assignment(choices, role, "", "", parent_provider);
-        json!({"provider":choice.provider,"model":choice.model,"effort":choice.effort})
+        let mut row =
+            json!({"provider":choice.provider,"model":choice.model,"effort":choice.effort});
+        if !choice.options.is_empty() {
+            row["options"] = json!(choice.options);
+        }
+        row
     };
     json!({"workers":route("implementer"),"researchers":route("researcher")})
 }

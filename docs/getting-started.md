@@ -1,8 +1,8 @@
 # Getting started
 
 For the standalone app, start with [Multplx for Mac](mac-app.md).
-It uses a private workspace and needs no command-line installation.
-The rest of this page covers the separate compatibility CLI.
+It has its own workspace and uses [installed provider CLIs](mac-app.md#packages-and-sign-in).
+Homebrew installs the app and the separate compatibility CLI together.
 
 Install the CLI runtime once, register a repository and start one orchestrator conversation.
 You do not need a prebuilt release archive.
@@ -26,7 +26,8 @@ If local security policy requires building on your Mac, use `brew install --buil
 On other supported Macs, Homebrew falls back to the source build.
 Source builds need Xcode or Command Line Tools with Swift 6.2 or newer and take several minutes.
 Homebrew supplies Rust and Cargo as build dependencies.
-Install and authenticate your chosen agent CLI separately.
+The formula does not include agent CLIs.
+For the Mac app, open `multplx --app` and follow [Your first task](mac-getting-started.md).
 
 ### Switch from another installation
 

@@ -74,7 +74,7 @@ fn manual_refresh_is_account_bound_and_repeat_safe() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn unknown_is_not_permission_and_failed_probes_never_attempt_login() {
+fn unavailable_usage_preserves_identity_but_changed_identity_requires_verification() {
     let lab = Lab::new();
     let mut host = lab.connected();
     lab.mark("quota-unknown");
@@ -83,7 +83,15 @@ fn unknown_is_not_permission_and_failed_probes_never_attempt_login() {
     let now = host.read("snapshot");
     assert_eq!(codex(&now)["usage"]["primary"], 0);
     assert!(codex(&now)["usage"]["allowed"].is_null());
-    for flag in ["quota-expired", "quota-other", "signed-out"] {
+    fs::remove_file(lab.controls.join("quota-unknown")).unwrap();
+    lab.mark("quota-expired");
+    host.accept(refresh(&now, "expired"));
+    let expired = host.read("snapshot");
+    assert!(codex(&expired)["usage"].is_null());
+    assert_eq!(codex(&expired)["state"], "connected");
+    assert_eq!(codex(&expired)["account"], codex(&now)["account"]);
+    fs::remove_file(lab.controls.join("quota-expired")).unwrap();
+    for flag in ["quota-other", "signed-out"] {
         lab.mark(flag);
         let failed = refresh(&now, flag);
         let error = host.reject(failed.clone());
@@ -94,9 +102,144 @@ fn unknown_is_not_permission_and_failed_probes_never_attempt_login() {
         assert!(codex(&snapshot)["login_url"].is_null());
         assert!(codex(&snapshot)["usage"].is_null());
         assert_eq!(main_target(&snapshot), main_target(&now));
+        assert_eq!(codex(&snapshot)["state"], "verification_required");
+        assert_eq!(codex(&snapshot)["account"], codex(&now)["account"]);
         fs::remove_file(lab.controls.join(flag)).unwrap();
+        host.main(
+            json!({"op":"verify_account","provider":"codex","account":codex(&now)["account"]}),
+        );
+        let restored = host.read("snapshot");
+        assert_eq!(codex(&restored)["state"], "connected");
+        assert_eq!(codex(&restored)["account"], codex(&now)["account"]);
     }
     assert_read_only(&lab.events());
     host.quit();
     lab.no_children();
+}
+
+fn enterprise(lab: &Lab) -> Host {
+    lab.mark("enterprise");
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli",
+        "approve_codex_workspace":true, "approve_codex_hooks":true, "inherit_personal_instructions":true}));
+    host.select_model();
+    host
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn organization_credit_without_windows_allows_a_reply_but_not_an_account_switch() {
+    let lab = Lab::new();
+    let mut host = enterprise(&lab);
+    let first = host.read("snapshot");
+    let account = &codex(&first)["account"];
+    host.accept(refresh(&first, "org-budget"));
+    let ready = host.read("snapshot");
+    let sample = &codex(&ready)["usage"];
+    assert!(sample["allowed"].is_null());
+    assert!(sample["primary"].is_null());
+    assert!(sample["secondary"].is_null());
+    let details = &sample["details"];
+    assert_eq!(details["subscription"], "ent26");
+    assert_eq!(details["scope"], "individual");
+    assert_eq!(details["currency"], "USD");
+    assert_eq!(details["remaining_percent"], 68);
+    assert_eq!(details["has_credits"], true);
+    assert_eq!(details["unlimited"], false);
+    assert_eq!(details["spend_limit_reached"], false);
+    assert_read_only(&lab.events());
+    host.queue("enterprise");
+    let before = host.idle();
+    assert!(
+        agent(&before, "main")["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "Received: enterprise")
+    );
+    let session = &main_target(&before)["session_id"];
+    assert!(session.is_string());
+
+    // Keep the same user, plan and display label. Only the organization changes.
+    lab.mark("switch-org");
+    host.queue("held for original org");
+    let blocked = host.until(|s| {
+        agent(s, "main")["paused"] == true && codex(s)["state"] == "verification_required"
+    });
+    assert_eq!(codex(&blocked)["account"], *account);
+    assert!(codex(&blocked)["usage"].is_null());
+    assert_eq!(main_target(&blocked)["session_id"], *session);
+    assert_eq!(
+        agent(&blocked, "main")["queue"][0]["text"],
+        "held for original org"
+    );
+    let verify = json!({"op":"verify_account","provider":"codex","target":main_target(&blocked),"account":account});
+    host.reject(verify.clone());
+    assert!(!lab.events().iter().any(|e| e["event"] == "thread/resume"));
+    fs::remove_file(lab.controls.join("switch-org")).unwrap();
+    host.accept(verify);
+    let restored = host.read("snapshot");
+    assert_eq!(codex(&restored)["account"], *account);
+    assert_eq!(
+        agent(&restored, "main")["queue"],
+        agent(&blocked, "main")["queue"]
+    );
+    assert_eq!(lab.inputs(), ["enterprise"]);
+    host.main(json!({"op":"resume","account":account}));
+    let after = host.idle();
+    assert_eq!(main_target(&after)["session_id"], *session);
+    assert_eq!(lab.inputs(), ["enterprise", "held for original org"]);
+    host.quit();
+    cli::no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn explicit_limits_override_an_available_enterprise_budget_without_signing_out() {
+    for (flag, field, reason) in [
+        ("spend-denied", "spend_limit_reached", "spending limit"),
+        ("rate-denied", "rate_limit_reached", "rate limit"),
+    ] {
+        let lab = Lab::new();
+        let mut host = enterprise(&lab);
+        let before = host.read("snapshot");
+        lab.mark(flag);
+        host.accept(refresh(&before, flag));
+        let denied = host.read("snapshot");
+        let provider = codex(&denied);
+        assert_eq!(provider["state"], "connected");
+        assert_eq!(provider["account"], codex(&before)["account"]);
+        assert_eq!(provider["usage"]["details"][field], true);
+        assert_eq!(provider["usage"]["details"]["remaining_percent"], 68);
+        assert!(
+            provider["reason"].as_str().unwrap().contains(reason),
+            "{provider}"
+        );
+        let error = host.reject(
+            json!({"op":"send","mode":"queue","target":main_target(&denied),"text":"blocked"}),
+        );
+        assert_eq!(error["code"], "blocked");
+        assert!(
+            error["message"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+        assert_read_only(&lab.events());
+        if flag == "spend-denied" {
+            // The provider explicitly clears the condition. The ordinary
+            // allowance and both rolling windows still have no value.
+            fs::remove_file(lab.controls.join(flag)).unwrap();
+            host.accept(refresh(&denied, "spending-restored"));
+            let restored = host.read("snapshot");
+            let usage = &codex(&restored)["usage"];
+            assert_eq!(usage["details"]["spend_limit_reached"], false);
+            assert!(usage["allowed"].is_null());
+            host.queue("after restoration");
+            host.idle();
+            assert_eq!(lab.inputs(), ["after restoration"]);
+        }
+        host.quit();
+        cli::no_auth_changes(&lab);
+        lab.no_children();
+    }
 }

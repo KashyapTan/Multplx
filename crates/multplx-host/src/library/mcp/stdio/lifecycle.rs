@@ -131,7 +131,7 @@ impl Pool {
         };
         budget.check()?;
         let mut session = Session::connect(&server, &values, &budget)?;
-        mcp::initialize(&mut session, &budget)?;
+        mcp::initialize(&mut session, &budget, &server)?;
         budget.check()?;
         Ok(session)
     }

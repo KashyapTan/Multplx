@@ -11,11 +11,15 @@ pub(super) enum Purpose {
 /// during an ID-only upgrade check which does not set the account probe flag.
 pub(super) fn prepare(home: &Path, config: &mut Config, purpose: Purpose) -> Result<(), String> {
     config.mcp_servers.clear();
-    if config.provider == "cursor" {
+    if config.provider == "cursor" && config.existing_native.is_none() {
         settings::prepare_cursor_profile(home)?;
     }
-    if config.provider == "codex" && config.existing_codex.is_none() {
-        settings::prepare_codex_profile(home)?;
+    if config.provider == "codex" {
+        if config.existing_codex.is_none() {
+            settings::prepare_codex_profile(home)?;
+        }
+        // Per-turn approvals live in the Multplx workspace. Never copy
+        // settings into a user's CLI profile or attach servers on probes.
         if matches!(purpose, Purpose::Turn)
             && !config.probe
             && !config.logout
@@ -216,6 +220,10 @@ fn account_probes_and_saved_session_verification_exclude_even_enabled_servers() 
     };
     prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
     assert_eq!(approved.mcp_servers.len(), 1);
+    approved.existing_codex = Some("native-profile".into());
+    approved.mcp_servers.clear();
+    prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
+    assert_eq!(approved.mcp_servers.len(), 1);
 
     let mut verify = approved.clone();
     verify.resume = Some("prior-session".into());
@@ -278,6 +286,12 @@ fn cursor_verification_moves_only_owned_legacy_servers_and_keeps_them_inactive()
         execute(SettingsAction::Mcp).unwrap()["servers"][0]["revision"],
         revision
     );
+    assert!(old.exists());
+    let mut native = Config {
+        existing_native: Some("profile".into()),
+        ..config.clone()
+    };
+    prepare(&host.home, &mut native, Purpose::Verification).unwrap();
     assert!(old.exists());
     prepare(&host.home, &mut config, Purpose::Verification).unwrap();
     assert!(!old.exists());

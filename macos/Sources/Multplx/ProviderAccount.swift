@@ -6,39 +6,35 @@ enum ProviderSignIn: String, Sendable {
 
     var label: String {
         switch self {
-        case .workspace: "Private Multplx sign-in"
-        case .cli: "Codex CLI profile"
+        case .workspace: "Previous private profile"
+        case .cli: "Native CLI profile"
         }
     }
 }
 
 extension NativeProviderInfo {
-    var profileSwitchGuidance: String? {
-        guard state == "connected", accountSource == .workspace, canUseCLI, cliProfile == true else { return nil }
-        let action = id == "codex" ? "sign out of Multplx" : "disconnect from Multplx"
-        return "To use your CLI profile, \(action) first. Existing chats still need this private sign-in."
-    }
-
     var approvalWarning: String? {
         guard id == "codex", state == "connected", manualApprovalsUnavailable else { return nil }
         return "A Codex hook can approve actions automatically. Sessions requiring manual approvals are blocked, including sessions with MCP servers. Review PermissionRequest hooks with your administrator."
     }
 
-    var canSwitchClaudeAccount: Bool {
-        id == "claude" && state == "failed" && supportsPrivateLogin && canRetryPrivateLogin
-            && version?.isEmpty == false && account == nil && connectID == nil
-            && (authSource == nil || accountSource == .workspace)
+    var canUseCLI: Bool { ChatHarness(rawValue: id) != nil && supportsCLILogin }
+    var explicitSource: Bool { supportsCLILogin || supportsPrivateLogin }
+    var supportsSetup: Bool { canUseCLI }
+    var needsMigration: Bool { canUseCLI && accountSource == .workspace && account?.isEmpty == false }
+    var canPreview: Bool {
+        canUseCLI && version?.isEmpty == false && (account == nil || needsMigration) &&
+            (["installed", "failed", "signed_out"].contains(state) || (needsMigration && state == "verification_required"))
     }
 
-    var canUseCLI: Bool { (id == "codex" || id == "claude") && supportsCLILogin }
-    var explicitSource: Bool { supportsCLILogin || supportsPrivateLogin }
-    var canUsePrivate: Bool { id == "codex" || (["claude", "cursor"].contains(id) && supportsPrivateLogin) }
-    var supportsSetup: Bool { canUseCLI || canUsePrivate }
-
-    func allows(_ source: ProviderSignIn) -> Bool { source == .cli ? canUseCLI : canUsePrivate }
+    // A legacy host can still report existing connections. Only the native
+    // profile can be connected, or grant new plan access, in this version.
+    func allows(_ source: ProviderSignIn) -> Bool {
+        source == .cli ? canUseCLI : !canUseCLI && (supportsPrivateLogin || (!explicitSource && id == "codex"))
+    }
 
     func models(for role: String) -> [String] {
-        guard roles?.contains(role) ?? (id == "codex" && !explicitSource) else { return [] }
+        guard !executionBlocked || denialExpiry() != nil, roles?.contains(role) ?? (id == "codex" && !explicitSource) else { return [] }
         return ProviderAccount(self).models
     }
 
@@ -79,8 +75,10 @@ struct ProviderAccount: Equatable, Sendable {
         if provider == "claude" {
             guard parts.count == 2 || (parts.count == 3 && maskedEmail),
                   parts.suffix(2).first == "Claude", let plan = parts.last,
-                  ["pro", "max", "ultra"].contains(plan) else { return nil }
-            return (maskedEmail ? parts[0] + " · " : "") + "Claude " + plan.capitalized
+                  !plan.isEmpty else { return nil }
+            let known = ["pro", "max", "ultra", "team", "enterprise", "business", "api", "free", "edu"]
+            let suffix = known.contains(plan.lowercased()) ? " " + plan.capitalized : ""
+            return (maskedEmail ? parts[0] + " · " : "") + "Claude" + suffix
         }
         let managed = parts.count == 4 && parts.last == "Managed hooks"
         guard provider == "codex", parts.count == 3 || managed else { return nil }
@@ -102,6 +100,11 @@ struct ProviderAccount: Equatable, Sendable {
         }
         version = info.version
         detail = info.reason
+        if info.needsMigration && info.state != "connecting" {
+            if let masked = Self.maskedLabel(info.accountDisplay, provider: info.id) { display = masked }
+            status = .verificationRequired
+            return
+        }
         switch info.state {
         case "missing": status = .missing
         case "installed": status = .installed
@@ -126,10 +129,13 @@ struct ProviderAccount: Equatable, Sendable {
             guard let binding = info.account, !binding.isEmpty, info.version?.isEmpty == false,
                   !ids.isEmpty else {
                 status = .unknown
-                detail = "Check the account, installed version and available models again."
+                detail = info.reason ?? "Check the account, installed version and available models again."
                 return
             }
             if let masked = Self.maskedLabel(info.accountDisplay, provider: info.id) { display = masked }
+            if let organization = UsageDetails.label(info.usage?.details?.organization), !display.contains(organization) {
+                display += " · " + organization
+            }
             if info.id == "cursor" {
                 guard info.requiresPlanConsent else {
                     status = .unknown
@@ -153,8 +159,8 @@ struct ProviderAccount: Equatable, Sendable {
         }
     }
 
-    static let cursorTerms = "Cursor may charge for use beyond your included limits. Multplx can’t check those limits."
-    static let claudeTerms = "Use a personal Claude Pro, Max or Ultra plan. Keep extra usage off. Claude Code checks before each turn."
+    static let cursorTerms = "Cursor bills this account under its current plan and team policies. Usage beyond included limits may incur charges."
+    static let claudeTerms = "Claude Code uses your current account and billing settings. Organization policies and spending limits apply."
 
     static func validModel(_ id: String, limit: Int = 160) -> Bool {
         !id.isEmpty && id.utf8.count <= limit && !id.hasPrefix("-") && id.allSatisfy {

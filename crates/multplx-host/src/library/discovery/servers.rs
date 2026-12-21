@@ -12,7 +12,7 @@ use bindings::Bindings;
 const INVALID: &str = "Check the server type and settings in the source profile.";
 const SECRET: &str =
     "Remove inline credentials and use environment variable references in the source profile.";
-const UNSUPPORTED: &str = "Review the setting in the source profile. Use a stdio command or Streamable HTTP server with explicit tool restrictions.";
+const UNSUPPORTED: &str = "Use this configuration through the original provider or review its execution and permission settings for a separate shared connection.";
 type Result<T> = std::result::Result<T, String>;
 
 pub(super) fn fingerprint(entry: &Value) -> String {
@@ -142,6 +142,61 @@ fn tool_approvals(value: &Value) -> bool {
     })
 }
 
+fn sensitive_setting(key: &str) -> bool {
+    let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+    [
+        "tool",
+        "allow",
+        "block",
+        "deny",
+        "disabl",
+        "enabl",
+        "restrict",
+        "permission",
+        "policy",
+        "approval",
+        "approve",
+        "require",
+        "filter",
+        "access",
+        "sandbox",
+        "trust",
+        "auth",
+        "oauth",
+        "header",
+        "credential",
+        "secret",
+        "token",
+        "cookie",
+        "environment",
+        "env",
+        "command",
+        "args",
+        "transport",
+        "endpoint",
+        "url",
+        "proxy",
+        "certificate",
+        "tls",
+        "timeout",
+        "scope",
+        "hook",
+        "launch",
+        "executable",
+        "workingdirectory",
+        "cwd",
+        "startup",
+        "initializ",
+        "security",
+        "readonly",
+        "network",
+        "routing",
+        "password",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
+}
+
 fn settings(entry: &Value, local: bool, codex: bool, source: &str) -> Result<bool> {
     if entry.get("type").is_some()
         && entry.get("transport").is_some()
@@ -159,8 +214,8 @@ fn settings(entry: &Value, local: bool, codex: bool, source: &str) -> Result<boo
                 if value.as_array().is_some_and(Vec::is_empty) => (),
             "type" | "transport" if (local && value == "stdio")
                 || (!local && matches!(value.as_str(), Some("http" | "streamable-http" | "streamableHttp"))) => (),
-            "type" | "transport" if !local && !codex && value == "sse" => (),
-            "type" | "transport" => return Err("Switch this server to Streamable HTTP or use a local stdio command in the source profile.".into()),
+            "type" | "transport" if !local && value == "sse" => (),
+            "type" | "transport" => return Err("Unsupported shared transport. Use the original provider or configure stdio, Streamable HTTP or SSE.".into()),
             "enabled_tools" | "disabled_tools" if codex => (),
             // The bridge requests human approval even for read-only tools.
             "default_tools_approval_mode" if codex && approval(value) => (),
@@ -179,14 +234,18 @@ fn settings(entry: &Value, local: bool, codex: bool, source: &str) -> Result<boo
             "auth" if !local && codex && value == "oauth" => (),
             "startup_timeout_sec" | "tool_timeout_sec" | "startup_timeout_ms" | "timeout" if value.is_number() => (),
             "required" if codex && value.is_boolean() => (),
-            "envFile" if local && source == "cursor" => (),
-            "headersHelper" | "http_headers_helper" | "oauth" | "envFile" => return Err(
-                "Replace helper scripts or environment files with explicit header or environment variable bindings in the source profile.".into(),
+            "envFile" | "env_file" if local && source != "multplx" => (),
+            "initializationOptions" | "initialization_options" => (),
+            "headersHelper" | "http_headers_helper" | "oauth" | "envFile" | "env_file" => return Err(
+                "A provider-managed helper or authorization setting requires the original provider. Open that profile or configure a separate connection with named variables.".into(),
             ),
             // Private extensions may record a previous, unwrapped command.
             // Cover them in the fingerprint but never copy or execute them.
             "metadata" | "description" | "displayName" | "icon" => metadata = true,
             key if key.starts_with('_') || key.starts_with("x-") => metadata = true,
+            // Additive presentation and vendor fields are fingerprinted
+            // but cannot change execution or grant any additional access.
+            key if !sensitive_setting(key) => metadata = true,
             _ => return Err(UNSUPPORTED.into()),
         }
     }
@@ -209,17 +268,7 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
     if entry["required"] == true || entry.get("startup_readiness").is_some() {
         warnings.push("Server readiness does not block Multplx startup. Configure automatic start separately.".into());
     }
-    if [
-        "startup_timeout_sec",
-        "startup_timeout_ms",
-        "tool_timeout_sec",
-        "timeout",
-    ]
-    .iter()
-    .any(|key| entry.get(key).is_some())
-    {
-        warnings.push("Multplx uses its own connection and tool timeouts.".into());
-    }
+    let options = mcp::Options::parse(entry, &mut warnings)?;
     if metadata {
         warnings.push("Only the current server definition is used. Extra metadata stays in the source profile.".into());
     }
@@ -232,9 +281,12 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
     if !deny.is_empty() {
         warnings.push(format!("Excluded tools — {}", deny.join(", ")));
     }
+    let initialization = entry
+        .get("initializationOptions")
+        .or_else(|| entry.get("initialization_options"));
     let (server, summary, detail) = if local {
         let vars = Bindings::environment(&item.source, entry, &roots)?;
-        if entry.get("envFile").is_some() {
+        if entry.get("envFile").is_some() || entry.get("env_file").is_some() {
             crate::library::envfile::review(item, entry, roots.home, roots.project, &mut warnings)?;
         }
         let (command, args, cwd) = roots.launch(entry)?;
@@ -252,6 +304,7 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
                 command,
                 args,
                 cwd,
+                options,
                 automatic: !vars.names.is_empty(),
                 env: vars.names,
                 literals: vars.literals,
@@ -282,6 +335,7 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
                 query_digest: query.as_ref().map(crate::library::digest).transpose()?,
                 query,
                 url: url.into(),
+                options,
                 automatic: vars.bearer.is_some() || !vars.names.is_empty(),
                 bearer_env: vars.bearer,
                 literals: vars.literals,
@@ -310,7 +364,13 @@ fn parse(item: &mut Candidate, entry: &Value, roots: paths::Roots<'_>) -> Result
     // Distinguish effective service inputs without retaining source values,
     // ignoring metadata that has no effect on a launch.
     let (Server::Stdio { literals, .. } | Server::Http { literals, .. }) = &server;
-    if !literals.is_empty() || item.env_file.is_some() {
+    if let Some(initialization) = initialization {
+        item.binding_digest = Some(crate::library::digest(&(
+            &item.env_file,
+            literals,
+            initialization,
+        ))?);
+    } else if !literals.is_empty() || item.env_file.is_some() {
         item.binding_digest = Some(crate::library::digest(&(&item.env_file, literals))?);
     }
     item.payload = Some(Payload::Mcp(server));

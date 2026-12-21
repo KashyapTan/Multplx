@@ -3,6 +3,11 @@ import AppKit
 /// A passive hint from the workspace host. Only adoption can verify a package.
 struct ProviderCandidate: Decodable, Hashable, Sendable {
     let origin, path, version: String
+    var requiresDownload: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case origin, path, version, requiresDownload = "requires_download"
+    }
 
     @MainActor static func detect(_ harness: ChatHarness, host: NativeHostStore, target: NativeTarget) async throws -> ProviderScan {
         struct Lookup: Encodable, Sendable {
@@ -27,46 +32,21 @@ struct ProviderCandidate: Decodable, Hashable, Sendable {
             reply = try await host.request("settings", lookup)
         }
         // Do not offer an arbitrary path, origin or version from an incompatible host.
-        let candidates = reply.value.copies
-        let eligible = candidates.filter { $0.matches(harness) }
-        guard !eligible.isEmpty || candidates.isEmpty else { throw NativeHostError.invalidFrame }
-        return ProviderScan(candidate: eligible.first, alternatives: Array(eligible.dropFirst()),
-                            rejected: reply.value.rejected, cliProfile: reply.value.cliProfile)
+        // Never promote an alternative to the active installation silently.
+        guard reply.value.candidate?.matches(harness) != false else { throw NativeHostError.invalidFrame }
+        var scan = reply.value
+        scan.alternatives = scan.alternatives?.filter { $0.matches(harness) }
+        return scan
     }
 
     func matches(_ harness: ChatHarness) -> Bool {
         guard path.hasPrefix("/"), !path.contains("/../"), !path.contains("/./"), !path.contains("//"),
               path.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
-        func packaged(_ file: String) -> Bool {
-            origin == "homebrew" && ["/opt/homebrew", "/usr/local"].contains { path == $0 + "/Caskroom/" + file }
-        }
-        func vendor(_ file: String) -> Bool {
-            let suffix = "/.local/share/" + file
-            return origin == "vendor" && path.count > suffix.count && path.hasSuffix(suffix)
-        }
-        if version == "unversioned" {
-            return harness == .claude && origin == "path" && path.hasSuffix("/claude")
-        }
-        guard Self.valid(version, for: harness) else { return false }
-        if origin == "path" || origin == "application" {
-            switch harness {
-            case .codex: return path.hasSuffix("/bin/codex")
-            case .claude: return path.hasSuffix("/\(version)/claude") || path.hasSuffix("/versions/\(version)")
-            case .cursor:
-                return path.hasSuffix("/\(version)/cursor-agent") ||
-                    path.hasSuffix("/cursor-cli/\(version)/dist-package/cursor-agent")
-            }
-        }
-        switch harness {
-        case .codex:
-            return packaged("codex/\(version)/bin/codex")
-        case .claude:
-            return packaged("claude-code/\(version)/claude") || vendor("claude/versions/\(version)")
-        case .cursor:
-            return packaged("cursor-agent/\(version)/cursor-agent") ||
-                packaged("cursor-cli/\(version)/dist-package/cursor-agent") ||
-                vendor("cursor-agent/versions/\(version)/cursor-agent")
-        }
+        // The host owns authenticity, resolution of links and provenance.
+        // A verified path can live outside a conventional package layout.
+        guard ["vendor", "homebrew", "application", "path", "npm"].contains(origin),
+              !path.hasSuffix("/"), !path.hasSuffix("/.."), !path.hasSuffix("/.") else { return false }
+        return version == "unversioned" || Self.valid(version, for: harness)
     }
 
     // Only check the wire format. The host owns compatibility, provenance and ordering.
@@ -91,6 +71,7 @@ struct ProviderScan: Decodable, Equatable, Sendable {
             let location = ProviderScan.location(origin) + release + " — "
             if skipped {
                 let description = switch reason {
+                case "grok": "Opens Grok Build"
                 case "layout": "Incomplete package"
                 case "shim": "Launcher only"
                 case "too_old": "Earlier than \(harness.minimumRelease)"
@@ -99,6 +80,7 @@ struct ProviderScan: Decodable, Equatable, Sendable {
                 return location + description
             }
             let issue = switch reason {
+            case "grok": "This command opens Grok Build. Choose the separate Cursor Agent CLI."
             case "layout": "Incomplete package. Reinstall from the publisher."
             case "shim": "Launcher only. Choose the original executable."
             case "too_old": "Update to \(harness.minimumRelease) or later."
@@ -114,15 +96,17 @@ struct ProviderScan: Decodable, Equatable, Sendable {
     var alternatives: [ProviderCandidate]?
     var rejected: [Rejection]?
     var cliProfile: Bool?
+    var homebrew: Bool?
     enum CodingKeys: String, CodingKey {
-        case candidate, alternatives, rejected, cliProfile = "cli_profile"
+        case candidate, alternatives, rejected, homebrew, cliProfile = "cli_profile"
     }
     var copies: [ProviderCandidate] { [candidate].compactMap { $0 } + (alternatives ?? []) }
 
     static func location(_ origin: String) -> String {
         switch origin {
         case "vendor": "Local install"
-        case "homebrew": "Cask"
+        case "homebrew": "Homebrew"
+        case "npm": "npm"
         case "application": "Mac app"
         case "path": "Command-line install"
         default: "Local package"
@@ -130,81 +114,19 @@ struct ProviderScan: Decodable, Equatable, Sendable {
     }
 }
 
-struct ProviderPrompt {
-    enum Consent: Equatable { case cancel, connect, download, detected, choose, existing(URL) }
-
-    let provider: ChatHarness
-    let acquire, update: Bool
-    let candidate: ProviderCandidate?
-    let lookupFailed: Bool
-
-    var title: String { update ? "Update Codex and reconnect?" : "Connect \(provider.displayName)?" }
-
-    var detail: String {
-        var text = ""
-        if acquire {
-            if lookupFailed { text = "Couldn’t check for a local copy. " }
-            if candidate != nil { text = "A local Codex package was detected. " }
-            text += "Multplx will verify your choice and keep a private copy for this workspace.\n\n"
-            #if arch(arm64)
-            text += "The optional download is Codex \(ProviderDownload.version) for Apple silicon from OpenAI on GitHub (176 MB).\n\n"
-            #endif
-        }
-        if update { text += "Replacing this copy may require session recovery.\n\n" }
-        if provider == .codex { text += ProviderSetup.privateGuidance + "\n\n" }
-        return text + "Multplx checks your private account and models. You can open browser sign-in if needed. Plan limits and charges apply."
-    }
-
-    var choices: [(title: String, consent: Consent)] {
-        var result: [(String, Consent)] = []
-        if acquire {
-            if let candidate { result.append(("Use detected Codex \(candidate.version)", .detected)) }
-            #if arch(arm64)
-            result.append(("Download and Connect", .download))
-            #endif
-        } else {
-            result.append(("Connect", .connect))
-        }
-        result.append(("Cancel", .cancel))
-        return result
-    }
-
-    func choice(for response: NSApplication.ModalResponse) -> Consent {
-        let options = choices
-        let first = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-        guard response.rawValue >= first, options.indices.contains(response.rawValue - first) else { return .cancel }
-        return options[response.rawValue - first].consent
-    }
-
-    @MainActor func present() async -> Consent {
-        guard let window = NSApp.keyWindow else { return .cancel }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        if acquire, let candidate {
-            alert.reviewFiles([.init(title: "Detected executable", path: candidate.path)])
-        }
-        for option in choices {
-            let button = alert.addButton(withTitle: option.title)
-            if option.consent == .cancel { button.keyEquivalent = "\u{1b}" }
-        }
-        let response = await alert.beginSheetModal(for: window)
-        return choice(for: response)
-    }
-
-    @MainActor static func pickPackage(_ provider: ChatHarness) async -> Consent {
-        guard let window = NSApp.keyWindow else { return .cancel }
+enum ProviderPrompt {
+    @MainActor static func pickPackage(_ provider: ChatHarness) async -> URL? {
+        guard let window = NSApp.keyWindow else { return nil }
         let panel = NSOpenPanel()
-        panel.title = "Choose " + provider.displayName
-        panel.message = switch provider {
-        case .codex: "Choose codex in the macOS package’s bin folder (\(provider.minimumRelease) or later). For an official archive, extract it first unless it’s 0.174.0, 0.177.4 or \(ProviderDownload.version)."
-        case .claude: "Choose the native Claude Code executable (\(provider.minimumRelease) or later). Multplx verifies its signature and version."
-        case .cursor: "Choose cursor-agent inside its version folder (\(provider.minimumRelease) or later). The separate grok CLI is unsupported. Verifying a new release may download about 170 MB from Cursor."
+        panel.title = "Choose " + provider.packageName
+        panel.message = "Choose the official CLI executable (\(provider.minimumRelease) or later). Multplx will verify it and check its account before connecting."
+        if provider == .cursor {
+            panel.message += " Choose Cursor Agent, separate from Grok Build. Verification may download the official release for comparison."
         }
-        panel.prompt = "Verify and Connect"
+        panel.prompt = "Check CLI"
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
-        guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return .cancel }
-        return .existing(url)
+        guard await panel.beginSheetModal(for: window) == .OK else { return nil }
+        return panel.url
     }
 }

@@ -4,11 +4,11 @@ extension ProviderStatus {
     var label: String {
         switch self {
         case .checking: "Checking…"
-        case .missing: "No workspace copy"
+        case .missing: "CLI missing"
         case .installed: "Installed"
         case .signedOut: "Signed out"
         case .connecting: "Connecting…"
-        case .connected: "Connected"
+        case .connected: "Ready"
         case .verificationRequired: "Verification required"
         case .planReview: "Signed in"
         case .unavailable: "Unavailable"
@@ -123,16 +123,17 @@ struct ModelsPane: View {
                 .padding(.bottom, 8)
             }
         }
-        .task { await refresh() }
+        .task {
+            if host.snapshot?.agents.contains(where: { $0.provider == "cursor" && $0.paused && !$0.archived }) == true {
+                expanded.insert(.cursor)
+            }
+            await refresh()
+        }
         .alert(item: $signOut) { review in
-            let disconnect = review.disconnect
-            let identity = review.source == .cli ? review.provider.displayName + " CLI" : "private profile"
-            let impact = disconnect
-                ? "Your \(identity) login stays unchanged. Saved chats still require the same profile, account and workspace."
-                : "Only Multplx signs out. Saved chats still require this account and workspace."
-            return Alert(title: Text(disconnect ? "Disconnect \(review.provider.displayName) from Multplx?" : "Sign out of Codex?"),
+            let impact = "Your CLI login and previous credentials stay unchanged. Saved chats still require the original account and workspace."
+            return Alert(title: Text("Disconnect \(review.provider.displayName) from Multplx?"),
                          message: Text(verbatim: review.display + "\n\n" + impact),
-                         primaryButton: .destructive(Text(disconnect ? "Disconnect" : "Sign Out")) {
+                         primaryButton: .destructive(Text("Disconnect")) {
                              Task { await connections.signOut(review) }
                          }, secondaryButton: .cancel())
         }
@@ -148,7 +149,10 @@ struct ModelsPane: View {
     }
 
     private func roleButton(_ role: ModelRole, choice: ModelChoice?, review: AgentSettings? = nil) -> some View {
-        let summary = choice?.description ?? role.automatic
+        let provider = host.snapshot?.providers.first { $0.id == choice?.harness.rawValue }
+        let summary = choice?.changedAccount(provider) == true
+            ? "Review account · " + (choice?.description ?? role.automatic)
+            : choice?.description ?? role.automatic
         return Button {
             if let target = review?.id ?? host.snapshot?.main?.target {
                 editing = Edit(role: role, target: target, review: review)
@@ -182,18 +186,25 @@ struct ModelsPane: View {
             method == .cli ? provider.displayName + " CLI profile" : method.label
         } else { nil }
         let setup = connections.setup(for: provider)
-        let summary = info?.approvalWarning != nil ? "Signed in · Approval limits" : setup.detectedVersion.map { "Detected " + $0 } ?? status.label
+        let summary: String
+        if status == .connected, info?.executionBlocked == true { summary = "Action required" }
+        else if setup.phase == .ready { summary = info?.approvalWarning != nil || info?.reason != nil ? "Ready with limits" : "Ready" }
+        else if setup.phase == .checking { summary = "Checking…" }
+        else if info?.preview != nil { summary = "Signed in" }
+        else { summary = setup.detectedVersion.map { "Detected " + $0 } ?? status.label }
         let statusParts: [String?] = [summary, source, identified ? account.display : nil,
                                       details ? "Expanded" : "Collapsed"]
         let spokenStatus = statusParts.compactMap { $0 }.joined(separator: " · ")
         let pending = connections.active == provider || connections.pendingSignOut?.provider == provider
         let showSetup = provider == .codex || (info?.supportsSetup == true &&
-            (details || pending || connections.notice(provider) != nil || setup.phase == .account || setup.alternateSignIn != nil))
+            (details || pending || connections.notice(provider) != nil || setup.phase == .account))
         let guided = !connections.signingOut && connections.pendingSignOut == nil &&
-            ((!identified && showSetup) || status == .planReview)
+            ((!identified && showSetup) || status == .planReview || info?.needsMigration == true)
         let reason = setup.offers(.verifyAccount) ? setup.detail : connections.message(provider) ?? account.detail
         let sharedError = setup.phase == .unavailable && setup.detail == host.problem?.message
-        let important = pending || connections.notice(provider) != nil || status == .unknown || status == .verificationRequired || info?.state == "changed"
+        let important = pending || connections.notice(provider) != nil || status == .unknown ||
+            status == .verificationRequired || info?.state == "changed" || (status == .connected && info?.executionBlocked == true)
+        let warningIcon = info?.approvalWarning != nil || (status == .connected && info?.executionBlocked == true)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
@@ -204,7 +215,7 @@ struct ModelsPane: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(provider == .cursor ? provider.packageName : provider.displayName).font(.system(size: 14, weight: .medium))
-                                AstraLabel(summary, icon: info?.approvalWarning == nil ? status.icon : "triangle-alert").foregroundStyle(AstraStyle.muted)
+                                AstraLabel(summary, icon: warningIcon ? "triangle-alert" : status.icon).foregroundStyle(AstraStyle.muted)
                             }
                             if identified {
                                 if let source { Text(verbatim: source).foregroundStyle(AstraStyle.muted) }
@@ -240,14 +251,6 @@ struct ModelsPane: View {
                 Text(verbatim: warning).fixedSize(horizontal: false, vertical: true).padding(.leading, 22)
                     .accessibilityIdentifier("models-approval-warning")
             }
-            if status == .connected && provider == .codex {
-                if let issue = connections.usageMessage(provider) {
-                    Text(verbatim: issue).foregroundStyle(AstraStyle.muted).padding(.leading, 22)
-                } else if info?.usage?.allowed != true {
-                    Text(verbatim: info?.usage?.allowance ?? "Included usage unverified")
-                        .foregroundStyle(AstraStyle.muted).padding(.leading, 22)
-                }
-            }
             if details {
                 VStack(alignment: .leading, spacing: 8) {
                     if let version = account.version { Text("Version \(version)") }
@@ -255,36 +258,23 @@ struct ModelsPane: View {
                         Text("\(account.models.count) models available")
                         if provider == .cursor {
                             Text(ProviderAccount.cursorTerms)
+                            CursorTrustView(host: host, selected: selected)
                             if let review = connections.displayedAccount(.cursor) {
                                 Button("Stop using my Cursor plan") { Task { await connections.changePlan(review, approved: false) } }
                                     .accessibilityIdentifier("models-cursor-plan-off")
                             }
                         } else if provider == .claude {
                             Text(ProviderAccount.claudeTerms)
-                        } else if let usage = info?.usage, usage.allowed == true, connections.usageMessage(provider) == nil {
-                            Text(verbatim: usage.allowance)
                         }
                     } else if info == nil || (status == .unavailable && reason == nil) {
                         Text("This build can’t verify this provider.")
                     }
                     if let review = connections.displayedAccount(provider) {
-                        if let guidance = info?.profileSwitchGuidance {
-                            Text(verbatim: guidance).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("models-profile-switch-" + provider.rawValue)
-                        }
-                        Button(review.disconnect ? "Disconnect…" : "Sign Out…") { signOut = review }
-                            .accessibilityLabel(review.disconnect ? "Disconnect \(provider.displayName) from Multplx" : "Sign Out of Codex")
-                            .accessibilityIdentifier(review.disconnect ? "models-disconnect-" + provider.rawValue : "models-sign-out-codex")
+                        Button("Disconnect…") { signOut = review }
+                            .accessibilityLabel("Disconnect \(provider.displayName) from Multplx")
+                            .accessibilityIdentifier("models-disconnect-" + provider.rawValue)
                     }
-                    if provider == .codex, ProviderDownload.canUpdate(account.version), [.installed, .signedOut, .connected].contains(status) {
-                        if status == .connected && info?.accountSource == .cli {
-                            Text("Update your own Codex CLI separately. To update the private copy, disconnect first. Saved CLI chats block replacement even after disconnecting.")
-                        } else {
-                            Button("Update Codex…") { connections.updateCodex() }
-                                .disabled(!canConnect)
-                                .accessibilityIdentifier("models-update-codex")
-                        }
-                    }
+                    ProviderDiagnosticsView(connections: connections, provider: provider)
                 }
                 .padding(.leading, 22).padding(.top, 4)
             }
@@ -302,7 +292,7 @@ struct ModelsPane: View {
         if connections.signingOut && connections.notice(provider) != nil {
             ProgressView().controlSize(.small).accessibilityLabel("Updating connection")
         } else if let pending = connections.pendingSignOut, pending.provider == provider {
-            Button(pending.disconnect ? "Check disconnect" : "Check sign-out") { Task { await connections.signOut(pending) } }
+            Button("Check disconnect") { Task { await connections.signOut(pending) } }
                 .disabled(!host.isReady)
                 .accessibilityIdentifier("models-check-sign-out")
         } else if connections.active == provider {

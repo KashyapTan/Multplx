@@ -65,7 +65,7 @@ final class PersonalInstructions {
                   method != .cli || provider.personalInstructionsApproved else { return nil }
             source = method
         case .installed, .signedOut:
-            guard provider.account == nil, provider.authSource != "cli" else { return nil }
+            guard !provider.supportsCLILogin, provider.account == nil, provider.authSource != "cli" else { return nil }
             source = .workspace
         default: return nil
         }

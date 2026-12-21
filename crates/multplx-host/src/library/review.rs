@@ -88,7 +88,7 @@ fn destinations(
     if source.native_conflict(root) {
         reasons.insert(
             "codex".into(),
-            "Review the existing private Codex server in MCP settings first.".into(),
+            "Review the existing workspace server in MCP settings first.".into(),
         );
     }
     reasons
@@ -285,6 +285,10 @@ impl<'a> Source<'a> {
         let server = candidate.server().filter(|_| enabled && !mutation);
         let autostart = enabled && prior.is_some_and(|r| r.autostart);
         let mut row = LibraryItem {
+            native: None,
+            source_path: candidate.source_path.clone(),
+            plugin: candidate.plugin.clone(),
+            conversation_id: prior.and_then(|r| r.conversation_id.clone()),
             env_file: candidate.env_file.as_ref().map(|file| file.path.clone()),
             env_file_external: candidate.env_file.as_ref().map(|file| file.external),
             source_values: candidate.server().is_some_and(Server::automatic),
@@ -508,6 +512,7 @@ fn long_descriptions_and_reference_lists_preserve_every_revoke_control() {
             ..Default::default()
         };
         let record = Record {
+            conversation_id: None,
             project: None,
             autostart: false,
             copy: candidate.clone(),

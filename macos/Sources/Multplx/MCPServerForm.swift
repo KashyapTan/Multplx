@@ -91,8 +91,8 @@ struct MCPServerForm: View {
 
     @ViewBuilder private var command: some View {
         HStack(spacing: 2) {
-            AstraSegment(title: "Tool library", selected: !draft.privateProfiles) { draft.privateProfiles = false }
-            AstraSegment(title: "Private profiles", selected: draft.privateProfiles) { draft.privateProfiles = true }
+            AstraSegment(title: "Tool library", selected: !draft.workspaceSettings) { draft.workspaceSettings = false }
+            AstraSegment(title: "Workspace settings", selected: draft.workspaceSettings) { draft.workspaceSettings = true }
         }.padding(3).astraCard()
         Text("Executable").fontWeight(.medium)
         HStack {

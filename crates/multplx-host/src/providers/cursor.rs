@@ -7,9 +7,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Component;
 mod agent;
+mod controls;
 mod questions;
 mod session;
-pub(crate) use agent::{check_cli_launch, supports_cli_login, use_cli_profile};
+pub(crate) use agent::{
+    check_cli_launch, check_credentials, supports_cli_login, use_cli_profile, workspace_approval,
+};
 mod tools;
 use tools::Activity;
 pub(super) use tools::permission_id;
@@ -76,7 +79,7 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     if config.provider != "cursor" || !legacy && !super::version::generic_acp(&config.version) {
         return Err(Error::Unsupported);
     }
-    if config.full_access && !legacy {
+    if (config.full_access || !config.options.is_empty() || config.native_login) && !legacy {
         return Err(Error::Unsupported);
     }
     if config.verify_checkpoint
@@ -128,9 +131,8 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         }
     }
 
-    // Authentication confirms the selected credential profile, not a global
-    // user ID. ACP forbids using display-only accounts or email as stable IDs.
-    // The host supplies an isolated, canonical, user-selected credential home.
+    // Generic ACP can confirm only a selected profile. Cursor Agent
+    // replaces this placeholder with its verified CLI user and team.
     let mut digest = Sha256::new();
     digest.update(b"cursor\0cached_token\0");
     digest.update(config.home.as_os_str().as_encoded_bytes());
@@ -159,6 +161,13 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 impl AdapterProtocol for Adapter {
     fn env(&self) -> Vec<(String, String)> {
         if self.agent.is_some() {
+            if self.config.existing_native.is_some() {
+                let mut env = vec![("CURSOR_INVOKED_AS".into(), "cursor-agent".into())];
+                if agent::fixture(&self.config) {
+                    env.push(("AGENT_CLI_CREDENTIAL_STORE".into(), "file".into()));
+                }
+                return env;
+            }
             return vec![
                 (
                     "CURSOR_CONFIG_DIR".into(),
@@ -171,11 +180,16 @@ impl AdapterProtocol for Adapter {
         vec![]
     }
     fn recheck_status(&self) -> bool {
-        self.phase == Phase::Catalog
-            && self
-                .agent
-                .as_ref()
-                .is_some_and(|agent| !agent.authenticated)
+        self.agent.as_ref().is_some_and(|agent| {
+            self.phase == Phase::Catalog && !agent.authenticated
+                || self.phase == Phase::Opening
+                    && self.config.existing_native.is_some()
+                    && !agent.reconfirmed
+        })
+    }
+    fn login_args(&self) -> Option<Vec<String>> {
+        (self.config.native_login && self.agent.as_ref().is_some_and(|a| a.needs_login))
+            .then(|| vec![self.entrypoint(), "login".into()])
     }
     fn status_args(&self) -> Option<Vec<String>> {
         self.agent.as_ref().map(|_| {
@@ -192,19 +206,17 @@ impl AdapterProtocol for Adapter {
     }
     fn args(&self) -> Vec<String> {
         if self.agent.is_some() {
-            // The pinned CLI applies team controls before Run Everything.
-            // ACP exposes Agent/Ask, not the effective approval policy. Keep
-            // handling every remaining question and one-shot approval.
-            if self.config.full_access && !self.config.verify_checkpoint {
-                return vec![
-                    self.entrypoint(),
-                    "--sandbox".into(),
-                    "disabled".into(),
-                    "--force".into(),
-                    "acp".into(),
-                ];
+            // File access and persistent workspace trust are separate from
+            // one-shot tool permissions. Neither implies automatic approval.
+            let sandbox = if self.config.full_access && !self.config.verify_checkpoint {
+                "disabled"
+            } else {
+                "enabled"
+            };
+            let mut args = vec![self.entrypoint(), "--sandbox".into(), sandbox.into()];
+            if self.config.cursor_workspace_approval.is_some() {
+                args.push("--trust".into());
             }
-            let mut args = vec![self.entrypoint(), "--sandbox".into(), "enabled".into()];
             if !self.config.probe && self.mode() == "ask" {
                 args.extend(["--mode".into(), "ask".into()]);
             }
@@ -372,10 +384,10 @@ impl Adapter {
             cached |= id == "cached_token";
         }
         if self.agent.is_some() {
-            if methods.len() != 1
-                || methods[0]["id"] != "cursor_login"
-                || methods[0].get("type").is_some_and(|kind| kind != "agent")
-            {
+            if !methods.iter().any(|method| {
+                method["id"] == "cursor_login"
+                    && method.get("type").is_none_or(|kind| kind == "agent")
+            }) {
                 return Err(Error::Billing);
             }
             self.capabilities = response["agentCapabilities"].clone();
@@ -460,6 +472,37 @@ impl Adapter {
 
     fn rpc_error(&mut self, error: &Value) -> Outputs {
         let code = error["code"].as_i64().ok_or(Error::Protocol)?;
+        if self.agent.is_some()
+            && self.phase == Phase::Opening
+            && (error["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Workspace Trust Required"))
+                || error["data"]["workspacePath"].is_string())
+        {
+            return Err(Error::CursorWorkspace);
+        }
+        if !self.started
+            && !matches!(self.phase, Phase::Closing(_))
+            && let Some(message) = error["message"].as_str()
+        {
+            if let Some(error) = crate::providers::driver::environment::failure(message) {
+                return Err(error);
+            }
+            let reason = message.to_ascii_lowercase();
+            if [
+                "rate limit reached",
+                "rate limit exceeded",
+                "spending limit reached",
+                "spend limit reached",
+                "usage limit reached",
+                "quota exceeded",
+            ]
+            .iter()
+            .any(|text| reason.contains(text))
+            {
+                return Err(Error::Quota);
+            }
+        }
         if self.agent.is_some() && self.phase == Phase::Authenticate {
             return Err(Error::Auth);
         }

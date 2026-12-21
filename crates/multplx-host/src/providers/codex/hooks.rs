@@ -91,7 +91,7 @@ impl Policy {
                 }
                 if self.managed_only
                     || c.existing_codex.is_none()
-                    || source != "user"
+                    || !matches!(source, "user" | "project" | "plugin")
                     || hook["trustStatus"] != "trusted"
                     || hook["handlerType"] != "command"
                 {
@@ -120,7 +120,7 @@ impl Policy {
                 | "userPromptSubmit" | "subagentStart" | "subagentStop" | "stop" | "interrupt" => {}
                 _ => return Err(self.failure()),
             }
-            if !c.codex_hooks_approved {
+            if !c.codex_hooks_approved && !setup::preview(c) {
                 return Err(Error::CodexHookConsent);
             }
             self.active.insert((source.into(), event.into()));

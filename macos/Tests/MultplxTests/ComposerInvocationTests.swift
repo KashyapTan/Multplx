@@ -1,0 +1,166 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct ComposerInvocationTests {
+    private let digest = String(repeating: "a", count: 64)
+    private var reference: String { "skill_\(digest)_\(digest)_use-db" }
+
+    private func token(_ text: String) -> ComposerToken? {
+        ComposerToken(text, selection: NSRange(location: text.utf16.count, length: 0))
+    }
+
+    private func row(name: String = "use-db", kind: String = "skill", native: String? = nil,
+                     assigned: String? = nil, enabled: Bool = true, provider: String = "codex") -> [String: Any] {
+        var row: [String: Any] = [
+            "name": name, "kind": kind, "source": provider, "id": native == nil ? digest : "native-" + name,
+            "summary": "Query analytics", "revision": digest, "detail": "", "conflicts": [], "warnings": [],
+            "incompatible": [:], "manual": false, "disabled": false, "environment": [],
+            "imported": true, "enabled": enabled, "saved_enabled": enabled, "changed": false,
+            "providers": [provider], "roles": ["orchestrator", "researcher", "worker"]
+        ]
+        if let native {
+            row["native"] = ["invocation": native, "provider": provider, "restricted": false,
+                             "selectable": true, "accessible": true, "partial": false, "excludable": false]
+        }
+        row["conversation_id"] = assigned
+        return row
+    }
+
+    private func catalog(_ rows: [[String: Any]]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: ["items": rows, "warnings": []]), as: UTF8.self)
+    }
+
+    @Test func suggestionsRespectWordBoundariesAndTheActualCaret() throws {
+        for marker in ["/", "@", "$"] {
+            #expect(token("😀\n" + marker + "use-db")?.query == "use-db")
+        }
+        for text in ["someone@example.test", "https://example.test", "/tmp/data", "path/to", "cost$42", "plain "] {
+            #expect(token(text) == nil)
+        }
+        let draft = MessageDraft()
+        draft.text = "😀 @db now"
+        let value = try #require(ComposerToken(draft.text, selection: NSRange(location: 6, length: 0)))
+        try ComposerInvocation.attach(reference).apply(to: draft, replacing: value)
+        #expect(draft.attachments.map(\.reference) == [reference])
+        #expect(draft.text == "😀  now")
+        #expect(ComposerToken("check", selection: NSRange(location: 5, length: 1)) == nil)
+    }
+
+    @Test func selectionKeepsTheDraftAndDoesNotBypassExistingLocks() throws {
+        let draft = MessageDraft()
+        draft.text = "/use"
+        let value = try #require(token(draft.text))
+        let action = ComposerInvocation.attach(reference)
+        draft.deliveryID = "pending"
+        #expect(throws: ChatFailure.self) { try action.apply(to: draft, replacing: value) }
+        draft.deliveryID = nil
+        draft.text = "/other"
+        #expect(throws: NativeHostError.self) { try action.apply(to: draft, replacing: value) }
+        #expect(draft.attachments.isEmpty && draft.text == "/other")
+        draft.text = "Review this"
+        try action.apply(to: draft)
+        try action.apply(to: draft)
+        #expect(draft.attachments.count == 1)
+        #expect(throws: ChatFailure.self) { try ComposerInvocation.attach(reference + "-2").apply(to: draft) }
+        #expect(draft.text == "Review this")
+    }
+
+    @Test func nativeSyntaxUsesTheRightProviderAndNeverExpandsArguments() throws {
+        for (provider, syntax) in [("codex", "$use-db"), ("claude", "/use-db"), ("cursor", "/use-db")] {
+            let json = try catalog([row(native: syntax, assigned: "child", provider: provider)])
+            let items = try JSONDecoder().decode(LibraryCatalog.self, from: Data(json.utf8)).items
+            #expect(ComposerChoice.choices(items, legacy: [], for: ChatFixture.agent()).isEmpty)
+            let agent = ChatFixture.agent("child", provider: provider)
+            let choice = try #require(ComposerChoice.choices(items, legacy: [], for: agent).first)
+            #expect(choice.enabled)
+            let draft = MessageDraft()
+            draft.text = "Review @db"
+            try choice.invocation?.apply(to: draft, replacing: token(draft.text))
+            #expect(draft.text.hasPrefix(syntax + " Review"))
+            #expect(draft.attachments.isEmpty && choice.selected(in: draft))
+            let wrong = ChatFixture.agent("child", provider: "other")
+            #expect(ComposerChoice.choices(items, legacy: [], for: wrong).first?.enabled == false)
+        }
+        let json = try catalog([row(native: "/unsafe do something"), row(name: "off", native: "$off", enabled: false)])
+        let items = try JSONDecoder().decode(LibraryCatalog.self, from: Data(json.utf8)).items
+        #expect(ComposerChoice.choices(items, legacy: [], for: ChatFixture.agent()).allSatisfy { !$0.enabled })
+    }
+
+    @Test func scopeOverridesAndUnverifiedNativeCommandsRemainDistinct() throws {
+        var inherited = row(name: "shared", native: "$shared")
+        inherited["imported"] = false
+        var excluded = row(name: "plugin", kind: "plugin", native: "@plugin", enabled: false)
+        excluded["imported"] = false
+        excluded["native"] = ["provider": "codex", "restricted": false, "excludable": true,
+                              "selectable": false, "accessible": true, "partial": false]
+        let duplicate = row(name: "name", native: "$ambiguous")
+        let namesake = row(name: "other", native: "$ambiguous")
+        let data = try catalog([inherited, excluded, duplicate, namesake])
+        let rows = try JSONDecoder().decode(LibraryCatalog.self, from: Data(data.utf8)).items
+        let options = ComposerChoice.choices(rows, legacy: [], for: ChatFixture.agent())
+        #expect(options.filter(\.enabled).map(\.name) == ["shared"])
+        #expect(options.last?.reason?.contains("Duplicate") == true)
+
+        var command = row(name: "quick", kind: "command", native: "/quick", provider: "cursor")
+        command["native"] = ["provider": "cursor", "restricted": false, "installed": true, "selectable": false,
+                             "partial": true, "invocation": "/quick"]
+        let commands = try catalog([command])
+        let cursor = try JSONDecoder().decode(LibraryCatalog.self, from: Data(commands.utf8)).items
+        let entry = try #require(ComposerChoice.choices(cursor, legacy: [], for: ChatFixture.agent(provider: "cursor")).first)
+        #expect(entry.enabled && entry.source.contains("Unverified") && entry.invocation == .request("/quick"))
+    }
+
+    @Test func catalogSearchRecencyKeyboardAndDirectChatAreRecipientScoped() async throws {
+        let peer = ExtensionSettingsPeer([
+            .catalog(try catalog([row(), row(name: "native", native: "$native"),
+                                  row(name: "private", native: "$private", assigned: "main"),
+                                  row(name: "find", kind: "tool", native: "@find")])),
+            .catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
+        ])
+        let host = await peer.connect()
+        var agent = try #require(host.snapshot?.agents.first { $0.id == "child" })
+        agent.messages = [.init(id: "saved", role: "user", text: "Check", status: "sent", attachments: [reference])]
+        let tools = ComposerTools()
+        tools.show()
+        await tools.load(host: host, agent: agent)
+        #expect(await peer.kinds == ["library_list", "skills"])
+        #expect(tools.warning == nil && tools.target == agent.target)
+        #expect(tools.recent == [digest])
+        #expect(tools.results.map(\.name) == ["use-db", "find", "native"])
+        tools.tab = .tools
+        #expect(tools.results.map(\.name) == ["find"])
+        tools.tab = .skills
+        tools.query = "analytics"
+        #expect(tools.results.count == 2)
+        tools.presented = false
+        tools.update(token("/"))
+        var chosen: ComposerChoice?
+        #expect(tools.handle(#selector(NSResponder.moveDown(_:))) { chosen = $0 })
+        #expect(tools.handle(#selector(NSResponder.insertNewline(_:))) { chosen = $0 })
+        #expect(chosen?.name == "find")
+        #expect(tools.handle(#selector(NSResponder.cancelOperation(_:))) { chosen = $0 })
+        #expect(!tools.open)
+    }
+
+    @Test func activityShowsOnlyScopedObservedOutcomes() throws {
+        var agent = ChatFixture.agent("child")
+        agent.messages = [
+            .init(id: "old:tool:1", role: "system", text: "Skill invocation", status: "sent"),
+            .init(id: "selected", role: "user", text: "Check", status: "sent", attachments: [reference]),
+            .init(id: "exec:tool:raw", role: "system", text: "PRIVATE invocation", status: "failed"),
+            .init(id: "exec:tool:skill-read:bad", role: "system", text: "Automatic skill read · /PRIVATE", status: "failed")
+        ]
+        #expect(ComposerToolHistory.active(agent) == nil)
+        agent.messages.append(.init(id: "exec:tool:skill-read:1", role: "system",
+                                    text: "Automatic skill read · use-db", status: "completed"))
+        #expect(ComposerToolHistory.active(agent) == "Automatic skill read · use-db")
+        let history = ComposerToolHistory.entries(agent)
+        #expect(history.count == 5)
+        #expect(history.first?.title.contains("Automatic skill read · use-db") == true)
+        #expect(history[1].status == .failed)
+        #expect(history[3].title.contains("Selected · use-db"))
+        #expect(history.allSatisfy { !$0.title.contains("PRIVATE") && $0.output?.contains("PRIVATE") != true })
+    }
+}

@@ -81,7 +81,7 @@ struct MCPSettingsPane: View {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
             if model.inventory != nil {
-                note("Private profiles · Changes apply to new sessions.")
+                note("Workspace settings apply to new sessions. See Tool library for provider-managed servers.")
             }
             ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
                 AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))
@@ -110,7 +110,7 @@ struct MCPSettingsPane: View {
             } else if model.inventory != nil {
                 VStack(spacing: 8) {
                     AstraIcon("server", size: 28)
-                    Text("No private servers found").fontWeight(.semibold)
+                    Text("No workspace servers found").fontWeight(.semibold)
                     note("Open Tool library to manage local commands, credentials and startup.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
             }
@@ -211,7 +211,7 @@ struct MCPSettingsPane: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remove \(server.name) from \(server.harnesses.map(\.name).formatted())?")
                         .fontWeight(.semibold)
-                    Text("This deletes the saved settings from this workspace’s private provider profiles.")
+                    Text("This removes the workspace settings. Your CLI configuration stays in place.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             controls("Remove server")

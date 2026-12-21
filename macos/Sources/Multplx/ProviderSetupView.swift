@@ -109,11 +109,28 @@ struct ProviderSetupControls: View {
             if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
-            if let alternate = setup.alternateSignIn {
-                Button(alternate.title) { connections.select(alternate.action, from: setup) }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier(alternativeID(alternate.action))
-                    .disabled(connections.changingPlan || connections.signingOut || connections.pendingSignOut != nil || connections.refreshingUsage != nil)
+            if !setup.otherInstallations.isEmpty {
+                AstraDisclosure("Other installations") {
+                    ForEach(setup.otherInstallations, id: \.self) { copy in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(verbatim: copy.label)
+                                WorkspacePathButton(path: copy.path, actionLabel: "Copy alternative CLI path", showsReviewButton: true)
+                                Spacer()
+                                Button(copy.requiresDownload == true ? "Download and verify" : "Verify") {
+                                    connections.select(.review(copy), from: setup)
+                                }
+                                .accessibilityLabel("Verify " + copy.label)
+                            }
+                            Text(verbatim: copy.path).font(.caption).textSelection(.enabled)
+                            if copy.requiresDownload == true {
+                                Text("Verification downloads the official Cursor release for comparison.").font(.caption)
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("provider-other-installations")
+                .id(provider)
             }
             if setup.usesOptionsMenu || setup.rescan != nil {
                 HStack(spacing: 16) {
@@ -148,16 +165,10 @@ struct ProviderSetupControls: View {
 
     private func alternativeID(_ action: ProviderSetup.Action) -> String {
         switch action {
-        case .changePackage: "provider-change-release"
-        case .keepPackage: "provider-keep-release"
-        case .review: "provider-review-release"
         case .check: "provider-check-again"
-        case .useCLI(.choose): "provider-choose-cli"
-        case .useCLI(.download): "provider-download-cli"
-        case .use(.choose): "provider-choose-existing"
-        case .use(.download): "provider-download"
-        case .useCLI: "provider-cli-sign-in"
-        default: "provider-private-sign-in"
+        case .choose: "provider-choose-cli"
+        case .guide: "provider-install-guide"
+        default: "provider-cli-sign-in"
         }
     }
 }
@@ -184,15 +195,14 @@ struct ProviderSetupPrimary: View {
         case .check: "refresh"
         case .open: "open-external"
         case .verifyAccount, .approvePlan: "shield-check"
-        case .use(.download), .useCLI(.download): "download"
+        case .install: "download"
         default: "credentials"
         }
     }
 
     private func identifier(_ action: ProviderSetup.Action) -> String {
-        if action == .differentClaudeAccount { return "provider-switch-claude-account" }
         if action == .approvePlan { return "provider-cursor-plan-on" }
-        if action == .check { return "provider-check-again" }
+        if action == .check && setup.phase != .account { return "provider-check-again" }
         if action == .open { return "provider-open-login" }
         return settings ? "models-provider-" + setup.harness.rawValue : "chat-connect"
     }

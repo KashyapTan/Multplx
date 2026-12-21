@@ -9,10 +9,10 @@ use crate::{
 pub(super) fn unsupported(provider: &str) -> &'static str {
     match provider {
         "claude" => {
-            "Claude cannot verify the saved session without starting a turn. Restore the original installation. Messages remain paused."
+            "Claude needs the original profile and a compatible release. Restore the CLI or choose New session in the affected chat. Messages remain paused."
         }
         "cursor" => {
-            "Cursor needs the same verified release and saved checkpoint settings. Restore the original installation. Messages remain paused."
+            "Cursor needs a verified release and saved checkpoint settings. Restore the original CLI or choose New session in the affected chat. Messages remain paused."
         }
         _ => CONTINUITY,
     }
@@ -38,18 +38,30 @@ pub(super) fn can_reimport(id: &str, old: &Installation) -> bool {
         && old.sha256.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(test)]
 pub(super) fn supported(id: &str, old: Option<&Installation>, new: Option<&Installation>) -> bool {
+    supported_profile(id, old, new, false)
+}
+
+pub(super) fn supported_profile(
+    id: &str,
+    old: Option<&Installation>,
+    new: Option<&Installation>,
+    native: bool,
+) -> bool {
     let Some((a, b)) = old.zip(new) else {
         return false;
     };
     if a.origin != b.origin || !can_reimport(id, a) || !can_reimport(id, b) {
         return false;
     }
-    // Only Codex can inspect every saved thread across releases without
-    // starting a turn. A Cursor checkpoint also binds its exact package.
+    // Native sessions must also revalidate their profile pin and account
+    // at the host before verification. Keep private checkpoint limits.
     let identical = a.version == b.version && a.sha256 == b.sha256;
     match id {
-        "codex" => identical || version::compare(id, &a.version, &b.version).is_lt(),
+        _ if native || id == "codex" => {
+            identical || version::compare(id, &a.version, &b.version).is_lt()
+        }
         "cursor" => identical,
         _ => false,
     }
@@ -70,6 +82,8 @@ pub(crate) struct Recovery {
     pub failure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<String>,
 }
 
 /// Only an explicit second recovery may use this receipt. The candidate
@@ -118,6 +132,101 @@ impl Recovery {
 }
 
 impl Upgrades {
+    // Keep the last verified session exit across failures before submission.
+    // Do not rewind the visible execution ID and make old requests current.
+    pub(crate) fn session_execution<'a>(&'a self, t: &'a Target) -> &'a str {
+        let id = t
+            .execution_id
+            .strip_prefix("ended:")
+            .unwrap_or(&t.execution_id);
+        self.saved_executions
+            .get(&t.conversation_id)
+            .filter(|(current, _)| current == id)
+            .map_or(id, |(_, previous)| previous.as_str())
+    }
+
+    pub(crate) fn preserve_session(&mut self, previous: &Target, current: &str) {
+        if previous.session_id.is_some() {
+            let verified = self.session_execution(previous).to_owned();
+            self.saved_executions.insert(
+                previous.conversation_id.clone(),
+                (current.to_owned(), verified),
+            );
+        }
+    }
+
+    pub(crate) fn submitted(&mut self, cid: &str) {
+        self.saved_executions.remove(cid);
+    }
+
+    // An explicit replacement can isolate a failed no-turn probe only
+    // after proving that the exact guard, child and groups are gone.
+    // The candidate might have changed the profile. Never roll it back.
+    pub(crate) fn isolate_check(&mut self, provider: &str, t: &Target) -> Result<(), String> {
+        let Some(r) = self.recovery.as_ref().filter(|r| r.provider == provider) else {
+            return Ok(());
+        };
+        let mut expected = t.clone();
+        let original = r.target();
+        if original.epoch < t.epoch {
+            expected.epoch = original.epoch;
+            expected.owner_id.clone_from(&original.owner_id);
+        }
+        let proof = r
+            .proof
+            .as_ref()
+            .ok_or("The previous verification has no process receipt. Keep the session on hold.")?;
+        if original != &expected
+            || r.failure.is_none()
+            || proof.executable != r.candidate.resolved
+            || self
+                .components
+                .get(provider)
+                .and_then(|c| c.observed.as_ref())
+                != Some(&r.candidate)
+        {
+            return Err("Resolve the interrupted check in its original conversation first.".into());
+        }
+        proof.verify_absent()?;
+        let c = self.components.get_mut(provider).ok_or(STALE)?;
+        c.started = Some(r.candidate.clone());
+        c.policy_retry = None;
+        self.recovery = None;
+        Ok(())
+    }
+
+    // Explicit migration first verifies the CLI account against the former
+    // profile. It cannot authorize a downgrade or an incompatible candidate.
+    pub(crate) fn provider_change(&self, provider: &str) -> bool {
+        self.bundle_block().is_none()
+            && self.recovery.is_none()
+            && self.components.get(provider).is_some_and(|c| {
+                c.pending()
+                    && c.policy_retry.is_none()
+                    && c.active != c.observed
+                    && (c.started.is_none() || c.started == c.observed)
+                    && supported_profile(provider, c.active.as_ref(), c.observed.as_ref(), true)
+            })
+    }
+
+    pub(crate) fn pin_migration(&mut self, provider: &str) -> Result<(), String> {
+        if !self.provider_change(provider) {
+            return Err(STALE.into());
+        }
+        let component = self.components.get_mut(provider).ok_or(STALE)?;
+        component.started.clone_from(&component.observed);
+        Ok(())
+    }
+
+    pub(crate) fn accepts_digest(&self, provider: &str, digest: &str) -> bool {
+        self.components.get(provider).is_some_and(|c| {
+            c.active.as_ref().is_some_and(|p| p.sha256 == digest)
+                || c.started
+                    .as_ref()
+                    .is_some_and(|p| p.sha256 == digest && Some(p) == c.observed.as_ref())
+        })
+    }
+
     pub(crate) fn requires_resume(&self, provider: &str) -> bool {
         self.components.get(provider).is_some_and(|c| c.resume)
     }
@@ -129,7 +238,12 @@ impl Upgrades {
     // inspection is additional proof for this exact thread on the current
     // installation, never a substitute for the original turn's exit.
     pub(crate) fn inspected_on_current(&self, provider: &str, target: &Target) -> bool {
-        let Some(r) = &self.last_recovery else {
+        let Some(r) = self
+            .last_recovery
+            .as_ref()
+            .filter(|r| r.provider == provider)
+            .or_else(|| self.prior_checks.get(provider))
+        else {
             return false;
         };
         r.provider == provider
@@ -147,6 +261,9 @@ impl Upgrades {
                 let mut expected = target.clone();
                 expected.owner_id.clone_from(&saved.owner_id);
                 expected.epoch = saved.epoch;
+                if self.session_execution(&expected) == self.session_execution(saved) {
+                    expected.execution_id.clone_from(&saved.execution_id);
+                }
                 *saved == expected
                     && exit.process.executable == r.candidate.resolved
                     && !exit.process.launch_id.is_empty()
@@ -170,7 +287,7 @@ impl Upgrades {
             || !c.resume
             || (id == "cursor" && !self.cursor_proven(agents))
             || !matches!(c.phase, Phase::Changed | Phase::Deferred)
-            || !supported(id, c.active.as_ref(), c.observed.as_ref())
+            || !supported_profile(id, c.active.as_ref(), c.observed.as_ref(), c.native)
         {
             return Err(STALE.into());
         }
@@ -192,6 +309,7 @@ impl Upgrades {
             ready: false,
             failure: None,
             preflight: None,
+            retryable: None,
         });
         self.fence_recovery();
         Ok(())
@@ -213,6 +331,55 @@ impl Upgrades {
                 "Verifying saved conversations. Messages remain paused.".into()
             }));
     }
+    // A known local launch failure, or an adapter-reported blocker followed
+    // by its own clean exit, permits an explicit fresh check. No lost reply,
+    // mismatched handshake or generic transport error takes this path.
+    pub(crate) fn defer_check(&mut self, exit: Option<&ExitProof>, reason: &str) -> bool {
+        let Some(r) = self.recovery.as_ref() else {
+            return false;
+        };
+        let proven = match exit {
+            None => r.proof.is_none() && r.retryable.is_none(),
+            Some(exit) => {
+                r.retryable.as_deref() == Some(reason)
+                    && r.proof.as_ref() == Some(&exit.process)
+                    && exit.process.executable == r.candidate.resolved
+                    && !exit.process.launch_id.is_empty()
+                    && exit.output_closed
+                    && !exit.escalated
+                    && exit.code == Some(0)
+                    && exit.signal.is_none()
+            }
+        };
+        if !proven
+            || self.bundle_block().is_some()
+            || r.ready
+            || r.preflight.is_some()
+            || r.failure.is_some()
+        {
+            return false;
+        }
+        let Some(c) = self.components.get_mut(&r.provider) else {
+            return false;
+        };
+        if !c.resume
+            || c.observed.as_ref() != Some(&r.candidate)
+            || c.binding != r.binding
+            || c.policy_retry.is_some()
+        {
+            return false;
+        }
+        if exit.is_some() || !r.verified.is_empty() {
+            c.started = Some(r.candidate.clone());
+        }
+        c.phase = Phase::Deferred;
+        c.reason = Some(format!(
+            "{reason} Review the issue and choose Recover to retry. Messages stay paused."
+        ));
+        self.recovery = None;
+        true
+    }
+
     pub(crate) fn fail_recovery(&mut self, error: String) {
         if let Some(r) = &mut self.recovery {
             r.failure.get_or_insert(error);
@@ -263,6 +430,7 @@ impl Upgrades {
         }
         let r = self.recovery.as_mut().ok_or(STALE)?;
         if !r.ready
+            || r.retryable.is_some()
             || r.failure.is_some()
             || r.proof.as_ref() != Some(&exit.process)
             || !exit.output_closed
@@ -284,6 +452,13 @@ impl Upgrades {
         }
         let record = self.components.get_mut(&r.provider).ok_or(STALE)?;
         record.activate();
+        if let Some(previous) = self.last_recovery.take()
+            && previous.provider != r.provider
+        {
+            self.prior_checks
+                .insert(previous.provider.clone(), previous);
+        }
+        self.prior_checks.remove(&r.provider);
         self.last_recovery = self.recovery.take();
         Ok(true)
     }

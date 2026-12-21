@@ -231,40 +231,34 @@ import HostBridge
 
     private struct ConnectionCheck {
         let id, provider, homeID: String
-        let source: ProviderSignIn
         let account: String?
-        let explicitSource: Bool
     }
 
     /// A connect receipt only starts a probe. Hold its reviewed source and
     /// prior account until a terminal snapshot, including across pipe resets.
-    func connect(_ provider: NativeProviderInfo, target: NativeTarget, source: ProviderSignIn,
-                 priorAccount: String?, id: String, inheritPersonalInstructions: Bool = false,
-                 approveCodexHooks: Bool = false, approveCodexWorkspace: Bool = false,
-                 retryPrivateLogin: Bool = false) async throws -> NativeReceipt {
+    func connect(_ provider: NativeProviderInfo, target: NativeTarget, id: String) async throws -> NativeReceipt {
         struct Payload: Encodable, Sendable {
             let target: NativeTarget
             let provider: String
-            let authSource: String?
-            let inheritPersonalInstructions: Bool?
-            let approveCodexHooks: Bool?
-            let approveCodexWorkspace: Bool?
-            let retryPrivateLogin: Bool?
+            let authSource = "cli"
+            let expectedAccount, migrateFrom: String?
+            let inheritPersonalInstructions, approveCodexHooks, approveCodexWorkspace: Bool?
         }
         guard isReady, snapshot?.main?.target == target,
               snapshot?.providers.first(where: { $0.id == provider.id }) == provider,
-              pendingConnection == nil, provider.allows(source),
-              !retryPrivateLogin || (provider.canSwitchClaudeAccount && source == .workspace && priorAccount == nil)
+              pendingConnection == nil, provider.canPreview,
+              provider.preview?.account.isEmpty != true,
+              provider.preview != nil || provider.state == "signed_out",
+              !provider.needsMigration || provider.preview == nil || provider.preview?.matchesLegacy == true
         else { throw NativeHostError.stale }
-        pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, source: source,
-                                            account: priorAccount, explicitSource: provider.explicitSource)
-        let inherit = provider.id == "codex" && provider.explicitSource && inheritPersonalInstructions
-        let payload = Payload(target: target, provider: provider.id,
-                              authSource: provider.explicitSource ? source.rawValue : nil,
-                              inheritPersonalInstructions: inherit ? true : nil,
-                              approveCodexHooks: inherit && approveCodexHooks ? true : nil,
-                              approveCodexWorkspace: inherit && approveCodexWorkspace && source == .cli ? true : nil,
-                              retryPrivateLogin: retryPrivateLogin ? true : nil)
+        let prior = provider.needsMigration ? provider.account : nil
+        let expected = provider.preview?.account
+        // Private and CLI IDs use different namespaces. The host verifies
+        // migrateFrom against the original identity even on fresh sign-in.
+        pendingConnection = ConnectionCheck(id: id, provider: provider.id, homeID: target.homeID, account: expected)
+        let codex: Bool? = provider.id == "codex" ? true : nil
+        let payload = Payload(target: target, provider: provider.id, expectedAccount: expected, migrateFrom: prior,
+                              inheritPersonalInstructions: codex, approveCodexHooks: codex, approveCodexWorkspace: codex)
         do {
             let receipt: NativeReceipt = try await request("connect", payload, id: id)
             if let problem { throw problem }
@@ -280,15 +274,13 @@ import HostBridge
               let value = current.providers.first(where: { $0.id == check.provider }) else { return }
         switch value.state {
         case "connected":
-            guard value.accountSource == check.source,
-                  !check.explicitSource || value.authSource != nil,
-                  value.allows(check.source),
+            guard value.accountSource == .cli, value.canUseCLI, value.account?.isEmpty == false,
                   check.account == nil || check.account == value.account else {
                 throw NativeHostError(code: "account_changed",
                                       message: "The account or sign-in method changed. Check the workspace before continuing.")
             }
             pendingConnection = nil
-        case "signed_out", "failed", "installed": pendingConnection = nil
+        case "signed_out", "failed", "installed", "verification_required", "missing", "changed": pendingConnection = nil
         default: break
         }
     }

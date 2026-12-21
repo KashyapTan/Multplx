@@ -24,6 +24,8 @@ impl std::fmt::Debug for LocalServer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub id: String,
     pub revision: String,
     pub providers: Vec<String>, // codex, claude, cursor
@@ -45,6 +47,14 @@ pub(crate) struct LibraryView {
 
 #[derive(Serialize)]
 pub(crate) struct LibraryItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<super::NativeItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub id: String,
     pub revision: String,
     pub name: String,

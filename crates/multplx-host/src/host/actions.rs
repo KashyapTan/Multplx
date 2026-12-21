@@ -26,7 +26,11 @@ fn delegated(state: &State, targets: &[Target]) -> Value {
         "awaiting_model":targets.iter().filter(|t|state.chats[&t.conversation_id].awaiting_model.is_some()).map(|t|&t.task_id).collect::<Vec<_>>(),
         "assigned":targets.iter().filter(|t|state.chats[&t.conversation_id].awaiting_model.is_none()).map(|t| {
             let child = &state.chats[&t.conversation_id];
-            json!({"task":t.task_id, "provider":child.agent.provider, "model":child.agent.requested_model, "effort":child.assigned_effort.as_ref().and_then(|a| a.effort.as_ref())})
+            let mut row = json!({"task":t.task_id, "provider":child.agent.provider, "model":child.agent.requested_model, "effort":child.assigned_effort.as_ref().and_then(|a| a.effort.as_ref())});
+            if let Some(choice) = &child.assigned_effort && !choice.options.is_empty() {
+                row["options"] = json!(choice.options);
+            }
+            row
         }).collect::<Vec<_>>(),
         "clarifications":"If you assigned a child to ask an Inbox question, let that child ask once and handle the answer. Do not open a second question. Wait for its report."
     })
@@ -210,7 +214,11 @@ impl State {
         .then(|| settings::defaults(home))
         .transpose()?;
         let mut accounts = Vec::with_capacity(items.len());
+        let independent = delegated && items.len() > 1;
         for (item, (decision, transfer)) in items.iter_mut().zip(routes) {
+            let mut assigned = None;
+            let mut suggested = None;
+            let mut binding = None;
             match decision {
                 Decision::Pending(pending) => {
                     item.provider = "pending".into();
@@ -219,82 +227,71 @@ impl State {
                     continue;
                 }
                 Decision::Selected { option, effort } => {
-                    let inherited = defaults
+                    let mut inherited = defaults
                         .as_ref()
-                        .and_then(|d| settings::selected(d, &item.role, &option.provider).effort)
-                        .filter(|e| option.efforts.contains(e));
-                    let account = self
-                        .verified_account(&option.provider)
-                        .ok_or("The requested account changed.")?;
-                    let assigned = AssignedEffort {
-                        effort: effort.or(inherited),
-                    };
-                    preferences::verify_choice(account, &option.model, assigned.effort.as_ref())?;
+                        .map(|d| settings::selected(d, &item.role, &option.provider))
+                        .unwrap_or_default();
+                    if inherited.model.as_ref() != Some(&option.model) {
+                        inherited.options.clear();
+                        inherited.effort = inherited.effort.filter(|e| option.efforts.contains(e));
+                    }
+                    binding = inherited.binding;
+                    assigned = Some(AssignedEffort {
+                        effort: effort.or(inherited.effort),
+                        options: inherited.options,
+                    });
                     item.provider = option.provider;
                     item.model = option.model;
-                    accounts.push((
-                        Some(account.identity.clone()),
-                        Some(assigned),
-                        None,
-                        transfer,
-                    ));
+                }
+                Decision::Role => {
+                    if let Some(defaults) = &defaults {
+                        // Tool arguments are never proof of a user's model override.
+                        let choice = settings::assignment(
+                            defaults,
+                            &item.role,
+                            if delegated { "" } else { &item.provider },
+                            if delegated { "" } else { &item.model },
+                            &source.agent.provider,
+                        );
+                        binding = choice.binding;
+                        if delegated {
+                            if !item.provider.is_empty() && item.provider != choice.provider {
+                                return Err("The requested provider differs from the saved assignment route. Check delegation_defaults in mx_inspect and omit provider and model to use that route.".into());
+                            }
+                            if !item.model.is_empty() {
+                                suggested = Some(std::mem::take(&mut item.model));
+                            }
+                        }
+                        if delegated || item.model.is_empty() {
+                            assigned = Some(AssignedEffort {
+                                effort: choice.effort,
+                                options: choice.options,
+                            });
+                        }
+                        item.provider = choice.provider;
+                        item.model = choice.model.unwrap_or_default();
+                    }
+                }
+            }
+            // A stale role must not stall another provider. Keep this child
+            // unstarted until the user explicitly selects a verified route.
+            let account = match self.assignment_account(item, assigned.as_ref(), binding.as_deref())
+            {
+                Ok(account) => account,
+                Err(reason) if independent => {
+                    let pending = model_routes::Pending::unavailable(id, &item.provider, &reason);
+                    item.provider = "pending".into();
+                    item.model = "pending".into();
+                    accounts.push((None, None, Some(pending), transfer));
                     continue;
                 }
-
-                Decision::Role => {}
-            }
-            let mut assigned = None;
-            let mut suggested = None;
-            if let Some(defaults) = &defaults {
-                // Tool arguments are authored by a provider. A model name
-                // in them is never proof of a user's model override.
-                let choice = settings::assignment(
-                    defaults,
-                    &item.role,
-                    if delegated { "" } else { &item.provider },
-                    if delegated { "" } else { &item.model },
-                    &source.agent.provider,
-                );
-                if delegated {
-                    if !item.provider.is_empty() && item.provider != choice.provider {
-                        return Err("The requested provider differs from the saved assignment route. Check delegation_defaults in mx_inspect and omit provider and model to use that route.".into());
-                    }
-                    assigned = Some(AssignedEffort {
-                        effort: choice.effort,
-                    });
-                    if !item.model.is_empty() {
-                        suggested = Some(std::mem::take(&mut item.model));
-                    }
-                }
-                item.provider = choice.provider;
-                item.model = choice.model.unwrap_or_default();
-            }
-            // Bind independently of how the model was selected, including
-            // explicit choices and saved role preferences.
-            self.require_plan(&item.provider)?;
-            let account = self.verified_account(&item.provider);
-            if let Some(account) = account {
-                account.check_usage()?;
-            }
-            if item.model.is_empty() {
-                item.model = account
-                    .ok_or("Connect the selected provider to use its default model.")?
-                    .models
-                    .first()
-                    .filter(|model| !model.is_empty())
-                    .ok_or("Choose a verified model for the selected provider.")?
-                    .clone();
-            }
-            if let Some(selection) = &assigned {
-                let verified =
-                    account.ok_or("Connect the provider saved for this role before delegating.")?;
-                preferences::verify_choice(verified, &item.model, selection.effort.as_ref())?;
-                if suggested
-                    .as_ref()
-                    .is_some_and(|hint| !verified.models.contains(hint))
-                {
-                    return Err("Unverified model suggestion. Check delegation_defaults in mx_inspect and omit provider and model to use the saved role.".into());
-                }
+                Err(reason) => return Err(reason),
+            };
+            if suggested
+                .as_ref()
+                .is_some_and(|hint| !account.is_some_and(|a| a.models.contains(hint)))
+            {
+                return Err("Unverified model suggestion. Check delegation_defaults in mx_inspect and omit provider and model to use the saved role.".into());
             }
             accounts.push((
                 account.map(|a| a.identity.clone()),
@@ -488,6 +485,9 @@ impl State {
                 evidence_id,
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
+            Action::Application(_) => {
+                return Err("Application operations require a live host.".into());
+            }
             Action::Library(_) => return Err("Library operations require a live host.".into()),
             Action::Batch(items) => {
                 let targets =
@@ -714,6 +714,9 @@ impl Host {
                 .to_owned()
                 .into());
         }
+        if name == "mx_application" {
+            self.authorize_application(actor)?;
+        }
         let id = tools::request_id(actor, call);
         let key = format!("tool:{id}");
         let intent = (name, &args);
@@ -800,7 +803,11 @@ impl Host {
             self.request_library(state, actor, call, &intent, action)?;
             return Ok(None);
         }
-        let value = state.perform(&self.home, actor, &invocation.id, invocation.action)?;
+        let value = if let Action::Application(request) = invocation.action {
+            self.agent_application(&mut state, actor, &invocation.id, &request)?
+        } else {
+            state.perform(&self.home, actor, &invocation.id, invocation.action)?
+        };
         state.check_space()?;
         self.store
             .accept(&key, &intent, state, "saved", &value.to_string())?;

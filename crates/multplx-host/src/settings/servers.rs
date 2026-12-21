@@ -39,6 +39,16 @@ fn safe(entry: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_mcp_add(body: &Value) -> Result<(), String> {
+    if body["command"]
+        .as_str()
+        .is_some_and(|s| !Path::new(s).is_absolute())
+    {
+        return Err("Choose a local executable by its absolute path.".into());
+    }
+    safe(body)
+}
+
 fn cursor_file(home: &Path) -> PathBuf {
     home.join("config/cursor-mcp.json")
 }
@@ -208,13 +218,7 @@ pub(super) fn inventory(
     ]);
     let mut body = body.clone();
     if action == mcp::Action::Add {
-        if body["command"]
-            .as_str()
-            .is_some_and(|s| !Path::new(s).is_absolute())
-        {
-            return Err("Choose a local executable by its absolute path.".into());
-        }
-        safe(&body)?;
+        validate_mcp_add(&body)?;
         if let Some(enable) = body
             .as_object_mut()
             .and_then(|obj| obj.remove("enable_codex"))

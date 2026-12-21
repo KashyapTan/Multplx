@@ -1,0 +1,43 @@
+import Foundation
+
+/// A handoff is an approved request to use a Mac-only control. It never
+/// carries credentials, shell input, browser addresses, or executable paths.
+enum ApplicationHandoff: Equatable {
+    case section(SetupSection)
+    case recenter, restoreMenuBar, githubSignIn
+    case githubDisconnect(CompanionGitHubReader.Connection)
+    case githubRefresh(CompanionGitHubReader.Connection)
+    case personal(PersonalInstructions.Profile)
+    case exportDiagnostics, chooseUpdate, inspectLegacy
+    case background(Bool)
+    case unavailable
+
+    @MainActor
+    init?(_ proposal: ApplicationState.Proposal, github: CompanionGitHubReader.Connection?,
+          profile: PersonalInstructions.Profile? = nil) {
+        switch proposal.operation {
+        case "open_settings", "open_tool":
+            let tool = proposal.operation == "open_tool"
+            guard case .string(let key) = proposal.arguments[tool ? "tool" : "section"],
+                  let section = SetupSection.allCases.first(where: { String(describing: $0) == key }),
+                  !tool || [.terminal, .github, .browser].contains(section) else {
+                self = .unavailable
+                return
+            }
+            self = .section(section)
+        case "recenter_graph": self = .recenter
+        case "restore_menu_bar": self = .restoreMenuBar
+        case "github_sign_in": self = github == nil ? .githubSignIn : .unavailable
+        case "github_disconnect": self = github.map(Self.githubDisconnect) ?? .unavailable
+        case "github_refresh_access": self = github.map(Self.githubRefresh) ?? .unavailable
+        case "edit_personal_instructions": self = profile.map(Self.personal) ?? .unavailable
+        case "export_diagnostics": self = .exportDiagnostics
+        case "choose_app_update": self = .chooseUpdate
+        case "inspect_legacy": self = .inspectLegacy
+        case "set_background":
+            if case .boolean(let enabled) = proposal.arguments["enabled"] { self = .background(enabled) }
+            else { self = .unavailable }
+        default: return nil
+        }
+    }
+}

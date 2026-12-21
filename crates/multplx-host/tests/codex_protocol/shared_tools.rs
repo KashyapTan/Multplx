@@ -152,7 +152,7 @@ fn shared_suppression_cannot_be_injected_into_private_launch_or_change_other_set
     }
     let mut v = readback();
     v["config"]["skills"]["command"] = json!("unsafe");
-    assert_eq!(init(shared()).result(v), Err(Error::CodexSkillIsolation));
+    init(shared()).result(v).unwrap();
 }
 
 #[test]
@@ -285,6 +285,8 @@ fn native_agent_preferences_and_restrictive_shells_survive_only_in_their_own_sco
         p.result(json!({"requirements":null})).unwrap();
         assert_eq!(p.method(), "account/read");
 
+        c.account = Some(binding(existing()));
+        c.probe = false;
         for key in [
             "agents.enabled",
             "features.multi_agent",
@@ -297,10 +299,7 @@ fn native_agent_preferences_and_restrictive_shells_survive_only_in_their_own_sco
         }
         let mut login_shell = v.clone();
         login_shell["config"]["allow_login_shell"] = json!(true);
-        assert!(matches!(
-            init(c.clone()).result(login_shell),
-            Err(Error::CodexPreference(_))
-        ));
+        init(c.clone()).result(login_shell).unwrap();
         for drift in [
             Value::Null,
             json!({"inherit":"all"}),
@@ -341,7 +340,7 @@ fn custom_shell_values_require_verified_suppression_before_login() {
     v["config"]["shell_environment_policy"] = policy.clone();
     p.result(v.clone()).unwrap();
     assert_eq!(p.method(), "configRequirements/read");
-    assert!(init(shared()).result(v.clone()).is_err());
+    init(shared()).result(v.clone()).unwrap();
     for key in ["Path", "HOME", "GIT_CONFIG_COUNT"] {
         v["config"]["shell_environment_policy"]["set"][key] = json!("private");
         assert!(init(c.clone()).result(v.clone()).is_err());

@@ -48,6 +48,7 @@ struct MessageComposer: View {
     var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
+    var recipient: NativeAgent? = nil
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -82,10 +83,41 @@ struct MessageComposer: View {
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
+    @State private var tools = ComposerTools()
+
+    private struct ToolRequest: Equatable {
+        let target: NativeTarget
+        let provider, role: String
+        let projectID, permission: String?
+        let refresh: UUID
+    }
+
+    private var request: ToolRequest? {
+        guard tools.open, let recipient else { return nil }
+        return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
+                           projectID: recipient.projectID, permission: recipient.preferences?.permission, refresh: tools.refresh)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if tools.token != nil {
+                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select)
+                    .padding(8)
+                    .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
+            } else if let recipient, let active = ComposerToolHistory.active(recipient) {
+                Button { tools.show(); tools.tab = .history } label: {
+                    AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
+                }
+                .buttonStyle(.plain).font(.caption)
+                .accessibilityIdentifier(editorID + "-active-skill")
+            }
             if !attachments.isEmpty {
+                if recipient?.provider == "claude", trimmedText.hasPrefix("/") {
+                    Text("Claude receives slash commands with attachments as text. Remove attachments to request a native skill.")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(editorID + "-command-notice")
+                }
                 AttachmentRow(attachments: attachments, onRemove: remove)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
@@ -94,6 +126,17 @@ struct MessageComposer: View {
 
             HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
                 attachButton
+                if let recipient {
+                    AstraIconButton("Skills and tools", icon: "skill",
+                                    help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+                        .foregroundStyle(AstraStyle.muted)
+                        .disabled(busy || content.unconfirmed)
+                        .accessibilityIdentifier(editorID + "-tools")
+                        .popover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
+                                 arrowEdge: .bottom) {
+                            ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
+                        }
+                }
                 editor
                 if onCancel == nil {
                     sendButton
@@ -178,9 +221,12 @@ struct MessageComposer: View {
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
+        .task(id: request) { await tools.load(host: host, agent: recipient) }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            tools.presented = false
+            tools.update(nil)
             onDraftStateChanged(false)
             if retainedDraft == nil {
                 queuedImports.removeAll()
@@ -194,7 +240,9 @@ struct MessageComposer: View {
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
-                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor)
+                          onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
+                          onToken: { if recipient != nil { tools.update($0) } },
+                          onCompletion: { tools.handle($0, select: select) })
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(inputHint)
@@ -251,8 +299,26 @@ struct MessageComposer: View {
         }
     }
 
+    private func select(_ choice: ComposerChoice) {
+        guard isEnabled, visible, choice.enabled, let action = choice.invocation,
+              let recipient, recipient.target == tools.target,
+              host?.snapshot?.agents.contains(where: {
+                  $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
+                      && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
+              }) == true, tools.choices.contains(choice) else { return }
+        do {
+            try action.apply(to: content, replacing: tools.token)
+        } catch {
+            content.error = error.localizedDescription
+        }
+        tools.presented = false
+        tools.update(nil)
+        focusRequest += 1
+    }
+
     private func submit() {
         guard isEnabled, ready else { return }
+        tools.update(nil)
         let text = trimmedText
         let draft = content
         let pending = draft.attachments
@@ -530,6 +596,8 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onEscape: (() -> Void)?
     let onStop: (() -> Void)?
     let expands: Bool
+    let onToken: (ComposerToken?) -> Void
+    let onCompletion: (Selector) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -629,11 +697,20 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            if let editor = notification.object as? NSTextView { parent.text = editor.string }
+            guard let editor = notification.object as? NSTextView else { return }
+            parent.text = editor.string
+            parent.onToken(editor.hasMarkedText() ? nil : ComposerToken(editor.string, selection: editor.selectedRange()))
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let editor = notification.object as? NSTextView, editor.string == parent.text,
+                  editor.window?.firstResponder === editor else { return }
+            if ComposerToken(editor.string, selection: editor.selectedRange()) == nil { parent.onToken(nil) }
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
+            if parent.onCompletion(command) { return true }
             if command == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
                 onEscape()
                 return true

@@ -126,3 +126,43 @@ fn exact_prior_exit_required_before_switch_even_after_image_disappears() {
         );
     }
 }
+
+#[test]
+fn verified_cellar_handoff_accepts_a_move_and_forward_build_but_rejects_substitution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = |version: &str, build: u64| {
+        let dir = tmp
+            .path()
+            .join("Cellar/multplx")
+            .join(version)
+            .join("libexec");
+        fs::create_dir_all(&dir).unwrap();
+        let file = install(&dir, build);
+        let manifest = dir.join("Multplx.app/Contents/Resources/RuntimeManifest.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        data["identifier"] = json!("com.kashyaptan.multplx.brew");
+        data["channel"] = json!("homebrew");
+        fs::write(manifest, data.to_string()).unwrap();
+        Runtime(Image::read(&file)).observe().unwrap()
+    };
+    let (first, helper) = image("1", 7);
+    let (copy, moved) = image("1_1", 7);
+    let (new, next) = image("2", 8);
+    assert_ne!(helper.resolved, moved.resolved);
+    assert!(super::super::compatible(&helper, &moved).is_ok());
+    assert!(super::super::compatible(&helper, &next).is_ok());
+    assert!(super::super::compatible(first.as_ref().unwrap(), copy.as_ref().unwrap()).is_ok());
+    assert!(super::super::compatible(first.as_ref().unwrap(), new.as_ref().unwrap()).is_ok());
+    assert!(super::super::compatible(&next, &helper).is_err());
+    for mut bad in [moved.clone(), next.clone()] {
+        bad.protocol.push('x');
+        assert!(super::super::compatible(&helper, &bad).is_err());
+        bad.protocol.clone_from(&helper.protocol);
+        bad.origin.push('x');
+        assert!(super::super::compatible(&helper, &bad).is_err());
+    }
+    let mut other = moved;
+    other.sha256 = next.sha256;
+    assert!(super::super::compatible(&helper, &other).is_err());
+}

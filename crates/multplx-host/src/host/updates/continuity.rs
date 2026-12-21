@@ -6,11 +6,82 @@ use crate::providers::{Error, Event, Execution, Observation};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+const PROFILE: &str = "Verify the original CLI profile and account before recovering. Choose New session to keep local history without reopening a missing session.";
 const UNSAFE: &str =
     "Check the saved account, workspace and prior execution exit before recovering this provider.";
 const DISCONNECTED: &str = "The saved thread or its exit could not be verified. Messages are paused. Reconcile the interrupted recovery before continuing.";
 
 impl Host {
+    pub(in crate::host) fn validate_session_recovery(
+        &self,
+        provider: &str,
+    ) -> Result<String, Fault> {
+        let state = self.store.state();
+        if self.runs.values().any(|run| run.provider == provider) {
+            return Err("Wait for the active provider process to finish."
+                .to_owned()
+                .into());
+        }
+        if let Some(reason) = state.upgrades.blocked(provider) {
+            return Err(reason.into());
+        }
+        if state.chats.values().any(|chat| {
+            chat.agent.provider == provider
+                && chat.agent.target.session_id.is_some()
+                && !chat
+                    .account
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("cli:"))
+        }) {
+            return Err(PROFILE.to_owned().into());
+        }
+        self.can_upgrade(state, provider)?;
+        let count = state
+            .chats
+            .values()
+            .filter(|chat| {
+                chat.agent.provider == provider && chat.agent.target.session_id.is_some()
+            })
+            .count();
+        Ok(if count == 0 {
+            "No saved sessions to check.".into()
+        } else {
+            format!(
+                "Checked local ownership, workspaces and exits for {count} saved session(s). No provider session was opened."
+            )
+        })
+    }
+
+    fn bind_upgrade_profile(
+        &self,
+        state: &State,
+        config: &mut crate::providers::Config,
+    ) -> Result<(), Fault> {
+        if !config
+            .account
+            .as_deref()
+            .is_some_and(|a| a.starts_with("cli:"))
+        {
+            return Err(PROFILE.to_owned().into());
+        }
+        let account = state
+            .verified_account(&config.provider)
+            .filter(|a| {
+                Some(&a.identity) == config.account.as_ref()
+                    && state.upgrades.accepts_digest(&config.provider, &a.digest)
+            })
+            .ok_or(PROFILE.to_owned())?;
+        let pin = account.cli_profile.as_deref().ok_or(PROFILE.to_owned())?;
+        config.codex_hooks_approved |= account.codex_hooks_approved;
+        config.codex_workspace_approved = account.codex_workspace_approved;
+        config.personal_instructions_approved = account.personal_instructions_approved;
+        self.registry
+            .use_cli_profile(config, Some(pin))
+            .map_err(|e| Fault("blocked", e.to_string()))?;
+        self.check_workspace_identity(config)?;
+        Ok(())
+    }
+
     pub(in crate::host) fn can_upgrade(&self, state: &State, provider: &str) -> Result<(), Fault> {
         self.store.verify()?;
         if self.quitting || !state.pending_quits.is_empty() {
@@ -43,18 +114,22 @@ impl Host {
                 .ok_or(UNSAFE.to_owned())?;
             let lease = self.store.home_lease(&t.home_id).ok_or(UNSAFE.to_owned())?;
             let account = chat.account.as_ref().ok_or(UNSAFE.to_owned())?;
-            let execution = t
-                .execution_id
-                .strip_prefix("ended:")
-                .unwrap_or(&t.execution_id);
+            let execution = state.upgrades.session_execution(t);
+            let native = account.starts_with("cli:");
+            if native
+                && !state.verified_account(provider).is_some_and(|a| {
+                    a.identity == *account
+                        && state.upgrades.accepts_digest(provider, &a.digest)
+                        && a.cli_profile.is_some()
+                })
+            {
+                return Err(PROFILE.to_owned().into());
+            }
             let exit = chat.exits.get(execution).ok_or(UNSAFE.to_owned())?;
             if t.owner_id != lease.owner_id
                 || t.epoch != lease.epoch
                 || t.generation != lease.home.generation
                 || account.is_empty()
-                // Continuity opens the private profile. Never route a CLI
-                // thread through it, including after local disconnect.
-                || account.starts_with("cli:")
                 || identity
                     .replace(account)
                     .is_some_and(|prev| prev != account)
@@ -77,33 +152,21 @@ impl Host {
                 return Err(UNSAFE.to_owned().into());
             }
             let (cwd, checkout) = self.saved_workspace(state, t)?;
-            if provider == "codex" {
-                let mut config = self
-                    .registry
-                    .prepare(t, provider, &chat.agent.role, "", &cwd, None, false)
-                    .map_err(|e| e.to_string())?;
-                config.personal_instructions_approved =
-                    state.verified_account(provider).is_some_and(|a| {
-                        a.identity == *account
-                            && a.digest == prior.sha256
-                            && a.cli_profile.is_none()
-                            && a.personal_instructions_approved
-                    }) || state
-                        .guidance_upgrade
-                        .as_ref()
-                        .is_some_and(|(id, digest)| id == account && digest == &prior.sha256);
-                crate::providers::personal::check_private(&config).map_err(|e| e.to_string())?;
+            // Re-selection is local. If the previous executable disappeared,
+            // revalidate the selected candidate before reserving recovery.
+            if self.registry.installation(provider).is_none() {
+                if state.upgrades.requires_resume(provider) {
+                    return Err("Select the replacement CLI in provider settings."
+                        .to_owned()
+                        .into());
+                }
+                continue;
             }
-            // Before journaling a recovery, prove every checkpoint can use
-            // its original private scope. A failed preflight leaves rollback
-            // available. Recheck again at launch and before each exit commit.
-            if provider == "cursor" && state.upgrades.requires_resume(provider) {
-                let active = state.verified_account(provider).ok_or(UNSAFE.to_owned())?;
-                if active.identity != *account
-                    || active.cli_profile.is_some()
-                    || active.digest != prior.sha256
-                {
-                    return Err(UNSAFE.to_owned().into());
+            // A private profile can be migrated through an explicit
+            // matching-account connection. Never launch it for a check.
+            if state.upgrades.requires_resume(provider) {
+                if !native {
+                    return Err(PROFILE.to_owned().into());
                 }
                 let agent = &chat.agent;
                 let mut config = self
@@ -120,9 +183,13 @@ impl Host {
                     .map_err(|e| e.to_string())?;
                 config.full_access = chat.permission() == FileAccess::FullAccess;
                 config.account = chat.account.clone();
-                state
-                    .upgrades
-                    .verify_cursor(agent, &mut config, checkout.as_ref())?;
+                config.verify_checkpoint = true;
+                self.bind_upgrade_profile(state, &mut config)?;
+                if provider == "cursor" {
+                    state
+                        .upgrades
+                        .verify_cursor(agent, &mut config, checkout.as_ref())?;
+                }
             }
         }
         Ok(())
@@ -153,11 +220,11 @@ impl Host {
     pub(in crate::host) fn start_upgrade(
         &mut self,
         req: &Request,
+        mut state: State,
         provider: &str,
         expected: &str,
         approve_codex_hooks: bool,
     ) -> Result<Reply, Fault> {
-        let mut state = self.store.state().clone();
         if self.runs.values().any(|r| r.provider == provider)
             || !self.deferred.is_empty()
             || state.operations.values().any(|op| !op.completed)
@@ -166,7 +233,7 @@ impl Host {
         }
         self.can_upgrade(&state, provider)?;
         if provider == "codex" {
-            // can_upgrade establishes a single private account across all
+            // can_upgrade establishes a single account across all
             // saved threads. Bind this recovery notice to that owner and
             // prior package only, before journaling or launching anything.
             let account = state
@@ -203,14 +270,10 @@ impl Host {
             req,
             state,
             "saved",
-            if provider == "cursor" {
-                "Cursor checkpoints verified. Saved messages stay paused."
-            } else {
-                "Saved conversations verified. Reconnect before resuming paused messages."
-            },
+            "Saved sessions verified. Review the queue before resuming.",
         )?;
         if let Err(error) = self.launch_upgrade() {
-            self.fail_upgrade(error.1)?;
+            self.upgrade_failure(error.1, true)?;
         } else {
             self.deferred.insert(req.id.clone(), req.clone());
         }
@@ -218,6 +281,10 @@ impl Host {
     }
 
     fn fail_upgrade(&mut self, message: String) -> Result<(), Fault> {
+        self.upgrade_failure(message, false)
+    }
+
+    fn upgrade_failure(&mut self, message: String, before_launch: bool) -> Result<(), Fault> {
         let mut next = self.store.state().clone();
         let r = next.upgrades.recovery.as_ref().ok_or(UNSAFE.to_owned())?;
         let op = next
@@ -226,7 +293,9 @@ impl Host {
             .ok_or(UNSAFE.to_owned())?;
         op.failed = Some(message.clone());
         op.completed = true;
-        next.upgrades.fail_recovery(message);
+        if !before_launch || !next.upgrades.defer_check(None, &message) {
+            next.upgrades.fail_recovery(message);
+        }
         self.store.commit(next)?;
         Ok(())
     }
@@ -275,8 +344,7 @@ impl Host {
         config.full_access = chat.permission() == FileAccess::FullAccess;
         config.account = chat.account.clone();
         config.verify_checkpoint = true;
-        // This recovery route is private-profile only. Preserve explicit
-        // consent only for the saved account being verified.
+        // Preserve consent only for the saved account being verified.
         let consent = |(identity, digest): &(String, String)| {
             Some(identity) == chat.account.as_ref()
                 && state
@@ -294,6 +362,7 @@ impl Host {
             config.git_scope =
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
+        self.bind_upgrade_profile(state, &mut config)?;
         servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
         let cursor_profile = if r.provider == "cursor" {
             Some(
@@ -365,7 +434,8 @@ impl Host {
         let mut control = None;
         if self.quitting
             || r.failure.is_some()
-            || (r.preflight.is_some() && !matches!(observation, Observation::Exited(_)))
+            || ((r.preflight.is_some() || r.retryable.is_some())
+                && !matches!(observation, Observation::Exited(_)))
             || run.target != r.execution()
             || &chat.agent.target != r.target()
             || self.registry.installation(&r.provider).as_ref() != Some(&r.candidate)
@@ -384,11 +454,21 @@ impl Host {
                 {
                     run.seen_account = Some(account);
                 }
-                Observation::Event(Event::AccountUsage {
-                    account,
-                    allowed: Some(true),
-                    ..
-                }) if chat.account.as_ref() == Some(&account) => return Ok(()),
+                Observation::Event(Event::AccountUsage { account, .. })
+                    if chat.account.as_ref() == Some(&account) =>
+                {
+                    return Ok(());
+                }
+                Observation::Event(Event::Account(_))
+                | Observation::Event(Event::AccountUsage { .. })
+                | Observation::Event(Event::SignedOut) => {
+                    fault = Some(PROFILE.into());
+                }
+                Observation::Event(Event::AutomaticApproval) if r.provider == "codex" => {
+                    if let Some(account) = next.providers.get_mut(&r.provider) {
+                        account.manual_approvals_unavailable = true;
+                    }
+                }
                 Observation::Event(Event::Efforts { model, efforts })
                     if chat.agent.actual_model.as_ref() == Some(&model)
                         && run
@@ -400,6 +480,11 @@ impl Host {
                 }
                 Observation::Event(
                     Event::Models(_)
+                    | Event::Controls { .. }
+                    | Event::LegacyAccount(_)
+                    | Event::McpStatus(_)
+                    | Event::AccountDisplay(_)
+                    | Event::NativeInventory(_)
                     | Event::Efforts { .. }
                     | Event::Progress(_)
                     | Event::Usage { .. },
@@ -431,12 +516,38 @@ impl Host {
                 {
                     r.preflight = Some(e.to_string());
                 }
+                Observation::Failure(
+                    e @ (Error::Environment
+                    | Error::Certificate
+                    | Error::Proxy
+                    | Error::Outage
+                    | Error::AccountMetadata
+                    | Error::InvalidAuth
+                    | Error::Auth
+                    | Error::Quota),
+                )
+                | Observation::Event(Event::Blocked(
+                    e @ (Error::Quota | Error::InvalidAuth | Error::Auth),
+                )) if !r.ready && r.proof.is_some() => {
+                    r.retryable = Some(e.to_string());
+                }
                 Observation::Exited(exit) => {
                     self.runs.remove(id);
                     let provider = r.provider.clone();
                     let preflight = r.preflight.clone();
+                    let retryable = r.retryable.clone();
                     if self.can_upgrade(&next, &provider).is_err() {
                         return self.fail_upgrade(UNSAFE.into());
+                    }
+                    if let Some(reason) = retryable {
+                        if !next.upgrades.defer_check(Some(&exit), &reason) {
+                            return self.fail_upgrade(format!("{reason} {DISCONNECTED}"));
+                        }
+                        let op = next.operations.get_mut(&request).ok_or(UNSAFE.to_owned())?;
+                        op.failed = Some(reason);
+                        op.completed = true;
+                        self.store.commit(next)?;
+                        return Ok(());
                     }
                     if let Some(failure) = preflight {
                         let Some(message) = next.upgrades.preflight_exit(exit, &next.inventory())
@@ -455,14 +566,23 @@ impl Host {
                         Err(error) => return self.fail_upgrade(error),
                     };
                     if done {
-                        // Only a byte-identical Cursor package with a live,
-                        // reverified account can retain its existing login.
+                        // Every native checkpoint produced the exact account,
+                        // session and model after revalidating its profile.
                         if provider == "codex" {
                             next.guidance_upgrade = None;
                             next.hooks_upgrade = None;
                         }
-                        if provider != "cursor" {
-                            next.providers.remove(&provider);
+                        if let Some(account) = next.providers.get_mut(&provider)
+                            && account.cli_profile.is_some()
+                        {
+                            let active = next
+                                .upgrades
+                                .prior_installation(&provider)
+                                .ok_or(UNSAFE.to_owned())?;
+                            account.digest.clone_from(&active.sha256);
+                            account.verified_at_ms = Some(now());
+                        } else {
+                            return self.fail_upgrade(PROFILE.into());
                         }
                         next.operations
                             .get_mut(&request)
@@ -471,12 +591,15 @@ impl Host {
                     }
                     self.store.commit(next)?;
                     if !done && let Err(error) = self.launch_upgrade() {
-                        self.fail_upgrade(error.1)?;
+                        self.upgrade_failure(error.1, true)?;
                     }
                     return Ok(());
                 }
                 Observation::Failure(e) | Observation::Event(Event::Blocked(e)) => {
-                    fault = Some(format!("{e}. {DISCONNECTED}"))
+                    fault = Some(format!(
+                        "{}. No message was sent. Choose New session to retain local history if this session is unavailable.",
+                        e.to_string().trim_end_matches('.')
+                    ))
                 }
                 _ => fault = Some(DISCONNECTED.to_owned()),
             }

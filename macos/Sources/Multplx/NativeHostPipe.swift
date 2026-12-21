@@ -65,7 +65,7 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
                     outgoing.append(request)
                     outgoing.append(10)
                     flush()
-                    let delay = hostRequestTimeout(operation, ordinary: timeout)
+                    let delay = hostRequestTimeout(operation, ordinary: timeout, request: request)
                     io.asyncAfter(deadline: .now() + delay) { [weak self] in
                         guard let self, self.pending[id]?.token == token else { return }
                         self.disconnect(.timedOut)
@@ -97,12 +97,8 @@ final class NativeHostPipe: NativeHostTransport, @unchecked Sendable {
               fcntl(writeFD, F_SETNOSIGPIPE, 1) != -1 else { throw NativeHostError.disconnected }
         process.executableURL = executable
         process.arguments = ["--home", home.path, "--stdio"]
-        process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
-                               "TMPDIR": FileManager.default.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
         process.currentDirectoryURL = executable.deletingLastPathComponent()
-        // Discovery reads this as data only. Never set the host’s executable search path.
-        process.environment?["MULTPLX_DISCOVERY_PATH"] = ProcessInfo.processInfo.environment["PATH"]
-        process.environment?["MULTPLX_DISCOVERY_PROFILES"] = DiscoveryProfiles.hints()
+        process.environment = DiscoveryProfiles.hostEnvironment()
         #if MULTPLX_UI_TESTS
         process.environment?["MULTPLX_LIBRARY_FIXTURE_HOME"] = NativeUITestHome.libraryProfile(for: home)
         #endif

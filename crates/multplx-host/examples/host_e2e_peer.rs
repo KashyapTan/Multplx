@@ -126,6 +126,14 @@ impl Peer {
         let p = &request["params"];
         let method = request["method"].as_str().unwrap_or("result");
         self.record(method, Value::Null);
+        let enterprise = self.controls.join("enterprise").exists();
+        let workspace = if self.controls.join("switch-org").exists() {
+            "org-2"
+        } else if enterprise {
+            "org-1"
+        } else {
+            "personal-1"
+        };
         let result = match method {
             "initialize" => {
                 json!({"userAgent":format!("multplx/{} (fixture)",option_env!("MULTPLX_TEST_CODEX_VERSION").unwrap_or("0.174.0")),
@@ -154,43 +162,30 @@ impl Peer {
                         response["config"][key] = Value::Null;
                     }
                 }
-                assert!(env::args().any(|a| a == "skills.include_instructions=false"));
-                assert!(env::args().any(|a| a == "features.skill_mcp_dependency_install=false"));
-                response["config"]["skills"] = json!({"include_instructions":false});
-                response["config"]["features"]["skill_mcp_dependency_install"] = json!(false);
-                if PathBuf::from(env::var("CODEX_HOME").unwrap()).ends_with("cli-profile") {
-                    self.cli_config(&mut response["config"]);
-                } else if let Some(arg) = env::args().find(|arg| arg.starts_with("mcp_servers=")) {
-                    assert_eq!(
-                        arg,
-                        r#"mcp_servers={"docs"={url="https://example.invalid/mcp"}}"#
-                    );
-                    for flag in [
-                        "features.mcp_connection_sharing=false",
-                        "features.mcp_lazy_stdio_startup=false",
-                        r#"mcp_oauth_credentials_store="file""#,
-                    ] {
-                        assert!(env::args().any(|a| a == flag));
-                    }
-                    response["config"]["features"]["mcp_connection_sharing"] = json!(false);
-                    response["config"]["features"]["mcp_lazy_stdio_startup"] = json!(false);
-                    response["config"]["mcp_oauth_credentials_store"] = json!("file");
-                    response["config"]["mcp_servers"]["docs"] = json!({"url":"https://example.invalid/mcp","environment_id":"local","enabled":true,"tool_timeout_sec":null});
-                    self.record("reviewed-server", Value::Null);
-                }
+                self.cli_config(&mut response["config"]);
                 response
             }
+            "app/list" if p["cursor"].is_null() => json!({"data":[{"id":"slack","name":"Slack",
+                "isEnabled":true,"isAccessible":true,"isAuthenticated":true}],"nextCursor":"second"}),
+            "app/list" => {
+                assert_eq!(p["cursor"], "second");
+                json!({"data":[{"id":"drive","name":"Google Drive","isEnabled":true,"isAccessible":true,"isAuthenticated":true}],"nextCursor":null})
+            }
+            "app/installed" => {
+                json!({"apps":[{"id":"slack","name":"Slack"},{"id":"drive","name":"Google Drive"}]})
+            }
+            "plugin/list" => {
+                json!({"marketplaces":[{"name":"enterprise","plugins":[{"name":"handbook","id":"handbook@enterprise","enabled":true,"installed":true}]}]})
+            }
             "skills/list" => {
-                assert_eq!(p, &json!({"cwds":[self.cwd],"forceReload":true}));
-                json!({"data":[{"cwd":self.cwd,"errors":[],"skills":[]}]})
+                json!({"data":[{"cwd":self.cwd,"errors":[],"skills":[{"name":"oncall","path":self.controls.join("oncall/SKILL.md"),"description":"Test guide","enabled":true,"scope":"user"}]}]})
             }
             "mcpServerStatus/list" => {
-                assert_eq!(
-                    p,
-                    &json!({"threadId":self.session,"serverName":"docs","detail":"toolsAndAuthOnly"})
-                );
                 json!({"data":[{"name":"docs","runtimeStatus":"connected","httpOrigin":"https://example.invalid","authStatus":"unsupported","toolsError":null,
                     "tools":{"lookup":{"name":"lookup"}}}],"nextCursor":null})
+            }
+            "configRequirements/read" if self.controls.join("deny-local").exists() => {
+                json!({"requirements":{"allowLocal":false}})
             }
             "account/rateLimits/read" if self.controls.join("quota-expired").exists() => {
                 json!({"accountId":"personal-1","ordinaryUsageAllowed":true,
@@ -225,13 +220,28 @@ impl Peer {
             "account/read" if self.controls.join("signed-out").exists() => {
                 json!({"account":null,"requiresOpenaiAuth":true})
             }
-            "account/read" if self.changed_account() => {
-                json!({"account":{"type":"chatgpt","planType":"plus"},"userId":"changed-user","requiresOpenaiAuth":true,
-                "workspaceRouting":{"chatgptAccountId":"personal-1"}})
+            "account/read"
+                if self.controls.join("offline").exists()
+                    && !self.controls.join("restore").exists()
+                    && env::args().any(|arg| {
+                        arg.starts_with("model=") || arg.starts_with("default_permissions=")
+                    }) =>
+            {
+                println!(
+                    "{}",
+                    json!({"id":id,"error":{"code":-32603,"message":"timed out"}})
+                );
+                return;
             }
             "account/read" => json!({"account":{"type":"chatgpt","email":"user@example.invalid",
-                "planType":"plus","workspaceName":"Personal"},"userId":"u1","requiresOpenaiAuth":true,
-                 "workspaceRouting":{"chatgptAccountId":"personal-1"}}),
+                "planType":if enterprise {"ent26"} else {"plus"},
+                "workspaceName":if enterprise {"Fixture Enterprise"} else {"Personal"}},
+                "userId":if self.changed_account() {"changed-user"} else {"u1"},"requiresOpenaiAuth":true,
+                "workspaceRouting":{"chatgptAccountId":workspace}}),
+            "accountSession/list" if self.controls.join("ambiguous-session").exists() => {
+                json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,"userId":"u1","selectedWorkspaceAccountId":workspace},
+                    {"sessionId":"another","isActive":true,"userId":"u2","selectedWorkspaceAccountId":workspace}]})
+            }
             "accountSession/list" => {
                 assert_eq!(p["refreshWorkspaceMetadata"], true);
                 let user = if self.changed_account() {
@@ -240,8 +250,8 @@ impl Peer {
                     "u1"
                 };
                 json!({"activeSessionId":"active","sessions":[{"sessionId":"active","isActive":true,
-                    "userId":user,"selectedWorkspaceAccountId":"personal-1",
-                    "workspaces":[{"accountId":"personal-1","kind":"personal"}]}]})
+                    "userId":user,"selectedWorkspaceAccountId":workspace,
+                    "workspaces":[{"accountId":workspace,"kind": if enterprise {"workspace"} else {"personal"}}]}]})
             }
             "account/logout" => {
                 File::create(self.controls.join("signed-out")).unwrap();
@@ -289,6 +299,13 @@ impl Peer {
                 }
                 json!({"data":[model],"nextCursor":null})
             }
+            "account/rateLimits/read" if enterprise => {
+                json!({"accountId":workspace,"ordinaryUsageAllowed":null,"rateLimits":{
+                    "primary":null,"secondary":null,"spendControlReached":self.controls.join("spend-denied").exists(),
+                    "rateLimitReachedType":self.controls.join("rate-denied").exists().then_some("primary"),
+                    "credits":{"hasCredits":true,"unlimited":false},"individualLimit":{"unit":"usd","remainingPercent":68}
+                }})
+            }
             "account/rateLimits/read" => {
                 json!({"ordinaryUsageAllowed":true,"accountId":"personal-1","rateLimits":{"primary":{"usedPercent":10}}})
             }
@@ -314,6 +331,13 @@ impl Peer {
                 let cursor = (end < self.history.len()).then(|| end.to_string());
                 json!({"data":&self.history[first..end],"nextCursor":cursor})
             }
+            "thread/read" if self.controls.join("missing-session").exists() => {
+                println!(
+                    "{}",
+                    json!({"id":id,"error":{"code":-32602,"message":"thread not found"}})
+                );
+                return;
+            }
             "thread/read" => {
                 if !self.loaded {
                     self.session = p["threadId"].as_str().unwrap().to_owned();
@@ -324,8 +348,21 @@ impl Peer {
                 json!({"thread":self.thread()})
             }
             "thread/start" | "thread/resume" => {
+                if let Some(servers) = p["config"].get("mcp_servers") {
+                    assert_eq!(
+                        servers,
+                        &json!({"docs":{"url":"https://example.invalid/mcp"}})
+                    );
+                    self.record("reviewed-server", Value::Null);
+                }
                 if method == "thread/start" {
                     library::check_tools(&p["dynamicTools"]);
+                    if self.controls.join("assigned-apps").exists() {
+                        let guidance = p["developerInstructions"].as_str().unwrap();
+                        for app in ["Slack", "Google Drive"] {
+                            assert!(guidance.contains(app), "assigned native app missing");
+                        }
+                    }
                 }
                 if self.controls.join("selected-main").exists() {
                     assert!(
@@ -449,6 +486,9 @@ impl Peer {
                     }
                 }
                 if self.controls.join("foreign-guidance").exists() {
+                    sources.push(path.with_file_name("foreign").join("AGENTS.md"));
+                }
+                if self.controls.join("native-override-guidance").exists() {
                     sources.push(path.with_file_name("AGENTS.override.md"));
                 }
                 let mut thread = self.thread();
@@ -510,6 +550,15 @@ impl Peer {
             let observed = match attachment["type"].as_str() {
                 Some("text") => attachment["text"].clone(),
                 Some("image") => attachment["url"].clone(),
+                Some("skill") => {
+                    assert_eq!(attachment["name"], "oncall");
+                    assert_eq!(
+                        attachment["path"],
+                        json!(self.controls.join("oncall/SKILL.md"))
+                    );
+                    self.record("native-skill", attachment["name"].clone());
+                    continue;
+                }
                 _ => panic!("unexpected input type"),
             };
             self.record("attachment", observed);
@@ -598,6 +647,26 @@ impl Peer {
                 let guidance = &p["additionalContext"]["multplx"]["value"];
                 assert!(guidance.as_str().unwrap().contains("completion_guidance"));
                 self.tool("mx_inspect", json!({}));
+            }
+            "search assigned apps" => {
+                // Synthetic native results, including the original provider's
+                // lifecycle events. No Multplx MCP proxy or live account.
+                for app in ["slack", "drive"] {
+                    for (method, status) in [
+                        ("item/started", "inProgress"),
+                        ("item/completed", "completed"),
+                    ] {
+                        notify(
+                            method,
+                            json!({"threadId":self.session,"turnId":self.turn,
+                          "item":{"id":format!("tool-{app}"),"type":"mcpToolCall",
+                          "status":status,"server":"codex_apps","tool":format!("{app}_search")}}),
+                        );
+                    }
+                    self.record("native-call", json!(app));
+                }
+                self.text = "two provider results".into();
+                self.finish("completed");
             }
             "wait" => self.waiting = Some("finish-wait"),
             "fail" => self.finish("failed"),
@@ -899,6 +968,7 @@ fn main() {
     let controls = root.parent().unwrap().join(".host-e2e");
     let metadata = controls.symlink_metadata().unwrap();
     assert!(metadata.is_dir() && metadata.mode() & 0o777 == 0o700);
+    library::check_environment(&controls, "codex");
     let pid = process::id();
     // Kernel releases this even on SIGKILL. The parent never signals a recorded PID.
     let lease = File::create_new(controls.join(format!("live-{pid}"))).unwrap();

@@ -25,7 +25,7 @@ fn item(id: &str, role: &str) -> BatchItem {
         name: id.into(),
         text: "Review docs".into(),
         project_id: None,
-        provider: "fixture".into(),
+        provider: "codex".into(),
         model: "test".into(),
         hold_seconds: 0,
     }
@@ -68,9 +68,10 @@ fn fixture() -> (TempDir, Host, Target, Target) {
         }
     }
     state.providers.insert(
-        "fixture".into(),
+        "codex".into(),
         setup::Account {
-            identity: "verified".into(),
+            identity: "cli:verified".into(),
+            cli_profile: Some("a".repeat(64)),
             digest: "fixture".into(),
             ..Default::default()
         },
@@ -79,7 +80,7 @@ fn fixture() -> (TempDir, Host, Target, Target) {
     child.session_id = Some("saved-thread".into());
     child.execution_id = "run-1".into();
     chat.agent.target = child.clone();
-    chat.account = Some("verified".into());
+    chat.account = Some("cli:verified".into());
     chat.agent.messages.push(Message {
         timestamp_ms: None,
         actual_model: None,
@@ -600,3 +601,52 @@ fn git_transfer_reconciles_a_crash_after_rebind_before_adoption() {
 }
 
 mod retirement;
+
+#[test]
+fn replace_session_keeps_assignment_account_queue_and_history_without_replay() {
+    let (tmp, mut host, child, _) = fixture();
+    let mut state = host.store.state().clone();
+    let command = Command::Send {
+        target: child.clone(),
+        text: "Unsent".into(),
+        mode: queue::Mode::Queue,
+        attachments: vec![],
+    };
+    let chat = state.chat(&child).unwrap();
+    chat.apply("draft", &command)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let items = chat.queue.items();
+    let replace = request(
+        "replace",
+        Command::ReplaceSession {
+            target: child.clone(),
+        },
+    );
+    // Check the unpaused state directly. An installation recheck in
+    // handle() can itself pause work if the test executable changed.
+    assert!(host.lifecycle(&mut state, &replace).is_err());
+    state.chat(&child).unwrap().queue.recover();
+    let mut missing_exit = state.clone();
+    missing_exit.chat(&child).unwrap().exits.clear();
+    host.store.commit(missing_exit).unwrap();
+    assert!(host.handle(&replace).is_err());
+    state.providers.clear();
+    host.store.commit(state).unwrap();
+    host.handle(&replace).unwrap_or_else(|e| panic!("{}", e.1));
+    let cursor = host.store.cursor();
+    assert!(host.handle(&replace).is_ok());
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(host.handle(&request("stale", command)).is_err());
+    assert!(host.runs.is_empty());
+    drop(host);
+    let host = open(&tmp);
+    let chat = &host.store.state().chats[&child.conversation_id];
+    assert_eq!(chat.agent.target.attempt_id, child.attempt_id);
+    assert!(chat.agent.target.session_id.is_none());
+    assert_eq!(chat.account.as_deref(), Some("cli:verified"));
+    assert_eq!(chat.queue.items(), items);
+    assert!(chat.queue.paused());
+    assert!(!chat.queue.ready());
+    assert_eq!(chat.agent.messages.len(), 2);
+    assert_eq!(chat.agent.messages[0].text, "Draft");
+}

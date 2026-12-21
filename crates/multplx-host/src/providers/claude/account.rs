@@ -1,100 +1,148 @@
-//! Authenticate via the vendor's JSON status result. An SDK AccountInfo
-//! alone has neither a required tokenSource nor a stable organization ID.
+//! Only provider-reported account metadata crosses the CLI boundary.
 use super::*;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) struct Identity {
     pub(super) binding: String,
-    pub(super) plan: String,
-    email: String,
-    org: String,
-    name: Option<String>,
+    pub(super) legacy: Option<String>,
+    provider: String,
+    method: String,
+    key_source: Option<String>,
+    pub(super) plan: Option<String>,
+    user: Option<String>,
+    email: Option<String>,
+    org: Option<String>,
+    pub(super) name: Option<String>,
 }
 
-fn text(v: &Value) -> Result<&str, Error> {
+fn text(v: &Value) -> Option<&str> {
     v.as_str()
         .filter(|v| !v.trim().is_empty() && v.len() <= 512 && !v.chars().any(char::is_control))
-        .ok_or(Error::Auth)
 }
 
-fn instant(v: &Value) -> Option<OffsetDateTime> {
+pub(super) fn label(v: &Value) -> Option<String> {
+    text(v)
+        .filter(|s| {
+            s.len() <= 80
+                && !crate::library::skills::sensitive(s)
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || " +.-_()".contains(c))
+        })
+        .map(str::to_owned)
+}
+
+pub(super) fn instant(v: &Value) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(v.as_str()?, &Rfc3339).ok()
 }
 
-fn no_key(v: &Value) -> Result<(), Error> {
-    if v["apiProvider"] != "firstParty"
-        || (!v["apiKeySource"].is_null() && v["apiKeySource"] != "none")
-    {
-        return Err(Error::Billing);
-    }
-    Ok(())
+fn first<'a>(v: &'a Value, fields: &[&str]) -> Option<&'a str> {
+    fields.iter().find_map(|k| text(&v[*k]))
+}
+fn user(v: &Value) -> Option<&str> {
+    first(
+        v,
+        &[
+            "userId",
+            "accountId",
+            "user_id",
+            "account_id",
+            "accountUuid",
+            "userUuid",
+        ],
+    )
+}
+fn organization(v: &Value) -> Option<&str> {
+    first(
+        v,
+        &[
+            "orgId",
+            "organizationId",
+            "organizationUuid",
+            "organization_id",
+            "org_id",
+            "teamId",
+            "team_id",
+        ],
+    )
+}
+fn key_source(v: &Value) -> Option<&str> {
+    text(&v["apiKeySource"]).filter(|s| *s != "none")
 }
 
 impl Identity {
     pub(super) fn read(c: &Config, code: i32, v: &Value) -> Result<Option<Self>, Error> {
         let profile = c.claude_home.as_ref().unwrap_or(&c.home);
-        if v["configDirectory"].as_str() != Some(profile.to_str().ok_or(Error::InvalidConfig)?) {
-            return Err(Error::Auth);
-        }
-        let can_sign_in = c.private_login
-            && !c.usage_only
-            && !c.logout
-            && c.probe
-            && c.claude_home.is_none()
-            && c.existing_native.is_none()
-            && c.account.is_none();
-        if can_sign_in && code == 1 && v["loggedIn"] == false && v["authMethod"] == "none" {
-            return Ok(None);
-        }
-        if code != 0 || v["loggedIn"] != true {
-            return Err(Error::Auth);
-        }
-        no_key(v)?;
-        if v["authMethod"] != "claude.ai" {
-            return Err(Error::Billing);
-        }
-        if v.get("storedClaudeAiLogin").is_some_and(|b| b != true) {
-            return Err(Error::Auth);
-        }
-        // An expired stored login can be renewed by an explicit private
-        // Connect. Never use a malformed date or a borrowed profile to
-        // authorize a browser flow, or accept an expired identity.
-        let expired = !v["loginExpiresAt"].is_null()
-            && instant(&v["loginExpiresAt"]).ok_or(Error::Auth)? <= OffsetDateTime::now_utc();
-        // Managed organizations can install server policy hooks before
-        // initialize. Do not start a session under an unqualified plan.
-        let plan = text(&v["subscriptionType"]).map_err(|_| Error::Billing)?;
-        if !matches!(plan, "pro" | "max" | "ultra") {
-            return Err(Error::ClaudePlan);
-        }
-        let email = text(&v["email"])?;
-        if !email
-            .split_once('@')
-            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
+        if let Some(actual) = v.get("configDirectory")
+            && actual.as_str() != Some(profile.to_str().ok_or(Error::InvalidConfig)?)
         {
             return Err(Error::Auth);
         }
-        let org = token(&v["orgId"]).map_err(|_| Error::Auth)?;
-        let name = if v["orgName"].is_null() {
-            None
-        } else {
-            Some(text(&v["orgName"])?.to_owned())
+        let can_sign_in =
+            (c.native_login || c.private_login) && !c.usage_only && c.probe && c.account.is_none();
+        if code == 1 && v["loggedIn"] == false && v["authMethod"] == "none" {
+            return if can_sign_in {
+                Ok(None)
+            } else {
+                Err(Error::Auth)
+            };
+        }
+        if code != 0 || v["loggedIn"] != true {
+            return Err(v["error"]
+                .as_str()
+                .and_then(super::super::driver::environment::failure)
+                .unwrap_or(Error::Auth));
+        }
+        let method = text(&v["authMethod"])
+            .filter(|s| *s != "none")
+            .ok_or(Error::Auth)?;
+        let provider = text(&v["apiProvider"]).ok_or(Error::AccountMetadata)?;
+        let key = key_source(v);
+        if method == "claude.ai" && key.is_some() {
+            return Err(Error::Billing);
+        }
+        if !v["loginExpiresAt"].is_null()
+            && instant(&v["loginExpiresAt"]).ok_or(Error::InvalidAuth)? <= OffsetDateTime::now_utc()
+        {
+            return if can_sign_in && v["storedClaudeAiLogin"] == true && method == "claude.ai" {
+                Ok(None)
+            } else {
+                Err(Error::InvalidAuth)
+            };
+        }
+        let email = text(&v["email"]).filter(|e| {
+            e.split_once('@')
+                .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
+        });
+        let user = user(v);
+        // A key source, cloud vendor or display name cannot identify a user.
+        let subject = user.or(email).ok_or(Error::AccountMetadata)?;
+        let org = organization(v);
+        let name = first(v, &["orgName", "organizationName", "teamName"]);
+        if name.is_some() && org.is_none() {
+            return Err(Error::AccountMetadata);
+        }
+        let digest = |pin: Option<&str>, subject: &str| {
+            let fields = match key {
+                Some(source) => json!(["claude", provider, method, pin, subject, org, source]),
+                None => json!(["claude", provider, method, pin, subject, org]),
+            };
+            format!("{:x}", Sha256::digest(fields.to_string()))
         };
-        let digest = Sha256::digest(
-            json!([
-                "claude",
-                "firstParty",
-                "claude.ai",
-                c.existing_native,
-                email,
-                org
-            ])
-            .to_string(),
-        );
-        let binding = if c.existing_native.is_some() {
-            format!("cli:{digest:x}")
+        let legacy = if provider == "firstParty"
+            && method == "claude.ai"
+            && key.is_none()
+            && org.is_some()
+            && c.existing_native.is_some()
+        {
+            email.map(|email| digest(None, email))
         } else {
-            format!("{digest:x}")
+            None
+        };
+        let hash = digest(c.existing_native.as_deref(), subject);
+        let binding = if c.existing_native.is_some() {
+            format!("cli:{hash}")
+        } else {
+            hash
         };
         if c.account
             .as_ref()
@@ -102,33 +150,57 @@ impl Identity {
         {
             return Err(Error::Auth);
         }
-        if expired {
-            return if can_sign_in && v["storedClaudeAiLogin"] == true {
-                Ok(None)
-            } else {
-                Err(Error::Auth)
-            };
-        }
         Ok(Some(Self {
             binding,
-            plan: plan.into(),
-            email: email.into(),
-            org: org.into(),
-            name,
+            legacy,
+            plan: label(&v["subscriptionType"]),
+            provider: provider.into(),
+            method: method.into(),
+            key_source: key.map(str::to_owned),
+            user: user.map(str::to_owned),
+            email: email.map(str::to_owned),
+            org: org.map(str::to_owned),
+            name: name.map(str::to_owned),
         }))
     }
 
-    pub(super) fn confirm(&self, v: &Value) -> Result<(), Error> {
-        no_key(v)?;
-        let org = text(&v["organization"])?;
-        if (!v["tokenSource"].is_null() && v["tokenSource"] != "claude.ai")
-            || v["subscriptionType"] != self.plan
-            || v["email"] != self.email
-            || (org != self.org && self.name.as_deref() != Some(org))
-            || (!v["orgId"].is_null() && v["orgId"] != self.org)
+    pub(super) fn confirm_source(&self, v: &Value) -> Result<(), Error> {
+        if v.get("apiKeySource").is_some() && key_source(v) != self.key_source.as_deref()
+            || v.get("apiProvider").is_some() && v["apiProvider"] != self.provider
+        {
+            return Err(Error::Billing);
+        }
+        Ok(())
+    }
+
+    pub(super) fn confirm(&mut self, v: &Value) -> Result<(), Error> {
+        self.confirm_source(v)?;
+        if self.method == "claude.ai" && text(&v["tokenSource"]).is_some_and(|s| s != "claude.ai")
+            || v.get("authMethod").is_some_and(|s| s != &self.method)
+            || self.key_source.as_deref() != key_source(v)
+            || v["apiProvider"] != self.provider
         {
             return Err(Error::Auth);
         }
+        let same_user = user(v).is_some() && user(v) == self.user.as_deref();
+        let same_email = text(&v["email"]).is_some() && text(&v["email"]) == self.email.as_deref();
+        if !same_user && !same_email
+            || self.user.is_some() && user(v).is_some() && !same_user
+            || self.email.is_some() && text(&v["email"]).is_some() && !same_email
+        {
+            return Err(Error::Auth);
+        }
+        if let Some(id) = organization(v) {
+            if Some(id) != self.org.as_deref() {
+                return Err(Error::Auth);
+            }
+        } else if self.org.is_some() {
+            let display = first(v, &["organization", "teamName", "orgName"]).ok_or(Error::Auth)?;
+            if Some(display) != self.org.as_deref() && Some(display) != self.name.as_deref() {
+                return Err(Error::Auth);
+            }
+        }
+        self.plan = label(&v["subscriptionType"]).or_else(|| self.plan.take());
         Ok(())
     }
 
@@ -139,44 +211,18 @@ impl Identity {
                 .take(2)
                 .collect::<String>()
         };
-        if let Some((local, domain)) = self.email.split_once('@') {
+        let mut display = String::new();
+        if let Some((local, domain)) = self.email.as_deref().and_then(|s| s.split_once('@')) {
             let (a, b) = (mask(local), mask(domain));
             if !a.is_empty() && !b.is_empty() {
-                return format!("{a}…@{b}… · Claude · {}", self.plan);
+                display = format!("{a}…@{b}… · ");
             }
         }
-        format!("Claude · {}", self.plan)
-    }
-
-    pub(super) fn usage(&self, limits: &Value) -> Option<Event> {
-        let now = OffsetDateTime::now_utc();
-        let window = |name: &str| {
-            let w = &limits[name];
-            let used = w["utilization"]
-                .as_f64()
-                .filter(|p| (0.0..=100.0).contains(p))
-                .map(|p| p.ceil() as u64);
-            let reset = instant(&w["resets_at"])
-                .filter(|t| *t > now)
-                .map(|t| t.unix_timestamp() as u64);
-            (used, reset)
-        };
-        let (primary, primary_reset_at) = window("five_hour");
-        let (secondary, secondary_reset_at) = window("seven_day");
-        if primary.is_none() && secondary.is_none() {
-            return None;
+        match self.plan.as_deref() {
+            Some(plan) if plan.starts_with("Claude ") => display.push_str(plan),
+            Some(plan) => display.push_str(&format!("Claude · {plan}")),
+            None => display.push_str("Claude"),
         }
-        Some(Event::AccountUsage {
-            account: self.binding.clone(),
-            observed_at_ms: (now.unix_timestamp_nanos() / 1_000_000) as u64,
-            // Utilization alone cannot establish permission to spend.
-            allowed: None,
-            primary,
-            secondary,
-            primary_reset_at,
-            secondary_reset_at,
-            primary_minutes: primary.map(|_| 300),
-            secondary_minutes: secondary.map(|_| 10080),
-        })
+        display
     }
 }

@@ -321,7 +321,8 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
     state.providers.insert(
         "codex".into(),
         setup::Account {
-            identity: "verified".into(),
+            identity: "cli:verified".into(),
+            cli_profile: Some("profile".into()),
             digest: "fixture".into(),
             ..Default::default()
         },
@@ -626,17 +627,23 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
     state.providers.insert(
         "codex".into(),
         setup::Account {
-            identity: "replacement".into(),
+            identity: "cli:replacement".into(),
+            cli_profile: Some("connected".into()),
+            digest: "fixture".into(),
             ..Default::default()
         },
     );
-    let before = host.store.commit(state).unwrap();
+    host.store.commit(state).unwrap();
+    // Publish the fixture's changed profile before testing command rejection.
+    assert!(host.recheck().is_ok());
+    let before = host.store.cursor();
     let refresh = request(
         "quota",
         Command::RefreshUsage {
+            discovery: false,
             target: target.clone(),
             provider: "codex".into(),
-            account: "previous".into(),
+            account: "cli:previous".into(),
         },
     );
     assert_eq!(
@@ -652,7 +659,7 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
         Command::SignOut {
             target,
             provider: "codex".into(),
-            account: "previous".into(),
+            account: "cli:previous".into(),
         },
     );
     let value = serde_json::to_value(&reviewed).unwrap();
@@ -662,10 +669,18 @@ fn sign_out_is_bound_to_the_account_the_user_reviewed() {
         host.handle(&decoded),
         Err(Fault("stale_target", _))
     ));
+    let mut current = decoded;
+    if let Command::SignOut { account, .. } = &mut current.command {
+        *account = "cli:replacement".into();
+    }
+    assert!(matches!(
+        host.handle(&current),
+        Err(Fault("unsupported", _))
+    ));
     assert_eq!(host.store.cursor(), before);
     assert_eq!(
         host.store.state().providers["codex"].identity,
-        "replacement"
+        "cli:replacement"
     );
     assert!(host.runs.is_empty());
     assert!(host.store.state().operations.is_empty());
@@ -1030,4 +1045,73 @@ fn library_settings_review_reopen_revoke_and_remove() {
     assert!(host.handle(&remove).is_ok());
     assert_eq!(host.handle(&req).ok(), Some(receipt));
     assert!(list(&host).is_null());
+}
+
+#[test]
+fn approved_effect_and_receipt_share_the_confirmation_across_restart() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    let cursor = host.store.cursor();
+    let proposal = |allow| {
+        concurrency_request(
+            &target,
+            "respond",
+            SettingsAction::Application {
+                request: Box::new(crate::application::Request::Decide {
+                    id: "proposal".into(),
+                    allow,
+                }),
+            },
+        )
+    };
+    let original = proposal(true);
+    let mut approved = host.store.state().application.clone();
+    approved.revision += 1;
+    let effect = |id: &str| {
+        concurrency_request(
+            &target,
+            id,
+            SettingsAction::SaveConcurrency {
+                expected: 8,
+                limit: 4,
+            },
+        )
+    };
+    let change = effect("respond");
+    for (inner, outer) in [
+        (&change, proposal(false)),
+        (&effect("wrong"), original.clone()),
+        (&original, original.clone()),
+    ] {
+        assert!(matches!(
+            host.handle_approved(inner, &outer, Some(approved.clone())),
+            Err(Fault("invalid_request", _))
+        ));
+    }
+    assert!(matches!(
+        host.handle_approved(&change, &original, Some(Default::default())),
+        Err(Fault("conflict", _))
+    ));
+    assert_eq!(host.store.cursor(), cursor);
+    let Ok(receipt) = host.handle_approved(&change, &original, Some(approved)) else {
+        panic!("valid confirmation rejected")
+    };
+    drop(host);
+    let mut host = Host::open(&home).unwrap();
+    let current = connect(&mut host).target;
+    assert_eq!(host.snapshot().application_revision, Some(1));
+    let cursor = host.store.cursor();
+    assert_eq!(host.handle(&original).ok(), Some(receipt));
+    assert!(matches!(host.handle(&change), Err(Fault("conflict", _))));
+    let Ok(Reply::Settings { value, .. }) = host.handle(&concurrency_request(
+        &current,
+        "read",
+        SettingsAction::Concurrency,
+    )) else {
+        panic!()
+    };
+    assert_eq!(value["limit"], 4);
+    assert_eq!(host.store.cursor(), cursor);
 }

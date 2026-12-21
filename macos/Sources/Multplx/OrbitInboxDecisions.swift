@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension NativeQuestion {
+    var isCodexInput: Bool { kind == "permission" && id.hasPrefix("codex-input.") }
+}
+
 /// Only Inbox decisions have a pinned event. A Chat reply uses the exact
 /// prompt from the current conversation without depending on the Inbox page.
 @MainActor struct InboxReview {
@@ -19,6 +23,7 @@ import SwiftUI
     enum Intent {
         case answer(String)
         case permission(Bool)
+        case prompt(String)
     }
 
     enum Phase: Equatable {
@@ -76,6 +81,9 @@ import SwiftUI
             case (.answer(let text), "question") where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 phases[key] = .sending
                 try await controller.answer(question, text: text)
+            case (.prompt(let text), "permission") where question.isCodexInput:
+                phases[key] = .sending
+                try await controller.answerPrompt(question, text: text)
             case (.permission(let allow), "permission"):
                 phases[key] = .sending
                 try await controller.decide(question, allow: allow)
@@ -130,7 +138,12 @@ struct OrbitInboxPermission: View {
                 InboxResponseStatus(question: question, controller: controller)
                 HStack {
                     Button("Decline") { respond(false) }.accessibilityIdentifier("chat-decline")
-                    Button("Allow") { respond(true) }.accessibilityIdentifier("chat-allow")
+                    if question.isCodexInput {
+                        CodexInputEditor(question: question, controller: controller, review: review)
+                            .id(question.chatIdentity)
+                    } else {
+                        Button("Allow") { respond(true) }.accessibilityIdentifier("chat-allow")
+                    }
                 }
                 .buttonStyle(AstraButtonStyle())
                 .disabled(!controller.inboxDecisions.canDisplayResponse(question, via: controller))
@@ -142,6 +155,34 @@ struct OrbitInboxPermission: View {
 
     private func respond(_ allow: Bool) {
         controller.inboxDecisions.respond(.permission(allow), for: question, via: controller, review: review)
+    }
+}
+
+/// A draft belongs only to this live request. Never copy it to saved chat drafts.
+private struct CodexInputEditor: View {
+    let question: NativeQuestion
+    @ObservedObject var controller: ChatController
+    let review: InboxReview?
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Your answer", text: $draft, axis: .vertical)
+                .lineLimit(1...6).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("codex-input-field")
+            Text("Never enter passwords, tokens or other credentials.")
+                .font(.caption).foregroundStyle(.secondary)
+            if draft.utf8.count > 2048 {
+                Text("Shorten your answer to 2,048 bytes or fewer.").foregroundStyle(.orange)
+            }
+            Button("Submit answer") {
+                controller.inboxDecisions.respond(.prompt(draft), for: question, via: controller, review: review)
+            }
+            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.utf8.count > 2048
+                      || !controller.inboxDecisions.canRespond(question, via: controller)
+                      || review?.accepts(question) == false)
+            .accessibilityIdentifier("codex-input-submit")
+        }
     }
 }
 

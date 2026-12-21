@@ -67,11 +67,12 @@ fn swapped_labels_wait_together_and_stale_picker_cannot_change_subscriptions() {
         .map(|item| ModelChoice {
             task_id: item.task_id.clone(),
             option_id: request.options[1].id.clone(),
+            options: BTreeMap::new(),
             effort: None,
         })
         .collect();
     let mut changed = state.clone();
-    changed.providers.get_mut("codex").unwrap().identity = "different".into();
+    changed.providers.get_mut("codex").unwrap().identity = "cli:different".into();
     assert!(matches!(
         changed.choose_models(&actor, &request.id, &request.revision, &choices, false),
         Err(Fault("stale_target", _))
@@ -166,4 +167,71 @@ fn a_subset_cannot_silently_use_another_tasks_model() {
         call(&mut host, &actor, "mistake", "mx_delegate", args)["awaiting_model"],
         json!(["a"])
     );
+}
+
+#[test]
+fn picker_binds_control_values_and_rejects_stale_catalogs() {
+    let (_tmp, mut host, actor, _) = user("Use GPT 6 Luna for task A");
+    let mut state = host.store.state().clone();
+    let control = ModelControl {
+        id: "serviceTier".into(),
+        name: "Service tier".into(),
+        category: None,
+        current: Some("basic".into()),
+        values: vec!["basic".into(), "fast".into()],
+        groups: BTreeMap::new(),
+    };
+    state
+        .providers
+        .get_mut("codex")
+        .unwrap()
+        .controls
+        .insert("gpt-6-luna".into(), vec![control]);
+    host.store.commit(state).unwrap();
+    replay(
+        &mut host,
+        &actor,
+        "ask",
+        "mx_delegate",
+        json!({"items":[task("a",&json!("ask"))]}),
+    );
+    let mut state = host.store.state().clone();
+    let request = state.model_requests().remove(0);
+    let option = request
+        .options
+        .iter()
+        .find(|o| o.model == "gpt-6-luna")
+        .unwrap();
+    assert_eq!(option.controls[0].id, "serviceTier");
+    let mut choice = ModelChoice {
+        task_id: "a".into(),
+        option_id: option.id.clone(),
+        effort: Some("high".into()),
+        options: BTreeMap::from([("serviceTier".into(), "unknown".into())]),
+    };
+    let apply = |s: &mut State, c: &ModelChoice| {
+        s.choose_models(
+            &actor,
+            &request.id,
+            &request.revision,
+            std::slice::from_ref(c),
+            false,
+        )
+    };
+    assert!(apply(&mut state, &choice).is_err());
+    choice.options.insert("serviceTier".into(), "fast".into());
+    let mut drifted = state.clone();
+    drifted.providers.get_mut("codex").unwrap().controls.clear();
+    assert!(matches!(
+        apply(&mut drifted, &choice),
+        Err(Fault("stale_target", _))
+    ));
+    apply(&mut state, &choice).unwrap_or_else(|e| panic!("{}", e.1));
+    let child = state.tree.children(&actor).unwrap().remove(0);
+    let saved = state.chats[&child.conversation_id]
+        .assigned_effort
+        .as_ref()
+        .unwrap();
+    assert_eq!(saved.options, choice.options);
+    assert_eq!(saved.effort, choice.effort);
 }

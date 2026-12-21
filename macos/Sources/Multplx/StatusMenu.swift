@@ -294,7 +294,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     private func updateAttention() {
-        let count = withObservationTracking { workspace.attentionCount } onChange: { [weak self] in
+        let count = withObservationTracking {
+            workspace.application.menuBarAttention ? workspace.attentionCount + workspace.application.pendingCount : 0
+        } onChange: { [weak self] in
             Task { @MainActor in self?.updateAttention() }
         }
         let detail = count > 0 ? "\(count) need attention" : "Workspace overview"

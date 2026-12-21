@@ -144,7 +144,20 @@ pub(crate) fn check_private(c: &Config) -> std::result::Result<(), Error> {
 }
 
 pub(crate) fn reported(c: &Config, path: &Path) -> bool {
-    let home = c.codex_home.as_deref().unwrap_or(&c.home);
+    if let Some(home) = &c.codex_home {
+        // Codex resolves overrides in the user's approved native profile.
+        // The editor still has its own stricter, single-document contract.
+        let preferred = home.join(OVERRIDE);
+        let selected = if preferred.try_exists().unwrap_or(false) {
+            preferred
+        } else {
+            home.join(NAME)
+        };
+        return c.personal_instructions_approved
+            && path.as_os_str() == selected.as_os_str()
+            && selected.is_file();
+    }
+    let home = &c.home;
     c.personal_instructions_approved
         && path.as_os_str() == home.join(NAME).as_os_str()
         && matches!(

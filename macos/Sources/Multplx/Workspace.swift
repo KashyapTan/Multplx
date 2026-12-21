@@ -64,9 +64,15 @@ extension PortfolioSnapshot {
     @ObservationIgnored private var awaitingConnection: String?
     private(set) var offeringLibrary = false
     let chat: ChatController
-    let notices = Notices()
+    let notices: Notices
+    let application = ApplicationPreferences()
     var tab = SectionTab.chat
-    var zoom = WorkspaceZoom()
+    var zoom = WorkspaceZoom() {
+        didSet {
+            guard zoom.percent != oldValue.percent else { return }
+            welcomeDefaults.set(zoom.percent, forKey: MacPreference.workspaceZoom.rawValue)
+        }
+    }
     var chatSelection = ChatSelection()
     var selected: String?
     var filter = TaskFilter()
@@ -122,8 +128,9 @@ extension PortfolioSnapshot {
     init(demo: Bool = CommandLine.arguments.contains("--demo"),
          settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil,
          github: CompanionGitHubReader? = nil, welcomeDefaults: UserDefaults = .standard,
-         awake: StayAwakeSession? = nil) {
+         awake: StayAwakeSession? = nil, noticeDelivery: Notices.Delivery? = nil) {
         self.welcomeDefaults = welcomeDefaults
+        notices = Notices(defaults: welcomeDefaults, delivery: noticeDelivery ?? .system)
         widgets = WorkspaceWidgets(defaults: welcomeDefaults, awake: awake)
         let host = host ?? NativeHostStore()
         self.host = host
@@ -141,6 +148,8 @@ extension PortfolioSnapshot {
             tab = .agents
         } else {
             notices.install()
+            zoom.set(welcomeDefaults.integer(forKey: MacPreference.workspaceZoom.rawValue))
+            application.bind(self)
             host.addObserver { [weak self] snapshot in
                 guard let self else { return }
                 self.home = self.host.home
@@ -174,7 +183,7 @@ extension PortfolioSnapshot {
 
         if setupHomeID == nil, welcomeDefaults.bool(forKey: welcomeKey(snapshot.homeID)) {
             welcomeSettled = true
-        } else if ProviderAccount(provider).status == .connected {
+        } else if ProviderAccount(provider).status == .connected && !provider.executionBlocked {
             // A later sign-out should leave the user in the workspace.
             finishWelcome(homeID: snapshot.homeID)
         } else if setupHomeID == nil {
@@ -461,8 +470,10 @@ struct WorkspaceView: View {
     @State private var extendsTitlebar = true
     @State private var expandedWidget: WidgetKind?
     @State private var widgetInspector: WidgetInspector?
-    @AppStorage("chatReadingWidth") private var chatReadingWidth = ChatReadingWidth.comfortable
-    @AppStorage("chatTextSize") private var chatTextSize = ChatLayout.defaultTextSize
+    @AppStorage(MacPreference.workspaceTheme.rawValue) private var theme = WorkspaceTheme.orbit
+    @AppStorage(MacPreference.privateChatLinks.rawValue) private var privateLinks = false
+    @AppStorage(MacPreference.chatReadingWidth.rawValue) private var chatReadingWidth = ChatReadingWidth.comfortable
+    @AppStorage(MacPreference.chatTextSize.rawValue) private var chatTextSize = ChatLayout.defaultTextSize
 
     var body: some View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
@@ -522,8 +533,13 @@ struct WorkspaceView: View {
             if size.width > 0, size.height > 0 { viewport = size }
         }
         .background {
-            OrbitStarfield()
-                .background(Color(white: 0.035))
+            Group {
+                switch theme {
+                case .orbit: OrbitStarfield().background(Color(white: 0.035))
+                case .black: Color.black
+                case .graphite: Color(white: 0.12)
+                }
+            }
                 .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -534,6 +550,7 @@ struct WorkspaceView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        .background(AstraPresentationFocus().allowsHitTesting(false))
         .onAppear { registerWindow(open) }
         // A single attached sheet can move between destinations without an
         // intermediate dismissal that reactivates the underlying composer.
@@ -550,6 +567,11 @@ struct WorkspaceView: View {
         .environmentObject(workspace.chat)
         .environment(\.openModelSettings, { workspace.sheet = .modelSetup })
         .readerViewport(scale: workspace.zoom.scale)
+        .environment(\.openChatLink, { url in
+            guard privateLinks, !workspace.demo, CompanionBrowserLink.allows(url) else { return false }
+            workspace.openBrowserLink(url)
+            return true
+        })
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
         .preferredColorScheme(.dark)
@@ -671,7 +693,8 @@ struct OrbitHeader: View {
                 WorkspaceToolbarButton(symbol: "browser", label: "Browser") {
                     workspace.showTool(.browser)
                 }.accessibilityIdentifier("workspace-browser")
-                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings") {
+                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings",
+                                       count: workspace.application.pendingCount) {
                     workspace.sheet = .setup
                 }.accessibilityIdentifier("workspace-setup")
             }
@@ -712,6 +735,7 @@ struct OrbitSheet: View {
                         .frame(width: size.width, height: size.height)
                 }
             }
+            .background(AstraPresentationFocus().allowsHitTesting(false))
             .id(sheet.id)
         }
     }

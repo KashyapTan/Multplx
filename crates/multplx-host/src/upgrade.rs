@@ -37,10 +37,13 @@ const STALE: &str = "The installation or its work changed. Check again before co
 const BUSY: &str =
     "Wait for active work, approvals and uncertain effects to settle. Then check again.";
 const CONTINUITY: &str = "This version pair cannot verify the saved session, history and permissions. Messages are held. Restore the verified installation and check again.";
-const UNVERIFIED: &str =
-    "Installation missing or changed. Check the selected release and reopen Multplx.";
+const UNVERIFIED: &str = "Installation missing or changed. Recheck the app and helper, or select the installed CLI again in provider settings.";
 const OWNER: &str = "The prior owner has not been proven gone. Finish quitting it and check again.";
-const INCOMPATIBLE: &str = "The bundle identity, build order or runtime compatibility could not be verified. Restore the previous signed app.";
+const LINEAGE: &str =
+    "The app or helper belongs to another distribution. Reopen the original installation channel.";
+const PROTOCOL: &str =
+    "The app uses a different host protocol or storage format. Open a compatible release.";
+const BUILD_ORDER: &str = "The app is older or changed without a higher build number. Restore the original or a newer verified build.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +56,10 @@ pub struct Upgrades {
     last_recovery: Option<Recovery>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     cursor_profiles: BTreeMap<String, CursorProfile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    saved_executions: BTreeMap<String, (String, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prior_checks: BTreeMap<String, Recovery>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -67,8 +74,12 @@ struct Component {
     binding: String,
     #[serde(default)]
     resume: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    native: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy_retry: Option<continuity::PolicyRetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started: Option<Installation>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -135,14 +146,27 @@ fn build(identity: &Installation) -> Option<u64> {
         .ok()
 }
 
-fn compatible(old: &Installation, new: &Installation) -> bool {
-    old == new
-        || (old.origin == new.origin
-            && old.origin != "unbundled"
-            && old.path == new.path
-            && old.resolved == new.resolved
-            && old.protocol == new.protocol
-            && matches!((build(old), build(new)), (Some(a),Some(b)) if b>a))
+// Runtime::observe verifies the current manifest, hashes and exact paths as
+// one image after bridge validation. Paths identify that launch, not a
+// distribution lineage. A Cellar upgrade rotates both canonical locations.
+fn compatible(old: &Installation, new: &Installation) -> Result<(), &'static str> {
+    if old == new {
+        return Ok(());
+    }
+    if old.origin != new.origin || old.origin == "unbundled" {
+        return Err(LINEAGE);
+    }
+    if old.protocol != new.protocol {
+        return Err(PROTOCOL);
+    }
+    match (build(old), build(new)) {
+        (Some(a), Some(b))
+            if b > a || (b == a && old.version == new.version && old.sha256 == new.sha256) =>
+        {
+            Ok(())
+        }
+        _ => Err(BUILD_ORDER),
+    }
 }
 
 impl Component {
@@ -163,6 +187,7 @@ impl Component {
         self.phase = Phase::Current;
         self.resume = false;
         self.policy_retry = None;
+        self.started = None;
         self.binding.clear();
         self.reason = None;
     }
@@ -199,10 +224,19 @@ impl Component {
         let saved = PROVIDERS.contains(&id)
             && self.active != self.observed
             && affected(id, agents).any(|a| a.target.session_id.is_some());
-        self.resume =
-            saved && continuity::supported(id, self.active.as_ref(), self.observed.as_ref());
+        self.resume = saved
+            && continuity::supported_profile(
+                id,
+                self.active.as_ref(),
+                self.observed.as_ref(),
+                self.native,
+            );
         let issue = if self.observed.is_none() {
             Some(UNVERIFIED)
+        } else if self.started.is_some() && self.started != self.observed {
+            Some(
+                "Restore the CLI used for the interrupted check. It may already have updated the profile.",
+            )
         } else if fault.is_some() {
             fault
         } else if drain(id, agents).is_err() || !paused(id, agents) {
@@ -229,8 +263,10 @@ impl Component {
             self.phase = Phase::Changed;
             self.reason = Some(if self.resume && id == "cursor" {
                 "Recover verifies each saved Cursor checkpoint without sending a prompt. Messages stay paused."
+            } else if self.resume && id == "claude" {
+                "Recover checks each saved Claude session without sending a prompt. Messages stay paused."
             } else if self.resume {
-                "Recover checks the exact saved Codex threads without sending a prompt. Roll back before recovery if you want to keep the previous version."
+                "Recover checks each saved Codex thread without sending a prompt. Messages stay paused."
             } else if BUNDLE.contains(&id) {
                 "Review the app in Updates & recovery and choose Recover to confirm this installation. Messages stay paused."
             } else {
@@ -242,9 +278,15 @@ impl Component {
         PROVIDERS.contains(&id)
             && self.pending()
             && self.policy_retry.is_none()
-            && self.active.is_some()
-            && self.observed.is_some()
-            && self.active != self.observed
+            && self.started.is_none()
+            && self
+                .active
+                .as_ref()
+                .zip(self.observed.as_ref())
+                .is_some_and(|(old, new)| {
+                    old != new
+                        && (!self.native || (old.path != new.path && old.resolved != new.resolved))
+                })
             && (self.phase != Phase::Blocked
                 || self.reason.as_deref() == Some(continuity::unsupported(id)))
     }
@@ -276,6 +318,31 @@ impl Upgrades {
         get: impl Fn(&str) -> Option<Installation>,
         agents: &[Agent],
     ) -> bool {
+        self.inspect_profiles(image, get, agents, |_| false)
+    }
+
+    pub(crate) fn verify_profiles(
+        &mut self,
+        runtime: &Runtime,
+        registry: &Registry,
+        agents: &[Agent],
+        native: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.inspect_profiles(
+            runtime.observe(),
+            |id| registry.installation(id),
+            agents,
+            native,
+        )
+    }
+
+    fn inspect_profiles(
+        &mut self,
+        image: Option<(Option<Installation>, Installation)>,
+        get: impl Fn(&str) -> Option<Installation>,
+        agents: &[Agent],
+        native: impl Fn(&str) -> bool,
+    ) -> bool {
         let before = self.clone();
         let (app, host) = image.map(|(a, h)| (a, Some(h))).unwrap_or_default();
         let bundle = [("app", app), ("runtime", host)];
@@ -295,16 +362,20 @@ impl Upgrades {
         if switched {
             if self.owner_pid.is_none_or(|pid| !prior_gone(pid)) {
                 fault = Some(OWNER);
-            } else if !was_app
-                || !bundle.iter().all(|(id, seen)| {
-                    self.components
+            } else if !was_app {
+                fault = Some(LINEAGE);
+            } else {
+                fault = bundle.iter().find_map(|(id, seen)| {
+                    let Some((old, new)) = self
+                        .components
                         .get(*id)
                         .and_then(|c| c.active.as_ref())
                         .zip(seen.as_ref())
-                        .is_some_and(|(old, new)| compatible(old, new))
-                })
-            {
-                fault = Some(INCOMPATIBLE);
+                    else {
+                        return Some(UNVERIFIED);
+                    };
+                    compatible(old, new).err()
+                });
             }
         }
         let invalid = bundle[1].1.is_none();
@@ -327,6 +398,7 @@ impl Upgrades {
         }
         for id in PROVIDERS {
             let c = self.components.entry(id.into()).or_default();
+            c.native = native(id);
             c.observe(id, get(id), agents, None, false);
             if id == "cursor" && c.resume && !self.cursor_proven(agents) {
                 let c = self.components.get_mut(id).expect("observed component");
@@ -379,7 +451,17 @@ impl Upgrades {
         if let Some(reason) = self.bundle_block() {
             return Err(reason);
         }
-        if self.components.get(provider).is_none_or(Component::pending) {
+        // A moved or removed executable must be selectable again. Never
+        // overwrite a staged candidate or a started verification.
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.provider == provider)
+            || self.components.get(provider).is_none_or(|c| {
+                c.pending()
+                    && (c.observed.is_some() || c.policy_retry.is_some() || c.started.is_some())
+            })
+        {
             return Err(STALE.into());
         }
         if affected(provider, agents).any(|a| a.target.session_id.is_some())

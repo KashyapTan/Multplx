@@ -1,4 +1,29 @@
 import Foundation
+import CryptoKit
+
+/// IDs select controls. Category and group labels are for presentation only.
+struct ModelControl: Codable, Hashable, Identifiable, Sendable {
+    let id, name: String
+    var category, current: String?
+    let values: [String]
+    var groups: [String: [String]]?
+
+    func title(_ value: String) -> String {
+        ((groups?[value] ?? []) + [value]).joined(separator: " › ")
+    }
+
+    var defaultLabel: String {
+        if let current, values.contains(current) { return "Provider default (\(title(current)))" }
+        return "Provider default"
+    }
+
+    static func supports(_ options: [String: String]?, controls: [Self]?) -> Bool {
+        (options ?? [:]).allSatisfy { id, value in
+            let matches = (controls ?? []).filter { $0.id == id }
+            return matches.count == 1 && matches.first?.values.contains(value) == true
+        }
+    }
+}
 
 enum ModelRole: String, CaseIterable, Identifiable {
     case current, primary, worker, researcher
@@ -45,6 +70,28 @@ struct ModelChoice: Codable, Equatable, Sendable {
     let harness: ChatHarness
     var model: String
     var effort = "default"
+    var options: [String: String]?
+    var binding: String?
+
+    // Only the native account/team comparison token travels with role defaults.
+    static func binding(for provider: NativeProviderInfo?) -> String? {
+        guard let account = provider?.account, account.hasPrefix("cli:") else { return nil }
+        return SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func changedAccount(_ provider: NativeProviderInfo?) -> Bool {
+        binding != nil && binding != Self.binding(for: provider)
+    }
+
+    mutating func setOption(_ id: String, _ value: String?) {
+        var selection = options ?? [:]
+        selection[id] = value
+        options = selection.isEmpty ? nil : selection
+    }
+
+    func supportsOptions(in provider: NativeProviderInfo) -> Bool {
+        ModelControl.supports(options, controls: provider.controls[model])
+    }
 
     var description: String {
         var parts = [harness.displayName, model]
@@ -58,11 +105,13 @@ struct ModelChoice: Codable, Equatable, Sendable {
 
     func efforts(in provider: NativeProviderInfo) -> [String] {
         let available = provider.efforts[model] ?? []
-        return ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].filter(available.contains)
+        var seen: Set<String> = ["default"]
+        return available.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     func allowed(in provider: NativeProviderInfo, role: ModelRole) -> Bool {
         provider.id == harness.rawValue && provider.models(for: role.assignmentRole).contains(model)
+            && supportsOptions(in: provider) && (role != .current || options == nil)
             && (effort == "default" || (role != .current && efforts(in: provider).contains(effort)))
     }
 }
@@ -135,7 +184,9 @@ struct ModelDefaults: Codable, Equatable, Sendable {
             return self
         }
         var next = self
-        next[role] = choice
+        var reviewed = choice
+        reviewed?.binding = ModelChoice.binding(for: provider)
+        next[role] = reviewed
         let request = Request(target: target, action: .init(kind: "save_models", defaults: next, expected: self))
         let receipt: NativeReceipt = try await host.request("settings", request)
         guard receipt.status == "saved", try await Self.load(host: host, target: target) == next else { throw unconfirmed }

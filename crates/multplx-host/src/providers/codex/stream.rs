@@ -18,6 +18,15 @@ impl Adapter {
             return Err(Error::InvalidConfig);
         }
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
+        if self.config.native_command_message.as_ref() == Some(&id)
+            && let Some(name) = text
+                .split_whitespace()
+                .next()
+                .and_then(|word| word.strip_prefix('$'))
+            && let Some(Some(path)) = self.skills.get(name)
+        {
+            input.push(json!({"type":"skill","name":name,"path":path}));
+        }
         let mut size = 0;
         for file in attachments {
             size += file.bytes.len();
@@ -42,6 +51,9 @@ impl Adapter {
             "threadId": self.session, "clientUserMessageId": id, "input": input,
             "model": self.model, "effort": self.config.effort
         });
+        if let Some(tier) = self.config.options.get("serviceTier") {
+            p["serviceTierForTurn"] = json!(tier);
+        }
         if self.config.full_access {
             p["approvalPolicy"] = crate::providers::policy::approval(&self.config);
             p["approvalsReviewer"] = json!("user");
@@ -106,7 +118,14 @@ impl Adapter {
         // During approval cancellation, serverRequest/resolved may follow
         // turn/completed. Check for outstanding effects *after* verification.
         self.phase = Phase::Settling;
-        Ok(vec![self.check_thread(Rpc::Read)])
+        let mut out = vec![];
+        if self.end == Some(End::Failed)
+            && let Some(failure) = provider_error(&t["error"])
+        {
+            out.push(event(Event::Progress(failure.to_string())));
+        }
+        out.push(self.check_thread(Rpc::Read));
+        Ok(out)
     }
 
     pub(super) fn notify(&mut self, method: &str, p: &Value) -> Outputs {
@@ -137,7 +156,10 @@ impl Adapter {
                 return Err(Error::Policy);
             }
             "account/login/completed" => return self.login_completed(p),
-            "account/updated" if self.phase == Phase::LoggingOut => {}
+            "app/list/updated" if self.config.discovery => self.discovery.apps(&p["data"], false),
+            "account/updated"
+                if self.phase == Phase::LoggingOut
+                    || (self.phase == Phase::Login && self.config.native_login) => {}
             "account/updated" => {
                 if self.config.existing_codex.is_some()
                     || !matches!(
@@ -239,7 +261,10 @@ impl Adapter {
             "turn/diff/updated" => Event::Progress("Updated changes".into()),
             "turn/plan/updated" | "item/plan/delta" => Event::Progress("Updated plan".into()),
             "error" if p["willRetry"] == true => Event::Progress("Codex is retrying".into()),
-            "error" => Event::Progress("Codex reported a turn error".into()),
+            "error" => Event::Progress(
+                provider_error(&p["error"])
+                    .map_or_else(|| "Codex reported a turn error".into(), |e| e.to_string()),
+            ),
             _ => Event::Progress("Running a tool".into()),
         };
         Ok(vec![event(update)])
@@ -264,7 +289,16 @@ impl Adapter {
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {
                 let name = if kind == "mcpToolCall" {
-                    self.mcp_tool(v)?
+                    let name = self.mcp_tool(v)?;
+                    if active {
+                        self.mcp_sources
+                            .insert(id.clone(), (key(&v["server"])?, v["environmentId"].clone()));
+                    } else if self.mcp_sources.remove(&id)
+                        != Some((key(&v["server"])?, v["environmentId"].clone()))
+                    {
+                        return Err(Error::Uncertain);
+                    }
+                    name
                 } else if kind == "dynamicToolCall" {
                     key(&v["tool"])?
                 } else {

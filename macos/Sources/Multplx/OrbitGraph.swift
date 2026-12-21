@@ -33,7 +33,7 @@ struct OrbitGraph: View {
     let onOpen: (GraphNode) -> Void
 
     @State private var filters = OrbitFilters()
-    @AppStorage("orbitReduceMotion") private var reduceMotion = false
+    @AppStorage(MacPreference.orbitReduceMotion.rawValue) private var reduceMotion = false
     @Environment(\.accessibilityReduceMotion) private var systemReducedMotion
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver

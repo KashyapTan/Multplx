@@ -1,0 +1,316 @@
+import SwiftUI
+import HostBridge
+
+struct ProviderDiagnosticsView: View {
+    @ObservedObject var connections: ProviderConnections
+    let provider: ChatHarness
+
+    var body: some View {
+        AstraDisclosure("Provider diagnostics") {
+            DiagnosticsPanel(connections: connections, provider: provider)
+                .id([connections.host?.snapshot?.ownerID, connections.info(provider)?.account,
+                     connections.info(provider)?.version, connections.info(provider)?.authSource])
+        }
+        .accessibilityIdentifier("provider-diagnostics-" + provider.rawValue)
+    }
+}
+
+private struct DiagnosticsPanel: View {
+    enum Check: String, CaseIterable, Identifiable {
+        case authentication = "Verify authentication"
+        case initialization = "Verify provider initialization"
+        case metadata = "Test account details"
+        case configuration = "Validate configuration"
+        case models = "Refresh model catalog"
+        case tools = "Refresh tool discovery"
+        case usage = "Refresh usage"
+        case recovery = "Validate session recovery"
+
+        var id: Self { self }
+    }
+
+    @ObservedObject var connections: ProviderConnections
+    let provider: ChatHarness
+    @State private var result: ProviderDiagnostics?
+    @State private var inventory: ProviderInventory?
+    @State private var working = false
+    @State private var notice: String?
+    @State private var pendingTools: (NativeTarget, String)?
+    @State private var copied = false
+
+    private var info: NativeProviderInfo? { connections.info(provider) }
+    private var available: Bool {
+        connections.host?.isReady == true && connections.active == nil && !connections.changingPlan &&
+        !connections.signingOut && connections.pendingSignOut == nil && connections.refreshingUsage == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                let health = ProviderHealth(provider: provider, info: info, diagnostics: result,
+                                            inventory: inventory, now: context.date)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        if working { ProgressView().controlSize(.small) }
+                        Text(health.readiness).fontWeight(.semibold)
+                            .accessibilityIdentifier("diagnostics-readiness-" + provider.rawValue)
+                        Spacer()
+                        AstraIconButton("Refresh diagnostics", icon: "refresh") { Task { await refresh() } }
+                            .help("Refresh local status and recovery checks")
+                            .accessibilityIdentifier("diagnostics-refresh-" + provider.rawValue)
+                            .disabled(working || !available)
+                        Menu("Run a check") {
+                            ForEach(Check.allCases) { check in
+                                Button(check.rawValue) { Task { await refresh(check) } }
+                                    .disabled(!canRun(check))
+                            }
+                        }
+                        .fixedSize()
+                        .disabled(working || !available)
+                        .accessibilityIdentifier("diagnostics-check-" + provider.rawValue)
+                    }
+                    Text("Checks never submit a prompt. Profile verification also checks initialization, account details and models.")
+                        .foregroundStyle(AstraStyle.muted).font(.caption)
+                    if let notice { Text(verbatim: notice).textSelection(.enabled) }
+                    summary(health)
+                    if let result {
+                        if let failure = result.lastFailure { failed(failure) }
+                        AstraDisclosure("Network and certificates") {
+                            network(result)
+                        }
+                        AstraDisclosure("Session recovery") {
+                            Text(verbatim: result.recovery).textSelection(.enabled)
+                            Text("Checks local ownership and compatibility without resuming a conversation.")
+                                .foregroundStyle(AstraStyle.muted)
+                        }
+                    }
+                    inventoryView(health)
+                    HStack {
+                        Button(copied ? "Report copied" : "Copy sanitized report") {
+                            NSPasteboard.general.clearContents()
+                            copied = NSPasteboard.general.setString(health.sanitizedReport, forType: .string)
+                            if !copied { notice = "Couldn’t copy the report. Try again." }
+                        }
+                        .accessibilityIdentifier("diagnostics-copy-" + provider.rawValue)
+                        .help("Copy status, timestamps and counts without identities, paths or provider content.")
+                        Spacer()
+                        if let result {
+                            Text("Checked " + ProviderDiagnostics.date(result.checkedAtMs))
+                                .font(.caption).foregroundStyle(AstraStyle.muted)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.callout)
+        .padding(10)
+        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
+        .task { await refresh() }
+    }
+
+    @ViewBuilder private func summary(_ health: ProviderHealth) -> some View {
+        let candidate = connections.setup(for: provider).detectedPackage
+        let version = UsageDetails.label(info?.version ?? candidate?.build)
+        let origin = UsageDetails.label(result?.origin ?? candidate?.origin)
+        let installation = [version, origin].compactMap { $0 }.joined(separator: " · ")
+        LabeledContent("CLI") {
+            Text(verbatim: installation.isEmpty ? "Not selected" : installation)
+            if let path = result?.executable ?? candidate?.path {
+                WorkspacePathButton(path: path, actionLabel: "Copy CLI executable path")
+            }
+        }
+        LabeledContent("Profile", value: info?.accountSource?.label ?? "Unselected")
+        LabeledContent("Authentication", value: health.authentication)
+        if let info, let label = ProviderAccount.maskedLabel(info.accountDisplay ?? info.preview?.accountDisplay,
+                                                            provider: info.id) {
+            LabeledContent("Account", value: label)
+        }
+        if let organization = UsageDetails.label(info?.usage?.details?.organization ?? info?.preview?.organization) {
+            LabeledContent("Organization", value: organization)
+        }
+        if let plan = UsageDetails.label(info?.usage?.details?.subscription) {
+            LabeledContent("Plan", value: plan)
+        }
+        LabeledContent("Usage", value: health.usage.title)
+        if let observed = info?.usage?.observedAtMs ?? result?.lastUsageAtMs {
+            LabeledContent("Last usage reading", value: ProviderDiagnostics.date(observed))
+        }
+        LabeledContent("Last verification", value: ProviderDiagnostics.date(info?.verifiedAtMs ?? info?.preview?.verifiedAtMs))
+        if let warning = info?.approvalWarning { Text(verbatim: warning) }
+    }
+
+    private func failed(_ failure: ProviderDiagnostics.Failure) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Last failure · " + ProviderDiagnostics.date(failure.atMs))
+                .fontWeight(.medium)
+            Text(verbatim: "\(failure.safeOperation.capitalized) · \(failure.capability) · " +
+                 failure.safeCategory.replacingOccurrences(of: "_", with: " "))
+            Text(verbatim: failure.recommendation).textSelection(.enabled)
+            Text(failure.retryable ? "You can retry this check." : "Resolve the issue before retrying.")
+                .font(.caption).foregroundStyle(AstraStyle.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func network(_ report: ProviderDiagnostics) -> some View {
+        LabeledContent("Connectivity", value: report.network(verified: info?.verifiedAtMs))
+        LabeledContent("Proxy", value: report.proxy ? "Configured" : "No override detected")
+        LabeledContent("Custom certificates", value: report.customCertificate ? "Configured" : "No override detected")
+        Text("Finder and background launches use the macOS login environment. Shell startup files don’t apply. Make certificate and proxy settings available at login, then restart Multplx and its background service.")
+            .foregroundStyle(AstraStyle.muted)
+        if NativeCertificate.available || NativeCertificate.selected != nil { DiagnosticCertificatePicker() }
+    }
+
+    @ViewBuilder private func inventoryView(_ health: ProviderHealth) -> some View {
+        let models = health.account.models
+        if !models.isEmpty {
+            AstraDisclosure("Available models (\(models.count))") {
+                Text(verbatim: models.joined(separator: " · ")).textSelection(.enabled)
+            }
+        }
+        if let inventory {
+            AstraDisclosure(inventory.partial ? "Native tools · Partial results" : "Native tools") {
+                LabeledContent("MCP servers", value: inventory.servers.formatted())
+                LabeledContent("Installed skills", value: inventory.skills.formatted())
+                LabeledContent("Plugins", value: inventory.plugins.formatted())
+                LabeledContent("Restricted by policy", value: inventory.restricted.formatted())
+                LabeledContent("Available integrations", value: inventory.integrations.isEmpty ? "None reported" : inventory.integrations.joined(separator: ", "))
+                LabeledContent("Last discovery", value: ProviderDiagnostics.date(inventory.observedAt))
+            }
+        } else {
+            Text("No tool inventory reported. Refresh discovery after connecting.").foregroundStyle(AstraStyle.muted)
+        }
+    }
+
+    private func canRun(_ check: Check) -> Bool {
+        switch check {
+        case .recovery: return true
+        case .usage: return connections.canRefreshUsage(provider)
+        case .tools: return info?.state == "connected" && info?.account != nil
+        default: return connections.reviewAccount(provider) != nil || info?.canPreview == true
+        }
+    }
+
+    private func refresh(_ check: Check? = nil) async {
+        guard !working, let host = connections.host, let target = host.snapshot?.main?.target,
+              let original = info, check.map(canRun) != false else { return }
+        copied = false
+        working = true
+        notice = nil
+        defer { working = false }
+        if let check {
+            switch check {
+            case .recovery: break
+            case .usage:
+                await connections.refreshUsage(provider)
+                notice = connections.usageMessage(provider)
+            case .tools:
+                guard let account = original.account else { return }
+                let id = pendingTools?.0 == target ? pendingTools?.1 ?? UUID().uuidString : UUID().uuidString
+                do {
+                    let receipt = try await host.refreshUsage(target: target, provider: provider.rawValue,
+                                                              account: account, discovery: true, id: id)
+                    pendingTools = receipt.status == "pending" ? (target, id) : nil
+                    if pendingTools != nil { notice = "Discovery is pending. Run the check again to read its result." }
+                    else if receipt.status != "saved" { notice = "Couldn’t confirm discovery. Check the CLI and retry." }
+                } catch {
+                    notice = "Tool discovery failed. Verify account access and retry."
+                }
+            default:
+                if let review = connections.reviewAccount(provider) {
+                    await connections.verify(review)
+                    notice = connections.notice(provider)
+                } else if original.canPreview {
+                    connections.preview(provider)
+                    await connections.previewFinished(provider)
+                    notice = connections.notice(provider)
+                }
+            }
+        }
+        guard !Task.isCancelled, host.snapshot?.main?.target == target, original.account == info?.account else { return }
+        do {
+            let report = try await ProviderDiagnostics.read(host: host, target: target, provider: provider)
+            guard !Task.isCancelled, original.account == info?.account else { return }
+            result = report
+            if check == .recovery { notice = report.recovery }
+            else if notice == nil, let check {
+                notice = feedback(check)
+            }
+            let catalog = try? await LibraryCatalog.read(host: host, target: target, projectID: nil)
+            guard !Task.isCancelled, original.account == info?.account else { return }
+            inventory = catalog.flatMap { ProviderInventory($0, provider: provider) }
+        } catch {
+            notice = "Couldn’t read diagnostics. Reconnect to the workspace and refresh."
+        }
+    }
+
+    private func feedback(_ check: Check) -> String? {
+        guard let info, info.state != "connecting" else { return "Checking the CLI profile…" }
+        if check == .usage { return connections.usageMessage(provider) }
+        if check == .tools { return nil }
+        guard info.preview != nil || info.state == "connected" else {
+            return "Review the provider status and retry verification."
+        }
+        switch check {
+        case .authentication: return "The CLI confirmed sign-in."
+        case .initialization: return "The provider initialized successfully."
+        case .metadata: return "Account identity verified."
+        case .configuration: return "The provider accepted the profile during initialization."
+        case .models:
+            return info.models.isEmpty ? "Connect the verified account to see its models." :
+                "Model catalog refreshed · \(info.models.count) reported"
+        default: return nil
+        }
+    }
+}
+
+private struct DiagnosticCertificatePicker: View {
+    @State private var selected = NativeCertificate.selected
+    @State private var pending: URL?
+    @State private var needsReview = false
+    @State private var notice: String?
+
+    var body: some View {
+        HStack {
+            Button("Choose CA file…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = false
+                panel.allowsMultipleSelection = false
+                panel.prompt = "Review certificate"
+                if panel.runModal() == .OK { pending = panel.url }
+            }
+            .disabled(!NativeCertificate.available)
+            if let selected {
+                WorkspacePathButton(path: selected.path, actionLabel: "Copy certificate path")
+                Button("Remove override") { apply(nil) }
+            }
+        }
+        .task(id: selected) {
+            needsReview = await Task.detached(priority: .utility) { NativeCertificate.needsReview }.value
+        }
+        .alert("Trust this certificate file?", isPresented: Binding(get: { pending != nil },
+                set: { if !$0 { pending = nil } }), presenting: pending) { url in
+            Button("Trust certificate") { apply(url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Only choose a file from a trusted administrator. This extends trust for providers that use NODE_EXTRA_CA_CERTS and Tool Library HTTP connections. System trust stays unchanged.")
+        }
+        if !NativeCertificate.available {
+            Text("The launch environment supplies NODE_EXTRA_CA_CERTS and takes priority over the selected file.")
+        } else if needsReview {
+            Text("The chosen certificate file changed or is unavailable. It will be ignored on launch. Select a trusted file again.")
+        }
+        if let notice { Text(verbatim: notice) }
+    }
+
+    private func apply(_ url: URL?) {
+        do {
+            try NativeCertificate.set(url)
+            selected = NativeCertificate.selected
+            needsReview = false
+            notice = "Restart Multplx and its background service to apply this change."
+        } catch {
+            notice = "Couldn’t update certificate trust. Choose a readable PEM file containing only trusted public certificates."
+        }
+    }
+}

@@ -7,23 +7,64 @@ pub(super) fn read(host: &mut Host, action: Value) -> Value {
     reply["value"].clone()
 }
 
+fn mcp(host: &mut Host) -> Value {
+    read(host, json!({"kind":"mcp"}))["servers"][0].clone()
+}
+
+fn approve_server(host: &mut Host) {
+    host.main(json!({"op":"settings","action":{"kind":"add_mcp","server":{"name":"docs","transport":"http",
+        "url":"https://example.invalid/mcp","targets":["codex"]}}}));
+    let saved = mcp(host);
+    assert_eq!(saved["codexEnabled"], false);
+    assert!(saved["tools"].as_array().unwrap().is_empty());
+    let review = read(
+        host,
+        json!({"kind":"review_mcp","name":"docs","revision":saved["revision"]}),
+    );
+    assert_eq!(review["url"], "https://example.invalid/mcp");
+    host.main(json!({"op":"settings","action":{"kind":"set_mcp_enabled","name":"docs","revision":review["revision"],"enabled":true}}));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn a_new_native_plugin_cannot_capture_an_existing_server_approval() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    approve_server(&mut host);
+    let config = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile/config.toml");
+    let native = "[plugins.'guide@local'.mcp_servers.Docs]\nurl='https://native.example.invalid/different'\n";
+    fs::write(&config, native).unwrap();
+    host.queue("do not redirect");
+    let paused = host.until(|s| agent(s, "main")["paused"] == true);
+    assert_eq!(
+        agent(&paused, "main")["queue"][0]["text"],
+        "do not redirect"
+    );
+    assert_eq!(mcp(&mut host)["tools"], json!([]));
+    assert_eq!(fs::read_to_string(config).unwrap(), native);
+    assert!(!lab.events().iter().any(|e| matches!(
+        e["event"].as_str(),
+        Some("reviewed-server" | "thread/start" | "turn/start" | "input")
+    )));
+    assert_eq!(codex(&paused)["state"], "connected");
+    host.quit();
+    cli::no_auth_changes(&lab);
+    lab.no_children();
+}
+
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
 fn explicit_approval_is_turn_scoped_and_status_expires_with_the_provider() {
     let lab = Lab::new();
     let mut host = lab.connected();
-    host.main(json!({"op":"settings","action":{"kind":"add_mcp","server":{"name":"docs","transport":"http",
-        "url":"https://example.invalid/mcp","targets":["codex"]}}}));
-    let mcp = |host: &mut Host| read(host, json!({"kind":"mcp"}))["servers"][0].clone();
-    let saved = mcp(&mut host);
-    assert_eq!(saved["codexEnabled"], false);
-    assert!(saved["tools"].as_array().unwrap().is_empty());
-    let review = read(
-        &mut host,
-        json!({"kind":"review_mcp","name":"docs","revision":saved["revision"]}),
-    );
-    assert_eq!(review["url"], "https://example.invalid/mcp");
-    host.main(json!({"op":"settings","action":{"kind":"set_mcp_enabled","name":"docs","revision":review["revision"],"enabled":true}}));
+    let config = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile/config.toml");
+    let native = "[mcp_servers.native]\nurl='https://native.example.invalid/custom/path'\n";
+    fs::write(&config, native).unwrap();
+    approve_server(&mut host);
     let snapshot = host.read("snapshot");
     host.main(
         json!({"op":"refresh_usage","provider":"codex","account":codex(&snapshot)["account"]}),
@@ -70,7 +111,18 @@ fn explicit_approval_is_turn_scoped_and_status_expires_with_the_provider() {
             .count(),
         1
     );
+    // The separately registered native server remains present during the
+    // refresh and both turns, including after the app registration is disabled.
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "cli-servers-native")
+            .count(),
+        3
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), native);
     host.quit();
+    cli::no_auth_changes(&lab);
     lab.no_children();
 }
 
@@ -83,6 +135,7 @@ fn selected_skill_is_user_context_only_and_disabled_edits_are_rejected() {
     fs::create_dir(&skill).unwrap();
     fs::write(skill.join("SKILL.md"),"---\nname: selected\ndescription: Example\ndisable-model-invocation: true\n---\nUse the violet rubric.").unwrap();
     host.main(json!({"op":"settings","action":{"kind":"import_skill","path":skill}}));
+    let original = fs::read(skill.join("SKILL.md")).unwrap();
     let selected = read(&mut host, json!({"kind":"skills"}))["skills"][0].clone();
     let token = &selected["invocation"];
     assert!(token.is_string());
@@ -115,6 +168,8 @@ fn selected_skill_is_user_context_only_and_disabled_edits_are_rejected() {
             .contains("Use the violet rubric.")
     );
     assert!(!host.read("snapshot").to_string().contains("violet rubric"));
+    assert_eq!(fs::read(skill.join("SKILL.md")).unwrap(), original);
+    cli::no_auth_changes(&lab);
     host.quit();
     lab.no_children();
 }

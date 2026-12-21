@@ -195,7 +195,7 @@ struct NativeChatConversation: View {
                         .accessibilityIdentifier("chat-approval-warning")
                 }
                 if writable, controller.hasLiveSnapshot, let expiry = controller.usageDeniedUntil(agent) {
-                    UsageDenialNotice(expiry: expiry, connections: connections ?? workspace?.providerConnections,
+                    UsageDenialNotice(expiry: expiry, providerID: agent.provider, connections: connections ?? workspace?.providerConnections,
                                       refresh: controller.refresh)
                         .chatConversationColumn().padding(.bottom, 8)
                 }

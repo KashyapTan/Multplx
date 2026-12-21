@@ -14,6 +14,17 @@ pub(in crate::host) struct Pending {
     pub(in crate::host) preferred_effort: Option<String>,
 }
 
+impl Pending {
+    pub(in crate::host) fn unavailable(group: &str, provider: &str, reason: &str) -> Self {
+        Self {
+            group: group.into(),
+            reason: format!("The saved {provider} route is unavailable. {reason}"),
+            suggested: vec![],
+            preferred_effort: None,
+        }
+    }
+}
+
 impl State {
     pub(super) fn model_options(&self) -> Vec<ModelOption> {
         let mut options = Vec::new();
@@ -29,7 +40,8 @@ impl State {
             }
             for model in &account.models {
                 let efforts = account.efforts.get(model).cloned().unwrap_or_default();
-                let id = key(
+                let controls = account.controls.get(model).cloned().unwrap_or_default();
+                let mut id = key(
                     "model",
                     &[
                         provider,
@@ -40,7 +52,18 @@ impl State {
                         &efforts.join("\n"),
                     ],
                 );
+                // Preserve references issued before dynamic controls existed.
+                if !controls.is_empty() {
+                    id = key(
+                        "model",
+                        &[
+                            &id,
+                            &serde_json::to_string(&controls).expect("control schema"),
+                        ],
+                    );
+                }
                 options.push(ModelOption {
+                    controls,
                     id,
                     provider: provider.into(),
                     model: model.clone(),
@@ -175,13 +198,17 @@ impl State {
             let account = self.verified_account(&option.provider).ok_or_else(stale)?;
             preferences::verify_choice(account, &option.model, effort.as_ref())
                 .map_err(|_| bad())?;
+            preferences::verify_options(account, &option.model, &selected.options)?;
             let account = account.identity.clone();
             self.tree
                 .resolve_model(&target, &option.provider, &option.model)?;
             let chat = self.chat(&target)?;
             chat.agent.provider.clone_from(&option.provider);
             chat.agent.requested_model = Some(option.model.clone());
-            chat.assigned_effort = Some(AssignedEffort { effort });
+            chat.assigned_effort = Some(AssignedEffort {
+                effort,
+                options: selected.options.clone(),
+            });
             chat.awaiting_model = None;
             chat.account = Some(account);
         }

@@ -1,13 +1,24 @@
 import SwiftUI
 
 struct ChatAppearanceSettings: View {
-    @AppStorage("chatReadingWidth") private var width = ChatReadingWidth.comfortable
-    @AppStorage("chatTextSize") private var textSize = ChatLayout.defaultTextSize
+    @AppStorage(MacPreference.chatReadingWidth.rawValue) private var width = ChatReadingWidth.comfortable
+    @AppStorage(MacPreference.chatTextSize.rawValue) private var textSize = ChatLayout.defaultTextSize
 
-    @AppStorage("consoleFontSize") private var shellSize = 13
+    @AppStorage(MacPreference.consoleFontSize.rawValue) private var shellSize = MacPreference.shellDefault
+
+    @AppStorage(MacPreference.workspaceTheme.rawValue) private var theme = WorkspaceTheme.orbit
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            AstraSettingRow(title: "Workspace background", icon: "moon") {
+                HStack(spacing: 1) {
+                    ForEach(WorkspaceTheme.allCases, id: \.self) { option in
+                        AstraSegment(title: option.rawValue.capitalized, selected: theme == option) { theme = option }
+                            .accessibilityIdentifier("settings-theme-" + option.rawValue)
+                    }
+                }
+                .padding(3).astraCard(radius: 11)
+            }
             AstraSettingRow(title: "Conversation width", icon: "panels-top-left") {
                 HStack(spacing: 1) {
                     ForEach(ChatReadingWidth.allCases) { option in
@@ -31,8 +42,9 @@ struct ChatAppearanceSettings: View {
                 .padding(16).astraCard()
             AstraDisclosure("Personal shell") {
                 AstraSettingRow(title: "Text size", icon: "row-text") {
-                    AstraTextSize(scope: "shell", value: min(max(shellSize, 9), 20), range: 9...20,
-                                  defaultSize: 13) { shellSize = $0 }
+                    AstraTextSize(scope: "shell", value: min(max(shellSize, MacPreference.shellSizes.lowerBound),
+                                                            MacPreference.shellSizes.upperBound),
+                                  range: MacPreference.shellSizes, defaultSize: MacPreference.shellDefault) { shellSize = $0 }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 16)
                 .accessibilityIdentifier("settings-shell-size")

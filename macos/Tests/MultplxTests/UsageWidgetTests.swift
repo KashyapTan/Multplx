@@ -56,6 +56,22 @@ struct UsageWidgetTests {
         }
     }
 
+    @Test func remainingBalanceStaysWithOriginalProvider() throws {
+        var host = try snapshot()
+        let data = Data("""
+        {"id":"claude","state":"connected","account":"private-key","version":"1",
+         "models":["test"],"auth_source":"cli","supports_cli_login":true,
+         "usage":{"observed_at_ms":1800000000000,"details":{"remaining_percent":68}}}
+        """.utf8)
+        host.providers.append(try JSONDecoder().decode(NativeProviderInfo.self, from: data))
+        let prior = try #require(UsageWidgetAccount(host, provider: .claude))
+        #expect(reading(host, provider: .claude).summary == "68% remaining")
+        host.providers[1].usage = nil
+        host.providers[0].usage = nil
+        #expect(reading(host, provider: .claude, prior: prior).summary == "Cached 68% remaining")
+        #expect(reading(host, provider: .codex, prior: prior).summary == "No quota data")
+    }
+
     @Test func separateProviderAndConversationScope() throws {
         let host = try snapshot()
         let codex = reading(host)

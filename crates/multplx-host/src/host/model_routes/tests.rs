@@ -12,6 +12,7 @@ fn catalog() -> Vec<ModelOption> {
         id: model.into(),
         model: model.into(),
         provider: provider.into(),
+        controls: vec![],
         efforts: vec!["high".into(), "medium".into()],
     })
     .collect()
@@ -45,6 +46,7 @@ fn catalog_aliases_keep_provider_and_version_boundaries() {
         provider: "cursor".into(),
         id: "cursor-luna".into(),
         model: "gpt-6-luna".into(),
+        controls: vec![],
         efforts: vec![],
     });
     for input in [
@@ -90,6 +92,7 @@ fn number_and_provider_in_next_sentence_do_not_modify_a_route() {
         provider: "cursor".into(),
         id: "cursor-luna".into(),
         model: "gpt-6-luna".into(),
+        controls: vec![],
         efforts: vec![],
     });
     for text in [
@@ -112,6 +115,7 @@ fn provider_prefix_is_not_reused_as_previous_model_suffix() {
             provider: "cursor".into(),
             id: format!("second-{model}"),
             model: model.into(),
+            controls: vec![],
             efforts: vec![],
         });
     }

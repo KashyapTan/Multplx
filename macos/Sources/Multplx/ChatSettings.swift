@@ -28,7 +28,7 @@ struct FollowUpSetting: View {
                 .accessibilityIdentifier("settings-busy-info")
             Spacer()
             HStack(spacing: 1) {
-                ForEach(["queue", "steer"], id: \.self) { value in
+                ForEach(MacPreference.busyModes, id: \.self) { value in
                     AstraSegment(title: value.capitalized, selected: value == (mode == "steer" ? "steer" : "queue")) {
                         mode = value
                     }
@@ -76,6 +76,14 @@ struct ChatSettings: View {
                     setting("Reasoning effort", icon: "sliders-horizontal",
                             value: supported || effort != "default" ? ModelChoice.effortName(effort) : "Unavailable",
                             id: "effort", review: review, available: supported)
+                    if let choice = review.choice, let controls = review.provider?.controls[choice.model] {
+                        ForEach(controls) { control in
+                            Divider().padding(.leading, 14)
+                            setting(control.name, icon: "sliders-horizontal",
+                                    value: choice.options?[control.id].map(control.title) ?? control.defaultLabel,
+                                    id: "option-" + control.id, review: review, available: !control.values.isEmpty)
+                        }
+                    }
                     Divider().padding(.leading, 14)
                     setting("Permissions", icon: "shield-check", value: review.permission?.title ?? "Unavailable",
                             id: "permissions", review: review,

@@ -129,7 +129,8 @@ struct AgentSettings: Identifiable, Sendable {
     var choice: ModelChoice? {
         guard let model = preferences == nil ? agent.requestedModel : preferences?.model,
               let harness = ChatHarness(rawValue: agent.provider) else { return nil }
-        return ModelChoice(harness: harness, model: model, effort: preferences?.effort ?? "default")
+        return ModelChoice(harness: harness, model: model, effort: preferences?.effort ?? "default",
+                           options: preferences?.options)
     }
 
     var permission: AgentPermission? { preferences.flatMap { AgentPermission(rawValue: $0.permission) } }
@@ -152,6 +153,9 @@ struct AgentSettings: Identifiable, Sendable {
         guard preferences != nil, let choice, let provider, ProviderAccount(provider).status == .connected else { return nil }
         if !ProviderAccount(provider).models.contains(choice.model) {
             return "The selected model is no longer available. Choose a replacement before sending."
+        }
+        if !choice.supportsOptions(in: provider) {
+            return "This model’s options changed. Review your choices or reset them to provider defaults."
         }
         if choice.effort != "default" && !choice.efforts(in: provider).contains(choice.effort) {
             return "Choose a supported reasoning effort before sending."
@@ -196,6 +200,7 @@ struct AgentSettings: Identifiable, Sendable {
         let target: NativeTarget
         let provider, account, model: String
         let effort: String?
+        let options: [String: String]?
         let permission: String
         let pinReadOnly: Bool?
         let revision: UInt64
@@ -220,7 +225,8 @@ struct AgentSettings: Identifiable, Sendable {
         } else if restriction != nil || latest.restriction != nil {
             return false
         }
-        return choice.effort == "default" || choice.efforts(in: selected).contains(choice.effort)
+        return choice.supportsOptions(in: selected) &&
+            (choice.effort == "default" || choice.efforts(in: selected).contains(choice.effort))
     }
 
     @MainActor func save(_ choice: ModelChoice, permission: AgentPermission, allowEditing: Bool,
@@ -232,7 +238,7 @@ struct AgentSettings: Identifiable, Sendable {
         else { throw NativeHostError.stale }
         let request = Request(target: id, provider: selected.id, account: account,
                               model: choice.model, effort: choice.effort == "default" ? nil : choice.effort,
-                              permission: permission.rawValue, pinReadOnly: pinReadOnly ? true : nil,
+                              options: choice.options, permission: permission.rawValue, pinReadOnly: pinReadOnly ? true : nil,
                               revision: preferences.revision)
         let receipt: NativeReceipt = try await host.request("set_preferences", request)
         guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot,
@@ -242,6 +248,7 @@ struct AgentSettings: Identifiable, Sendable {
               ProviderAccount(current).models.contains(request.model),
               let value = confirmed.preferences, value.revision > request.revision,
               value.model == request.model, value.effort == request.effort, value.permission == request.permission,
+              value.options == request.options, choice.supportsOptions(in: current),
               value.permissions.contains(request.permission),
               confirmsWorkerLimit(value, permission: permission, pinned: pinReadOnly)
         else {

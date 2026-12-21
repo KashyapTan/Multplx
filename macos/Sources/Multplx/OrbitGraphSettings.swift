@@ -2,7 +2,7 @@ import SwiftUI
 
 struct OrbitGraphSettings: View {
     let workspace: Workspace
-    @AppStorage("orbitReduceMotion") private var pause = false
+    @AppStorage(MacPreference.orbitReduceMotion.rawValue) private var pause = false
     @Environment(\.accessibilityReduceMotion) private var systemPause
     @State private var gallery = false
 

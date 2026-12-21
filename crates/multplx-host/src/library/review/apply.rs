@@ -26,6 +26,7 @@ impl Choice {
             return Err(INVALID.into());
         }
         let mut record = Record {
+            conversation_id: selection.conversation_id.clone(),
             project: scope.filter(|_| self.candidate.project).cloned(),
             copy: self.candidate.clone(),
             env_file: envfile::approve(&self.candidate, selection)?,
@@ -51,7 +52,11 @@ pub(crate) fn validate_choices(choices: &[LibraryChoice]) -> LibraryResult<()> {
     }
     let mut seen = BTreeSet::new();
     for choice in choices {
-        if !seen.insert(&choice.id)
+        if choice
+            .conversation_id
+            .as_deref()
+            .is_some_and(|id| !multplx_core::mcp::visible(id))
+            || !seen.insert(&choice.id)
             || !valid(&choice.providers, &PROVIDERS)
             || !valid(&choice.roles, &ROLES)
             || (choice.enabled && (choice.providers.is_empty() || choice.roles.is_empty()))

@@ -188,7 +188,7 @@ fn missing_or_unusable_logins_never_open_browser_switch_or_logout() {
         };
         assert!(matches!(
             p.result(json!({"requiresOpenaiAuth":true,"account":account})),
-            Err(Error::Auth | Error::Billing)
+            Err(Error::Auth | Error::AccountMetadata)
         ));
         assert!(p.apply(Input::Login).is_err());
         assert!(p.apply(Input::CancelLogin).is_err());
@@ -215,7 +215,7 @@ fn missing_or_unusable_logins_never_open_browser_switch_or_logout() {
 }
 
 #[test]
-fn cannot_inherit_a_different_backend_policy_or_external_tool() {
+fn native_configuration_and_managed_layers_are_resolved_by_codex() {
     for (name, value) in [
         ("cli_auth_credentials_store", json!("keyring")),
         ("cli_auth_credentials_store", json!("auto")),
@@ -235,20 +235,14 @@ fn cannot_inherit_a_different_backend_policy_or_external_tool() {
         let mut p = init(existing());
         let mut cfg = policy();
         cfg["config"][name] = value;
-        let expected = if name.starts_with("forced_") {
-            Error::CodexLoginPolicy
-        } else {
-            Error::Policy
-        };
-        assert_eq!(p.result(cfg), Err(expected));
-        assert_eq!(p.method(), "config/read");
+        p.result(cfg).unwrap();
+        assert_eq!(p.method(), "configRequirements/read");
     }
     let mut p = init(existing());
     p.result(policy()).unwrap();
-    assert_eq!(
-        p.result(json!({"requirements":{"cliAuthCredentialsStore":"keyring"}})),
-        Err(Error::CodexManagedProfile)
-    );
+    p.result(json!({"requirements":{"cliAuthCredentialsStore":"keyring","futurePolicy":true}}))
+        .unwrap();
+    assert_eq!(p.method(), "account/read");
     let mut c = existing();
     c.account = Some(binding(c.clone()));
     c.probe = false;
@@ -258,7 +252,14 @@ fn cannot_inherit_a_different_backend_policy_or_external_tool() {
         entry: json!({"url":"https://example.invalid"}),
         executable_sha256: None,
     });
-    assert!(matches!(codex::new(&c), Err(Error::InvalidConfig)));
+    let mut p = init(c);
+    let mut v = policy();
+    v["config"]["mcp_servers"]["fixture"] = json!({"enabled":true});
+    p.result(v).unwrap();
+    assert!(matches!(
+        p.events.last(),
+        Some(Event::Blocked(Error::Policy))
+    ));
 }
 
 #[test]
@@ -304,11 +305,11 @@ fn message_waits_for_same_personal_owner_before_submission() {
         p.result(session()).unwrap();
         p.until("account/rateLimits/read");
         if case == "billing" {
-            p.result(json!({"rateLimits":{},"ordinaryUsageAllowed":null}))
+            p.result(json!({"rateLimits":{},"ordinaryUsageAllowed":false}))
                 .unwrap();
             assert!(matches!(
                 p.events.last(),
-                Some(Event::Blocked(Error::Billing))
+                Some(Event::Blocked(Error::Quota))
             ));
             assert!(p.apply(start()).is_err());
             continue;
@@ -326,7 +327,7 @@ fn message_waits_for_same_personal_owner_before_submission() {
             "signed-out" => assert_eq!(p.result(json!({"account":null})), Err(Error::Auth)),
             "api" => assert_eq!(
                 p.result(json!({"account":{"type":"apikey"}})),
-                Err(Error::Billing)
+                Err(Error::AccountMetadata)
             ),
             "unavailable" | "session-unavailable" => {
                 if case == "session-unavailable" {
@@ -421,12 +422,7 @@ fn home_and_effective_controls_must_survive_initialization() {
         } else {
             v["config"][key.trim_start_matches('/')] = json!("override");
         }
-        let error = if key.starts_with("/skills/") {
-            Error::CodexSkillIsolation
-        } else {
-            Error::Policy
-        };
-        assert_eq!(p.result(v), Err(error));
+        p.result(v).unwrap();
     }
 }
 
@@ -434,7 +430,7 @@ fn home_and_effective_controls_must_survive_initialization() {
 mod shared_tools;
 
 #[test]
-fn selected_credential_policy_is_verified_without_overriding_the_store() {
+fn credential_policy_is_resolved_by_the_provider_without_overrides() {
     for expected in ["file", "auto", "keyring"] {
         for returned in ["file", "auto", "keyring", "ephemeral"] {
             let mut c = existing();
@@ -448,17 +444,11 @@ fn selected_credential_policy_is_verified_without_overriding_the_store() {
             );
             let mut effective = policy();
             effective["config"]["cli_auth_credentials_store"] = json!(returned);
-            let result = p.result(effective);
-            if expected == returned {
-                result.unwrap();
-                p.result(json!({"requirements":null})).unwrap();
-                assert_eq!(p.method(), "account/read");
-                assert_eq!(p.result(json!({"account":null})), Err(Error::Auth));
-                assert!(p.apply(Input::Login).is_err());
-            } else {
-                assert_eq!(result, Err(Error::Policy));
-                assert_eq!(p.method(), "config/read");
-            }
+            p.result(effective).unwrap();
+            p.result(json!({"requirements":null})).unwrap();
+            assert_eq!(p.method(), "account/read");
+            assert_eq!(p.result(json!({"account":null})), Err(Error::Auth));
+            assert!(p.apply(Input::Login).is_err());
         }
     }
     for invalid in [None, Some("ephemeral"), Some("unknown")] {
@@ -472,7 +462,7 @@ fn selected_credential_policy_is_verified_without_overriding_the_store() {
 }
 
 #[test]
-fn disabled_extensions_keep_only_inert_desktop_preferences() {
+fn native_extensions_preserve_the_hook_and_remote_control_gates() {
     let mut cfg = policy();
     cfg["config"]["plugins"] = json!({"sample@local":{"enabled":true},"remote@store":{"enabled":false,"remote_plugin_id":"id","release_id":"revision"}});
     cfg["config"]["hooks"] = json!({"SessionStart":[],"PreToolUse":[],"state":{"entry":{"enabled":true,"trusted_hash":"synthetic"}}});
@@ -500,12 +490,11 @@ fn disabled_extensions_keep_only_inert_desktop_preferences() {
         let mut bad = cfg.clone();
         *bad.pointer_mut(pointer).unwrap() = value;
         let mut p = init(existing());
-        let expected = if pointer == "/config/features/hooks" {
-            Error::CodexHooks
+        if pointer == "/config/features/hooks" {
+            assert_eq!(p.result(bad), Err(Error::CodexHooks));
         } else {
-            Error::Policy
-        };
-        assert_eq!(p.result(bad), Err(expected));
+            p.result(bad).unwrap();
+        }
     }
     for method in [
         "remoteControl/status/changed",
@@ -726,7 +715,7 @@ fn vendor_trust_and_shared_consent_gate_personal_hooks() {
         let mut c = existing();
         c.codex_hooks_approved = consent;
         let mut p = init(c);
-        assert!(p.adapter.args().contains(&"notify=[]".to_string()));
+        assert!(!p.adapter.args().contains(&"notify=[]".to_string()));
         p.result(cfg.clone()).unwrap();
         p.result(json!({"requirements":null})).unwrap();
         let mut list = inventory();
@@ -746,23 +735,12 @@ fn vendor_trust_and_shared_consent_gate_personal_hooks() {
         );
         assert_eq!(observed.is_ok(), trust == "trusted");
     }
-    for (pointer, value, error) in [
-        ("/config/features/apps", json!(true), Error::CodexApps),
-        (
-            "/config/apps",
-            json!({"unsafe":{"command":"not-displayed"}}),
-            Error::CodexApps,
-        ),
-        (
-            "/config/notify",
-            json!(["not-displayed"]),
-            Error::CodexNotify,
-        ),
-    ] {
-        let mut changed = cfg.clone();
-        *changed.pointer_mut(pointer).unwrap() = value;
-        assert_eq!(init(existing()).result(changed), Err(error));
-    }
+    cfg["config"]["features"]["apps"] = json!(true);
+    cfg["config"]["apps"] = json!({"extension":{"option":"not-displayed"}});
+    cfg["config"]["notify"] = json!(["not-displayed"]);
+    let mut p = init(existing());
+    p.result(cfg).unwrap();
+    assert!(!p.adapter.args().iter().any(|s| s.contains("not-displayed")));
 }
 
 #[test]
@@ -880,3 +858,9 @@ fn permission_hooks_are_disclosed_at_sign_in_without_opening_threads() {
             .any(|msg| matches!(msg["method"].as_str(), Some("thread/start" | "turn/start")))
     );
 }
+
+#[path = "elicitation.rs"]
+mod elicitation;
+
+#[path = "native.rs"]
+mod native;

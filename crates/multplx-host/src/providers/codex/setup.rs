@@ -1,31 +1,17 @@
 //! No login side effects on Open. Codex owns credentials and OAuth callbacks.
 use super::*;
 
-// Only switches forced off at launch and verified on config/read are
-// eligible for reuse regardless of the profile's own feature selection.
-const DISABLED: &[&str] = &[
-    "multi_agent",
-    "multi_agent_v2",
-    "apps",
-    "plugins",
-    "skill_mcp_dependency_install",
-    "goals",
-];
-const SHARED_DISABLED: &[&str] = &[
-    "mcp_connection_sharing",
-    "remote_plugin",
-    "auth_elicitation",
-    "api_key_model_discovery",
-    "local_thread_store_compression",
-    "background_paginated_rollout_migration",
-];
-
-pub(crate) fn suppressed_feature(name: &str) -> bool {
-    DISABLED.contains(&name) || SHARED_DISABLED.contains(&name)
-}
+// Delegation and scheduling belong to the host. Keep these restrictions
+// local to this invocation, independent of the user's connector settings.
+const HOST_OWNED: &[&str] = &["multi_agent", "multi_agent_v2", "goals"];
+const PRIVATE_DISABLED: &[&str] = &["apps", "plugins", "skill_mcp_dependency_install"];
 
 pub(super) fn profile_home(c: &Config) -> &std::path::Path {
     c.codex_home.as_deref().unwrap_or(&c.home)
+}
+
+pub(super) fn preview(c: &Config) -> bool {
+    c.native_home.is_some() && c.probe && !c.native_login && c.account.is_none()
 }
 
 pub(super) fn validate(c: &Config) -> Result<()> {
@@ -34,6 +20,9 @@ pub(super) fn validate(c: &Config) -> Result<()> {
         || c.bridge.is_some()
     {
         return Err(Error::Unsupported);
+    }
+    if c.discovery && (!c.probe || !c.usage_only || c.existing_codex.is_none()) {
+        return Err(Error::InvalidConfig);
     }
     if c.verify_checkpoint && (c.resume.is_none() || c.probe || c.apply_preferences) {
         return Err(Error::Policy);
@@ -75,7 +64,6 @@ pub(super) fn validate(c: &Config) -> Result<()> {
                 .iter()
                 .any(|p| p.starts_with(home) || home.starts_with(p))
             || c.logout
-            || !c.mcp_servers.is_empty()
             || (!c.probe
                 && (c.account.is_none()
                     || c.cwd.starts_with(&c.home)
@@ -95,11 +83,21 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     {
         return Err(Error::Auth);
     }
-    if c.effort.as_deref() == Some("ultra") {
+    if c.existing_codex.is_none() && c.effort.as_deref() == Some("ultra") {
         return Err(Error::Model);
     }
     if c.resume.is_some() && !c.probe && (c.account.is_none() || key(&json!(c.resume)).is_err()) {
         return Err(Error::Resume);
+    }
+    if !c.native_disabled.is_empty()
+        && (c.existing_codex.is_none()
+            || c.probe
+            || c.native_disabled.len() > MAX_EXCLUSIONS
+            || c.native_disabled
+                .iter()
+                .any(|id| discovery::exclusion(id).is_none()))
+    {
+        return Err(Error::Policy);
     }
     mcp::validate(c)?;
     let mut names = BTreeSet::new();
@@ -118,32 +116,41 @@ pub(super) fn validate(c: &Config) -> Result<()> {
 
 pub(super) fn args(c: &Config) -> Vec<String> {
     let mut args = vec!["app-server".into(), "--listen".into(), "stdio://".into()];
-    // Without an explicit trust decision, thread/start with a writable cwd
-    // persists trust in the provider home. Keep project config disabled even
-    // when the user authorized edits to the checkout.
-    let trust = format!(
-        "projects={{{}={{trust_level=\"untrusted\"}}}}",
-        json!(c.cwd)
-    );
-    crate::providers::policy::args(c, &mut args);
-    for feature in DISABLED {
+    let native = c.existing_codex.is_some();
+    if !native || !c.probe {
+        crate::providers::policy::args(c, &mut args);
+    }
+    for feature in HOST_OWNED {
         args.extend(["-c".into(), format!("features.{feature}=false")]);
     }
-    for flag in [
-        &trust[..],
-        "agents.enabled=false",
-        "skills.include_instructions=false",
-        "features.shell_snapshot=false",
-        "features.in_app_browser=false",
-        "features.in_app_local_automation=false",
-        "features.remote_control=false",
-        "features.memories=false",
-        "allow_login_shell=false",
-        "model_provider=\"openai\"",
-    ] {
+    for flag in ["agents.enabled=false", "features.remote_control=false"] {
         args.extend(["-c".into(), flag.into()]);
     }
-    if !c.full_access {
+    if !native {
+        // Preserve isolation when recovering a legacy private connection.
+        for feature in PRIVATE_DISABLED {
+            args.extend(["-c".into(), format!("features.{feature}=false")]);
+        }
+        let trust = format!(
+            "projects={{{}={{trust_level=\"untrusted\"}}}}",
+            json!(c.cwd)
+        );
+        for flag in [
+            &trust[..],
+            "skills.include_instructions=false",
+            "features.shell_snapshot=false",
+            "features.in_app_browser=false",
+            "features.in_app_local_automation=false",
+            "features.memories=false",
+            "allow_login_shell=false",
+            "model_provider=\"openai\"",
+            "forced_login_method=\"chatgpt\"",
+            "cli_auth_credentials_store=\"file\"",
+        ] {
+            args.extend(["-c".into(), flag.into()]);
+        }
+    }
+    if !c.full_access && (!native || !c.probe) {
         for flag in [
             r#"approval_policy="on-request""#,
             r#"approvals_reviewer="user""#,
@@ -151,23 +158,22 @@ pub(super) fn args(c: &Config) -> Vec<String> {
             args.extend(["-c".into(), flag.into()]);
         }
     }
-    // Forced login constraints may cause Codex to invalidate a mismatched
-    // login. Only use such constraints for an app-owned private login.
-    if c.existing_codex.is_none() {
-        args.extend(["-c".into(), "forced_login_method=\"chatgpt\"".into()]);
-        args.extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
-    } else {
-        if let Some(shell) = &c.codex_shell {
-            shell.args(&mut args);
-        }
-        // A personal notifier is independent of Codex's trusted hook system.
-        // Suppress it inside this process without changing the CLI profile.
-        args.extend(["-c".into(), "notify=[]".into()]);
-        for feature in SHARED_DISABLED {
-            args.extend(["-c".into(), format!("features.{feature}=false")]);
-        }
+    if let Some(shell) = &c.codex_shell {
+        shell.args(&mut args);
     }
     mcp::args(c, &mut args);
+    for group in ["apps", "plugins", "mcp_servers"] {
+        let settings = c
+            .native_disabled
+            .iter()
+            .filter_map(|id| discovery::exclusion(id))
+            .filter(|(kind, _)| *kind == group)
+            .map(|(_, id)| format!("{}={{enabled=false}}", json!(id)))
+            .collect::<Vec<_>>();
+        if !settings.is_empty() {
+            args.extend(["-c".into(), format!("{group}={{{}}}", settings.join(","))]);
+        }
+    }
     // Model and effort are public choices. Never put instructions or
     // credentials on argv. Saved threads can also require explicit overrides.
     if let Some(model) = &c.model {
@@ -182,151 +188,45 @@ pub(super) fn args(c: &Config) -> Vec<String> {
     args
 }
 
-// Selection metadata persists in config/read even for disabled connectors.
-// No plugin, notification command or external MCP server may be inherited.
-fn records(value: &Value, allowed: impl Fn(&str, &Value) -> bool) -> bool {
-    value.is_null()
-        || value.as_object().is_some_and(|entries| {
-            entries.values().all(|row| {
-                row.as_object()
-                    .is_some_and(|fields| fields.iter().all(|(key, value)| allowed(key, value)))
-            })
-        })
-}
-
-// App settings are inert when features.apps is false. Check the same closed
-// schema before launch and after the vendor has expanded defaults.
-pub(crate) fn app_preferences(apps: &Value) -> bool {
-    records(apps, |key, value| match key {
-        "enabled" | "destructive_enabled" | "open_world_enabled" | "default_tools_enabled" => {
-            value.is_null() || value.is_boolean()
-        }
-        "default_tools_approval_mode" | "approvals_reviewer" => {
-            value.is_null() || value.is_string()
-        }
-        "omit_tools_from" => {
-            value.is_null()
-                || value
-                    .as_array()
-                    .is_some_and(|a| a.iter().all(Value::is_string))
-        }
-        "tools" | "links" => records(value, |key, item| match key {
-            "enabled" => item.is_null() || item.is_boolean(),
-            "approval_mode" | "default_tools_approval_mode" | "approvals_reviewer" => {
-                item.is_null() || item.is_string()
-            }
-            _ => false,
-        }),
-        _ => false,
-    })
-}
-
-// Skill opt-outs and bundled selection may be retained by Codex, but the
-// personal catalog must not be automatically added to model instructions.
-pub(crate) fn skill_preferences(skills: &Value) -> bool {
-    skills.as_object().is_some_and(|settings| {
-        settings.iter().all(|(key, value)| match key.as_str() {
-            "include_instructions" => value.is_boolean(),
-            "bundled" => value
-                .as_object()
-                .is_some_and(|fields| fields.iter().all(|(k, v)| k == "enabled" && v.is_boolean())),
-            "config" => value.as_array().is_some_and(|rows| {
-                rows.iter().all(|row| {
-                    row["enabled"].is_boolean()
-                        && (row["path"].is_string() || row["name"].is_string())
-                        && row.as_object().is_some_and(|r| {
-                            r.iter().all(|(key, value)| match key.as_str() {
-                                "path" | "name" => value.as_str().is_some_and(|s| {
-                                    !s.is_empty() && !s.contains(char::is_control)
-                                }),
-                                "enabled" => true,
-                                _ => false,
-                            })
-                        })
-                })
-            }),
-            _ => false,
-        })
-    })
-}
-
-fn inactive_extensions(v: &Value) -> bool {
-    let plugins = records(&v["plugins"], |key, value| match key {
-        "enabled" | "auto_provision" => value.is_boolean(),
-        "remote_plugin_id" | "release_id" => value.is_string(),
-        _ => false,
-    });
-    let hooks = v["hooks"].is_null()
-        || v["hooks"].as_object().is_some_and(|events| {
-            events.iter().all(|(event, handlers)| {
-                if event == "state" {
-                    records(handlers, |key, value| match key {
-                        "enabled" => value.is_boolean(),
-                        "trusted_hash" | "trusted_content_hash" => value.is_string(),
-                        _ => false,
-                    })
-                } else {
-                    handlers.as_array().is_some_and(Vec::is_empty)
-                }
-            })
-        });
-    plugins && hooks
-}
-
 fn policy(c: &Config, v: &Value) -> Result<()> {
-    if !skill_preferences(&v["skills"])
-        || v["skills"]["include_instructions"] != false
+    if !v.is_object() {
+        return Err(Error::Policy);
+    }
+    let native = c.existing_codex.is_some();
+    if c.codex_shell.is_some() {
+        shell::verify(c, &v["shell_environment_policy"])?;
+    }
+    // Account and catalog reads have no authority to start a thread.
+    if native && c.probe {
+        return Ok(());
+    }
+    if v["agents"]["enabled"] != false
+        || HOST_OWNED.iter().any(|f| v["features"][f] != false)
+        || v["features"]["remote_control"] == true
+        || !crate::providers::policy::effective(c, v)
+    {
+        return Err(Error::Policy);
+    }
+    if native {
+        for disable in &c.native_disabled {
+            let (group, key) = discovery::exclusion(disable).ok_or(Error::Policy)?;
+            if v[group][key]["enabled"] != false {
+                return Err(Error::Policy);
+            }
+        }
+        return Ok(());
+    }
+    if v["skills"]["include_instructions"] != false
         || v["features"]["skill_mcp_dependency_install"] != false
     {
         return Err(Error::CodexSkillIsolation);
     }
-    if c.existing_codex.is_some() {
-        if v["allow_login_shell"] != false {
-            return Err(Error::CodexPreference("allow_login_shell in config.toml"));
-        }
-        shell::verify(c, &v["shell_environment_policy"])?;
-        let inherited = ["profiles", "model_providers"];
-        if !v["forced_login_method"].is_null() || !v["forced_chatgpt_workspace_id"].is_null() {
-            return Err(Error::CodexLoginPolicy);
-        }
-        if !app_preferences(&v["apps"]) || v["features"]["apps"] != false {
-            return Err(Error::CodexApps);
-        }
-        if !v["notify"].is_null() && v["notify"] != json!([]) {
-            return Err(Error::CodexNotify);
-        }
-        if !v["profile"].is_null()
-            || !inactive_extensions(v)
-            || SHARED_DISABLED.iter().any(|f| v["features"][f] != false)
-            || [
-                "instructions",
-                "model_instructions_file",
-                "developer_instructions",
-                "compact_prompt",
-                "shell",
-                "shell_environment_policy_override",
-                "model_catalog_json",
-            ]
-            .iter()
-            .any(|k| !v[k].is_null())
-            || inherited
-                .iter()
-                .any(|k| !v[k].is_null() && !v[k].as_object().is_some_and(|t| t.is_empty()))
-        {
-            return Err(Error::Policy);
-        }
-    } else if v["forced_login_method"] != "chatgpt" {
-        return Err(Error::Policy);
-    }
-    if v["agents"]["enabled"] != false
-        || DISABLED.iter().any(|f| v["features"][f] != false)
+    if v["forced_login_method"] != "chatgpt"
+        || PRIVATE_DISABLED.iter().any(|f| v["features"][f] != false)
         || v["model_provider"] != "openai"
-        // Compare the configured storage policy. In Auto the provider owns
-        // the secure-store choice and fallback. We never resolve it ourselves.
-        || v["cli_auth_credentials_store"] != c.codex_store.as_deref().unwrap_or("file")
-        || !crate::providers::policy::effective(c, v)
+        || v["cli_auth_credentials_store"] != "file"
         || v["projects"][c.cwd.to_str().ok_or(Error::InvalidConfig)?]["trust_level"] != "untrusted"
-        || (c.existing_codex.is_none() && !v["notify"].is_null())
+        || !v["notify"].is_null()
         || !v["openai_base_url"].is_null()
         || (!v["chatgpt_base_url"].is_null()
             && v["chatgpt_base_url"] != "https://chatgpt.com/backend-api/")
@@ -336,34 +236,12 @@ fn policy(c: &Config, v: &Value) -> Result<()> {
     Ok(())
 }
 
-// A shared credential must never be reconfigured by a managed endpoint,
-// login or store override. Only accept requirements checked by this adapter.
-fn shared_requirements(r: &Value) -> bool {
-    r.is_null()
-        || r.as_object().is_some_and(|fields| {
-            fields.iter().all(|(key, value)| {
-                value.is_null()
-                    || match key.as_str() {
-                        "hooks" | "allowedLoginMethods" | "allowLocal" => true,
-                        "allowManagedHooksOnly" => value.is_boolean(),
-                        "featureRequirements" => value.as_object().is_some_and(|m| {
-                            m.iter()
-                                .all(|(key, value)| key == "hooks" && value.is_boolean())
-                        }),
-                        _ => false,
-                    }
-            })
-        })
-}
-
 pub(super) fn quota(v: &Value) -> Result<()> {
     let limit = &v["rateLimits"];
-    if !limit.is_object() {
-        return Err(Error::Protocol);
-    }
     if v["ordinaryUsageAllowed"] == false
         || limit["spendControlReached"] == true
         || !limit["rateLimitReachedType"].is_null()
+        || limit["rateLimitReached"] == true
         || ["primary", "secondary"].iter().any(|field| {
             limit[field]["usedPercent"]
                 .as_f64()
@@ -396,7 +274,7 @@ impl Adapter {
         })
     }
 
-    fn authenticated(&mut self) -> Outputs {
+    pub(super) fn authenticated(&mut self) -> Outputs {
         let binding = self.identity.binding()?;
         if self
             .config
@@ -418,7 +296,15 @@ impl Adapter {
         } else {
             self.request(Rpc::Models, json!({"limit":100}))
         };
-        Ok(vec![event(Event::Account(binding)), request])
+        let mut out = vec![event(Event::Account(binding))];
+        if self.config.probe
+            && !self.config.usage_only
+            && let Some(old) = self.identity.legacy()
+        {
+            out.push(event(Event::LegacyAccount(old)));
+        }
+        out.push(request);
+        Ok(out)
     }
 
     pub(super) fn setup(&mut self, rpc: Rpc, v: &Value) -> Outputs {
@@ -440,11 +326,24 @@ impl Adapter {
             }
             Rpc::ConfigRead => {
                 policy(&self.config, &v["config"])?;
+                if self.config.existing_codex.is_some() {
+                    if !v["config"]["model_provider"].is_null() {
+                        self.provider = key(&v["config"]["model_provider"])?;
+                    }
+                    if self.model.is_empty()
+                        && let Ok(model) = key(&v["config"]["model"])
+                    {
+                        self.model = model;
+                    }
+                }
                 self.hooks.enabled = match &v["config"]["features"]["hooks"] {
                     Value::Null => true, // default in the supported Codex releases
                     Value::Bool(enabled) => *enabled,
                     _ => return Err(Error::CodexHooks),
                 };
+                if self.config.discovery {
+                    self.discovery.configured(&v["config"]);
+                }
                 if !mcp::effective(&self.config, &v["config"]) {
                     return self.mcp_changed();
                 }
@@ -452,26 +351,34 @@ impl Adapter {
             }
             Rpc::Requirements => {
                 let r = v.get("requirements").ok_or(Error::Policy)?;
+                if !r["allowLocal"].is_null() && r["allowLocal"] != true {
+                    return Err(Error::CodexLocalPolicy);
+                }
                 if (!r.is_null() && !r.is_object())
                     || (self.config.full_access
                         && !crate::providers::policy::permits_full_access(&self.config, r))
                 {
                     return Err(Error::Policy);
                 }
-                if !r["allowLocal"].is_null() && r["allowLocal"] != true {
-                    return Err(Error::CodexLocalPolicy);
-                }
-                if !r["allowedLoginMethods"].is_null()
+                if self.config.existing_codex.is_none()
+                    && !r["allowedLoginMethods"].is_null()
                     && !r["allowedLoginMethods"]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|m| m == "chatgpt"))
                 {
                     return Err(Error::CodexLoginPolicy);
                 }
-                self.hooks.requirements(r)?;
-                if self.config.existing_codex.is_some() && !shared_requirements(r) {
-                    return Err(Error::CodexManagedProfile);
+                if !r["allowedLoginMethods"].is_null() {
+                    self.login_methods = Some(
+                        r["allowedLoginMethods"]
+                            .as_array()
+                            .ok_or(Error::CodexLoginPolicy)?
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect(),
+                    );
                 }
+                self.hooks.requirements(r)?;
                 if self.hooks.enabled {
                     self.request(Rpc::Hooks, json!({"cwds":[self.config.cwd]}))
                 } else {
@@ -483,8 +390,25 @@ impl Adapter {
                 self.request(Rpc::Account, json!({"refreshToken":false}))
             }
             Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
-                if self.config.usage_only || self.config.existing_codex.is_some() {
+                if self.config.existing_codex.is_some() && v["requiresOpenaiAuth"] == false {
+                    return Err(Error::AccountMetadata);
+                }
+                if self.config.usage_only
+                    || self.config.existing_codex.is_some()
+                        && !preview(&self.config)
+                        && (!self.config.native_login
+                            || !self.config.probe
+                            || self.config.account.is_some())
+                {
                     return Err(Error::Auth);
+                }
+                if self.config.native_login
+                    && self
+                        .login_methods
+                        .as_ref()
+                        .is_some_and(|methods| !methods.iter().any(|m| m == "chatgpt"))
+                {
+                    return Err(Error::CodexLoginPolicy);
                 }
                 self.phase = Phase::SignedOut;
                 return Ok(vec![event(Event::SignedOut)]);
@@ -494,7 +418,15 @@ impl Adapter {
                 return Ok(vec![event(Event::LoggedOut)]);
             }
             Rpc::Account => {
-                self.identity = account::Identity::read(v, self.config.existing_codex.clone())?;
+                if self.login_methods.as_ref().is_some_and(|methods| {
+                    !methods.iter().any(|m| {
+                        v["account"]["type"] == *m || m == "api" && v["account"]["type"] == "apiKey"
+                    })
+                }) {
+                    return Err(Error::CodexLoginPolicy);
+                }
+                self.identity =
+                    account::Identity::read(v, self.config.existing_codex.clone(), &self.provider)?;
                 if !self.identity.needs_session() {
                     return self.authenticated();
                 }
@@ -504,8 +436,10 @@ impl Adapter {
                 )
             }
             Rpc::Sessions => {
-                self.identity
-                    .session(v, self.config.codex_workspace_approved)?;
+                self.identity.session(
+                    v,
+                    self.config.codex_workspace_approved || preview(&self.config),
+                )?;
                 return self.authenticated();
             }
             Rpc::Logout => self.request(Rpc::ConfirmLogout, json!({"refreshToken":false})),
@@ -541,6 +475,10 @@ impl Adapter {
                 let (snapshot, allowed) = self.identity.usage(v)?;
                 let mut out = vec![event(snapshot)];
                 if self.config.probe {
+                    if self.config.discovery {
+                        out.push(self.discover(Rpc::Apps, None));
+                        return Ok(out);
+                    }
                     self.phase = Phase::Done;
                     if !self.config.usage_only {
                         let mut label = self.identity.display();
@@ -553,7 +491,9 @@ impl Adapter {
                         out.push(event(Event::AccountDisplay(label)));
                     }
                     out.push(event(Event::Probed));
-                } else if allowed == Some(true) {
+                } else if allowed == Some(true)
+                    || (allowed.is_none() && self.config.existing_codex.is_some())
+                {
                     out.extend(self.open_thread()?);
                 } else {
                     self.phase = Phase::Done;
@@ -606,9 +546,14 @@ impl Adapter {
             if m["hidden"] == true {
                 continue;
             }
-            let name = key(&m["model"])?;
-            if m["isDefault"] == true && self.model.is_empty() {
-                self.model = name.clone();
+            let Ok(name) = key(&m["model"]) else {
+                continue;
+            };
+            if m["isDefault"] == true && self.catalog_default.is_none() {
+                self.catalog_default = Some(name.clone());
+                if self.model.is_empty() {
+                    self.model = name.clone();
+                }
             }
             if m["inputModalities"]
                 .as_array()
@@ -616,13 +561,22 @@ impl Adapter {
             {
                 self.images.insert(name.clone());
             }
+            let tiers = m["serviceTiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| key(&t["id"]).ok())
+                .collect::<Vec<_>>();
+            if !tiers.is_empty() {
+                self.tiers.entry(name.clone()).or_insert(tiers);
+            }
             let efforts = m["supportedReasoningEfforts"]
                 .as_array()
-                .ok_or(Error::Model)?
-                .iter()
-                .map(|e| key(&e["reasoningEffort"]))
-                .filter(|e| !matches!(e,Ok(s) if s=="ultra"))
-                .collect::<Result<Vec<_>>>()?;
+                .into_iter()
+                .flatten()
+                .filter_map(|e| key(&e["reasoningEffort"]).ok())
+                .filter(|e| self.config.existing_codex.is_some() || e != "ultra")
+                .collect::<Vec<_>>();
             // Clearing an explicit effort must restore the verified model
             // default, even when a saved thread remembers an older choice.
             if self.config.apply_preferences
@@ -632,9 +586,7 @@ impl Adapter {
             {
                 self.config.effort = Some(key(&m["defaultReasoningEffort"])?);
             }
-            if self.models.insert(name, efforts).is_some() {
-                return Err(Error::Model);
-            }
+            self.models.entry(name).or_insert(efforts);
         }
         if let Some(cursor) = v["nextCursor"].as_str() {
             if self.next > 64 {
@@ -648,6 +600,15 @@ impl Adapter {
             return Err(Error::Model);
         }
         if !self.config.probe {
+            if self.config.options.iter().any(|(id, value)| {
+                id != "serviceTier"
+                    || self
+                        .tiers
+                        .get(&self.model)
+                        .is_none_or(|tiers| !tiers.contains(value))
+            }) {
+                return Err(Error::Model);
+            }
             let supported = self.models.get(&self.model).ok_or(Error::Model)?;
             if self
                 .config
@@ -661,9 +622,19 @@ impl Adapter {
         // The host uses the first entry for Account default. Preserve
         // Codex's explicit selection ahead of the alphabetic list.
         let mut order: Vec<_> = self.models.keys().cloned().collect();
-        if let Some(index) = order.iter().position(|m| m == &self.model) {
+        // A hidden or removed preference cannot hide the rest of the catalog.
+        // This orders a probe only. Dispatch still requires an exact match.
+        let preferred = if self.config.probe
+            && self.config.existing_codex.is_some()
+            && !self.models.contains_key(&self.model)
+        {
+            self.catalog_default.as_ref()
+        } else {
+            Some(&self.model)
+        };
+        if let Some(index) = order.iter().position(|m| Some(m) == preferred) {
             order[..=index].rotate_right(1);
-        } else if self.config.probe {
+        } else if self.config.probe && self.config.existing_codex.is_none() {
             return Err(Error::Model);
         }
         let mut out = vec![event(Event::Models(order))];
@@ -671,6 +642,19 @@ impl Adapter {
             out.push(event(Event::Efforts {
                 model: model.clone(),
                 efforts: efforts.clone(),
+            }));
+        }
+        for (model, values) in &self.tiers {
+            out.push(event(Event::Controls {
+                model: model.clone(),
+                controls: vec![crate::protocol::ModelControl {
+                    id: "serviceTier".into(),
+                    name: "Service tier".into(),
+                    category: Some("serviceTier".into()),
+                    current: None,
+                    values: values.clone(),
+                    groups: Default::default(),
+                }],
             }));
         }
         out.push(self.request(Rpc::Quota, json!({"supportsLunaReserve":false})));

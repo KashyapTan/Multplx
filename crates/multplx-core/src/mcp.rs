@@ -123,6 +123,12 @@ pub fn endpoint(url: &str) -> bool {
     }
 }
 
+/// Check the same input as a managed addition without opening any storage.
+pub fn validate_add(input: &Value) -> Result<()> {
+    let add: Add = serde_json::from_value(input.clone()).map_err(|_| "Invalid MCP add request.")?;
+    add.validate()
+}
+
 impl Add {
     fn validate(&self) -> Result<()> {
         if !visible(&self.name)

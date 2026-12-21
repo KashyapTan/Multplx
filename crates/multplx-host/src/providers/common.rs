@@ -22,6 +22,8 @@ pub struct McpStatus {
 pub struct Config {
     pub provider: String,
     pub executable: PathBuf,
+    /// Installation identity to recheck before starting an external CLI.
+    pub installation_pin: Option<super::registry::LaunchPin>,
     /// Package identity bound to the account and session.
     pub sha256: String,
     /// A shared runtime can load different verified script trees.
@@ -29,15 +31,27 @@ pub struct Config {
     pub version: String,
     pub cwd: PathBuf,
     pub git_scope: Option<super::policy::GitScope>,
-    pub home: PathBuf, // dedicated isolated provider home
+    pub home: PathBuf, // private process directory
+    /// UID home established by the registry for a native CLI launch.
+    pub native_home: Option<PathBuf>,
+    /// A user explicitly requested login through the installed CLI.
+    pub native_login: bool,
+    /// Ask the CLI for account-scoped integrations during this probe.
+    pub discovery: bool,
+    /// Reviewed provider-local IDs, never credentials or server definitions.
+    pub native_capabilities: Vec<String>,
+    /// Provider-local IDs explicitly disabled for this assignment.
+    pub native_disabled: Vec<String>,
+    /// Only a directly authored message may invoke the CLI's slash commands.
+    pub native_command_message: Option<String>,
+    pub options: std::collections::BTreeMap<String, String>,
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
     pub personal_instructions_approved: bool,
     /// Acknowledged that vendor-approved command hooks can see this agent's activity.
     pub codex_hooks_approved: bool,
     pub codex_workspace_approved: bool,
-    /// Only CODEX_HOME may use the selected CLI profile. HOME and startup
-    /// cwd remain private to this workspace.
+    /// Registry-selected Codex profile, distinct from the process scratch directory.
     pub codex_home: Option<PathBuf>,
     pub codex_store: Option<String>,
     /// Registration names only. Never pass shared server definitions to tools.
@@ -55,6 +69,8 @@ pub struct Config {
     pub retry_private_login: bool,
     pub claude_home: Option<PathBuf>,
     pub cursor_home: Option<PathBuf>,
+    /// Bind Cursor trust to the reviewed profile and exact workspace directory.
+    pub cursor_workspace_approval: Option<String>,
     /// Driver-issued MCP launch configuration, never accepted from callers.
     pub cursor_mcp: Option<Value>,
     pub role: String,
@@ -102,6 +118,10 @@ pub enum Input {
         session: String,
         turn: String,
     },
+    AnswerPrompt {
+        id: String,
+        text: String,
+    },
     Decide {
         id: String,
         allow: bool,
@@ -130,7 +150,10 @@ pub enum Event {
     SignedOut,
     LoginUrl(String), // ephemeral, no logging!
     Account(String),
+    /// Previous account binding, calculated from the same authenticated identity.
+    LegacyAccount(String),
     AccountUsage {
+        details: Box<crate::protocol::UsageDetails>,
         account: String,
         observed_at_ms: u64,
         allowed: Option<bool>,
@@ -145,6 +168,11 @@ pub enum Event {
     AccountDisplay(String), // masked display only, never an identity key
     LoggedOut,         // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
+    NativeInventory(Vec<crate::protocol::NativeCapability>),
+    Controls {
+        model: String,
+        controls: Vec<crate::protocol::ModelControl>,
+    },
     McpStatus(Vec<McpStatus>),
     Efforts {
         model: String,
@@ -218,6 +246,36 @@ pub enum Error {
     Unsupported,
     #[error("Verify the provider account and sign in again")]
     Auth,
+    #[error(
+        "The CLI could not load its environment. Check the profile directory and executable search path."
+    )]
+    Environment,
+    #[error("Certificate verification failed. Check the trusted certificates used by the CLI.")]
+    Certificate,
+    #[error("The CLI could not connect through its proxy. Check the network and proxy settings.")]
+    Proxy,
+    #[error("The provider timed out. Check connectivity and retry.")]
+    Timeout,
+    #[error("The provider is temporarily unavailable. Check its service status and retry later.")]
+    Outage,
+    #[error(
+        "Your organization restricts this operation. Check the active workspace and contact your administrator."
+    )]
+    OrganizationPolicy,
+    #[error(
+        "The provider rejected the current sign-in. Sign in again using the CLI and reconnect."
+    )]
+    InvalidAuth,
+    #[error("The provider could not retrieve account details. Check the CLI connection and retry.")]
+    AccountMetadata,
+    #[error(
+        "Check Cursor Agent sign-in. This credential mode cannot be shared safely. Verify the active account in the CLI before reconnecting."
+    )]
+    CursorCredential,
+    #[error(
+        "Cursor Agent needs workspace trust. Review this directory in Cursor Agent, or approve this workspace in Multplx."
+    )]
+    CursorWorkspace,
     #[error("The selected billing source could not be verified")]
     Billing,
     #[error("The requested model is unavailable")]
@@ -236,12 +294,10 @@ pub enum Error {
         "A Codex PermissionRequest hook can approve actions automatically. This session requires manual approvals. Review the policy with your administrator."
     )]
     CodexPermissionHook,
-    #[error(
-        "Codex could not verify its command hooks. Review hooks in Codex. For personal hooks, you can also use a separate sign-in."
-    )]
+    #[error("Codex could not verify its command hooks. Review hooks in Codex and retry.")]
     CodexHooks,
     #[error(
-        "Review Codex hooks before continuing. Sign out of private Codex or disconnect the shared CLI profile, then reconnect and review the notice."
+        "Review Codex hooks before continuing. Reconnect the CLI profile and review the notice."
     )]
     CodexHookConsent,
     #[error(
@@ -249,32 +305,24 @@ pub enum Error {
     )]
     CodexWorkspace,
     #[error(
-        "Multplx cannot use the notify command in this Codex CLI profile. Choose a separate sign-in."
+        "Codex could not confirm the notification policy for this session. Review the CLI notify setting."
     )]
     CodexNotify,
-    #[error(
-        "Multplx cannot verify the [apps] settings in this Codex CLI profile. Choose a separate sign-in."
-    )]
+    #[error("Codex could not verify the [apps] settings. Check the CLI configuration and retry.")]
     CodexApps,
-    #[error(
-        "Multplx cannot safely share this Codex profile. Check {0} or choose a separate sign-in if your organization allows it."
-    )]
+    #[error("Multplx could not verify this Codex profile. Review {0} and reconnect.")]
     CodexPreference(&'static str),
     #[error(
-        "Multplx could not confirm that all CLI MCP servers are off for this session. Review the Codex MCP settings or choose a separate sign-in."
+        "Multplx could not confirm the MCP permissions for this session. Review the Codex MCP settings and retry."
     )]
     CodexMcpIsolation,
     #[error(
-        "Multplx could not isolate Codex skills. Review the project and CLI skills, check managed policy, or choose a separate sign-in for personal settings."
+        "Multplx could not verify Codex skills. Review project skills, CLI settings and managed policy."
     )]
     CodexSkillIsolation,
-    #[error(
-        "The Codex CLI hooks directory is not a safe, user-owned directory. Choose a separate sign-in."
-    )]
+    #[error("Check ownership and permissions on the Codex CLI hooks directory, then reconnect.")]
     CodexHooksDirectory,
-    #[error(
-        "The managed Codex policy is incompatible with CLI profile sharing. Choose a separate sign-in if your organization allows it."
-    )]
+    #[error("Multplx could not verify the managed Codex policy. Check with your administrator.")]
     CodexManagedProfile,
     #[error(
         "Codex requires a specific login or workspace. Check with your administrator before connecting."
@@ -287,7 +335,7 @@ pub enum Error {
     )]
     ClaudePolicy,
     #[error(
-        "Multplx cannot verify included usage and policy for this Claude plan. If permitted, choose a Claude CLI profile signed in with Pro, Max or Ultra."
+        "Claude Code could not verify access for this account. Check the active organization and its usage policy."
     )]
     ClaudePlan,
     #[error(
@@ -298,7 +346,9 @@ pub enum Error {
         "Cursor Agent can load extra commands from {0}. Multplx could not confirm this file or directory is inactive. Check the profile or project, or use another provider."
     )]
     CursorAmbient(&'static str),
-    #[error("The saved conversation needs recovery")]
+    #[error(
+        "The provider could not reopen this session. Check the original account and retry, or choose New session to keep local history."
+    )]
     Resume,
     #[error("Unexpected response from the provider")]
     Protocol,
@@ -332,7 +382,7 @@ pub trait AdapterProtocol: Send {
     }
     fn env(&self) -> Vec<(String, String)> {
         vec![]
-    } // Only allowlisted provider-specific settings. Never inherit the caller environment.
+    } // The driver validates these adapter settings before launch.
     fn handle(&mut self, input: Input) -> Result<Vec<Output>, Error>;
 }
 

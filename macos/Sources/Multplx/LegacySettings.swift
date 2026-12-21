@@ -97,6 +97,13 @@ struct LegacyAction: Encodable, Sendable {
 @MainActor
 struct LegacySettings: View {
     let host: NativeHostStore
+    @Binding var requested: Bool
+
+    init(host: NativeHostStore, requested: Binding<Bool> = .constant(false)) {
+        self.host = host
+        _requested = requested
+    }
+
     @State private var preview: LegacyPreview?
     @State private var status: LegacyAction.Status?
     @State private var message = ""
@@ -153,6 +160,11 @@ struct LegacySettings: View {
             if !message.isEmpty { Text(message).textSelection(.enabled) }
         }
         .disabled(busy)
+        .task {
+            guard requested else { return }
+            requested = false
+            if host.isReady, !busy { choose() }
+        }
         .confirmationDialog("Confirm history change", isPresented: $confirm, presenting: proposed) { action in
             Button(action.kind == "import_legacy" ? "Save private copy" : "Undo archive") { run(action, target: selected) }
             Button("Cancel", role: .cancel) {}

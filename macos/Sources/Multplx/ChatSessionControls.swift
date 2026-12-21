@@ -5,11 +5,14 @@ struct ChatSessionControls: View {
     let agent: NativeAgent
     let writable: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var replacement: NativeTarget?
     @State private var recovery: NativeTarget?
     @State private var resumeReview: AgentResume?
     private var warning: String? {
         if let problem = controller.problem { return problem }
-        if agent.state == "uncertain" { return agent.reason ?? "Turn unverified. Pending messages are held." }
+        if agent.state == "uncertain" {
+            return (agent.reason ?? "Delivery is unconfirmed.") + " Check the previous turn before sending again."
+        }
         if agent.state == "stopping" { return "Waiting for confirmation that this turn stopped." }
         if agent.paused { return agent.reason ?? "Queue paused" }
         if !controller.hasLiveSnapshot || !writable || agent.archived { return "Read-only conversation" }
@@ -35,6 +38,11 @@ struct ChatSessionControls: View {
             if warning != nil || controller.outcome(for: agent) != nil {
                 AstraIconButton("Check delivery", icon: "refresh") { Task { await controller.refresh() } }
                     .accessibilityIdentifier("chat-check-delivery")
+            }
+            if writable && controller.canReplaceSession(agent.target) {
+                Button("New session…") { replacement = agent.target }
+                    .help("Keep this conversation and its queue while replacing the provider session.")
+                    .accessibilityIdentifier("chat-replace-session")
             }
             if agent.state == "uncertain" && writable {
                 Button("Recover conversation…") { recovery = agent.target }
@@ -71,6 +79,15 @@ struct ChatSessionControls: View {
             Button("Cancel", role: .cancel) {}
         } message: { intent in
             Text(verbatim: intent.review ?? "")
+        }
+        .alert("Replace the saved session?", isPresented: Binding(presenting: $replacement),
+               presenting: replacement) { target in
+            Button("New session") { Task { try? await controller.replaceSession(target) } }
+                .disabled(!writable || target != agent.target || !controller.canReplaceSession(target))
+                .accessibilityIdentifier("chat-confirm-replacement")
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This conversation will stop using its previous provider session. The history stays on this Mac and will not be replayed. Messages stay paused for review with the original provider and account.")
         }
         .alert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
                presenting: recovery) { target in

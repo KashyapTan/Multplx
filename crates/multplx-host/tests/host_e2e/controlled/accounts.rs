@@ -26,7 +26,8 @@ pub(super) fn adopt(lab: &Lab, name: &str) -> Host {
     let s = h.read("snapshot");
     let installed = provider(&s, name);
     assert_eq!(installed["state"], "installed", "{installed}");
-    assert_eq!(installed["supports_private_login"], true);
+    assert_ne!(installed["supports_private_login"], true);
+    assert_eq!(installed["supports_cli_login"], true);
     assert!(installed["account"].is_null());
     assert!(lab.events().is_empty());
     h
@@ -50,7 +51,7 @@ fn login(name: &str) {
     let lab = Lab::new();
     lab.mark("signed-out");
     let mut host = adopt(&lab, name);
-    let s = connect(&mut host, &lab, name, "private");
+    let s = connect(&mut host, &lab, name, "cli");
     let trace = lab.events();
     let statuses: Vec<_> = trace
         .iter()
@@ -73,19 +74,19 @@ fn login(name: &str) {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn claude_private_login() {
+fn claude_cli_login() {
     login("claude");
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn cursor_private_login() {
+fn cursor_cli_login() {
     login("cursor");
 }
 
 // Only explicit Connect may start a login. If authentication lapses
 // again before dispatch, keep the input and require a human decision.
-fn expired_private(name: &str) {
+fn expired_cli(name: &str) {
     let lab = Lab::new();
     lab.mark("expired");
     let mut host = adopt(&lab, name);
@@ -145,14 +146,14 @@ fn expired_private(name: &str) {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn expired_private_claude() {
-    expired_private("claude");
+fn expired_cli_claude() {
+    expired_cli("claude");
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn expired_private_cursor() {
-    expired_private("cursor");
+fn expired_cli_cursor() {
+    expired_cli("cursor");
 }
 
 fn batch_for(s: &Value, name: &str, text: &str) -> Value {
@@ -161,7 +162,7 @@ fn batch_for(s: &Value, name: &str, text: &str) -> Value {
         "model":provider(s,name)["models"][0],"text":text}]})
 }
 
-fn decide(h: &mut Host, task: &str, expected: &str, allow: bool) {
+pub(super) fn decide(h: &mut Host, task: &str, expected: &str, allow: bool) {
     let pending = h.until(|s| {
         if let Some(a) = find(s, task) {
             assert!(a["paused"] != true, "{a}");
@@ -250,68 +251,63 @@ fn borrowed_profiles_never_fall_back_to_private_login() {
     for name in ["cursor", "claude"] {
         let lab = Lab::new();
         let mut h = adopt(&lab, name);
-        let snapshot = h.read("snapshot");
-        let request = json!({"op":"connect","target":main_target(&snapshot),"provider":name,"auth_source":"cli"});
-        if name == "cursor" || !cfg!(target_os = "macos") {
-            assert_ne!(provider(&snapshot, name)["supports_cli_login"], true);
-            assert_eq!(h.reject(request)["code"], "unsupported");
-            assert!(lab.events().is_empty());
-        } else {
-            assert_eq!(provider(&snapshot, name)["supports_cli_login"], true);
-            let dir = lab
-                .path
-                .join("Workspace/artifacts/providers/claude/cli-profile");
-            for path in [&dir, &dir.join(".claude")] {
-                fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-            }
-            let policy = dir.join(".claude/remote-settings.json");
-            let settings =
-                r#"{"disableAllHooks":true,"spinnerTipsEnabled":true,"showTurnDuration":true}"#;
-            fs::write(&policy, settings).unwrap();
-            for flag in ["signed-out", "expired"] {
-                lab.mark(flag);
-                h.accept(request.clone());
-                let failed = h.until(|s| provider(s, name)["state"] == "failed");
-                let info = provider(&failed, name);
-                assert!(info["account"].is_null());
-                assert!(info["login_url"].is_null());
-                assert!(
-                    info["reason"]
-                        .as_str()
-                        .unwrap()
-                        .contains("claude auth login"),
-                    "{info}"
-                );
-                fs::remove_file(lab.controls.join(flag)).unwrap();
-            }
-            let s = connect(&mut h, &lab, name, "cli");
-            let account = &provider(&s, name)["account"];
-            assert!(account.as_str().unwrap().starts_with("cli:"));
-            let before = lab.events();
-            assert!(!before.iter().any(|e| e["event"] == "login"));
-            assert_eq!(
-                before
-                    .iter()
-                    .filter(|e| e["event"] == "status" && e["data"]["borrowed"] == true)
-                    .count(),
-                3
-            );
-            h.reject(
-                json!({"op":"sign_out","target":main_target(&s),"provider":name,"account":account}),
-            );
-            h.main(json!({"op":"disconnect","provider":name,"account":account}));
-            assert_eq!(lab.events(), before);
-            assert_eq!(fs::read_to_string(policy).unwrap(), settings);
+        let initial = h.read("snapshot");
+        let private = json!({"op":"connect","target":main_target(&initial),"provider":name,"auth_source":"private"});
+        assert_eq!(h.reject(private)["code"], "unsupported");
+        assert!(lab.events().is_empty());
+        let dir = lab.path.join(format!(
+            "Workspace/artifacts/providers/{name}/cli-profile/.{name}"
+        ));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        let policy = dir.join("remote-settings.json");
+        let settings =
+            r#"{"disableAllHooks":true,"spinnerTipsEnabled":true,"showTurnDuration":true}"#;
+        fs::write(&policy, settings).unwrap();
+        for flag in ["signed-out", "expired"] {
+            lab.mark(flag);
+            h.main(json!({"op":"connect","provider":name,"auth_source":"cli","preview":true}));
+            let failed = h.until(|s| provider(s, name)["state"] == "signed_out");
+            let info = provider(&failed, name);
+            assert!(info["account"].is_null() && info["preview"].is_null());
+            assert!(info["login_url"].is_null());
+            assert!(info["reason"].is_string());
+            fs::remove_file(lab.controls.join(flag)).unwrap();
         }
+        let s = connect(&mut h, &lab, name, "cli");
+        let account = &provider(&s, name)["account"];
+        assert!(account.as_str().unwrap().starts_with("cli:"));
+        let before = lab.events();
+        assert!(!before.iter().any(|e| e["event"] == "login"));
+        assert_eq!(before.iter().filter(|e| e["event"] == "status").count(), 3);
+        assert!(
+            before
+                .iter()
+                .filter(|e| e["event"] == "status")
+                .all(|e| e["data"]["borrowed"] == true)
+        );
+        h.reject(
+            json!({"op":"sign_out","target":main_target(&s),"provider":name,"account":account}),
+        );
+        h.main(json!({"op":"disconnect","provider":name,"account":account}));
+        assert_eq!(lab.events(), before);
+        assert_eq!(fs::read_to_string(&policy).unwrap(), settings);
+        let reopened = connect(&mut h, &lab, name, "cli");
+        assert_eq!(&provider(&reopened, name)["account"], account);
+        assert!(!lab.events().iter().any(|e| e["event"] == "login"));
+        assert!(lab.inputs().is_empty());
         h.quit();
         lab.no_children();
     }
 }
 
-fn consent(s: &Value, approved: bool) -> Value {
+pub(super) fn consent(s: &Value, approved: bool) -> Value {
     let account = provider(s, "cursor");
     json!({"op":"approve_plan","target":main_target(s),"provider":"cursor","account":account["account"],
-        "auth_source":"private","approved":approved})
+        "auth_source":"cli","approved":approved})
 }
 
 pub(super) fn select(s: &Value, name: &str) -> Value {
@@ -321,7 +317,7 @@ pub(super) fn select(s: &Value, name: &str) -> Value {
 }
 
 pub(super) fn verified(h: &mut Host, lab: &Lab, name: &str) -> Value {
-    let mut s = connect(h, lab, name, "private");
+    let mut s = connect(h, lab, name, "cli");
     if name == "cursor" {
         assert_eq!(provider(&s, name)["requires_plan_consent"], true);
         assert_ne!(provider(&s, name)["plan_approved"], true);
@@ -586,93 +582,69 @@ fn private_retry(s: &Value) -> Value {
     json!({"op":"connect","target":main_target(s),"provider":"claude","auth_source":"private","retry_private_login":true})
 }
 
-fn wrong_private_plan(h: &mut Host) -> Value {
-    h.main(json!({"op":"connect","provider":"claude","auth_source":"private"}));
-    h.until(|s| provider(s, "claude")["state"] == "failed")
+fn login_count(lab: &Lab) -> usize {
+    lab.events()
+        .iter()
+        .filter(|e| e["event"] == "login")
+        .count()
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn claude_retry_is_explicit_and_cannot_change_an_existing_session() {
-    let lab = Lab::new();
-    let mut h = adopt(&lab, "claude");
-    lab.mark("unsupported-plan");
-    let initial = h.read("snapshot");
-    h.reject(private_retry(&initial));
-    let rejected = wrong_private_plan(&mut h);
-    assert_eq!(
-        provider(&rejected, "claude")["can_retry_private_login"],
-        true
-    );
-    assert!(lab.events().iter().all(|e| e["event"] == "status"));
-    // Only one login per explicit request, including when the browser
-    // returns the same unsupported plan a second time.
-    lab.mark("keep-plan");
-    h.accept(private_retry(&rejected));
-    let rejected = h.until(|s| provider(s, "claude")["can_retry_private_login"] == true);
-    assert_eq!(
-        lab.events()
-            .iter()
-            .filter(|e| e["event"] == "login")
-            .count(),
-        1
-    );
-    fs::remove_file(lab.controls.join("keep-plan")).unwrap();
-    h.accept(private_retry(&rejected));
-    let connected = h.until(|s| provider(s, "claude")["state"] == "connected");
-    let info = provider(&connected, "claude");
-    assert_eq!(info["auth_source"], "private");
-    assert_ne!(info["can_retry_private_login"], true);
-    assert_eq!(
-        lab.events()
-            .iter()
-            .filter(|e| e["event"] == "login")
-            .count(),
-        2
-    );
-    assert!(lab.events().iter().all(|e| e["data"]["borrowed"] != true));
-    assert!(lab.inputs().is_empty());
-    h.reject(private_retry(&connected));
-    h.accept(batch_for(&connected, "claude", "fixture"));
-    let done = h.until(|s| agent(s, "child")["state"] == "idle");
-    let session = &agent(&done, "child")["target"]["session_id"];
-    assert!(session.is_string());
-    h.main(json!({"op":"disconnect","provider":"claude","account":info["account"]}));
-    lab.mark("unsupported-plan");
-    let retained = wrong_private_plan(&mut h);
-    assert_ne!(
-        provider(&retained, "claude")["can_retry_private_login"],
-        true
-    );
-    h.reject(private_retry(&retained));
-    assert_eq!(&agent(&retained, "child")["target"]["session_id"], session);
-    assert_eq!(
-        lab.events()
-            .iter()
-            .filter(|e| e["event"] == "login")
-            .count(),
-        2
-    );
-    h.quit();
-    lab.no_children();
+fn claude_team_and_enterprise_logins_cannot_be_replaced_by_a_private_retry() {
+    for plan in ["team", "enterprise"] {
+        let lab = Lab::new();
+        lab.mark(plan);
+        let mut h = adopt(&lab, "claude");
+        let initial = h.read("snapshot");
+        assert_eq!(h.reject(private_retry(&initial))["code"], "unsupported");
+        let connected = connect(&mut h, &lab, "claude", "cli");
+        let info = provider(&connected, "claude");
+        assert_ne!(info["can_retry_private_login"], true);
+        assert!(
+            info["account_display"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains(plan),
+            "{info}"
+        );
+        let account = &info["account"];
+        h.reject(private_retry(&connected));
+        h.accept(batch_for(&connected, "claude", "fixture"));
+        let done = h.until(|s| agent(s, "child")["state"] == "idle");
+        let session = &agent(&done, "child")["target"]["session_id"];
+        assert!(session.is_string());
+        h.main(json!({"op":"disconnect","provider":"claude","account":account}));
+        let retained = h.read("snapshot");
+        h.reject(private_retry(&retained));
+        let reconnected = connect(&mut h, &lab, "claude", "cli");
+        assert_eq!(&provider(&reconnected, "claude")["account"], account);
+        assert_eq!(
+            &agent(&reconnected, "child")["target"]["session_id"],
+            session
+        );
+        assert_eq!(lab.inputs(), ["fixture"]);
+        assert_eq!(login_count(&lab), 0);
+        h.quit();
+        lab.no_children();
+    }
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
-fn claude_retry_cancellation_consumes_consent_and_requires_a_new_check() {
+fn claude_login_cancellation_requires_a_new_explicit_attempt() {
     let lab = Lab::new();
     let mut h = adopt(&lab, "claude");
-    lab.mark("unsupported-plan");
+    lab.mark("signed-out");
     lab.mark("pause-login");
-    let failed = wrong_private_plan(&mut h);
-    h.accept(private_retry(&failed));
-    let active = h.until(|s| {
-        provider(s, "claude")["connect_id"].is_string()
-            && lab.events().iter().any(|e| e["event"] == "login")
-    });
+    let login = json!({"op":"connect","provider":"claude","auth_source":"cli"});
+    h.main(login.clone());
+    let active =
+        h.until(|s| provider(s, "claude")["connect_id"].is_string() && login_count(&lab) == 1);
     h.reject(private_retry(&active));
-    // Claude can stop its local process, but cannot confirm that a
-    // browser handoff was cancelled remotely.
+    h.reject(json!({"op":"connect","provider":"claude","auth_source":"cli","target":main_target(&active)}));
+    // Stopping the local CLI cannot confirm a remote browser cancellation.
     let cancellation=h.reject(json!({"op":"cancel_login","target":main_target(&active),"provider":"claude","connect_id":provider(&active,"claude")["connect_id"]}));
     assert_eq!(cancellation["code"], "invalid_state");
     assert!(
@@ -682,23 +654,19 @@ fn claude_retry_cancellation_consumes_consent_and_requires_a_new_check() {
             .contains("cancellation could not be verified")
     );
     let cancelled = h.until(|s| provider(s, "claude")["connect_id"].is_null());
-    assert_ne!(
-        provider(&cancelled, "claude")["can_retry_private_login"],
-        true
-    );
+    assert!(provider(&cancelled, "claude")["account"].is_null());
     h.reject(private_retry(&cancelled));
     fs::remove_file(lab.controls.join("pause-login")).unwrap();
-    let failed = wrong_private_plan(&mut h);
-    assert_eq!(provider(&failed, "claude")["can_retry_private_login"], true);
-    assert_eq!(
-        lab.events()
-            .iter()
-            .filter(|e| e["event"] == "login")
-            .count(),
-        1
-    );
-    h.accept(private_retry(&failed));
-    h.until(|s| provider(s, "claude")["state"] == "connected");
+    assert_eq!(login_count(&lab), 1);
+    lab.mark("keep-signed-out");
+    h.main(login);
+    let failed = h.until(|s| provider(s, "claude")["connect_id"].is_null());
+    assert!(provider(&failed, "claude")["account"].is_null());
+    assert_eq!(login_count(&lab), 2);
+    fs::remove_file(lab.controls.join("keep-signed-out")).unwrap();
+    connect(&mut h, &lab, "claude", "cli");
+    assert_eq!(login_count(&lab), 3);
+    assert!(lab.inputs().is_empty());
     h.quit();
     lab.no_children();
 }

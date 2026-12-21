@@ -80,7 +80,7 @@ struct PanelFixture {
     let pull: GitHubPull
     var reader: CompanionGitHubReader { workspace.github }
 
-    init(demo: Bool = true, host: String = "github.com", message: String = "") async throws {
+    init(demo: Bool = true, host: String = "github.com", message: String = "", bundled: Bool = false) async throws {
         let app = try GitHubRegistration(site: GitHubSite(host), client: "Iv1.fixture")
         registration = app
         pull = try #require(GitHubPull("org/demo#8", site: app.site))
@@ -90,7 +90,9 @@ struct PanelFixture {
         main.messages = [NativeMessage(id: "m", role: "assistant", text: message, status: "completed")]
         let home = FileManager.default.temporaryDirectory.appending(path: suite)
         let store = NativeHostStore(home: home, transport: ChatPeer(ChatFixture.projection([main])))
-        let github = CompanionGitHubReader(vault: peer, transport: peer, defaults: isolated)
+        let github = CompanionGitHubReader(vault: peer, transport: peer, defaults: isolated,
+                                            bundledClient: bundled ? app.client : nil,
+                                            cli: { _ in throw GitHubError.cliMissing })
         workspace = Workspace(demo: demo, host: store, github: github)
         await store.refresh()
         try #require(store.snapshot?.main?.target == main.target)
@@ -197,26 +199,40 @@ struct CompanionGitHubViewTests {
         defer { view.close(); fixture.close() }
         try await view.see("PR links work without signing in")
         #expect(view.actions.first?.enabled == false)
+        #expect(!view.includes("Read from https://api.github.com"))
+        view.actions.last?.invoke?()
+        try await view.enter("bad", in: "Read-only app client ID")
+        try await view.see("Enter a valid public client ID")
         try await view.enter(fixture.registration.client, in: "Read-only app client ID")
-        try await view.wait(for: "valid client in demo") { !view.includes("PR links work without signing in") }
+        try await view.wait(for: "valid client in demo") { !view.includes("Enter a valid public client ID") }
         #expect(view.actions.first?.enabled == false)
         #expect(await fixture.peer.requests.isEmpty)
     }
 
-    @Test func approvedOriginShowsOnlyItsOwnCodeAndCancellationStopsAuthorization() async throws {
+    @Test func standardButtonNeedsNoRegistrationAndOffersCLIRetry() async throws {
         let fixture = try await PanelFixture(demo: false)
         let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
         defer { view.close(); fixture.close() }
-        try await view.see("Read from https://api.github.com")
-        #expect(view.actions.first?.enabled == false)
-        try await view.enter(fixture.registration.client, in: "Read-only app client ID")
+        try await view.see("Reuse the active GitHub CLI account")
+        #expect(view.actions.first?.enabled == true)
+        #expect(!view.includes("Read from https://api.github.com"))
+        view.actions.first?.invoke?()
+        try await view.see("Install GitHub CLI")
+        #expect(await fixture.peer.requests.isEmpty)
+    }
+
+    @Test func approvedOriginShowsOnlyItsOwnCodeAndCancellationStopsAuthorization() async throws {
+        let fixture = try await PanelFixture(demo: false, bundled: true)
+        let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
+        defer { view.close(); fixture.close() }
+        try await view.see("PR links work without signing in")
         try await view.wait(for: "enabled sign-in") { view.actions.first?.enabled == true }
         view.actions.first?.invoke?()
         try await view.see("ABCD-EF12")
         try await view.see("Enter this code only on github.com")
         let login = fixture.reader.operation
         view.actions.last?.invoke?()
-        try await view.see("Read from https://api.github.com")
+        try await view.see("PR links work without signing in")
         await login?.value
         #expect(fixture.reader.device == nil && fixture.reader.connection == nil)
         #expect(await fixture.peer.requests.map(\.url?.absoluteString) == ["https://github.com/login/device/code"])
@@ -229,7 +245,7 @@ struct CompanionGitHubViewTests {
         try await view.enter("#8", in: "PR URL or owner/repo#123")
         try await view.see("Include the host, owner and repository")
         try await view.enter("org/demo#8", in: "PR URL or owner/repo#123")
-        try await view.wait(for: "show PR action") { view.actions.count == 2 && view.actions.last?.enabled == true }
+        try await view.wait(for: "show PR action") { view.actions.count == 3 && view.actions.last?.enabled == true }
         view.actions.last?.invoke?()
         try await view.see("Connect the matching GitHub host")
         #expect(fixture.reader.selected == fixture.pull)

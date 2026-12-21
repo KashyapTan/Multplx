@@ -70,6 +70,59 @@ struct ModelRequestTests {
         return try (chat, #require(ModelReview(request, in: chat.snapshot)))
     }
 
+    @Test func dynamicControlsKeepIndependentIDsAndGroupLabels() throws {
+        let model = ModelControl(id: "thinking", name: "Thinking", category: "thought_level",
+            current: "true", values: ["true", "false"], groups: ["true": ["Modes", "Recommended"]])
+        let mode = ModelControl(id: "style", name: "Style", category: "thought_level", values: ["auto", "fixed"])
+        let other = ModelControl(id: "future", name: "Other", values: [])
+        let controls = [model, mode, other]
+        #expect(model.title("true") == "Modes › Recommended › true")
+        #expect(model.defaultLabel.contains("Recommended"))
+        #expect(!ModelControl.supports(["future": "manual"], controls: controls))
+        #expect(!ModelControl.supports(["thought_level": "true"], controls: controls))
+        var provider = NativeProviderInfo(id: "cursor", state: "connected")
+        provider.controls["next"] = controls
+        provider.efforts["next"] = ["adaptive", "high", "adaptive"]
+        var role = ModelChoice(harness: .cursor, model: "next", effort: "adaptive")
+        provider.account = "cli:first-team"
+        role.binding = ModelChoice.binding(for: provider)
+        #expect(role.binding?.count == 64)
+        #expect(!role.changedAccount(provider))
+        provider.account = "cli:second-team"
+        #expect(role.changedAccount(provider))
+        role.setOption("thinking", "false")
+        role.setOption("style", "auto")
+        #expect(role.efforts(in: provider) == ["adaptive", "high"])
+        #expect(role.supportsOptions(in: provider))
+        #expect(try JSONDecoder().decode(ModelChoice.self, from: JSONEncoder().encode(role)) == role)
+        let original = try #require(fixture().modelRequests.first)
+        let option = NativeModelRequest.Option(id: "o", provider: "cursor", model: "next",
+                                                efforts: ["adaptive"], controls: controls)
+        let request = NativeModelRequest(id: "request", revision: "v", target: original.target,
+                                         items: [original.items[0]], options: [option])
+        var selection = ModelResponse.Choice(taskID: request.items[0].id, optionID: "o", effort: role.effort,
+                                             options: role.options)
+        #expect(ModelResponse(request, choices: [selection], cancel: false) != nil)
+        selection.setOption("thinking", "auto")
+        #expect(ModelResponse(request, choices: [selection], cancel: false) == nil)
+        selection.setOption("thinking", nil)
+        #expect(selection.options == ["style": "auto"])
+        selection.setOption("style", nil)
+        #expect(selection.options == nil)
+
+        let tier = ModelControl(id: "serviceTier", name: "Service tier", values: ["basic", "fast"])
+        let codex = NativeModelRequest.Option(id: "c", provider: "codex", model: "next", efforts: [],
+                                              controls: [tier])
+        let prompt = NativeModelRequest(id: "r", revision: "v", target: original.target,
+                                        items: [original.items[0]], options: [codex])
+        let choice = ModelResponse.Choice(taskID: original.items[0].id, optionID: "c", options: ["serviceTier": "fast"])
+        let response = try #require(ModelResponse(prompt, choices: [choice], cancel: false))
+        let data = try NativeRequest(id: "test", operation: "choose_models", payload: response).bytes()
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let choices = try #require(body["choices"] as? [[String: Any]])
+        #expect(choices.first?["options"] as? [String: String] == ["serviceTier": "fast"])
+    }
+
     @Test func onlyHostOptionsCanBeChosenOncePerItem() async throws {
         let (chat, review) = try await open(ModelPeer(fixture()))
         let request = review.request

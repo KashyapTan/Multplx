@@ -50,6 +50,9 @@ impl Record {
             self.enabled,
             &self.nonce,
         );
+        if let Some(id) = &self.conversation_id {
+            return digest(&("conversation", id, &self.env_file, self.autostart, fields));
+        }
         if let Some(pin) = &self.env_file {
             digest(&("envFile", pin, self.autostart, fields))
         } else if self.autostart {
@@ -214,6 +217,7 @@ pub(crate) fn approved(
     approved_in_checkout(root, project, None, provider, role, None)
 }
 
+#[cfg(test)]
 pub(crate) fn approved_in_checkout(
     root: &Path,
     project: Option<&Path>,
@@ -222,12 +226,27 @@ pub(crate) fn approved_in_checkout(
     role: &str,
     requested: Option<&str>,
 ) -> LibraryResult<Vec<Approved>> {
+    approved_for_conversation(root, project, checkout, provider, role, None, requested)
+}
+
+pub(crate) fn approved_for_conversation(
+    root: &Path,
+    project: Option<&Path>,
+    checkout: Option<&Path>,
+    provider: &str,
+    role: &str,
+    conversation: Option<&str>,
+    requested: Option<&str>,
+) -> LibraryResult<Vec<Approved>> {
     if !PROVIDERS.contains(&provider) || !ROLES.contains(&role) {
         return Err(INVALID.into());
     }
     let catalog = disk::load(root)?;
     let eligible = |id: &str, r: &Record| {
         requested.is_none_or(|request| request == id)
+            && r.conversation_id
+                .as_deref()
+                .is_none_or(|id| Some(id) == conversation)
             && r.for_provider(provider)
             && r.roles.iter().any(|choice| choice == role)
             && r.project.as_ref().is_none_or(|s| s.matches(project))
@@ -328,6 +347,7 @@ pub(crate) fn skill_rows(root: &Path, projects: &[PathBuf]) -> LibraryResult<Vec
         let current = fresh(&catalog, root, project, None, &selected)?;
         for (id, r) in records {
             result.push(SkillRow {
+                conversation_id: r.conversation_id.clone(),
                 id: id.clone(),
                 revision: r.revision.clone(),
                 name: r.copy.name.clone(),

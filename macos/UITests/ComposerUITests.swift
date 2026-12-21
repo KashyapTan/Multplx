@@ -401,6 +401,35 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testFirstSubmissionWaitsLocallyThroughOutageAndRetriesExactlyOnce() async throws {
+        let app = try await launch(connectedChat: true, profile: "enterprise")
+        primary(app)
+        try await peer("offline")
+        let text = "Recover this message"
+        send(text, in: app)
+        let saved = element("queue-saved-local", app)
+        try requireSetup(saved.existsOrWait(timeout: 10), "Missing local-only delivery status")
+        let timeout = app.staticTexts["The provider timed out. Check connectivity and retry."]
+        try requireSetup(timeout.existsOrWait(timeout: 5), "Missing actionable timeout reason")
+        let toggle = queue(1, in: app)
+        if toggle.value as? String == "Collapsed" { toggle.click() }
+        XCTAssertTrue(app.staticTexts[text].existsOrWait(timeout: 5))
+        let paused = try await observed([])
+        XCTAssertFalse(paused.contains { $0.name == "turn/start" })
+        XCTAssertFalse(app.buttons["chat-recover"].exists)
+        let retry = button("chat-resume", app)
+        try await peer("restore")
+        try requireSetup(ownsForeground(app) && retry.isEnabled, "Cannot retry the waiting message")
+        retry.click()
+        try received(text, in: app)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(toggle.exists)
+        let events = try await observed([text])
+        XCTAssertEqual(events.filter { $0.name == "turn/start" }.count, 1)
+        XCTAssertFalse(events.contains { $0.name == "account/login/start" })
+    }
+
+    @MainActor @objc
     func testUnreadProviderQueueBlocksResumeWithoutLosingTheMessage() async throws {
         let app = try await launch(connectedChat: true)
         primary(app)

@@ -85,7 +85,7 @@ fn altered_metadata_missing_files_and_redirects_do_not_match() {
     let other = prefix.join("other");
     fs::rename(base, &other).unwrap();
     symlink(&other, base).unwrap();
-    assert!(at(&prefix).is_none());
+    assert_eq!(at(&prefix).unwrap().path, other.join("bin/codex"));
 }
 
 fn sparse(path: &Path, size: u64) {
@@ -182,7 +182,9 @@ fn cursor_works_with_shadowed_aliases_and_never_runs_grok() {
     }
     let empty = local(&home, "cursor");
     assert!(empty.candidate.is_none());
-    assert_eq!(empty.rejected[0].reason, "unsupported");
+    assert_eq!(empty.rejected[0].reason, "grok");
+    assert_eq!(empty.rejected.len(), 1);
+    assert_eq!(fs::read_link(bin.join("agent")).unwrap(), dispatcher);
     let versions = home.join(".local/share/cursor-agent/versions");
     let current = versions.join("2026.12.15-99da7c2");
     let old = versions.join("2026.09.30-old");
@@ -273,7 +275,7 @@ fn codex_npm_resolves_native_package_without_invoking_javascript() {
 #[test]
 #[ignore = "Optional passive discovery against a dedicated fixture directory with public macOS packages"]
 fn verify_discovery_report_installations() {
-    let home = PathBuf::from(env::var_os("MULTPLX_VERIFY_DISCOVERY").unwrap())
+    let home = PathBuf::from(std::env::var_os("MULTPLX_VERIFY_DISCOVERY").unwrap())
         .canonicalize()
         .unwrap();
     for (id, version) in [
@@ -368,4 +370,61 @@ fn cursor_homebrew_dist_package_and_previous_flat_cask_are_both_discovered() {
             .iter()
             .any(|r| r.version == newest && r.reason == "layout")
     );
+}
+
+#[test]
+fn path_beats_newer_versions_and_symlinked_parent_is_revalidated() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let first = root.join("selected/2.1.352/claude");
+    let newer = root.join("other/11.0.0/claude");
+    let too_old = root.join("old/2.1.331/claude");
+    for file in [&first, &newer, &too_old] {
+        sparse(file, 16);
+    }
+    let alias = root.join("on path");
+    symlink(first.parent().unwrap(), &alias).unwrap();
+    let lookup = || {
+        discover(
+            "claude",
+            None,
+            &[],
+            [
+                too_old.parent().unwrap().to_owned(),
+                alias.clone(),
+                newer.parent().unwrap().to_owned(),
+            ]
+            .into_iter(),
+            None,
+        )
+    };
+    let found = lookup();
+    assert_eq!(found.active(), Some((first.as_path(), "2.1.352")));
+    assert_eq!(
+        found.alias(&first, "2.1.352").unwrap(),
+        alias.join("claude")
+    );
+    assert_eq!(found.alternatives[0].path, newer);
+    assert_eq!(found.rejected[0].reason, "too_old");
+    fs::remove_file(&alias).unwrap();
+    symlink(newer.parent().unwrap(), &alias).unwrap();
+    assert_eq!(lookup().active(), Some((newer.as_path(), "11.0.0")));
+}
+
+#[test]
+fn codex_standalone_needs_an_executable_mach_o_before_signature_verification() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let file = root.join("bin/codex");
+    sparse(&file, 1);
+    fs::write(&file, b"#!/bin/sh\nexit 0\n").unwrap();
+    assert!(at(&root).is_none());
+    fs::write(
+        &file,
+        [
+            0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0,
+        ],
+    )
+    .unwrap();
+    assert_eq!(at(&root).unwrap().version, "unversioned");
 }

@@ -1,5 +1,5 @@
 //! Passive hints. Never invoke a candidate or trust this version as proof.
-//! The registry independently verifies the private copy before publication.
+//! The registry independently verifies the installed executable before publication.
 use super::{LIMIT, Release, checked_file};
 use crate::providers::version;
 use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
@@ -12,7 +12,7 @@ fn regular(path: &Path, executable: bool) -> Option<()> {
 // A standalone Claude binary can be installed without a versioned
 // directory. Recognize the arm64 Mach-O executable and its embedded
 // bundle identifier without invoking codesign or running the candidate.
-// Neither is trusted until the staged signature and version checks.
+// Neither is trusted until the signature and version checks.
 fn standalone_claude(path: &Path) -> Option<String> {
     let mut header = Vec::new();
     checked_file(path)
@@ -33,7 +33,17 @@ impl Release {
         let dir = source.parent()?;
         let name = source.file_name()?.to_str()?;
         let version = match id {
-            "codex" if source.ends_with("bin/codex") => {
+            "codex"
+                if !source.ends_with("bin/codex")
+                    || !dir.parent()?.join("codex-package.json").try_exists().ok()? =>
+            {
+                let mut header = [0; 16];
+                checked_file(source).ok()?.read_exact(&mut header).ok()?;
+                return (header.starts_with(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1])
+                    && header[12..] == [2, 0, 0, 0])
+                .then(|| "unversioned".into());
+            }
+            "codex" => {
                 let root = dir.parent()?;
                 let manifest = checked_file(&root.join("codex-package.json")).ok()?;
                 let mut data = Vec::new();
@@ -64,8 +74,7 @@ impl Release {
                 regular(&dir.join("index.js"), false)?;
                 regular(&dir.join("cursor-agent-worker-sea"), true)?;
                 // Homebrew keeps the archive's dist-package directory.
-                // Only the version label moves up a level. The private
-                // copy still comes from the launcher's own directory.
+                // Only the version label moves up a level.
                 let release = if dir.ends_with("dist-package") {
                     dir.parent()?
                 } else {
@@ -73,6 +82,7 @@ impl Release {
                 };
                 release.file_name()?.to_str()?.to_owned()
             }
+            "claude" => return standalone_claude(source),
             _ => return None,
         };
         version::recognized(id, &version).then_some(version)

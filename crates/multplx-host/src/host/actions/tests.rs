@@ -14,7 +14,8 @@ fn fixture_with_message(text: &str) -> (TempDir, Host, Target) {
     state.providers.insert(
         "codex".into(),
         setup::Account {
-            identity: "fixture".into(),
+            identity: "cli:fixture".into(),
+            cli_profile: Some("a".repeat(64)),
             digest: "build".into(),
             models: vec!["test".into()],
             ..Default::default()
@@ -731,11 +732,11 @@ fn empty_queues_keep_question_recipient_identity_across_same_label_account_chang
     let mut account = state.providers.remove("codex").unwrap();
     account.display = Some("Shared display".into());
     for (identity, verified, expected) in [
-        (Some("fixture"), true, true),
+        (Some("cli:fixture"), true, true),
         (None, false, false),
-        (Some("different-private-id"), true, false),
-        (Some("fixture"), false, false),
-        (Some("fixture"), true, true),
+        (Some("cli:different-private-id"), true, false),
+        (Some("cli:fixture"), false, false),
+        (Some("cli:fixture"), true, true),
     ] {
         if let Some(id) = identity {
             account.identity = id.into();
@@ -796,3 +797,6 @@ fn library_receipts_never_replay_a_result_or_repeat_an_uncertain_effect() {
             .contains("private-query")
     );
 }
+
+#[path = "tests/application.rs"]
+mod application;

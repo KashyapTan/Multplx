@@ -1,4 +1,4 @@
-//! Only reviewed app-owned entries may be active in this app-server process.
+//! Native registrations remain under Codex. Check injected entries separately.
 //! Effective config is additive in both supported releases. A CLI override
 //! alone does not exclude user, plugin or workspace registrations.
 use super::*;
@@ -53,6 +53,7 @@ pub(super) fn validate(c: &Config) -> Result<()> {
     }
     let mut seen = BTreeSet::new();
     if c.probe
+        || !c.codex_inactive_servers.is_empty()
         || c.account.is_none()
         || c.mcp_servers.len() > 32
         || c.mcp_servers
@@ -112,7 +113,7 @@ pub(super) fn args(c: &Config, args: &mut Vec<String>) {
             .collect::<Vec<_>>()
             .join(",");
         args.extend(["-c".into(), format!("mcp_servers={{{entries}}}")]);
-    } else if !c.mcp_servers.is_empty() {
+    } else if !c.mcp_servers.is_empty() && c.existing_codex.is_none() {
         for value in [
             "features.mcp_connection_sharing=false".into(),
             "features.mcp_lazy_stdio_startup=false".into(),
@@ -125,6 +126,31 @@ pub(super) fn args(c: &Config, args: &mut Vec<String>) {
 }
 
 pub(super) fn effective(c: &Config, v: &Value) -> bool {
+    if c.existing_codex.is_some() && c.codex_inactive_servers.is_empty() {
+        if c.mcp_servers.is_empty() {
+            return true;
+        }
+        let Some(registered) = v["mcp_servers"].as_object() else {
+            return false;
+        };
+        // Reject aliases before injecting a thread-only transport. Never merge
+        // an approved command with the headers or environment of another.
+        let collides = |name: &str| {
+            c.mcp_servers.iter().any(|server| {
+                server
+                    .name
+                    .replace('-', "_")
+                    .eq_ignore_ascii_case(&name.replace('-', "_"))
+            })
+        };
+        return !registered.keys().any(|name| collides(name))
+            && !v["plugins"]
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.values())
+                .filter_map(|p| p["mcp_servers"].as_object())
+                .any(|mcp| mcp.keys().any(|name| collides(name)));
+    }
     let Some(entries) = v["mcp_servers"].as_object() else {
         return false;
     };
@@ -221,7 +247,7 @@ fn inspect(s: &ApprovedServer, v: &Value) -> McpStatus {
 
 impl Adapter {
     pub(super) fn mcp_changed(&mut self) -> Outputs {
-        if self.config.existing_codex.is_some() {
+        if self.config.existing_codex.is_some() && self.config.mcp_servers.is_empty() {
             return Err(Error::CodexMcpIsolation);
         }
         if self.config.mcp_servers.is_empty() {
@@ -277,6 +303,17 @@ impl Adapter {
     pub(super) fn mcp_tool(&self, v: &Value) -> Result<String> {
         let server = key(&v["server"])?;
         let tool = key(&v["tool"])?;
+        if self.config.existing_codex.is_some()
+            && !self.config.codex_inactive_servers.contains(&server)
+            && !self
+                .config
+                .native_disabled
+                .contains(&format!("mcp:{server}"))
+            && !self.config.mcp_servers.iter().any(|s| s.name == server)
+        {
+            // This is an observation, never an authorization to run a tool.
+            return Ok(format!("{server}/{tool}"));
+        }
         if !v["pluginId"].is_null()
             || !v["environmentId"].is_null()
             || !self

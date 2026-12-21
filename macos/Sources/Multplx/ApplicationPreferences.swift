@@ -1,0 +1,355 @@
+import Combine
+import Foundation
+import Observation
+
+typealias ApplicationValues = [String: ApplicationValue]
+
+struct ApplicationRequest: Encodable, Sendable {
+    let action: String
+    var schema: [String: PreferenceDefinition]?
+    var values: ApplicationValues?
+    var revision: UInt64?
+    var id: String?
+    var allow: Bool?
+}
+
+struct ApplicationState: Decodable, Sendable {
+    struct Proposal: Decodable, Sendable, Identifiable, Equatable {
+        let id, actor, operation: String
+        let summary: String?
+        let arguments: ApplicationValues
+    }
+
+    struct Entry: Decodable, Sendable, Identifiable, Equatable {
+        let id, actor, operation, status: String
+        let timeMS: UInt64
+        let undoable: Bool
+        let before, after: ApplicationValues?
+
+        enum CodingKeys: String, CodingKey {
+            case id, actor, operation, status, undoable, before, after, timeMS = "time_ms"
+        }
+    }
+
+    let revision: UInt64
+    let values: ApplicationValues
+    let pending: [Proposal]
+    let history: [Entry]
+}
+
+/// A registration is scoped to this host and the exact set of current chats.
+/// Only opaque preference IDs and bounded scalar values cross the bridge.
+@MainActor
+struct MacPreferenceCatalog {
+    let homeID: String
+    let ownerID: String
+    let chats: [String]
+    private(set) var schema = [String: PreferenceDefinition]()
+    private var bindings = [String: String]()
+    private var widgets = [String: (WidgetKind, WidgetField)]()
+
+    static func conversations(_ snapshot: NativeHostSnapshot) -> [String] {
+        snapshot.agents.filter { !$0.archived && $0.target.taskID != "main" }
+            .map { BusyFollowUp.preferenceKey(for: $0.target) }.sorted().prefix(128).map { $0 }
+    }
+
+    init(_ snapshot: NativeHostSnapshot) {
+        homeID = snapshot.homeID
+        ownerID = snapshot.ownerID
+        chats = Self.conversations(snapshot)
+        for setting in MacPreference.allCases {
+            let definition = setting.definition
+            bindings[definition.key] = setting.rawValue
+            schema[definition.key] = definition
+        }
+        let conversationIDs = Dictionary(uniqueKeysWithValues: snapshot.agents.filter {
+            !$0.archived && $0.target.taskID != "main"
+        }.map { (BusyFollowUp.preferenceKey(for: $0.target), $0.target.conversationID) })
+        for chat in chats {
+            var definition = MacPreference.busyFollowUp.definition
+            definition.key = "chat." + chat.suffix(64) + ".when_busy"
+            definition.scope = "workspace"
+            if let id = conversationIDs[chat], id.utf8.count <= 128,
+               id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) {
+                definition.description = "Conversation " + id + ". " + definition.description
+            }
+            bindings[definition.key] = chat
+            schema[definition.key] = definition
+        }
+        for kind in WidgetKind.allCases {
+            for field in WidgetField.allCases {
+                let definition = field.definition(kind)
+                schema[definition.key] = definition
+                widgets[definition.key] = (kind, field)
+            }
+        }
+    }
+
+    func matches(_ snapshot: NativeHostSnapshot) -> Bool {
+        snapshot.ownerID == ownerID && snapshot.homeID == homeID && chats == Self.conversations(snapshot)
+    }
+
+    private var legacyKey: String { "orbit.tasks.layout." + homeID }
+
+    private func layout(_ defaults: UserDefaults) -> WidgetLayout {
+        WidgetLayout(data: defaults.data(forKey: WidgetPreferences.key(homeID)) ?? Data(),
+                     legacy: defaults.data(forKey: legacyKey) ?? Data())
+    }
+
+    func values(_ defaults: UserDefaults) -> ApplicationValues {
+        let layout = layout(defaults)
+        var result = ApplicationValues()
+        for (key, storage) in bindings {
+            result[key] = schema[key]?.read(defaults, key: storage)
+        }
+        for (key, (kind, field)) in widgets {
+            result[key] = schema[key]?.validated(field.value(layout[kind])) ?? schema[key]?.default
+        }
+        return result
+    }
+
+    func validated(_ values: ApplicationValues) throws -> ApplicationValues {
+        var result = ApplicationValues()
+        for (key, definition) in schema {
+            guard let raw = values[key], let valid = definition.validated(raw) else {
+                throw WorkspaceFailure("Check the saved value for " + key + " before syncing preferences.")
+            }
+            result[key] = valid
+        }
+        return result
+    }
+
+    func apply(_ changes: ApplicationValues, workspace: Workspace) async {
+        let defaults = workspace.widgetDefaults
+        var layout = layout(defaults)
+        var alerts: Bool?
+        var moved = Set<WidgetKind>()
+        // Enabling from the controls clears the hidden state. An explicit
+        // hidden field in the same patch still takes precedence.
+        for (key, value) in changes {
+            guard let (kind, field) = widgets[key], field == .enabled, case .boolean(let enabled) = value else { continue }
+            layout.enable(kind, enabled)
+        }
+        for (key, value) in changes {
+            if let storage = bindings[key] {
+                switch (storage, value) {
+                case (MacPreference.alertsEnabled.rawValue, .boolean(let flag)): alerts = flag
+                case (MacPreference.workspaceZoom.rawValue, .integer(let percent)): workspace.zoom.set(percent)
+                default: defaults.set(value.scalar, forKey: storage)
+                }
+            } else if let (kind, field) = widgets[key], field != .enabled {
+                let original = layout[kind].placement
+                field.apply(value, to: &layout[kind])
+                if original != layout[kind].placement { moved.insert(kind) }
+            }
+        }
+        for kind in WidgetKind.allCases where moved.contains(kind) {
+            layout.place(kind, at: layout[kind].placement)
+        }
+        if layout != self.layout(defaults), let data = layout.data {
+            defaults.set(data, forKey: WidgetPreferences.key(homeID))
+            workspace.updateWidgets(in: homeID, layout: layout)
+            if let legacy = try? JSONEncoder().encode(layout[.tasks].placement) {
+                defaults.set(legacy, forKey: legacyKey)
+            }
+        }
+        // The host can request a change, but macOS still decides authorization.
+        if let alerts, alerts != workspace.notices.enabled { await workspace.notices.setEnabled(alerts) }
+    }
+}
+
+@MainActor @Observable
+final class ApplicationPreferences {
+    private struct Action: Encodable, Sendable {
+        let kind = "application"
+        let request: ApplicationRequest
+    }
+    private struct Payload: Encodable, Sendable {
+        let target: NativeTarget
+        let action: Action
+    }
+    private struct Reply: Decodable, Sendable { let value: ApplicationState }
+
+    @ObservationIgnored private weak var workspace: Workspace?
+    @ObservationIgnored private var subscription: AnyCancellable?
+    @ObservationIgnored private var catalog: MacPreferenceCatalog?
+    @ObservationIgnored private var baseline = ApplicationValues()
+    @ObservationIgnored private var queued = false
+    @ObservationIgnored private var forceRead = false
+    private(set) var state: ApplicationState?
+    private(set) var issue: String?
+    private(set) var busy = false
+    private(set) var menuBarAttention = true
+
+    var host: NativeHostStore? { workspace?.host }
+    var available: Bool { host?.snapshot?.applicationRevision != nil }
+    var pendingCount: Int { state?.pending.count ?? 0 }
+    var current: Bool {
+        guard !busy, let host, host.isReady, let snapshot = host.snapshot, let state else { return false }
+        return state.revision == snapshot.applicationRevision && catalog?.matches(snapshot) == true
+    }
+
+    func bind(_ workspace: Workspace) {
+        self.workspace = workspace
+        updateIndicator(workspace.widgetDefaults)
+        subscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification,
+                                                             object: workspace.widgetDefaults)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.localEdit() }
+            }
+        workspace.host.addObserver { [weak self] snapshot in
+            guard let self, snapshot.applicationRevision != nil else { return }
+            if queued || state?.revision != snapshot.applicationRevision || catalog?.matches(snapshot) != true {
+                schedule()
+            }
+        }
+    }
+
+    private func updateIndicator(_ defaults: UserDefaults) {
+        let key = MacPreference.menuBarAttention.rawValue
+        menuBarAttention = defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+
+    private func localEdit() {
+        guard let workspace else { return }
+        updateIndicator(workspace.widgetDefaults)
+        guard let catalog, catalog.values(workspace.widgetDefaults) != baseline else { return }
+        schedule()
+    }
+
+    func refresh() {
+        forceRead = true
+        schedule()
+    }
+
+    private func schedule() {
+        queued = true
+        guard !busy, available, host?.isReady == true else { return }
+        busy = true
+        Task { await synchronize() }
+    }
+
+    func reviewDetail(for key: String) -> String? {
+        guard let definition = catalog?.schema[key], definition.sensitive else { return nil }
+        return definition.description
+    }
+
+    func handoff(_ proposal: ApplicationState.Proposal) -> ApplicationHandoff? {
+        guard let workspace else { return nil }
+        let profile = PersonalInstructions(host: workspace.host, demo: workspace.demo).profile
+        return ApplicationHandoff(proposal, github: workspace.github.connection, profile: profile)
+    }
+
+    func decide(_ proposal: ApplicationState.Proposal, allow: Bool,
+                reviewed: ApplicationHandoff? = nil, perform: @escaping (ApplicationHandoff) -> Void = { _ in }) {
+        guard state?.pending.contains(proposal) == true,
+              !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else { return }
+        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) {
+            if allow, let reviewed { perform(reviewed) }
+        }
+    }
+
+    func undo(_ entry: ApplicationState.Entry) {
+        guard entry.undoable, let state, state.history.contains(entry) else { return }
+        submit(ApplicationRequest(action: "undo", revision: state.revision, id: entry.id))
+    }
+
+    func access(_ key: String, enabled: Bool) {
+        guard ["application.worker_access", "application.cli_access"].contains(key), let state else { return }
+        submit(ApplicationRequest(action: "set", values: [key: .boolean(enabled)], revision: state.revision))
+    }
+
+    private func submit(_ request: ApplicationRequest, confirmed: @escaping () -> Void = {}) {
+        guard current, let host, let target = ExtensionSettings.current(host) else { return }
+        busy = true
+        Task {
+            do {
+                try await save(request, host: host, target: target)
+                if let latest = ExtensionSettings.current(host), latest.ownerID == target.ownerID,
+                   latest.homeID == target.homeID { confirmed() }
+                queued = true
+                await synchronize()
+            } catch {
+                busy = false
+                issue = ExtensionSettings.message(error, writing: true)
+                if queued { schedule() }
+            }
+        }
+    }
+
+    private func save(_ request: ApplicationRequest, host: NativeHostStore, target: NativeTarget) async throws {
+        let payload = Payload(target: target, action: Action(request: request))
+        let receipt: NativeReceipt = try await host.request("settings", payload)
+        guard receipt.status == "saved" else { throw NativeHostError.stale }
+    }
+
+    /// Serialize both directions. Preserve edits made while a read or write is
+    /// in flight and publish only the changed keys against the reviewed revision.
+    private func synchronize() async {
+        defer { busy = false }
+        guard let workspace else { return }
+        let host = workspace.host
+        let defaults = workspace.widgetDefaults
+        issue = nil
+        var reconciled = false
+        while queued, let target = ExtensionSettings.current(host), let snapshot = host.snapshot,
+              let revision = snapshot.applicationRevision {
+            queued = false
+            do {
+                if catalog?.matches(snapshot) != true {
+                    let next = MacPreferenceCatalog(snapshot)
+                    let initial = next.values(defaults)
+                    try await save(ApplicationRequest(action: "register", schema: next.schema, values: initial),
+                                   host: host, target: target)
+                    baseline = initial.merging(baseline.filter { initial[$0.key] != nil }) { _, prior in prior }
+                    catalog = next
+                    state = nil
+                    queued = true
+                    continue
+                }
+                guard let catalog else { return }
+                if state?.revision != revision || forceRead {
+                    forceRead = false
+                    let payload = Payload(target: target, action: Action(request: .init(action: "read")))
+                    let reply: Reply = try await host.request("settings", payload)
+                    guard ExtensionSettings.current(host) == target, let latest = host.snapshot,
+                          catalog.matches(latest), reply.value.revision == latest.applicationRevision else {
+                        if host.snapshot != snapshot { queued = true; continue }
+                        throw NativeHostError.stale
+                    }
+                    let remote = try catalog.validated(reply.value.values)
+                    let local = catalog.values(defaults)
+                    let changes = remote.filter { local[$0.key] == baseline[$0.key] && local[$0.key] != $0.value }
+                    state = reply.value
+                    baseline = remote
+                    await catalog.apply(changes, workspace: workspace)
+                    if changes[MacPreference.alertsEnabled.definition.key] != nil,
+                       let message = workspace.notices.issue { issue = message }
+                    queued = true
+                    continue
+                }
+                let local = catalog.values(defaults)
+                let edits = local.filter { baseline[$0.key] != $0.value }
+                if !edits.isEmpty {
+                    try await save(.init(action: "set", values: edits, revision: revision), host: host, target: target)
+                    baseline = local
+                    queued = true
+                }
+            } catch {
+                // Only retry a known rejection. A lost reply must first be
+                // reconciled against the new host projection on reconnect.
+                if !reconciled, let failure = error as? NativeHostError,
+                   ["stale_target", "conflict"].contains(failure.code) {
+                    reconciled = true
+                    queued = true
+                    forceRead = true
+                    await host.refresh()
+                    continue
+                }
+                if !host.isReady { queued = true; forceRead = true }
+                issue = ExtensionSettings.message(error, writing: false)
+                return
+            }
+        }
+    }
+}

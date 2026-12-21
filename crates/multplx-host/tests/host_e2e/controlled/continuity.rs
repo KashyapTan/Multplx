@@ -16,9 +16,9 @@ fn status(host: &mut Host) -> Value {
 fn prepare(lab: &Lab) -> (Host, Value, Value) {
     let mut host = if lab.controls.join("require-personal-source").exists() {
         let mut h = lab.adopt();
-        h.main(json!({"op":"connect","provider":"codex","auth_source":"private","inherit_personal_instructions":true}));
+        h.main(json!({"op":"connect","provider":"codex","auth_source":"cli","inherit_personal_instructions":true}));
         h.select_model();
-        fs::write(personal::path(lab, "private"), "PERSONAL-FIXTURE").unwrap();
+        fs::write(personal::path(lab, "cli"), "PERSONAL-FIXTURE").unwrap();
         h
     } else {
         lab.connected()
@@ -83,8 +83,19 @@ fn verify_saved_session_without_a_model_turn() {
     assert_eq!(entry["state"], "current", "{entry}");
     assert_eq!(entry["version"], "0.177.4");
     preserved(&lab, &mut host, &before);
-    host.main(json!({"op":"connect","provider":"codex","auth_source":"private","inherit_personal_instructions":true}));
-    host.until(|s| codex(s)["state"] == "connected");
+    // The recovery probe verified the native profile and the saved thread.
+    // Reopening must not require another connection or release held text.
+    host.quit();
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(codex(&reopened)["state"], "connected");
+    assert_eq!(codex(&reopened)["account"], codex(&before)["account"]);
+    assert_eq!(codex(&reopened)["personal_instructions_approved"], true);
+    assert_eq!(
+        fs::read_to_string(personal::path(&lab, "cli")).unwrap(),
+        "PERSONAL-FIXTURE"
+    );
+    preserved(&lab, &mut host, &before);
     let item = &agent(&before, "main")["queue"][0]["id"];
     host.main(json!({"op":"edit","item_id":item,"text":"explicit continuation"}));
     assert_eq!(lab.inputs(), ["wait"]);
@@ -95,6 +106,8 @@ fn verify_saved_session_without_a_model_turn() {
         main_target(&before)["session_id"]
     );
     assert_eq!(lab.inputs(), ["wait", "explicit continuation"]);
+    cli::no_auth_changes(&lab);
+    assert_eq!(count(&lab, "thread/resume"), 2);
     assert_eq!(
         agent(&after, "main")["project_id"],
         agent(&before, "main")["project_id"]
@@ -124,6 +137,12 @@ fn rollback_before_recovery_never_loads_a_thread() {
     request["action"]["kind"] = json!("rollback");
     host.accept(request);
     assert_eq!(status(&mut host)["version"], "0.174.0");
+    let rolled_back = host.read("snapshot");
+    assert_eq!(codex(&rolled_back)["account"], codex(&before)["account"]);
+    assert_eq!(
+        main_target(&rolled_back)["session_id"],
+        main_target(&before)["session_id"]
+    );
     assert_eq!(count(&lab, "thread/resume"), 0);
     assert_eq!(lab.inputs(), ["wait"]);
     assert_eq!(
@@ -269,7 +288,7 @@ fn preflight_policy_retry_needs_a_new_request_and_fresh_consent() {
         let (mut host, before, mut retry) = prepare(&lab);
         let accounts = count(&lab, "account/read");
         let reads = count(&lab, "thread/read");
-        lab.mark("deny-chatgpt");
+        lab.mark("deny-local");
         let error = host.reject(retry.clone());
         assert!(
             error["message"].as_str().unwrap().contains("retrying"),
@@ -302,7 +321,7 @@ fn preflight_policy_retry_needs_a_new_request_and_fresh_consent() {
         host.reject(denied);
         assert_eq!(count(&lab, "account/read"), accounts);
         if fixed {
-            fs::remove_file(lab.controls.join("deny-chatgpt")).unwrap();
+            fs::remove_file(lab.controls.join("deny-local")).unwrap();
             host.accept(retry);
             assert_eq!(status(&mut host)["state"], "current");
             preserved(&lab, &mut host, &before);
@@ -317,4 +336,98 @@ fn preflight_policy_retry_needs_a_new_request_and_fresh_consent() {
         host.quit();
         lab.no_children();
     }
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn profile_replacement_stops_upgrade_before_loading_the_saved_session() {
+    let lab = Lab::new();
+    let (mut host, before, request) = prepare(&lab);
+    let profile = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    fs::rename(&profile, profile.with_extension("original")).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+    let prior = lab.events().len();
+    host.reject(request);
+    let blocked = host.read("snapshot");
+    assert_eq!(lab.events().len(), prior);
+    assert_eq!(
+        main_target(&blocked)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(
+        agent(&blocked, "main")["queue"],
+        agent(&before, "main")["queue"]
+    );
+    assert_eq!(
+        agent(&blocked, "main")["messages"],
+        agent(&before, "main")["messages"]
+    );
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(count(&lab, "thread/resume"), 0);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn missing_session_needs_explicit_replacement_and_resume_without_history_replay() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("wait");
+    let active = host.busy();
+    host.reject(json!({"op":"replace_session","target":main_target(&active)}));
+    lab.mark("finish-wait");
+    let before = host.idle();
+    let original = &main_target(&before)["session_id"];
+    assert!(original.is_string());
+    lab.mark("missing-session");
+    host.queue("saved locally");
+    let paused = host.until(|s| agent(s, "main")["paused"] == true);
+    assert_eq!(main_target(&paused)["session_id"], *original);
+    assert_eq!(agent(&paused, "main")["queue"][0]["text"], "saved locally");
+    assert!(
+        agent(&paused, "main")["reason"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert_eq!(lab.inputs(), ["wait"]);
+    host.quit();
+    lab.no_children();
+
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(
+        agent(&reopened, "main")["queue"],
+        agent(&paused, "main")["queue"]
+    );
+    let replace =
+        json!({"op":"replace_session","target":main_target(&reopened),"id":"new-session"});
+    assert_eq!(host.accept(replace.clone()), host.accept(replace));
+    let replaced = host.read("snapshot");
+    assert!(main_target(&replaced)["session_id"].is_null());
+    assert_eq!(codex(&replaced)["account"], codex(&before)["account"]);
+    assert_eq!(agent(&replaced, "main")["paused"], true);
+    assert_eq!(
+        agent(&replaced, "main")["queue"],
+        agent(&paused, "main")["queue"]
+    );
+    let history = agent(&replaced, "main")["messages"].as_array().unwrap();
+    assert!(history.starts_with(agent(&before, "main")["messages"].as_array().unwrap()));
+    host.reject(json!({"op":"resume","target":main_target(&reopened)}));
+    assert_eq!(count(&lab, "thread/start"), 1);
+    assert_eq!(lab.inputs(), ["wait"]);
+    fs::remove_file(lab.controls.join("missing-session")).unwrap();
+    host.main(json!({"op":"resume","account":codex(&replaced)["account"]}));
+    let after = host.idle();
+    assert!(main_target(&after)["session_id"].is_string());
+    assert_ne!(main_target(&after)["session_id"], *original);
+    assert_eq!(lab.inputs(), ["wait", "saved locally"]);
+    assert_eq!(count(&lab, "thread/start"), 2);
+    assert_eq!(count(&lab, "turn/start"), 2);
+    assert_eq!(count(&lab, "thread/resume"), 0);
+    host.quit();
+    cli::no_auth_changes(&lab);
+    lab.no_children();
 }

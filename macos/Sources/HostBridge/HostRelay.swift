@@ -123,11 +123,7 @@ final class HostRelay: @unchecked Sendable {
         process.executableURL = config.executable
         process.arguments = ["--home", config.home.path, "--stdio"]
         process.currentDirectoryURL = config.executable.deletingLastPathComponent()
-        process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
-                               "TMPDIR": FileManager.default.temporaryDirectory.path, "LANG": "en_US.UTF-8"]
-        // Discovery reads this as data only. Never set the host’s executable search path.
-        process.environment?["MULTPLX_DISCOVERY_PATH"] = ProcessInfo.processInfo.environment["PATH"]
-        process.environment?["MULTPLX_DISCOVERY_PROFILES"] = DiscoveryProfiles.hints()
+        process.environment = DiscoveryProfiles.hostEnvironment()
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice

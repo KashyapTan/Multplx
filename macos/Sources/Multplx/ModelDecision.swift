@@ -22,6 +22,7 @@ struct NativeModelRequest: Codable, Hashable, Identifiable, Sendable {
     struct Option: Codable, Hashable, Identifiable, Sendable {
         let id, provider, model: String
         let efforts: [String]
+        var controls: [ModelControl]?
     }
 
     let id, revision: String
@@ -103,6 +104,13 @@ struct ModelResponse: Encodable, Sendable {
     struct Choice: Encodable, Equatable, Sendable {
         let taskID, optionID: String
         var effort: String?
+        var options: [String: String]?
+
+        mutating func setOption(_ id: String, _ value: String?) {
+            var selection = options ?? [:]
+            selection[id] = value
+            options = selection.isEmpty ? nil : selection
+        }
     }
     let target: NativeTarget
     let requestID, revision: String
@@ -117,7 +125,8 @@ struct ModelResponse: Encodable, Sendable {
             guard choices.count == request.items.count, Set(choices.map(\.taskID)) == Set(request.items.map(\.id)),
                   choices.allSatisfy({ choice in
                       guard let option = request.options.first(where: { $0.id == choice.optionID }) else { return false }
-                      return choice.effort.map(option.efforts.contains) ?? true
+                      return ModelControl.supports(choice.options, controls: option.controls) &&
+                          (choice.effort.map(option.efforts.contains) ?? true)
                   }) else { return nil }
         }
         self.choices = choices

@@ -6,6 +6,7 @@ use super::*;
 mod library_tests;
 
 pub(super) struct Settings {
+    native: native::Inventory,
     home: PathBuf,
     projects: Vec<multplx_domain::project_registry::ProjectBinding>,
 }
@@ -15,6 +16,7 @@ impl Settings {
         let projects = host.store.state().projects.bindings();
         Self {
             home: host.home.clone(),
+            native: native::Inventory::capture(host.store.state()),
             projects,
         }
     }
@@ -45,7 +47,8 @@ impl Settings {
             LibraryPreviewLocal { .. } | LibraryAddLocal { .. } => {
                 crate::library::execute(&self.home, None, action)
             }
-            LibraryList { project_id }
+            NativePage { project_id, .. }
+            | LibraryList { project_id }
             | LibraryScan { project_id }
             | LibraryApply { project_id, .. }
             | LibraryRemove { project_id, .. } => {
@@ -59,7 +62,26 @@ impl Settings {
                             .ok_or("Select a registered project.")
                     })
                     .transpose()?;
-                crate::library::execute(&self.home, project, action)
+                if let NativePage { cursor, .. } = action {
+                    return self.native.append(
+                        serde_json::json!({"items":[],"warnings":[]}),
+                        project_id.as_deref(),
+                        Some(cursor),
+                    );
+                }
+                let local = crate::library::execute(&self.home, project, action);
+                if !action.is_read() {
+                    return local;
+                }
+                let value = match local {
+                    Ok(view) => view,
+                    Err(_) if self.native.has_items() => serde_json::json!({
+                        "items":[],
+                        "warnings":["The file library is unavailable. Check workspace access and refresh. Only provider items are shown."]
+                    }),
+                    Err(error) => return Err(error),
+                };
+                self.native.append(value, project_id.as_deref(), None)
             }
             _ => settings::execute(
                 &self.home,
@@ -282,7 +304,17 @@ impl Host {
             .state()
             .check(&target)
             .and_then(|_| {
-                let reply = result.map_err(Fault::from)?;
+                let mut reply = result.map_err(Fault::from)?;
+                if let Reply::Settings { value, .. } = &mut reply
+                    && let Some(stamp) =
+                        value.as_object_mut().and_then(|v| v.remove("native_stamp"))
+                    && stamp != native::Inventory::capture(self.store.state()).stamp()
+                {
+                    return Err(Fault(
+                        "stale_target",
+                        "Tool availability changed. Refresh the library.".into(),
+                    ));
+                }
                 if let Reply::Changes { changes, .. } = &reply {
                     self.check_project(&target, &changes.project_id)?;
                 }
@@ -308,6 +340,7 @@ fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
     let settings = Settings {
         home: temp.path().join("absent"),
         projects: vec![],
+        native: Default::default(),
     };
     for provider in ["codex", "claude", "cursor", "unknown"] {
         let action: SettingsAction = serde_json::from_value(serde_json::json!({
@@ -317,7 +350,7 @@ fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
         assert!(action.is_read());
         assert_eq!(
             settings.execute(&action, "read").unwrap(),
-            serde_json::json!({"candidate":null})
+            serde_json::json!({"candidate":null,"homebrew":false})
         );
     }
     assert!(

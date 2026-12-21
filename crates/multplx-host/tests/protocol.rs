@@ -432,3 +432,58 @@ fn claude_retry_requires_explicit_private_source() {
         assert!(decode(connect.clone()).is_err());
     }
 }
+
+#[test]
+fn native_setup_keeps_install_preview_and_migration_distinct() {
+    let mut install = request("adopt_provider");
+    install["install_with_homebrew"] = json!(true);
+    assert!(decode(install.clone()).is_err());
+    install["path"] = json!("");
+    assert!(decode(install.clone()).is_ok());
+    install["expected_version"] = json!("0.179.0");
+    assert!(decode(install).is_err());
+
+    let mut connect = request("connect");
+    connect["auth_source"] = json!("cli");
+    connect["preview"] = json!(true);
+    assert!(decode(connect.clone()).is_ok());
+    connect["migrate_from"] = json!("previous");
+    assert!(decode(connect.clone()).is_err());
+    connect["preview"] = json!(false);
+    assert!(decode(connect.clone()).is_ok());
+    connect["expected_account"] = json!("cli:verified");
+    assert!(decode(connect.clone()).is_ok());
+    connect["expected_account"] = json!("");
+    assert!(decode(connect).is_err());
+}
+
+#[test]
+fn provider_questions_limit_answer_bytes_without_limiting_assignment_replies() {
+    let mut answer = request("answer");
+    answer["question_id"] = json!("codex-input.1");
+    answer["text"] = json!("é".repeat(1024));
+    assert!(decode(answer.clone()).is_ok());
+    answer["text"] = json!("é".repeat(1025));
+    assert!(decode(answer.clone()).is_err());
+    answer["question_id"] = json!("inbox");
+    assert!(decode(answer).is_ok());
+}
+
+#[test]
+fn old_usage_has_no_inferred_spending_or_credit_state() {
+    let mut usage: AccountUsage =
+        serde_json::from_value(json!({"observed_at_ms": 1, "allowed": null})).unwrap();
+    assert_eq!(usage.details, UsageDetails::default());
+    assert!(
+        serde_json::to_value(&usage)
+            .unwrap()
+            .get("details")
+            .is_none()
+    );
+    usage.details.remaining_percent = Some(68);
+    usage.details.spend_limit_reached = Some(false);
+    let wire = serde_json::to_value(&usage).unwrap();
+    assert_eq!(wire["details"]["remaining_percent"], 68);
+    assert!(wire["allowed"].is_null());
+    assert_eq!(serde_json::from_value::<AccountUsage>(wire).unwrap(), usage);
+}

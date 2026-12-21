@@ -7,23 +7,40 @@ struct NativeBoundaryTests {
     // Foreground and background modes use the private host. Read-only inspection
     // must also work when opening the active workspace failed.
     private static let launches = [
+        // The optional companion reader can call only the typed gh login and GET commands.
+        "Multplx/CompanionGitHubCLI.swift": ("executable", "command.arguments"),
         "Multplx/NativeHostPipe.swift": ("executable", #"["--home",home.path,"--stdio"]"#),
         "HostBridge/HostRelay.swift": ("config.executable", #"["--home",config.home.path,"--stdio"]"#),
-        // Only the fixed system extractor may unpack a checksum-verified
-        // Cursor Agent archive. No provider executable or shell is started.
-        "Multplx/ProviderDownload.swift": (
-            #"URL(fileURLWithPath:"/usr/bin/tar")"#,
-            #"["-xzf",path.path,"--strip-components=1","--no-same-owner","-C",release.path]"#
-        ),
         "Multplx/LegacySettings.swift": (
             #"Bundle.main.bundleURL.appending(path:"Contents/MacOS/multplx-host")"#,
             #"["--inspect-legacy",path]"#
         ),
     ]
 
-    // The private host may use the caller's directory list only as a
-    // discovery hint, never as an executable search path.
-    private static let discovery = #"process.environment?["MULTPLX_DISCOVERY_PATH"] = ProcessInfo.processInfo.environment["PATH"]"#
+    @Test func scopedEnvironmentKeepsProviderConfigurationOutOfHostRuntime() throws {
+        let source = [
+            "HOME": "/untrusted", "USER": "wrong", "LOGNAME": "wrong",
+            "PATH": "/custom/bin:/usr/bin", "NODE_EXTRA_CA_CERTS": "/path with spaces/CA.pem",
+            "XDG_CONFIG_HOME": "/profile", "HTTPS_PROXY": "https://proxy.invalid",
+            "NODE_OPTIONS": "--require=anything", "NODE_TLS_REJECT_UNAUTHORIZED": "0",
+            "MULTPLX_PROVIDER_SSL_CERT_FILE": "/forged", "GITHUB_TOKEN": "private",
+            "ANTHROPIC_API_KEY": "private", "BASH_ENV": "/startup"
+        ]
+        let forwarded = DiscoveryProfiles.hostEnvironment(from: source)
+        #expect(forwarded["HOME"] != source["HOME"])
+        #expect(forwarded["MULTPLX_DISCOVERY_PATH"] == source["PATH"])
+        for key in ["NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "XDG_CONFIG_HOME"] {
+            #expect(forwarded["MULTPLX_PROVIDER_" + key] == source[key])
+        }
+        let data = try #require(forwarded["MULTPLX_DISCOVERY_PROFILES"])
+        let hints = try JSONDecoder().decode([String: String].self, from: Data(data.utf8))
+        #expect(hints == ["cursor": "/profile/cursor"])
+        for key in source.keys where key != "HOME" {
+            #expect(forwarded[key] == nil)
+        }
+        #expect(!forwarded.values.contains("private"))
+        #expect(!forwarded.values.contains("0"))
+    }
 
     // Cover all branches, including unavailable-provider and upgrade error paths.
     // The optional user terminal is its own target, reached only from the companion UI.
@@ -57,17 +74,10 @@ struct NativeBoundaryTests {
             && !code.contains("ProcessInfo.processInfo.environment")
     }
 
-    @Test func archiveBoundaryRejectsAlternateExtractorsAndInheritedEnvironment() throws {
-        let path = "Multplx/ProviderDownload.swift"
-        let (executable, arguments) = try #require(Self.launches[path])
-        func allowed(_ command: String) -> Bool {
-            Self.permittedLaunch(command, executable: executable, arguments: arguments)
+    @Test func providerSetupCannotStartProcessesOrInheritEnvironment() {
+        for file in ["ProviderSetup", "ProviderPrompt", "ProviderConnections"] {
+            #expect(!Self.forbidden(in: "let task = Process()", path: "Multplx/" + file + ".swift").isEmpty)
         }
-        let fixture = "let tar = Process()\ntar.executableURL = \(executable)\ntar.arguments = \(arguments)"
-        #expect(allowed(fixture))
-        #expect(!allowed(fixture.replacingOccurrences(of: "/usr/bin/tar", with: "/tmp/tar")))
-        #expect(!allowed(fixture.replacingOccurrences(of: "--no-same-owner", with: "--unsafe-paths")))
-        #expect(!allowed(fixture + "\ntar.environment = ProcessInfo.processInfo.environment"))
         #expect(!Self.forbidden(in: #"process.environment?["PATH"] = directories"#, path: "HostBridge/HostRelay.swift").isEmpty)
     }
 
@@ -83,22 +93,30 @@ struct NativeBoundaryTests {
                 var code = try String(contentsOf: directory.appending(path: name), encoding: .utf8)
                 if ["Multplx/NativeHostPipe.swift", "HostBridge/HostRelay.swift"].contains(path) {
                     let lines = code.components(separatedBy: "\n")
-                    let remaining = lines.filter { $0.trimmingCharacters(in: .whitespaces) != Self.discovery }
+                    let remaining = lines.filter { $0.trimmingCharacters(in: .whitespaces) != "process.environment = DiscoveryProfiles.hostEnvironment()" }
                     #expect(remaining.count == lines.count - 1)
                     code = remaining.joined(separator: "\n")
                 }
                 if path == "HostBridge/DiscoveryProfiles.swift" {
-                    // Only literal reads in the three-entry discovery map are
-                    // permitted. Provider environment writes stay forbidden.
+                    // Only the shared foreground and background relay reads these
+                    // names. Provider settings must remain inert inside the host.
                     let fields: Set<String> = [
                         #""codex": environment["CODEX_HOME"],"#,
                         #""claude": environment["CLAUDE_CONFIG_DIR"],"#,
-                        #""cursor": environment["CURSOR_CONFIG_DIR"]"#
+                        #""cursor": environment["CURSOR_CONFIG_DIR"] ?? environment["XDG_CONFIG_HOME"].map { $0 + "/cursor" }"#,
+                        #"result["MULTPLX_DISCOVERY_PATH"] = environment["PATH"]"#,
+                        #""CODEX_HOME", "CLAUDE_CONFIG_DIR", "CURSOR_CONFIG_DIR","#
                     ]
                     let lines = code.components(separatedBy: "\n")
                     let remaining = lines.filter { !fields.contains($0.trimmingCharacters(in: .whitespaces)) }
                     #expect(remaining.count == lines.count - fields.count)
                     code = remaining.joined(separator: "\n")
+                }
+                // The installation UI may name the distribution channel.
+                // All process and executable boundaries still apply.
+                if path == "Multplx/ProviderSetup.swift" || path == "Multplx/ProviderPrompt.swift" {
+                    code = code.replacingOccurrences(of: "with Homebrew (brew install --cask", with: "")
+                        .replacingOccurrences(of: #""homebrew": "Homebrew""#, with: "")
                 }
                 let hits = Self.forbidden(in: code, path: path)
                 #expect(hits.isEmpty, "Disallowed process, provider or terminal access in \(path): \(hits)")
@@ -125,9 +143,12 @@ struct NativeBoundaryTests {
 
     @Test func onlyProviderAdoptionGetsExtendedForegroundAndBackgroundDeadlines() {
         for ordinary: TimeInterval in [15, 20] {
+            let install = Data(#"{"install_with_homebrew":true}"#.utf8)
             #expect(hostRequestTimeout("adopt_provider", ordinary: ordinary) == 120)
+            #expect(hostRequestTimeout("adopt_provider", ordinary: ordinary, request: install) == 720)
             for op in ["settings", "connect", "snapshot", "hello", "adopt_provider_again"] {
                 #expect(hostRequestTimeout(op, ordinary: ordinary) == ordinary)
+                #expect(hostRequestTimeout(op, ordinary: ordinary, request: install) == ordinary)
             }
         }
     }

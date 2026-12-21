@@ -39,6 +39,7 @@ final class StatusPopupWindow: NSPanel {
     func present<Content: View>(at frame: NSRect, anchor: NSRect, statusWindow: NSWindow?,
                                 @ViewBuilder content: () -> Content) {
         guard !frame.isEmpty else { return }
+        let activation = NSApp.currentEvent?.type
         self.anchor = anchor
         let shape = RoundedRectangle(cornerRadius: 14)
         contentViewController = NSHostingController(rootView: content()
@@ -49,6 +50,8 @@ final class StatusPopupWindow: NSPanel {
         setFrame(frame, display: false)
         orderFrontRegardless()
         makeKey()
+        resolveInitialFocus(activation, assistiveNavigation: NSWorkspace.shared.isVoiceOverEnabled
+                            || NSWorkspace.shared.isSwitchControlEnabled)
 
         let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseDown) { [weak self, weak statusWindow] event in

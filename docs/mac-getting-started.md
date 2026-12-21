@@ -3,21 +3,19 @@
 Start on **Home** and tell Multplx what you'd like to get done.
 The graph shows the team, and the composer at the bottom addresses the orchestrator.
 Your main agent, the **Orchestrator**, assigns work to other agents and brings their results back to you.
-You can try it without a project or any terminal setup.
+You can try it without adding a project.
 
 ## Sign in
 
-1. Open **Multplx.app** in Finder on an Apple silicon Mac running macOS 14 or later.
-   See [availability and installation](mac-app.md#availability-and-installation) if you need a build.
-2. Choose a [provider](mac-app.md#packages-and-sign-in) and review what it will share.
-   - If Multplx finds a CLI profile, choose **Use Codex profile** or **Use Claude profile** to check and reuse its login.
-     The provider can refresh that login and save chats in your CLI history.
-     Choose **Use a separate account** to keep your login and history separate.
-   - Without a profile, choose **Sign in to Codex** or **Sign in to Claude**.
-   - Choose **Continue with Cursor** to use this workspace's private Cursor sign-in.
-   - If Multplx can't find a local installation, use the download offered for your sign-in method.
-     Multplx verifies the package and keeps a private copy.
-3. Complete any browser prompts and check your account and [plan limits](mac-app.md#costs-and-limits).
+1. Open **Multplx.app** on an Apple silicon Mac running macOS 14 or later.
+   For a [Homebrew installation](mac-app.md#availability-and-installation), use `multplx --app`.
+2. Choose Codex, Claude Code or Cursor Agent.
+   Review the [detected CLI](mac-app.md#packages-and-sign-in) and verify it if prompted.
+   If it is missing, approve installation when offered or follow the official instructions and choose **Check again**.
+3. Check the account and organization, then choose **Connect**.
+   If signed out, choose **Sign in** and follow the provider's prompts.
+   The CLI can refresh your login, save chats and run hooks and servers.
+   Your current [billing terms](mac-app.md#costs-and-limits) apply.
    For Cursor, choose **Use my Cursor plan** only if you accept possible charges.
    If prompted, choose a model for **Current chat**.
 4. If offered, choose **Skip** to start chatting or **Browse** to [review skills and MCP servers](mac-app.md#skills-and-mcp).

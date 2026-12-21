@@ -2,6 +2,8 @@ import SwiftUI
 
 struct CompanionGitHubView: View {
     let workspace: Workspace
+    @Environment(\.openURL) private var openURL
+    @State private var advanced = false
     @State private var kind: GitHubSite.Kind = .cloud
     @State private var address = ""
     @State private var client = ""
@@ -47,74 +49,192 @@ struct CompanionGitHubView: View {
             }.padding().frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.callout)
+        .onChange(of: reader.device?.code) { _, _ in
+            if let device = reader.device { openURL(device.url) }
+        }
+        .onChange(of: advanced) { _, expanded in
+            if !expanded { kind = .cloud; client = "" }
+        }
         .onChange(of: kind) { _, _ in address = ""; client = "" }
+        .onChange(of: address) { _, _ in
+            if !reader.busy && reader.connection == nil { reader.cancel() }
+        }
     }
 
     @ViewBuilder private var account: some View {
         if let connected = reader.connection {
+            let registration = connected.account.registration
             identity(connected)
             HStack(spacing: 14) {
                 Button("Disconnect", role: .destructive) { reader.disconnect() }
-                Link("Review or revoke on GitHub", destination: connected.account.registration.site.origin
-                    .appending(path: "settings/apps/authorizations"))
+                Link("Review or revoke on GitHub", destination: registration.site.origin
+                    .appending(path: registration.usesCLI ? "settings/applications" : "settings/apps/authorizations"))
             }
+            if registration.usesCLI {
+                Text("Disconnect leaves GitHub CLI signed in. Revoking on GitHub affects other CLI sessions.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            GitHubAccessView(reader: reader, usesCLI: registration.usesCLI)
         } else if reader.removal != nil {
             Text("Local credentials still need removal.")
             Button("Retry Keychain removal") { reader.disconnect() }.disabled(reader.busy)
         } else if let pending = reader.candidate {
             identity(pending)
-            Text("Confirm this account and GitHub App to save authorization in Keychain.")
+            Text(pending.account.registration.usesCLI
+                 ? "Confirm this account to list organizations and repositories. Choose which repositories Multplx can read."
+                 : "Confirm this account and GitHub App to save authorization in Keychain and list selected repositories.")
             HStack {
-                Button("Connect") { reader.confirm() }
+                Button("Connect") { reader.confirm(discoverAccess: true) }
                 Button("Cancel") { reader.cancel() }
             }.disabled(reader.busy)
         } else if reader.busy {
             if let device = reader.device {
                 Text("Enter this code only on \(device.url.host ?? "GitHub").")
                 Text(device.code).font(.title2.monospaced()).textSelection(.enabled)
-                Button("Open GitHub sign-in") { NSWorkspace.shared.open(device.url) }
+                Button("Open GitHub sign-in") { openURL(device.url) }
                 Text("Waiting for authorization…")
-            } else { ProgressView().controlSize(.small) }
+            } else {
+                ProgressView("Checking GitHub…").controlSize(.small)
+            }
             Button("Cancel") { reader.cancel() }
         } else {
+            signIn
+        }
+    }
+
+    @ViewBuilder private var signIn: some View {
+        let standard = site.map(reader.standard)
+        let choice = advanced && !client.isEmpty ? registration : standard
+        Button("Sign in with GitHub") {
+            if let choice { reader.signIn(choice) }
+        }.accessibilityIdentifier("github-sign-in").disabled(choice == nil || workspace.demo)
+        if choice?.usesCLI == true {
+            Text("Reuse the active GitHub CLI account on \(choice?.site.host ?? "GitHub") without copying credentials.")
+        } else if let choice {
+            if let account = reader.saved(choice) {
+                Button("Reconnect saved account \(String(account.id))") { reader.signIn(choice, resume: true) }
+                    .disabled(workspace.demo)
+            }
+            Button("Use existing GitHub CLI account") { reader.signIn(.init(cli: choice.site)) }
+                .disabled(workspace.demo)
+        }
+        Text("Read-only pull requests, checks, commit statuses and metadata. PR links work without signing in.")
+            .foregroundStyle(.secondary)
+        if reader.issue == .cliMissing, let installer = URL(string: "https://cli.github.com/") {
+            Link("Get GitHub CLI", destination: installer)
+        }
+        if let site, reader.issue == .cliLogin || reader.issue == .cliFailed {
+            Text("Signing in changes the active GitHub CLI account on \(site.host). GitHub CLI requests its standard repository, organization and gist permissions, including write access. Multplx only reads data.")
+            Text("GitHub CLI saves the login and may use a plain text file if secure storage is unavailable.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Continue in browser") { reader.signIn(.init(cli: site), login: true) }
+                .disabled(workspace.demo).accessibilityIdentifier("github-cli-login")
+        }
+        Button { advanced.toggle() } label: {
+            HStack {
+                AstraIcon(advanced ? "chevron-down" : "chevron-right", size: 14)
+                Text("Advanced · Enterprise or custom app")
+            }
+        }
+        .accessibilityIdentifier("github-advanced")
+        .accessibilityValue(advanced ? "Expanded" : "Collapsed")
+        if advanced {
             Picker("Host", selection: $kind) {
                 ForEach(GitHubSite.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.accessibilityIdentifier("github-host")
             if kind != .cloud {
-                TextField(kind == .regional ? "tenant.ghe.com" : "Server 3.23 HTTPS host", text: $address)
+                TextField(kind == .regional ? "tenant.ghe.com" : "Enterprise Server HTTPS host", text: $address)
+                Text("Start your organization’s SSO session before authorizing GitHub.").font(.caption)
             }
             HStack(spacing: 6) {
                 TextField("Read-only app client ID", text: $client)
                     .accessibilityIdentifier("github-client-id")
                 AstraInfoButton("GitHub App requirements") {
-                    Text("Ask your administrator for the client ID of a read-only GitHub App with device authorization enabled.")
+                    Text("Optional. Use your organization’s approved GitHub App with device authorization enabled.")
                     Text("Install it on selected repositories only.")
                 }
                 .accessibilityIdentifier("github-client-help")
             }
-            Text("Read-only access to PRs, checks, commit statuses and metadata in selected repositories.")
-                .foregroundStyle(.secondary)
             if let site {
                 Text("Sign in at \(site.origin.absoluteString)\nRead from \(site.api.absoluteString)")
                     .font(.caption).textSelection(.enabled)
+                if !client.isEmpty && registration == nil {
+                    Text("Enter a valid public client ID. Never paste a token or secret.").foregroundStyle(.orange)
+                }
+            } else {
+                Text("Enter the exact HTTPS host without a path.").foregroundStyle(.secondary)
             }
-            Button("Sign in with GitHub") {
-                if let registration { reader.signIn(registration) }
-            }.accessibilityIdentifier("github-sign-in").disabled(registration == nil || workspace.demo)
-            if let registration, let account = reader.saved(registration) {
-                Button("Reconnect saved account \(String(account.id))") { reader.signIn(registration, resume: true) }
-                    .disabled(workspace.demo)
-            }
-            if registration == nil { Text("PR links work without signing in.").font(.caption) }
         }
     }
 
     private func identity(_ connection: CompanionGitHubReader.Connection) -> some View {
         VStack(alignment: .leading) {
             Text("@\(connection.identity.user.login) · \(connection.account.registration.site.host)").bold()
-            Text("\(connection.identity.app) · app \(String(connection.identity.appID))")
-            Text("Client \(connection.account.registration.client)").font(.caption)
+            HStack {
+                Text(connection.identity.app)
+                if let appID = connection.identity.appID {
+                    Text("App \(String(appID))").foregroundStyle(.secondary)
+                        .help("Client \(connection.account.registration.client)")
+                } else if let executable = reader.cliExecutable {
+                    WorkspacePathButton(path: executable.path, actionLabel: "Copy GitHub CLI path", showsReviewButton: true)
+                }
+            }
         }.textSelection(.enabled)
+    }
+}
+
+private struct GitHubAccessView: View {
+    let reader: CompanionGitHubReader
+    let usesCLI: Bool
+    @State private var filter = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if reader.checkingAccess {
+                ProgressView("Finding repositories…").controlSize(.small)
+            } else {
+                Button("Refresh access") { reader.refreshAccess() }.disabled(reader.busy)
+            }
+            if let access = reader.access {
+                DisclosureGroup("Organizations (\(access.organizations.count))") {
+                    ForEach(access.organizations, id: \.self) { Text($0) }
+                }
+                ForEach(access.warnings.indices, id: \.self) { Text(access.warnings[$0]).foregroundStyle(.orange) }
+                if usesCLI {
+                    Text("Select repositories to read during this connection.").font(.caption)
+                }
+                if access.repositories.isEmpty {
+                    Text("No repositories found. Check repository permissions and organization SSO.")
+                } else {
+                    TextField("Filter repositories", text: $filter)
+                    let matches = access.repositories.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+                    ForEach(matches.prefix(12), id: \.self) { repository in
+                        HStack {
+                            if usesCLI {
+                                Toggle(repository.name, isOn: Binding(get: { reader.allowed.contains(repository) },
+                                    set: { reader.allow(repository, enabled: $0) }))
+                            } else {
+                                Text(repository.name)
+                            }
+                            Spacer()
+                            Button("PRs") { reader.discover(repository) }
+                                .disabled(usesCLI && !reader.allowed.contains(repository))
+                                .accessibilityLabel("Show pull requests for \(repository.name)")
+                        }.disabled(reader.busy)
+                    }
+                    if matches.count > 12 { Text("Showing 12 of \(matches.count). Filter to narrow the list.").font(.caption) }
+                    if matches.isEmpty { Text("No matching repositories.") }
+                }
+            }
+            if let list = reader.discovery {
+                Text("Open pull requests · \(list.repository.name)").font(.headline)
+                if list.items.isEmpty { Text("No open pull requests.") }
+                ForEach(list.items) { item in
+                    Button("#\(item.id.number) \(item.title)") { reader.selected = item.id }.buttonStyle(.link)
+                }
+                if list.more { Text("First \(list.items.count) shown.").font(.caption) }
+            }
+        }
     }
 }
 

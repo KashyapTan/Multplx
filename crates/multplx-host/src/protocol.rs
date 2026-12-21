@@ -14,8 +14,10 @@ mod library;
 pub use library::{LibraryChoice, LocalServer, SessionCredentials};
 pub(crate) use library::{LibraryItem, LibraryView};
 mod model_routes;
+mod native;
 pub use events::*;
 pub use model_routes::*;
+pub use native::*;
 
 pub const VERSION: u32 = 1;
 /// Pilot limits for the shared root, including the main conversation.
@@ -131,6 +133,8 @@ pub enum Command {
         target: Target,
         provider: String,
         path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        install_with_homebrew: bool,
         /// Only set when the user picked a detected installation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<String>,
@@ -178,6 +182,12 @@ pub enum Command {
     },
     Connect {
         target: Target,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preview: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_account: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        migrate_from: Option<String>,
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_source: Option<AuthSource>,
@@ -208,6 +218,8 @@ pub enum Command {
         account: String,
     },
     RefreshUsage {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discovery: bool,
         target: Target,
         provider: String,
         account: String,
@@ -240,6 +252,8 @@ pub enum Command {
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, String>,
         permission: FileAccess,
         /// An explicit Read only choice also limits future delegations when
         /// the actor already reads only. Preserve older receipt identities.
@@ -306,6 +320,9 @@ pub enum Command {
     ReadPerformance {
         target: Target,
     },
+    ReplaceSession {
+        target: Target,
+    },
     EndSession {
         target: Target,
     },
@@ -352,6 +369,29 @@ impl std::fmt::Debug for PersonalText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    Application {
+        request: Box<crate::application::Request>,
+    },
+    ReviewWorkspace {
+        provider: String,
+        conversation_id: String,
+    },
+    TrustWorkspace {
+        provider: String,
+        conversation_id: String,
+        token: String,
+    },
+    ProviderDiagnostics {
+        provider: String,
+    },
+    NativePage {
+        project_id: Option<String>,
+        cursor: String,
+    },
+    NativeApply {
+        project_id: Option<String>,
+        choices: Vec<NativeChoice>,
+    },
     PersonalInstructions {
         auth_source: AuthSource,
     },
@@ -546,6 +586,9 @@ impl SettingsAction {
                 | Self::Concurrency
                 | Self::PersonalInstructions { .. }
                 | Self::DetectProvider { .. }
+                | Self::ReviewWorkspace { .. }
+                | Self::ProviderDiagnostics { .. }
+                | Self::NativePage { .. }
                 | Self::Models
                 // Service sign-in only changes a short-lived host session.
                 // Like inspections it must never be journaled or replayed.
@@ -621,6 +664,7 @@ impl Command {
             | Self::QuitConfirmed { target, .. }
             | Self::QuitForUpdate { target, .. }
             | Self::ReadPerformance { target }
+            | Self::ReplaceSession { target }
             | Self::EndSession { target }
             | Self::Transfer { target, .. }
             | Self::Quit { target }
@@ -668,7 +712,7 @@ pub enum Reply {
     },
     Snapshot {
         id: String,
-        snapshot: Snapshot,
+        snapshot: Box<Snapshot>,
     },
     Receipt {
         id: String,
@@ -775,6 +819,8 @@ pub struct BatchItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -823,6 +869,8 @@ pub struct Preferences {
     pub providers: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
     pub permission: FileAccess,
     pub permissions: Vec<FileAccess>,
     /// Projected ceilings on agent-issued delegations. The first includes
@@ -961,8 +1009,36 @@ pub struct Evidence {
     pub target: Option<Target>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageDetails {
+    pub organization: Option<String>,
+    pub subscription: Option<String>,
+    pub billing_model: Option<String>,
+    pub currency: Option<String>,
+    pub spending_limit: Option<String>,
+    pub consumed: Option<String>,
+    pub remaining: Option<String>,
+    pub credit_balance: Option<String>,
+    pub scope: Option<String>,
+    pub remaining_percent: Option<u64>,
+    pub spend_limit_reached: Option<bool>,
+    pub rate_limit_reached: Option<bool>,
+    pub has_credits: Option<bool>,
+    pub unlimited: Option<bool>,
+    pub extra_usage_enabled: Option<bool>,
+}
+
+impl UsageDetails {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountUsage {
+    #[serde(default, skip_serializing_if = "UsageDetails::is_empty")]
+    pub details: UsageDetails,
     pub observed_at_ms: u64,
     pub allowed: Option<bool>,
     pub primary: Option<u64>,
@@ -982,7 +1058,24 @@ pub enum AuthSource {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionPreview {
+    pub account: String,
+    pub account_display: Option<String>,
+    pub organization: Option<String>,
+    pub matches_legacy: Option<bool>,
+    pub verified_at_ms: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execution_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ConnectionPreview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub controls: BTreeMap<String, Vec<ModelControl>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_source: Option<AuthSource>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1161,6 +1254,9 @@ impl Request {
             } => {
                 identifier(question_id)?;
                 nonempty(text)?;
+                if question_id.starts_with("codex-input.") && text.len() > 2048 {
+                    return Err("The provider response must be at most 2048 bytes.".into());
+                }
             }
             Command::Decide { question_id, .. } => identifier(question_id)?,
             Command::AddAttachment { path, .. }
@@ -1170,9 +1266,16 @@ impl Request {
                 path,
                 provider,
                 expected_version,
+                install_with_homebrew,
                 ..
             } => {
-                absolute_path(path)?;
+                if *install_with_homebrew {
+                    if !path.is_empty() || expected_version.is_some() {
+                        return Err("Homebrew installation cannot specify a path or version".into());
+                    }
+                } else {
+                    absolute_path(path)?;
+                }
                 identifier(provider)?;
                 if let Some(version) = expected_version {
                     identifier(version)?;
@@ -1187,8 +1290,16 @@ impl Request {
                 effort,
                 permission,
                 pin_read_only,
+                options,
                 ..
             } => {
+                if options.len() > 128 {
+                    return Err("Too many model options".into());
+                }
+                for (key, value) in options {
+                    identifier(key)?;
+                    identifier(value)?;
+                }
                 if *pin_read_only && *permission != FileAccess::ReadOnly {
                     return Err("pin_read_only requires read_only permission".into());
                 }
@@ -1251,6 +1362,21 @@ impl Request {
                 ..
             } if provider != "codex" || auth_source.is_none() => {
                 return Err("personal instructions require an explicit Codex profile".into());
+            }
+            Command::Connect {
+                provider,
+                preview,
+                expected_account,
+                migrate_from,
+                ..
+            } => {
+                identifier(provider)?;
+                for key in expected_account.iter().chain(migrate_from) {
+                    identifier(key)?;
+                }
+                if *preview && (expected_account.is_some() || migrate_from.is_some()) {
+                    return Err("Verify the CLI account before migrating.".into());
+                }
             }
             Command::VerifyAccount {
                 provider, account, ..
@@ -1351,13 +1477,31 @@ impl Request {
                             return Err("invalid personal instructions".into());
                         }
                     }
-                    SettingsAction::DetectProvider { provider } => identifier(provider)?,
+                    SettingsAction::ReviewWorkspace {
+                        provider,
+                        conversation_id,
+                    }
+                    | SettingsAction::TrustWorkspace {
+                        provider,
+                        conversation_id,
+                        ..
+                    } => {
+                        identifier(provider)?;
+                        identifier(conversation_id)?;
+                        if let SettingsAction::TrustWorkspace { token, .. } = action {
+                            archive_digest(token)?;
+                        }
+                    }
+                    SettingsAction::ProviderDiagnostics { provider }
+                    | SettingsAction::DetectProvider { provider } => identifier(provider)?,
                     SettingsAction::LibraryAddLocal { choice, .. } => {
                         crate::library::validate_choices(std::slice::from_ref(choice))?;
                         archive_digest(&choice.id)?;
                         archive_digest(&choice.revision)?;
                     }
-                    SettingsAction::LibraryList { project_id }
+                    SettingsAction::NativePage { project_id, .. }
+                    | SettingsAction::NativeApply { project_id, .. }
+                    | SettingsAction::LibraryList { project_id }
                     | SettingsAction::LibraryScan { project_id }
                     | SettingsAction::LibraryApply { project_id, .. }
                     | SettingsAction::LibraryRemove { project_id, .. } => {
@@ -1365,6 +1509,10 @@ impl Request {
                             identifier(id)?;
                         }
                         match action {
+                            SettingsAction::NativeApply { choices, .. } => {
+                                NativeChoice::validate(choices)?
+                            }
+                            SettingsAction::NativePage { cursor, .. } => identifier(cursor)?,
                             SettingsAction::LibraryApply { choices, .. } => {
                                 crate::library::validate_choices(choices)?;
                                 for choice in choices {

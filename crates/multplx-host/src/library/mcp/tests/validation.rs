@@ -69,6 +69,7 @@ fn transport_policy_rejects_bad_references_and_tool_filters_before_contact() {
         headers: Default::default(),
         literals: Default::default(),
         automatic: false,
+        options: Default::default(),
         url: "http://127.0.0.1/mcp".into(),
         bearer_env: Some("SERVICE_TOKEN".into()),
         allow: None,

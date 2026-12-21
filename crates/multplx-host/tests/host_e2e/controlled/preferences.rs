@@ -83,10 +83,16 @@ fn verified_revision_survives_restart_and_applies_to_the_next_turn_only() {
     );
     let after = h.read("snapshot");
     lab.mark("preferences-account");
-    h.main(json!({"op":"connect","provider":"codex"}));
-    let changed = h.until(|s| {
-        codex(s)["state"] == "connected" && codex(s)["account"] != codex(&after)["account"]
-    });
+    // A connected CLI cannot be silently replaced. Reverification must
+    // preserve the old recipient and fence edits after the account drifts.
+    let account = &codex(&after)["account"];
+    let connect = json!({"op":"connect","target":main_target(&after),"provider":"codex"});
+    assert_eq!(h.reject(connect)["code"], "blocked");
+    h.reject(json!({"op":"verify_account","provider":"codex","target":main_target(&after),"account":account}));
+    let changed = h.read("snapshot");
+    assert_eq!(codex(&changed)["account"], *account);
+    assert_eq!(codex(&changed)["state"], "verification_required");
+    assert_eq!(main_target(&changed), main_target(&after));
     assert_eq!(agent(&changed, "main")["preferences"]["editable"], false);
     let mut change = choice(&changed, "main");
     h.reject(change.clone());
@@ -153,7 +159,7 @@ fn saving_the_only_model_uses_its_verified_default_on_start_and_resume() {
     // Same single-model catalog and explicit preference save as the UI fixture.
     let lab = Lab::new();
     let mut h = lab.adopt();
-    h.main(json!({"op":"connect","provider":"codex","auth_source":"private"}));
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
     let s = h.until(|s| codex(s)["state"] == "connected");
     assert_eq!(codex(&s)["models"], json!(["fixture"]));
     let mut save = choice(&s, "main");

@@ -6,7 +6,7 @@ pub mod codex;
 pub mod common;
 pub mod cursor;
 pub mod cursor_bridge;
-mod driver;
+pub(crate) mod driver;
 pub(crate) mod personal;
 pub mod policy;
 pub mod registry;
@@ -65,6 +65,10 @@ pub enum Control {
         text: String,
         attachments: Vec<Attachment>,
     },
+    AnswerPrompt {
+        id: String,
+        text: String,
+    },
     Decide {
         id: String,
         allow: bool,
@@ -81,7 +85,7 @@ pub enum Control {
 impl Control {
     fn size(&self) -> usize {
         match self {
-            Self::Start { id, text } => id.len() + text.len(),
+            Self::Start { id, text } | Self::AnswerPrompt { id, text } => id.len() + text.len(),
             Self::StartAttached {
                 id,
                 text,
@@ -115,6 +119,7 @@ impl Control {
                     attachments,
                 },
             ),
+            Self::AnswerPrompt { id, text } => (Action::Respond, Input::AnswerPrompt { id, text }),
             Self::Decide { id, allow } => (Action::Respond, Input::Decide { id, allow }),
             Self::ToolResult { id, result, error } => {
                 (Action::Respond, Input::ToolResult { id, result, error })
@@ -160,7 +165,9 @@ impl From<&Control> for Permit {
             Control::CancelLogin => Self::CancelLogin,
             Control::Start { .. } | Control::StartAttached { .. } => Self::Start,
             Control::Interrupt => Self::Interrupt,
-            Control::Decide { id, .. } => Self::Decide(id.clone()),
+            Control::Decide { id, .. } | Control::AnswerPrompt { id, .. } => {
+                Self::Decide(id.clone())
+            }
             Control::ToolResult { id, .. } => Self::Tool(id.clone()),
             Control::Shutdown => Self::Shutdown,
         }
@@ -457,8 +464,10 @@ impl Worker {
         match self.receiver.try_recv() {
             Ok(message) => {
                 route.bytes -= message.bytes;
-                if matches!(message.command, Control::Decide { .. })
-                    && !route.permits.contains(&Permit::Interrupt)
+                if matches!(
+                    message.command,
+                    Control::Decide { .. } | Control::AnswerPrompt { .. }
+                ) && !route.permits.contains(&Permit::Interrupt)
                 {
                     return Ok(None);
                 }
@@ -480,7 +489,10 @@ impl Worker {
         let first = self
             .receiver
             .recv_timeout(HANDSHAKE)
-            .map_err(|_| Error::Transport)?;
+            .map_err(|failure| match failure {
+                mpsc::RecvTimeoutError::Timeout => Error::Timeout,
+                mpsc::RecvTimeoutError::Disconnected => Error::Transport,
+            })?;
         if first.target != binding.target {
             return Err(Error::Stale);
         }
@@ -524,7 +536,7 @@ impl Worker {
                 return self.run_turn(driver, binding);
             }
             if Instant::now() >= until {
-                return Err(Error::Transport);
+                return Err(Error::Timeout);
             }
             events = match self.receive(&binding.target)? {
                 Some(Control::Login) => driver.input(Input::Login)?,

@@ -1,12 +1,12 @@
 //! Offline verification for reviewed Mac arm64 archives, plus authenticated
-//! native installations. The selected package is private even when its
-//! source was a symlink to a package manager's moving generation.
+//! native installations. Only controlled test peers and old receipts
+//! use the workspace package layout.
 //!
 //! Reproduce from https://github.com/openai/codex/releases/tag/rust-v<VERSION>
 //! asset codex-package-aarch64-apple-darwin.tar.gz. Verify GitHub asset size
 //! and SHA-256 before inspecting. codex.files lists all regular files, sorted
 //! by relative name. Tree = SHA256 of "<path> <lowercase SHA256>\n" per file.
-//! No links, wrappers, extra libraries, PATH discovery or post-install steps.
+//! Never launch a discovery wrapper or execute package scripts.
 
 pub(super) mod discovery;
 mod disk;
@@ -291,8 +291,24 @@ fn run(command: &mut Command) -> Result<(), Error> {
 }
 
 fn run_with_output(command: &mut Command, output: Stdio) -> Result<(), Error> {
+    command.env_clear();
+    if command.get_program() == "/usr/bin/curl" {
+        for key in [
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ] {
+            if let Some(value) = crate::providers::driver::environment::network(key) {
+                command.env(key, value);
+            }
+        }
+    }
     let mut child = command
-        .env_clear()
         .stdout(output)
         .stderr(Stdio::null())
         .spawn()

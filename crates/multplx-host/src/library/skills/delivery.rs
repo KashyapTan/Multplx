@@ -45,7 +45,8 @@ impl Bundles {
             let Some(Payload::Skill(current)) = inspect(path).payload else {
                 return Err(UNAVAILABLE);
             };
-            if current.assets != skill.assets
+            if current.policy != skill.policy
+                || current.assets != skill.assets
                 || current.references != skill.references
                 || current.document != skill.document
                 || current.executable != skill.executable
@@ -66,6 +67,7 @@ impl Bundles {
         let root = discovery::open(temp.path(), true).map_err(|_| UNAVAILABLE)?;
         let document = skill.document.as_ref().ok_or(UNAVAILABLE)?;
         for (name, content) in std::iter::once((DOC, document))
+            .chain(skill.policy.as_ref().map(|policy| (POLICY, policy)))
             .chain(skill.references.iter().map(|(k, v)| (k.as_str(), v)))
         {
             write_file(

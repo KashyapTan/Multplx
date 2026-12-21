@@ -23,11 +23,14 @@ use std::{
 
 mod accounts;
 mod actions;
+mod application;
 mod bridge;
+mod diagnostics;
 mod events;
 mod inspection;
 mod lifecycle;
 mod model_routes;
+mod native;
 mod performance;
 mod personal;
 mod preferences;
@@ -37,6 +40,7 @@ mod servers;
 mod setup;
 mod skills;
 mod transport;
+mod trust;
 mod updates;
 mod usage;
 use provider::{Run, Update};
@@ -53,6 +57,12 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    workspace_approval: BTreeMap<String, String>,
+    #[serde(default)]
+    application: application::Configuration,
+    #[serde(default)]
+    native: native::Inventory,
     // Preserve absence through Store::open's lease publication. A missing
     // field identifies the format before users could set delegation policy.
     #[serde(
@@ -78,10 +88,6 @@ struct State {
     guidance_upgrade: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hooks_upgrade: Option<(String, String)>,
-    // Ephemeral eligibility from a rejected first-time private Claude
-    // sign-in. Never reconstruct it from a diagnostic or after a restart.
-    #[serde(skip)]
-    claude_retry_digest: Option<String>,
     operations: BTreeMap<String, setup::Operation>,
     #[serde(default)]
     pending_quits: std::collections::BTreeSet<String>,
@@ -91,6 +97,8 @@ struct State {
 /// provider default. Older chats continue to use their existing preferences.
 #[derive(Clone, Serialize, Deserialize)]
 struct AssignedEffort {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    options: BTreeMap<String, String>,
     effort: Option<String>,
 }
 
@@ -181,6 +189,9 @@ impl State {
             question_account_matches: None,
         };
         Self {
+            workspace_approval: BTreeMap::new(),
+            application: Default::default(),
+            native: Default::default(),
             default_permission: Some(FileAccess::FullAccess),
             history: Default::default(),
             upgrades: crate::upgrade::Upgrades::default(),
@@ -192,7 +203,6 @@ impl State {
             providers: BTreeMap::new(),
             guidance_upgrade: None,
             hooks_upgrade: None,
-            claude_retry_digest: None,
             operations: BTreeMap::new(),
             pending_quits: Default::default(),
             chats: BTreeMap::from([(
@@ -384,6 +394,9 @@ impl Chat {
 }
 
 struct Host {
+    previews: BTreeMap<String, setup::Account>,
+    signed_out: std::collections::BTreeSet<String>,
+    last_failure: BTreeMap<String, diagnostics::Failure>,
     // Drop owned MCP children before releasing the workspace writer lease.
     local_servers: Option<crate::library::mcp::LocalServers>,
     store: Store<State>,
@@ -421,6 +434,7 @@ impl Host {
             != lease.owner_id
         {
             state.migrate_permissions()?;
+            state.hold_legacy_profiles();
             for op in state.operations.values_mut().filter(|op| !op.completed) {
                 op.completed = true;
                 op.failed = Some(
@@ -457,6 +471,9 @@ impl Host {
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            previews: BTreeMap::new(),
+            signed_out: Default::default(),
+            last_failure: BTreeMap::new(),
             local_servers: None,
             runtime: crate::upgrade::Runtime::current(),
             registry,
@@ -488,7 +505,17 @@ impl Host {
         let mut agents: Vec<_> = state
             .chats
             .values()
-            .map(|chat| chat.project(state))
+            .map(|chat| {
+                let mut agent = chat.project(state);
+                if chat.awaiting_model.is_none()
+                    && agent.paused
+                    && !agent.queue.is_empty()
+                    && let Some(reason) = state.upgrades.blocked(&agent.provider)
+                {
+                    agent.reason = Some(reason);
+                }
+                agent
+            })
             .collect();
         agents.sort_by_key(|a| a.target.conversation_id != MAIN);
         let mut questions = state.tree.questions();
@@ -497,6 +524,7 @@ impl Host {
         }
         self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
+            application_revision: Some(state.application.revision),
             model_requests: state.model_requests(),
             inbox_counts: Some(state.counts(None, &questions)),
             owner_id: lease.owner_id.clone(),
@@ -531,6 +559,56 @@ impl Host {
     }
 
     fn handle(&mut self, req: &Request) -> Result<Reply, Fault> {
+        self.handle_approved(req, req, None)
+    }
+
+    // A confirmed proposal and its effect share a request identity and one
+    // store transaction. Retry the user's confirmation, never the effect.
+    fn handle_approved(
+        &mut self,
+        req: &Request,
+        original: &Request,
+        approved: Option<application::Configuration>,
+    ) -> Result<Reply, Fault> {
+        if approved.is_some() {
+            let confirmed = matches!(&original.command,
+                Command::Settings { action: SettingsAction::Application { request }, .. }
+                    if matches!(request.as_ref(), crate::application::Request::Decide { allow: true, .. }));
+            // The main Inbox can confirm an action for a child. The proposal
+            // binds the child target, which is checked again before dispatch.
+            let child_action = original
+                .command
+                .target()
+                .is_some_and(|t| t.conversation_id == MAIN)
+                && matches!(
+                    req.command,
+                    Command::SetPreferences { .. }
+                        | Command::Open { .. }
+                        | Command::Archive { .. }
+                        | Command::Resume { .. }
+                        | Command::Retire { .. }
+                        | Command::Cleanup { .. }
+                        | Command::Cancel { .. }
+                );
+            if !confirmed
+                || req.id != original.id
+                || (!child_action && req.command.target() != original.command.target())
+                || matches!(
+                    &req.command,
+                    Command::Settings {
+                        action: SettingsAction::Application { .. }
+                            | SettingsAction::TrustWorkspace { .. },
+                        ..
+                    }
+                )
+            {
+                return Err(Fault(
+                    "invalid_request",
+                    "The proposed operation changed.".into(),
+                ));
+            }
+            req.validate()?;
+        }
         self.store.verify()?;
         let id = req.id.clone();
         if matches!(req.command, Command::Hello) {
@@ -545,14 +623,27 @@ impl Host {
         let Some(target) = req.command.target() else {
             return Ok(Reply::Snapshot {
                 id,
-                snapshot: self.snapshot(),
+                snapshot: Box::new(self.snapshot()),
             });
         };
         let key = format!("app:{id}");
-        if let Some(prior) = self.store.lookup(&key, req)? {
+        if let Some(prior) = self.store.lookup(&key, original)? {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        if let Command::Settings {
+            action: SettingsAction::Application { request },
+            ..
+        } = &req.command
+        {
+            if target.conversation_id != MAIN {
+                return Err(Fault(
+                    "invalid_request",
+                    "Use the main conversation.".into(),
+                ));
+            }
+            return self.application(req, target, request);
+        }
         if matches!(req.command, Command::ReadPerformance { .. }) {
             if target.conversation_id != MAIN {
                 return Err(Fault(
@@ -583,6 +674,7 @@ impl Host {
                 | Command::SetPreferences { .. }
                 | Command::SetModel { .. }
                 | Command::Resume { .. }
+                | Command::ReplaceSession { .. }
         ) {
             self.recheck()?;
         }
@@ -613,6 +705,15 @@ impl Host {
         }
         let main = target.conversation_id == MAIN;
         let mut next = self.store.state().clone();
+        if let Some(configuration) = approved {
+            if next.application.revision.checked_add(1) != Some(configuration.revision) {
+                return Err(Fault(
+                    "conflict",
+                    "The proposal changed. Review it again.".into(),
+                ));
+            }
+            next.application = configuration;
+        }
         let mut control = None;
         let mut message = "Saved".to_owned();
         let mut setup = false;
@@ -641,14 +742,24 @@ impl Host {
                             .insert(id.clone(), setup::Operation::default());
                         let accepted =
                             self.store
-                                .accept(&key, req, next, "saved", "Rollback saved")?;
+                                .accept(&key, original, next, "saved", "Rollback saved")?;
                         let mut state = self.store.state().clone();
                         self.store.verify()?;
                         let result =
                             state
                                 .upgrades
                                 .rollback(&self.registry, component, expected, &agents);
-                        if result.is_ok() {
+                        // Keep only the native binding for the installation
+                        // that the registry verified and restored.
+                        if result.is_ok()
+                            && !state.providers.get(component).is_some_and(|account| {
+                                account.cli_profile.is_some()
+                                    && state
+                                        .upgrades
+                                        .prior_installation(component)
+                                        .is_some_and(|prior| prior.sha256 == account.digest)
+                            })
+                        {
                             state.providers.remove(component);
                         }
                         let op = state.operations.get_mut(&id).unwrap();
@@ -663,7 +774,13 @@ impl Host {
                         expected,
                         approve_codex_hooks,
                     } if next.upgrades.requires_resume(component) => {
-                        return self.start_upgrade(req, component, expected, *approve_codex_hooks);
+                        return self.start_upgrade(
+                            original,
+                            next,
+                            component,
+                            expected,
+                            *approve_codex_hooks,
+                        );
                     }
                     _ => message = next.upgrades.apply(action, &agents)?,
                 }
@@ -767,16 +884,21 @@ impl Host {
             }
             Command::Answer {
                 question_id, text, ..
-            } => {
+            } if !question_id.starts_with("codex-input.") => {
                 let answer = next.tree.answer(target, &key, question_id, text)?;
                 next.route(target, answer)?;
             }
-            Command::Decide {
-                question_id, allow, ..
-            } => {
+            Command::Answer { question_id, .. } | Command::Decide { question_id, .. } => {
                 let chat = next.chat(target)?;
                 if chat.queue.state() != "blocked" {
                     return Err("Permission is no longer live".to_owned().into());
+                }
+                if matches!(req.command, Command::Answer { .. })
+                    && (chat.agent.provider != "codex"
+                        || target.session_id.is_none()
+                        || target.turn_id.is_none())
+                {
+                    return Err("The provider question is no longer live.".to_owned().into());
                 }
                 let q = chat
                     .permissions
@@ -784,10 +906,22 @@ impl Host {
                     .find(|q| q.id == *question_id && q.target == *target && q.status == "pending")
                     .ok_or("Permission is no longer pending".to_owned())?;
                 q.status = "saved".into();
-                next.history.decision(target, question_id, *allow)?;
-                control = Some(Control::Decide {
-                    id: question_id.clone(),
-                    allow: *allow,
+                control = Some(match &req.command {
+                    Command::Answer { text, .. } => Control::AnswerPrompt {
+                        id: question_id.clone(),
+                        text: text.clone(),
+                    },
+                    Command::Decide { allow, .. } => {
+                        if *allow && question_id.starts_with("codex-input.") {
+                            return Err("Enter a response to this question.".to_owned().into());
+                        }
+                        next.history.decision(target, question_id, *allow)?;
+                        Control::Decide {
+                            id: question_id.clone(),
+                            allow: *allow,
+                        }
+                    }
+                    _ => unreachable!(),
                 });
             }
             Command::Cleanup { .. } if !main => message = next.cleanup(target)?,
@@ -826,7 +960,9 @@ impl Host {
             Command::Reconcile { .. } => {
                 message = self.reconcile(&mut next, req)?;
             }
-            Command::EndSession { .. } | Command::Transfer { .. } => {
+            Command::EndSession { .. }
+            | Command::ReplaceSession { .. }
+            | Command::Transfer { .. } => {
                 control = self.lifecycle(&mut next, req)?;
             }
             Command::Settings {
@@ -900,6 +1036,40 @@ impl Host {
                 // This setting lives in the tree. Publish it with the app
                 // receipt, then let normal scheduling recheck pending work.
                 next.tree.set_concurrency(*limit)?;
+            }
+            Command::Settings {
+                action:
+                    SettingsAction::ReviewWorkspace {
+                        provider,
+                        conversation_id,
+                    },
+                ..
+            } if main => {
+                return Ok(Reply::Settings {
+                    id,
+                    value: self.review_workspace(provider, conversation_id)?,
+                });
+            }
+            Command::Settings {
+                action:
+                    SettingsAction::TrustWorkspace {
+                        provider,
+                        conversation_id,
+                        token,
+                    },
+                ..
+            } if main => {
+                self.trust_workspace(&mut next, provider, conversation_id, token)?;
+                message = "Workspace approved.".into();
+            }
+            Command::Settings {
+                action: SettingsAction::ProviderDiagnostics { provider },
+                ..
+            } if main => {
+                return Ok(Reply::Settings {
+                    id,
+                    value: self.provider_diagnostics(provider)?,
+                });
             }
             Command::Settings { action, .. } if main && action.is_read() => {
                 return self.inspect(req, target);
@@ -979,13 +1149,16 @@ impl Host {
         ) {
             next.check_space()?;
         }
-        let receipt = self.store.accept(&key, req, next, "saved", &message).map_err(|e| {
+        let receipt = self.store.accept(&key, original, next, "saved", &message).map_err(|e| {
             if matches!(req.command, Command::Settings { action: SettingsAction::SavePersonalInstructions { .. }, .. }) {
                 Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
             } else { e.into() }
         })?;
         if let Command::Disconnect { provider, .. } = &req.command {
             self.diagnostics.remove(provider);
+            self.previews.remove(provider);
+            self.signed_out.remove(provider);
+            self.last_failure.remove(provider);
         }
         if matches!(req.command, Command::RemoveAttachment { .. }) {
             let _ = self.store.state().attachments.collect(&self.home);
@@ -1019,7 +1192,7 @@ impl Host {
             {
                 // A rejected launch can finish synchronously. Defer only
                 // pending operations so the client gets exactly one reply.
-                self.deferred.insert(id.clone(), req.clone());
+                self.deferred.insert(id.clone(), original.clone());
             }
         }
         self.recover_receipt(req, receipt)

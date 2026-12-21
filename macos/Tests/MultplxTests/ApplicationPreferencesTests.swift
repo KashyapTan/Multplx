@@ -1,0 +1,267 @@
+import Foundation
+import Testing
+@testable import Multplx
+
+/// Exercise the actual settings envelope and host cursor without a provider,
+/// process launch, system notifications, or persistent preferences.
+private actor ApplicationPeer: NativeHostTransport {
+    private var cursor = 1
+    private var revision = 0
+    private var values: [String: Any] = [:]
+    private var signal: (@Sendable (NativeHostChange) -> Void)?
+    private var proposal = true
+    private var approved = false
+    private(set) var actions: [String] = []
+    private(set) var edits: [Set<String>] = []
+    private var holdRead = false
+    private var resumeRead: CheckedContinuation<Void, Never>?
+    var reading: Bool { resumeRead != nil }
+
+    func change(_ fields: ApplicationValues, hold: Bool = false) {
+        holdRead = hold
+        for (key, value) in fields { values[key] = value.scalar }
+        revision += 1
+        cursor += 1
+        signal?(.changed(owner: "owner", cursor: UInt64(cursor)))
+    }
+
+    func release() {
+        holdRead = false
+        resumeRead?.resume()
+        resumeRead = nil
+    }
+
+    func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        signal = observe
+        let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let op = try #require(envelope["op"] as? String)
+        func reply(_ type: String, _ fields: [String: Any]) throws -> Data {
+            var contents = fields
+            contents["id"] = id
+            contents["type"] = type
+            contents["v"] = 1
+            return try JSONSerialization.data(withJSONObject: contents)
+        }
+        if op == "hello" || op == "snapshot" {
+            var snapshot = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(AgentFixture.snapshot())) as? [String: Any])
+            snapshot["cursor"] = cursor
+            snapshot["application_revision"] = revision
+            return try reply("snapshot", ["snapshot": snapshot])
+        }
+        try #require(op == "settings")
+        let action = try #require(envelope["action"] as? [String: Any])
+        try #require(action["kind"] as? String == "application")
+        let request = try #require(action["request"] as? [String: Any])
+        let operation = try #require(request["action"] as? String)
+        actions.append(operation)
+        switch operation {
+        case "register":
+            let fields = try #require(request["schema"] as? [String: Any])
+            let imported = try #require(request["values"] as? [String: Any])
+            #expect(Set(imported.keys) == Set(fields.keys))
+            #expect(imported["chat.text_size"] as? Int == 17)
+            values = imported
+            values["application.worker_access"] = false
+            values["application.cli_access"] = false
+        case "read":
+            if holdRead { await withCheckedContinuation { resumeRead = $0 } }
+            let pending: [[String: Any]] = proposal ? [
+                ["id": "proposal", "actor": "Agent main", "operation": "set", "summary": "Change indicator",
+                 "arguments": ["menu_bar.attention": false]]
+            ] : []
+            let history: [[String: Any]] = approved ? [
+                ["id": "proposal", "actor": "Agent main", "operation": "set", "time_ms": 123,
+                 "status": "applied", "undoable": true, "before": ["menu_bar.attention": true],
+                 "after": ["menu_bar.attention": false]]
+            ] : []
+            let state: [String: Any] = ["revision": revision, "values": values, "pending": pending, "history": history]
+            return try reply("settings", ["value": state])
+        case "set":
+            #expect(request["revision"] as? Int == revision)
+            let update = try #require(request["values"] as? [String: Any])
+            edits.append(Set(update.keys))
+            values.merge(update) { _, new in new }
+        case "decide":
+            try #require(proposal && request["id"] as? String == "proposal")
+            proposal = false
+            approved = request["allow"] as? Bool == true
+            values["menu_bar.attention"] = !approved
+        case "undo":
+            try #require(approved && request["id"] as? String == "proposal")
+            #expect(request["revision"] as? Int == revision)
+            approved = false
+            values["menu_bar.attention"] = true
+        default: throw NativeHostError.invalidFrame
+        }
+        revision += 1
+        cursor += 1
+        return try reply("receipt", ["cursor": cursor, "status": "saved", "message": "Saved"])
+    }
+}
+
+@MainActor
+struct ApplicationPreferencesTests {
+    @Test func typedCatalogIncludesEveryWidgetAndNoPrivateData() throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("fixture-private", forKey: "personalInstructions")
+        defaults.set("fixture-private", forKey: "chatReadingWidth")
+        defaults.set(90, forKey: "chatTextSize")
+        var snapshot = AgentFixture.snapshot()
+        let catalog = MacPreferenceCatalog(snapshot)
+        let values = catalog.values(defaults)
+        #expect(values.count == MacPreference.allCases.count + WidgetKind.allCases.count * WidgetField.allCases.count + 3)
+        #expect(values["chat.text_size"] == .integer(ChatLayout.textSizes.upperBound))
+        #expect(values["chat.reading_width"] == .string("comfortable"))
+        #expect(catalog.schema["notifications.enabled"]?.sensitive == true)
+        #expect(catalog.schema["widgets.review_groups.enabled"]?.scope == "workspace")
+        #expect(catalog.schema["chat.text_size"]?.validated(.integer(25)) == nil)
+        #expect(catalog.schema["appearance.theme"]?.validated(.string("unknown")) == nil)
+        #expect(catalog.schema["workspace.zoom"]?.validated(.integer(91)) == nil)
+        #expect(catalog.schema["widgets.tasks.width"]?.validated(.integer(480)) == .number(480))
+        #expect(try catalog.validated(values) == values)
+        let payload = try JSONEncoder().encode(ApplicationRequest(action: "register", schema: catalog.schema, values: values))
+        #expect(!String(decoding: payload, as: UTF8.self).contains("fixture-private"))
+        #expect(payload.count < 128 * 1024)
+        snapshot.agents.removeLast()
+        #expect(!catalog.matches(snapshot))
+    }
+
+    @Test func synchronizesBothDirectionsWithoutEchoOrLosingConcurrentEdits() async throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: peer)
+        let workspace = Workspace(demo: true, host: host, welcomeDefaults: defaults)
+        let model = workspace.application
+        model.bind(workspace)
+        await host.refresh()
+        try await waitForSettings { model.current }
+        #expect(await peer.actions == ["register", "read"])
+        #expect(model.pendingCount == 1)
+        let proposal = try #require(model.state?.pending.first)
+        model.decide(proposal, allow: true)
+        try await waitForSettings { model.current && model.pendingCount == 0 && !model.menuBarAttention }
+        #expect(!defaults.bool(forKey: "menuBarAttention"))
+        let undo = try #require(model.state?.history.first)
+        #expect(undo.before?["menu_bar.attention"] == .boolean(true))
+        model.undo(undo)
+        try await waitForSettings { model.current && model.menuBarAttention }
+        model.decide(proposal, allow: true)
+        #expect(!model.busy)
+        model.access("application.worker_access", enabled: true)
+        try await waitForSettings { model.current && model.state?.values["application.worker_access"] == .boolean(true) }
+        await peer.change(["appearance.theme": .string("black"), "graph.pause_orbits": .boolean(true),
+                           "chat.text_size": .integer(19), "workspace.zoom": .integer(110),
+                           "widgets.projects.enabled": .boolean(true), "widgets.projects.width": .integer(347)], hold: true)
+        for _ in 0..<100 {
+            if await peer.reading { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(await peer.reading)
+        defaults.set(18, forKey: "chatTextSize")
+        await peer.release()
+        try await waitForSettings { model.current && model.state?.values["chat.text_size"] == .integer(18) }
+        #expect(defaults.string(forKey: "workspaceTheme") == "black")
+        #expect(defaults.bool(forKey: "orbitReduceMotion"))
+        #expect(workspace.zoom.percent == 110)
+        let key = WidgetPreferences.key("home-main")
+        let layout = WidgetLayout(data: try #require(defaults.data(forKey: key)))
+        #expect(layout[.projects].enabled && layout[.projects].placement.width == 347)
+        #expect(await peer.edits == [["application.worker_access"], ["chat.text_size"]])
+        defaults.set(15, forKey: "consoleFontSize")
+        try await waitForSettings { model.current && model.state?.values["terminal.text_size"] == .integer(15) }
+        #expect(await peer.edits.last == ["terminal.text_size"])
+    }
+
+    @Test func proposalRowsKeepPathsSeparateAndShowEffectiveValue() {
+        let rows = ApplicationFields.rows(.object(["path": .string("/fixture/path"),
+                                                   "values": .object(["appearance.theme": .string("black")])]),
+                                          previous: ["appearance.theme": .string("orbit")])
+        #expect(rows.first?.path == true)
+        #expect(rows.last?.text == "\"orbit\" → \"black\"")
+    }
+}
+
+extension ApplicationPreferencesTests {
+    @Test func everySettingsSectionSupportsHandoffAndControlsUseTypedKeys() throws {
+        let mac = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let host = mac.deletingLastPathComponent().appending(path: "crates/multplx-host/src/host/application/operations.rs")
+        let source = try String(contentsOf: host, encoding: .utf8)
+        let sectionArray = try #require(source.components(separatedBy: "const SECTIONS:").dropFirst().first?
+            .components(separatedBy: "];").first)
+        let sections = Set(sectionArray.split(separator: "\"").enumerated().compactMap {
+            $0.offset.isMultiple(of: 2) ? nil : String($0.element)
+        })
+        #expect(sections == Set(SetupSection.allCases.map { String(describing: $0) }))
+        for section in SetupSection.allCases {
+            let proposal = ApplicationState.Proposal(id: "id", actor: "main", operation: "open_settings", summary: nil,
+                                                     arguments: ["section": .string(String(describing: section))])
+            #expect(ApplicationHandoff(proposal, github: nil) == .section(section))
+        }
+        let directory = mac.appending(path: "Sources/Multplx")
+        for file in try FileManager.default.contentsOfDirectory(atPath: directory.path) where file.hasSuffix(".swift") {
+            let code = try String(contentsOf: directory.appending(path: file), encoding: .utf8)
+            for line in code.components(separatedBy: "\n") where line.contains("@AppStorage(") {
+                #expect(line.contains("@AppStorage(MacPreference."),
+                        "Register public control keys through MacPreference before binding them in \(file).")
+            }
+        }
+    }
+
+    @Test func nativeHandoffRejectsUnknownDestinationsAndMissingIdentity() {
+        func handoff(_ operation: String, _ fields: ApplicationValues = [:]) -> ApplicationHandoff? {
+            ApplicationHandoff(.init(id: "id", actor: "main", operation: operation, summary: nil,
+                                     arguments: fields), github: nil)
+        }
+        #expect(handoff("open_tool", ["tool": .string("terminal")]) == .section(.terminal))
+        #expect(handoff("open_tool", ["tool": .string("preferences")]) == .unavailable)
+        #expect(handoff("open_settings", ["section": .string("unknown")]) == .unavailable)
+        #expect(handoff("set_background", ["enabled": .string("true")]) == .unavailable)
+        #expect(handoff("set_background", ["enabled": .boolean(true)]) == .background(true))
+        #expect(handoff("recenter_graph") == .recenter)
+        #expect(handoff("restore_menu_bar") == .restoreMenuBar)
+        #expect(handoff("github_sign_in") == .githubSignIn)
+        #expect(handoff("github_disconnect") == .unavailable)
+        #expect(handoff("github_refresh_access") == .unavailable)
+        #expect(handoff("edit_personal_instructions") == .unavailable)
+        #expect(handoff("export_diagnostics") == .exportDiagnostics)
+        #expect(handoff("choose_app_update") == .chooseUpdate)
+        #expect(handoff("inspect_legacy") == .inspectLegacy)
+        #expect(handoff("set_preferences") == nil)
+    }
+}
+
+extension ApplicationPreferencesTests {
+    @Test func deniedAlertRequestRestoresEffectiveValueWithoutAskingAgain() async throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: peer)
+        var authorizations = 0
+        let delivery = Notices.Delivery(available: true, authorize: { authorizations += 1; return false },
+                                        add: { _ in Issue.record("Unexpected notification") }, remove: { _ in })
+        let workspace = Workspace(demo: true, host: host, welcomeDefaults: defaults, noticeDelivery: delivery)
+        let model = workspace.application
+        model.bind(workspace)
+        await host.refresh()
+        try await waitForSettings { model.current }
+        let proposal = try #require(model.state?.pending.first)
+        model.decide(proposal, allow: false)
+        try await waitForSettings { model.current && model.pendingCount == 0 }
+        #expect(model.menuBarAttention)
+        await peer.change(["notifications.enabled": .boolean(true)])
+        try await waitForSettings { authorizations > 0 && model.current }
+        #expect(authorizations == 1)
+        #expect(!workspace.notices.enabled && !defaults.bool(forKey: "alertsEnabled"))
+        #expect(workspace.notices.issue != nil)
+        #expect(model.state?.values["notifications.enabled"] == .boolean(false))
+        #expect(await peer.edits == [["notifications.enabled"]])
+    }
+}

@@ -32,6 +32,12 @@ actor SettingsPeer: NativeHostTransport {
     private(set) var changes: [String] = []
     private var revision = 1
     private var cliSupport = false
+    private(set) var previews = 0
+    private var preview: [String: Any]?
+    private(set) var migration: String?
+    private var homebrew = false
+    func enableInstallation() { homebrew = true }
+
     private var authSource: String?
     private var cliMode = "ready"
     private(set) var connectSources = [String]()
@@ -97,6 +103,7 @@ actor SettingsPeer: NativeHostTransport {
         }
         if ["hello", "snapshot"].contains(operation) {
             var provider: [String: Any] = ["id": "codex", "state": state]
+            provider["preview"] = preview
             if state != "missing" { provider["version"] = version }
             if cliSupport { provider["supports_cli_login"] = true }
             if state == "connected" || state == "connecting" { provider["auth_source"] = authSource }
@@ -132,22 +139,32 @@ actor SettingsPeer: NativeHostTransport {
         }
         switch operation {
         case "connect":
+            #expect(body["auth_source"] as? String == "cli" && cliSupport)
+            if body["preview"] as? Bool == true {
+                #expect(body["approve_codex_workspace"] == nil && body["approve_codex_hooks"] == nil)
+                #expect(body["inherit_personal_instructions"] == nil && body["expected_account"] == nil)
+                previews += 1
+                if loginURL != nil {
+                    state = "signed_out"
+                } else if cliMode == "failed" {
+                    state = "failed"
+                } else {
+                    preview = ["account": binding, "account_display": "te…@ex… · Acme… · enterprise",
+                               "organization": "Ac…", "verified_at_ms": previews]
+                    if authSource == "private" { preview?["matches_legacy"] = cliMode != "mismatch" }
+                }
+                cursor += 1
+                return try reply("receipt", ["cursor": cursor, "status": "saved", "message": "Checking"])
+            }
+            #expect(body["expected_account"] as? String == preview?["account"] as? String)
+            #expect(body["inherit_personal_instructions"] as? Bool == true)
+            #expect(body["approve_codex_hooks"] as? Bool == true)
+            #expect(body["approve_codex_workspace"] as? Bool == true)
+            migration = body["migrate_from"] as? String
             connectID = id
             authSource = body["auth_source"] as? String
-            if cliSupport {
-                #expect(authSource == "cli" || authSource == "private")
-                #expect(body["inherit_personal_instructions"] as? Bool == true)
-                #expect(body["approve_codex_hooks"] as? Bool == true)
-                #expect(body["approve_codex_workspace"] as? Bool == (authSource == "cli" ? true : nil))
-            } else {
-                #expect(authSource == nil)
-                #expect(body["inherit_personal_instructions"] == nil)
-                #expect(body["approve_codex_hooks"] == nil && body["approve_codex_workspace"] == nil)
-            }
             connectSources.append(authSource ?? "legacy")
-            if authSource == "private", cliMode == "policy" {
-                return try reply("error", ["code": "invalid_state", "message": "Managed hooks require permission."])
-            }
+            preview = nil
             if authSource == "cli", cliMode == "rejected" {
                 return try reply("error", ["code": "invalid_state", "message": "A personal ChatGPT workspace is required."])
             }
@@ -158,7 +175,7 @@ actor SettingsPeer: NativeHostTransport {
                 case "failed": state = "failed"
                 case "wrong-source": authSource = "private"
                 case "unexpected-browser": break
-                default: state = "connected"
+                default: break
                 }
             }
         case "verify_account":
@@ -186,7 +203,7 @@ actor SettingsPeer: NativeHostTransport {
                 if usageMode != "unknown" { usage?["allowed"] = usageMode == "allowed" }
             }
         case "sign_out", "disconnect":
-            #expect(operation == (authSource == "cli" ? "disconnect" : "sign_out"))
+            #expect(operation == "disconnect")
             #expect(body["provider"] as? String == "codex")
             #expect(body["account"] as? String == binding)
             signOutIDs.append(id)
@@ -197,7 +214,7 @@ actor SettingsPeer: NativeHostTransport {
             case "denied":
                 return try reply("error", ["code": "invalid_state", "message": "private-account"])
             case "contradictory": break
-            default: state = "installed"
+            default: state = "installed"; authSource = nil; preview = nil
             }
         case "adopt_provider":
             let path = try #require(body["path"] as? String)
@@ -210,11 +227,13 @@ actor SettingsPeer: NativeHostTransport {
                     return try reply("error", ["code": "invalid_state", "message": "The detected installation changed."])
                 }
             } else {
-                #expect(path == "/fixture/codex")
+                if body["install_with_homebrew"] as? Bool == true {
+                    #expect(homebrew && path.isEmpty)
+                } else { #expect(path == "/fixture/codex") }
             }
             state = "installed"
             if cliMode == "revoked" { cliSupport = false }
-            version = adoption == "wrong" ? "1.2.3" : expected ?? ProviderDownload.version
+            version = adoption == "wrong" ? "1.2.3" : expected ?? "0.179.0"
         case "cancel_login":
             #expect(body["connect_id"] as? String == connectID)
             state = "signed_out"
@@ -254,6 +273,7 @@ actor SettingsPeer: NativeHostTransport {
                 await onDetect?()
                 #expect(!Task.isCancelled)
                 var value: [String: Any] = ["candidate": candidate as Any? ?? NSNull()]
+                value["homebrew"] = homebrew
                 if let profileHint {
                     value["cli_profile"] = profileHint
                     value["alternatives"] = alternatives
@@ -305,16 +325,18 @@ actor SettingsPeer: NativeHostTransport {
     let peer = SettingsPeer("missing", loginURL: "https://auth.openai.com/authorize?private=secret")
     let host = await settingsHost(peer)
     var opened = 0
-    let connections = ProviderConnections(consent: { prompt in
-        #expect(!prompt.update)
-        #expect(prompt.acquire && prompt.candidate == nil && !prompt.lookupFailed)
-        return .existing(URL(fileURLWithPath: "/fixture/codex"))
-    }, open: { _ in opened += 1; return true })
+    await peer.supportsCLI(true)
+    await host.refresh()
+    let connections = ProviderConnections(choose: { _ in URL(fileURLWithPath: "/fixture/codex") },
+                                           open: { _ in opened += 1; return true })
     connections.bind(host: host)
-    #expect(connections.status(.codex) == .missing)
+    try await waitForSettings { connections.setup.phase == .package }
     #expect(await peer.changes.isEmpty)
-    connections.connect(.codex)
-    connections.connect(.codex)
+    connections.select(.choose, from: connections.setup)
+    try await waitForSettings { connections.setup.offers(.connect) }
+    let review = connections.setup
+    connections.select(.connect, from: review)
+    connections.select(.connect, from: review)
     try await waitForSettings { connections.browser == .ready }
     #expect(opened == 0)
     connections.select(.open, from: connections.setup)
@@ -345,27 +367,18 @@ actor SettingsPeer: NativeHostTransport {
     #expect(component.actions.allSatisfy { $0.expected == "observed" && $0.component == "codex" })
 }
 
-@MainActor @Test func providerUpdateRequiresConsentThenRechecksTheNewBuild() async throws {
+@MainActor @Test func providerUpgradePreservesAccountAndInvalidatesOldReview() async throws {
     let peer = SettingsPeer("connected", version: "0.174.0")
+    await peer.supportsCLI(true, source: "cli")
     let host = await settingsHost(peer)
-    var prompts = 0
-    let connections = ProviderConnections(consent: { prompt in
-        #expect(prompt.provider == .codex && prompt.acquire && prompt.update)
-        #expect(prompt.candidate == nil)
-        prompts += 1
-        return prompts == 1 ? .cancel : .existing(URL(fileURLWithPath: "/fixture/codex"))
-    }, open: { _ in Issue.record("Unsolicited login"); return false })
+    let connections = ProviderConnections()
     connections.bind(host: host)
-    connections.updateCodex()
-    try await waitForSettings { connections.active == nil }
-    #expect(await peer.changes.isEmpty)
-    connections.updateCodex()
-    try await waitForSettings { connections.active == nil }
-    #expect(await peer.changes == ["adopt_provider", "connect"])
+    let review = try #require(connections.reviewSignOut())
+    await peer.revise()
+    await host.refresh()
+    await connections.signOut(review)
     #expect(connections.status(.codex) == .connected)
-    #expect(host.snapshot?.providers.first?.version == ProviderDownload.version)
-    connections.updateCodex()
-    #expect(connections.active == nil)
+    #expect(await peer.changes.isEmpty)
 }
 
 @MainActor @Test func concurrencyLimitUsesReviewedValueAndTarget() async throws {

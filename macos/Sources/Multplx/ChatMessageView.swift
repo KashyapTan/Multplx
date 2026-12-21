@@ -78,6 +78,17 @@ private extension ChatMarkdownBlock {
     }
 }
 
+private enum OpenChatLink: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (URL) -> Bool = { _ in false }
+}
+
+extension EnvironmentValues {
+    var openChatLink: @MainActor @Sendable (URL) -> Bool {
+        get { self[OpenChatLink.self] }
+        set { self[OpenChatLink.self] = newValue }
+    }
+}
+
 struct ChatMessageView<Actions: View>: View {
     let group: ChatMessageGroup
     let assistant: String
@@ -89,6 +100,7 @@ struct ChatMessageView<Actions: View>: View {
     @Environment(\.chatTextSize) private var textSize
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
+    @Environment(\.openChatLink) private var openChatLink
     @State private var expanded = false
     @State private var lastLink: Date?
 
@@ -231,7 +243,7 @@ struct ChatMessageView<Actions: View>: View {
                 #endif
                 lastLink = .now
                 active.wrappedValue = nil
-                openURL(url)
+                if !openChatLink(url) { openURL(url) }
                 return .handled
             })
             .background(ChatMessageHitArea(messageID: message.id) {

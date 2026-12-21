@@ -41,6 +41,13 @@ struct MacAppUpdateScope: Equatable, Sendable {
 @MainActor
 struct MacAppUpdateView: View {
     let workspace: Workspace
+    @Binding var requested: Bool
+
+    init(workspace: Workspace, requested: Binding<Bool> = .constant(false)) {
+        self.workspace = workspace
+        _requested = requested
+    }
+
     @State private var message: String?
     @State private var busy = false
 
@@ -60,6 +67,11 @@ struct MacAppUpdateView: View {
             }
             if busy { ProgressView().controlSize(.small) }
             if let message { Text(verbatim: message).textSelection(.enabled) }
+        }
+        .task {
+            guard requested else { return }
+            requested = false
+            if supported, workspace.host.isReady, !busy { choose() }
         }
     }
 
