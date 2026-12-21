@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct NativeCapability {
     /// Opaque key within a provider and kind. Never used as a public handle.
     pub id: String,
+    /// Provider-local dependencies, resolved into account-scoped IDs by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
     pub kind: String,
     pub name: String,
     pub description: String,
@@ -21,8 +24,18 @@ pub struct NativeCapability {
     pub partial: bool,
 }
 
+#[derive(Clone, Serialize)]
+pub struct NativeExclusion {
+    pub roles: Vec<String>,
+    pub conversation_id: Option<String>,
+    pub except_roles: Option<Vec<String>>,
+    pub except_conversation_id: Option<String>,
+}
+
 #[derive(Serialize)]
 pub struct NativeItem {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<NativeExclusion>,
     pub provider: String,
     pub installed: Option<bool>,
     pub enabled: Option<bool>,

@@ -318,11 +318,17 @@ mod tests {
         host.apply_workspace_approval(&target, &mut config).unwrap();
         grant(&mut host, &target);
         let mut state = host.store.state().clone();
+        let old_review = host.review_workspace("cursor", MAIN).unwrap();
+        let mut account = state.providers["cursor"].clone();
         assert!(
             host.disconnect(&mut state, "cursor", config.account.as_deref().unwrap())
                 .is_ok()
         );
+        account.connection_id = Some("reconnected".into());
+        state.providers.insert("cursor".into(), account);
         host.store.commit(state).unwrap();
+        let new_review = host.review_workspace("cursor", MAIN).unwrap();
+        assert_ne!(old_review["token"], new_review["token"]);
         host.apply_workspace_approval(&target, &mut config).unwrap();
         assert!(config.cursor_workspace_approval.is_none());
         fs::rename(&config.cwd, tmp.path().join("old")).unwrap();

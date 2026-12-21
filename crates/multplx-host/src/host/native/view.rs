@@ -10,6 +10,7 @@ pub(super) struct Row<'a> {
     pub(super) binding: &'a str,
     pub(super) item: &'a NativeCapability,
     saved: Option<&'a Assignment>,
+    exclusions: Vec<NativeExclusion>,
     pub(super) missing: bool,
 }
 
@@ -21,6 +22,7 @@ impl Row<'_> {
             self.item,
             project,
             self.missing,
+            &self.exclusions,
             self.saved.map(|s| &s.revision),
         ))
     }
@@ -31,6 +33,20 @@ impl Row<'_> {
             .or_else(|| self.item.blocked())
     }
 
+    pub(super) fn check(&self, project: Option<&str>, choice: &NativeChoice) -> Result<(), String> {
+        if choice.providers.first().map(String::as_str) != Some(self.provider)
+            || self.revision(project) != choice.revision
+            || choice.enabled && self.blocked().is_some()
+            || choice.remove
+                && !self
+                    .saved
+                    .is_some_and(|s| s.project_id.as_deref() == project)
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+
     fn render(&self, project: Option<&str>) -> LibraryItem {
         let item = self.item;
         let saved = self.saved;
@@ -39,6 +55,13 @@ impl Row<'_> {
         if !imported && saved.is_some() {
             warnings
                 .push("Inherited from workspace. Saving here overrides this project only.".into());
+        }
+        if !self.exclusions.is_empty() {
+            warnings.push("An exclusion applies to this item or a required integration. Check access for the intended role and chat.".into());
+        }
+        if imported && saved.is_some_and(|s| s.conversation_id.is_some()) {
+            warnings
+                .push("Changing the chat replaces the previous assignment in this scope.".into());
         }
         if self.missing || saved.is_some_and(|s| s.suspended) && self.blocked().is_none() {
             warnings.push("The provider inventory changed. Review the assignment again.".into());
@@ -69,6 +92,7 @@ impl Row<'_> {
             detail: detail.into(),
             native: Some(NativeItem {
                 provider: self.provider.into(),
+                exclusions: self.exclusions.clone(),
                 installed: item.installed,
                 enabled: item.enabled,
                 authenticated: item.authenticated,
@@ -124,6 +148,7 @@ impl Inventory {
                         binding: &scan.binding,
                         item,
                         saved: None,
+                        exclusions: vec![],
                         missing: false,
                     },
                 );
@@ -140,13 +165,42 @@ impl Inventory {
                 binding: &saved.binding,
                 item: &saved.item,
                 saved: None,
+                exclusions: vec![],
                 missing: saved.suspended || self.scans.contains_key(&saved.provider),
             });
             if saved.project_id.is_some() || row.saved.is_none() {
                 row.saved = Some(saved);
             }
         }
+        if !self.assignments.is_empty() {
+            for row in rows.values_mut() {
+                for id in std::iter::once(row.id).chain(row.item.parents.iter().map(String::as_str))
+                {
+                    row.exclusions
+                        .extend(self.exclusions(id, project, row.binding));
+                }
+            }
+        }
         rows
+    }
+
+    /// Render precisely the reviewed items for an application permission
+    /// request, independent of the desktop's current page or file scan.
+    pub(in crate::host) fn review(
+        &self,
+        project: Option<&str>,
+        choices: &[NativeChoice],
+    ) -> Result<Vec<Value>, String> {
+        NativeChoice::validate(choices)?;
+        let rows = self.rows(project);
+        choices
+            .iter()
+            .map(|choice| {
+                let row = rows.get(choice.id.as_str()).ok_or(STALE)?;
+                row.check(project, choice)?;
+                Ok(json!(row.render(project)))
+            })
+            .collect()
     }
 
     pub(in crate::host) fn has_items(&self) -> bool {

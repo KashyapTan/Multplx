@@ -492,6 +492,9 @@ impl Host {
         }
         Self::hold_queues(state, provider);
         state.providers.remove(provider);
+        if provider == "cursor" {
+            state.cancel_pending_workspace_approvals();
+        }
         Ok(())
     }
 
