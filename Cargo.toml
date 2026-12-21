@@ -39,6 +39,11 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
+# Opening a test host verifies the entire executable on each launch.
+# Speed up the digest while keeping workspace debug assertions and checks.
+[profile.test.package.sha2]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
