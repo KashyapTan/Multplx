@@ -247,7 +247,7 @@ struct ChatMessageView<Actions: View>: View {
                 status
             }
         }
-        .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? 4 : 6)
+        .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? ChatLayout.compactPromptInset : 6)
         .padding(.vertical, compact ? 0 : 7)
         .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
     }

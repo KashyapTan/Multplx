@@ -117,16 +117,15 @@ struct OrbitHomeChat: View {
             // Keep the same row identities when an expanded prompt grows
             // beyond the dock. Switching to a second stack loses disclosure
             // state and immediately collapses a long prompt.
-            AstraScrollView(gutter: .reserved) {
+            ChatTranscriptReader(visit: nil, messages: messages, submissions: drafts, gutter: ChatLayout.compactGutter) {
                 lines(messages, main: main, writable: writable)
                     .onGeometryChange(for: CGFloat.self, of: { min(175, $0.size.height.rounded(.up)) }) {
                         recentHeight = $0
                     }
             }
-            .defaultScrollAnchor(.bottom).scrollBounceBehavior(.basedOnSize)
-            .resumeReader(nil, messages: messages, submissions: drafts)
+            .scrollBounceBehavior(.basedOnSize)
             .frame(height: recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25))
-            .padding(AstraScrollGutter.reserved.insets(13))
+            .padding(ChatLayout.compactGutter.insets(13))
             .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bounds) { item, viewport in
                 item?.viewport = viewport
             }

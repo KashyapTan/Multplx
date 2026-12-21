@@ -202,7 +202,7 @@ struct NativeChatConversation: View {
                                       refresh: controller.refresh)
                         .chatConversationColumn().padding(.bottom, 8)
                 }
-                // A submission scrolls its row to the viewport edge. Keep
+                // A submission scrolls to the end of the transcript. Keep
                 // that edge clear of the controls even before the reply.
                 ChatSessionControls(controller: controller, agent: agent, writable: writable)
                     .chatConversationColumn().padding(.top, 8)
@@ -249,7 +249,8 @@ struct NativeChatConversation: View {
         let questions = controller.questions(for: agent)
         let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []
         return GeometryReader { geometry in
-            AstraScrollView(gutter: .reserved) {
+            ChatTranscriptReader(visit: resumeVisit, messages: messages,
+                                 submissions: controller.drafts.drafts(for: agent.target)) {
                 VStack(alignment: .leading, spacing: 20) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
                     if agent.awaitingModel {
@@ -269,7 +270,8 @@ struct NativeChatConversation: View {
                         .frame(maxWidth: .infinity)
                     }
                     ChatMessageRows(messages: messages, assistant: agent.name, lazyHistorySpacing: 20,
-                                    resumeViewport: resumeVisit == nil ? nil : geometry.size.height) { message in
+                                    resumeViewport: resumeVisit == nil ? nil : geometry.size.height,
+                                    restoredMessage: resumeVisit?.restoredMessage) { message in
                         if writable {
                             ConversationMessageActions(controller: controller, agent: agent, message: message)
                         }
@@ -295,9 +297,7 @@ struct NativeChatConversation: View {
                 .padding(.vertical, 30)
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)
             }
-            .defaultScrollAnchor(.bottom)
             .chatMessageSurface()
-            .resumeReader(resumeVisit, messages: messages, submissions: controller.drafts.drafts(for: agent.target))
         }
     }
 }

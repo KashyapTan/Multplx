@@ -15,7 +15,7 @@ struct AstraReservedGutterTests {
         let compact: Bool
 
         var body: some View {
-            AstraScrollView(gutter: .reserved) {
+            AstraScrollView(gutter: compact ? ChatLayout.compactGutter : .reserved) {
                 if compact {
                     rows
                 } else {
@@ -23,7 +23,7 @@ struct AstraReservedGutterTests {
                 }
             }
             .defaultScrollAnchor(.bottom)
-            .padding(compact ? AstraScrollGutter.reserved.insets(13) : EdgeInsets())
+            .padding(compact ? ChatLayout.compactGutter.insets(13) : EdgeInsets())
             .chatMessageSurface(compact: compact)
             .coordinateSpace(name: "reader")
         }
@@ -60,11 +60,40 @@ struct AstraReservedGutterTests {
         try #require(initial.count == 2)
         let starts = initial.map { $0.convert($0.bounds, to: view.host).minX }
         let scroll = try #require(view.views(NSScrollView.self).first)
-        let margin = compact ? max(13, AstraScrollGutter.reserved.width) : ChatLayout.columnInset
+        let margin = compact ? 13 : ChatLayout.columnInset
         let expected = min(width - margin * 2, ChatReadingWidth.comfortable.maximum)
 
-        func disclosure() -> HostedWidgetElement? {
-            view.widgetElements().first { $0.id == "chat-message-expand" && $0.role == .button }
+        // SwiftUI can omit scroll-area children from navigation order, and
+        // this icon-only button need not own a native subview. Hit-test beside
+        // the actual prompt, then measure and activate the returned AX node.
+        let prompt = try #require(initial.first(where: { $0.messageID == "ask" }))
+        func disclosure() -> AnyObject? {
+            view.host.layoutSubtreeIfNeeded()
+            let text = view.window.convertToScreen(prompt.convert(prompt.bounds, to: nil))
+            let half: CGFloat = compact ? 11 : 13
+            let point = CGPoint(x: text.maxX + 4 + half, y: text.maxY - half)
+            guard let node = view.host.accessibilityHitTest(point) as AnyObject?,
+                  node.accessibilityIdentifier?() == "chat-message-expand",
+                  node.accessibilityRole?() == .button, node.isAccessibilityEnabled?() == true else { return nil }
+            return node
+        }
+        func checkControls() throws {
+            let clip = scroll.contentView
+            let visible = clip.convert(clip.bounds, to: view.host)
+            let button = try #require(disclosure(), "Missing accessible disclosure beside the prompt")
+            let expand = try #require(button.accessibilityFrame?())
+            #expect(!expand.isEmpty)
+            let control = view.host.convert(view.window.convertFromScreen(expand), from: nil)
+            for area in initial {
+                let text = area.convert(area.bounds, to: view.host)
+                #expect(text.minX >= visible.minX && text.maxX <= visible.maxX)
+            }
+            #expect(control.minX >= visible.minX && control.maxX <= visible.maxX)
+            if compact {
+                let reply = try #require(initial.first(where: { $0.messageID == "reply" }))
+                #expect(abs(reply.convert(reply.bounds, to: view.host).minX - 13) < 1)
+                #expect(abs(control.maxX - (width - 17)) < 1)
+            }
         }
         func waitForVisibility(_ tall: Bool) async throws {
             try await view.wait(for: "reserved gutter, overflow \(tall)") {
@@ -79,19 +108,13 @@ struct AstraReservedGutterTests {
             }
             let clip = scroll.contentView
             let document = try #require(scroll.documentView)
-            let visible = clip.convert(clip.bounds, to: view.host)
-            let expand = try #require(disclosure()?.frame)
-            let control = view.host.convert(view.window.convertFromScreen(expand), from: nil)
-            for area in initial {
-                let text = area.convert(area.bounds, to: view.host)
-                #expect(text.minX >= visible.minX && text.maxX <= visible.maxX)
-            }
-            #expect(control.minX >= visible.minX && control.maxX <= visible.maxX)
+            try checkControls()
             #expect(abs(clip.bounds.minX) < 1)
             #expect(document.frame.width <= clip.frame.width + 1)
             #expect(abs(clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 100, dy: 0)).minX) < 1)
         }
 
+        try checkControls()
         try await waitForVisibility(initiallyTall)
         let bar = try #require(scroll.verticalScroller as? AstraScroller)
         for tall in [!initiallyTall, initiallyTall, false] {
@@ -116,8 +139,13 @@ struct AstraReservedGutterTests {
         }
 
         for title in ["Collapse prompt", "Expand prompt"] {
-            try #require(disclosure()).press()
-            try await view.wait(for: title) { disclosure()?.label == title }
+            let button = try #require(disclosure())
+            try #require(button.accessibilityPerformPress?() == true)
+            try await view.wait(for: title) {
+                guard let node = disclosure() else { return false }
+                return (node.accessibilityLabel?() ?? node.accessibilityTitle?()) == title
+            }
+            try checkControls()
             #expect(bar.isHidden)
         }
         // Include the first frame, hover, both threshold crossings and disclosure.

@@ -121,11 +121,18 @@ struct ResumePoint: Codable, Equatable, Identifiable {
 @MainActor final class ResumePointsVisit {
     let id: String
     var message: String?
-    var destination: String?
+    private(set) var restoredMessage: String?
+    private(set) var destination: String?
 
     init(id: String, message: String? = nil) {
         self.id = id
         self.message = message
+        restoredMessage = message
+        destination = message
+    }
+
+    func prepareReturn() {
+        restoredMessage = message
         destination = message
     }
 
@@ -156,22 +163,87 @@ extension View {
             }
         } else { self }
     }
+}
 
-    /// The same reader owns explicit resume jumps and new local submissions.
-    /// A refresh, streamed reply or delivery transition must leave readers in place.
-    @MainActor func resumeReader(_ visit: ResumePointsVisit?, messages: [ChatMessage], submissions: ChatDrafts) -> some View {
+/// Track whether the reader was at the end before the transcript or viewport
+/// changed. Scrolling away from it pauses following until the reader returns
+/// or deliberately submits another message.
+private struct ChatReaderLayout: Equatable {
+    let document: CGFloat
+    let viewport: CGFloat
+    let atEnd: Bool
+
+    init?(_ geometry: GeometryProxy) {
+        guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
+        document = geometry.size.height
+        viewport = bounds.height
+        atEnd = document <= bounds.maxY + 1
+    }
+}
+
+enum ChatReaderTarget: Hashable {
+    case document
+    case message(String)
+}
+
+@MainActor private final class ChatReaderPosition {
+    var following = true
+    private var previous: ChatReaderLayout?
+
+    func shouldFollow(_ layout: ChatReaderLayout) -> Bool {
+        defer { previous = layout }
+        guard let previous else { return false }
+        if layout.atEnd {
+            following = true
+            return false
+        }
+        if previous.document == layout.document && previous.viewport == layout.viewport {
+            following = false
+        }
+        return following
+    }
+}
+
+struct ChatTranscriptReader<Document: View>: View {
+    let visit: ResumePointsVisit?
+    let messages: [ChatMessage]
+    let submissions: ChatDrafts
+    var gutter: AstraScrollGutter = .reserved
+    @ViewBuilder var content: () -> Document
+    @State private var position = ChatReaderPosition()
+
+    var body: some View {
         let latest = ChatSubmissionAnchor(owner: ObjectIdentifier(submissions), id: submissions.latestSubmissionID)
-        return ScrollViewReader { proxy in
-            self.onAppear {
-                if let id = visit?.scrollID(for: messages) { proxy.scrollTo(id, anchor: .top) }
+        ScrollViewReader { proxy in
+            AstraScrollView(gutter: gutter) {
+                content()
+                    .overlay(alignment: .bottom) {
+                        Color.clear.frame(height: 1).allowsHitTesting(false).id(ChatReaderTarget.document)
+                    }
+                    .onGeometryChange(for: ChatReaderLayout?.self, of: { ChatReaderLayout($0) }) { layout in
+                        if let layout, position.shouldFollow(layout) {
+                            proxy.scrollTo(ChatReaderTarget.document, anchor: .bottom)
+                        }
+                    }
             }
+            .defaultScrollAnchor(visit?.restoredMessage == nil ? .bottom : .top)
+            .onDisappear { visit?.prepareReturn() }
             .onChange(of: latest) { previous, next in
-                if let id = next.destination(after: previous, in: messages) {
-                    proxy.scrollTo(id, anchor: .bottom)
+                if next.destination(after: previous, in: messages) != nil {
+                    position.following = true
+                    proxy.scrollTo(ChatReaderTarget.document, anchor: .bottom)
                 }
             }
             .onPreferenceChange(ResumeVisibleMessage.self) { id in
-                if let visit, let id, messages.contains(where: { $0.id == id }) { visit.message = id }
+                guard let visit, let id, messages.contains(where: { $0.id == id }) else { return }
+                // Wait for the first visible row so the lazy history has a valid
+                // scroll target and the initial anchor has been applied.
+                if let target = visit.scrollID(for: messages) {
+                    position.following = false
+                    proxy.scrollTo(ChatReaderTarget.message(target), anchor: .top)
+                } else {
+                    visit.message = id
+                }
             }
         }
     }

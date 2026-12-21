@@ -3,13 +3,17 @@ import SwiftUI
 
 /// Reserve the larger of the initial native track and the installed
 /// Astra track. A document can mount before AppKit installs its scrollers.
-enum AstraScrollGutter {
+enum AstraScrollGutter: Equatable {
     case automatic, reserved
+    /// The document already sets its interactive content this far inside
+    /// its trailing edge. The installed track always stays fully outside.
+    case padded(trailing: CGFloat)
 
     @MainActor var width: CGFloat {
-        guard self == .reserved else { return 0 }
-        return max(NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy),
-                   AstraScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
+        guard self != .automatic else { return 0 }
+        var native = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        if case let .padded(trailing) = self { native -= trailing }
+        return max(native, AstraScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
     }
 
     /// Take the gutter out of the trailing margin to keep centered readers
@@ -36,7 +40,7 @@ struct AstraScrollView<Content: View>: View {
     }
 
     var body: some View {
-        if axes == .vertical && gutter == .reserved {
+        if axes == .vertical && gutter != .automatic {
             // Pin the document to the outside width before the clip view is
             // tiled. No observer, state update or visibility-dependent padding.
             GeometryReader { viewport in
@@ -74,7 +78,7 @@ extension NSScrollView {
         // track can narrow the clip without updating SwiftUI's document until
         // the next content change. Drop only the reserved empty trailing strip.
         let width = contentView.bounds.width
-        if vertical, gutter == .reserved, !hasHorizontalScroller, width > 0,
+        if vertical, gutter != .automatic, !hasHorizontalScroller, width > 0,
            documentView.frame.width > width, documentView.frame.width <= width + gutter.width {
             documentView.setFrameSize(NSSize(width: width, height: documentView.frame.height))
         }
