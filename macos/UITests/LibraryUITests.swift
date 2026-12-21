@@ -404,8 +404,13 @@ extension MultplxUITests {
     func testLibraryRefreshKeepsBulkChoicesAndIsolatesOneChangedSkill() async throws {
         let app = try await launch(profile: "bulk-skills")
         try openLibrary(in: app)
-        try librarySearch("annual-report", in: app)
+        // Each fixture summary is “Read the <name> guide.” Narrow the search
+        // to the source that changes, even when it is outside the rendered rows.
+        try librarySearch("annual-report guide", in: app)
         try libraryStatus("annual-report", "Available", in: app)
+        try librarySearch("annual-report", in: app)
+        try requireSetup(app.staticTexts["Found locally · 32"].existsOrWait(timeout: 8),
+                         "Expected all 32 local skills before selecting")
         try libraryClick("library-select-visible", in: app)
         XCTAssertTrue(app.staticTexts["32 selected"].existsOrWait(timeout: 5))
         try libraryOption("Claude Code", from: "library-destinations", in: app)
@@ -434,7 +439,7 @@ extension MultplxUITests {
         try libraryClick("library-apply", in: app)
         try reviewShows("Saved 32 items.", in: app)
         try libraryStatus("annual-report-31", "Enabled", in: app)
-        try librarySearch("annual-report", in: app)
+        try librarySearch("annual-report guide", in: app)
         try libraryStatus("annual-report", "Enabled", in: app)
         try await observed([])
     }
