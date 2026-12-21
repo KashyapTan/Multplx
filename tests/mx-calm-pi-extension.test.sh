@@ -1332,6 +1332,7 @@ description: Deterministic Calm hidden-block geometry probe.
 Read both probe files, then return the final response.
 MD
   cat >"$project/geometry-provider.ts" <<'TS'
+import { existsSync } from "node:fs";
 import {
   createFauxCore,
   fauxAssistantMessage,
@@ -1342,6 +1343,15 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function (pi: ExtensionAPI): void {
+  // Pi can finish reloading between tmux captures. Keep its real reload
+  // screen visible until the test has sampled it, bounded by the existing wait.
+  pi.on("session_shutdown", async ({ reason }) => {
+    if (reason !== "reload") return;
+    const deadline = Date.now() + 6000;
+    while (!existsSync(".reload-visible") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
   const faux = createFauxCore({
     api: "calm-geometry-e2e-api",
     provider: "calm-geometry-e2e",
@@ -1418,7 +1428,9 @@ TS
       capture_geometry_viewport "$file" || true
       if grep -Fq "$transient_text" "$file" 2>/dev/null; then
         saw_transient=1
-      elif [ "$saw_transient" -eq 1 ] && grep -Fq "$final_text" "$file" 2>/dev/null; then
+        : >"$project/.reload-visible"
+      elif [ "$saw_transient" -eq 1 ] && grep -Fq "Reloaded keybindings," "$file" 2>/dev/null \
+        && grep -Fq "$final_text" "$file" 2>/dev/null; then
         return 0
       fi
       sleep 0.01
