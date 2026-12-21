@@ -421,7 +421,7 @@ test_ci_and_docs_call_the_owner() {
   if grep -Eqi 'install-treehouse|herdr' "$CI"; then fail "CI invokes a retired backend or installer"; fi
   grep -Fq 'tests-timing-aggregate:' "$CI" \
     || fail "CI must aggregate per-lane timing artifacts"
-  for budget in rust-coverage:30 tests-portable-parallel-1:15 tests-portable-parallel-2:15 tests-portable-serial:20; do
+  for budget in rust-coverage:45 tests-portable-parallel-1:15 tests-portable-parallel-2:15 tests-portable-serial:20; do
     awk -v job="${budget%:*}" -v timeout="${budget#*:}" '
       $0 == "  " job ":" { inside = 1; next }
       inside && $0 ~ /^  [[:alnum:]_-]+:$/ { exit }

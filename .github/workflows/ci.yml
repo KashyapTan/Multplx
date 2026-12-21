@@ -317,7 +317,8 @@ jobs:
   rust-coverage:
     name: Rust line coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The instrumented host matrix still had cases running at 30 minutes.
+    timeout-minutes: 45
     # Keep the measurement compiler/LLVM paired with the recorded 93% baseline.
     # Product builds, tests, lint and release packages still use latest stable.
     env:
