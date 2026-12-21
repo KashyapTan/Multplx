@@ -17,17 +17,21 @@ extension MultplxUITests {
         try requireSetup(control.existsOrWait(timeout: 10), "Missing " + id, file: file, line: line)
         try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                          "Disabled " + id, file: file, line: line)
-        // A clipped checkbox can report hittable beneath the fixed footer.
         let pane = app.windows["Multplx"].sheets.scrollViews.containing(control.elementType, identifier: id).firstMatch
-        if pane.exists {
-            for _ in 0..<6 where !pane.frame.contains(control.frame) {
-                pane.scroll(byDeltaX: 0, deltaY: control.frame.midY < pane.frame.midY ? 160 : -160)
-            }
-            try requireSetup(pane.frame.contains(control.frame), "Clipped " + id, file: file, line: line)
-        }
+        if pane.exists { try scrollIntoLibraryPane(control, id: id, pane: pane, file: file, line: line) }
         try requireSetup(ownsForeground(app) && control.wait(for: \.isHittable, toEqual: true, timeout: 5),
                          "Cannot click " + id, file: file, line: line)
         control.click()
+    }
+
+    @MainActor
+    private func scrollIntoLibraryPane(_ control: XCUIElement, id: String, pane: XCUIElement,
+                                       file: StaticString = #filePath, line: UInt = #line) throws {
+        // A clipped checkbox can report hittable beneath the fixed footer.
+        for _ in 0..<6 where !pane.frame.contains(control.frame) {
+            pane.scroll(byDeltaX: 0, deltaY: control.frame.midY < pane.frame.midY ? 160 : -160)
+        }
+        try requireSetup(pane.frame.contains(control.frame), "Clipped " + id, file: file, line: line)
     }
 
     @MainActor
@@ -179,6 +183,32 @@ extension MultplxUITests {
         try JSONDecoder().decode(Ledger.self, from: await fixtureRequest("ledger"))
     }
 
+    @MainActor
+    private func enableServerStartup(in sheet: XCUIElement, app: XCUIApplication) throws {
+        let id = "mcp-autostart"
+        let pane = sheet.scrollViews.containing(.checkBox, identifier: id).element
+        let start = pane.checkBoxes[id]
+        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
+        try scrollIntoLibraryPane(start, id: id, pane: pane)
+        try requireSetup(start.label == "Start now and when Multplx opens" && start.isEnabled,
+                         "Unexpected or disabled startup option")
+        let before = start.value
+        try requireSetup((before as? NSNumber)?.boolValue == false || before as? String == "0",
+                         "Startup must be off by default")
+        // AppKit reports the checkbox and its label as a single frame. After
+        // scrolling, XCTest can reject the whole row. Click the visible square once.
+        let bounds = pane.frame
+        let box = start.frame
+        try requireSetup(!box.isEmpty && box.width >= box.height && bounds.contains(box) && ownsForeground(app),
+                         "Startup option is outside the active MCP form")
+        pane.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: box.minX - bounds.minX + box.height / 2, dy: box.midY - bounds.minY
+        )).click()
+        let after = start.value
+        try requireSetup((after as? NSNumber)?.boolValue == true || after as? String == "1",
+                         "Clicking the startup checkbox did not enable it")
+    }
+
     @MainActor @objc
     func testLocalServerStartsOnlyAfterAddAndRestartsOnceUntilDisabled() async throws {
         let app = try await launch(profile: "startup")
@@ -200,10 +230,7 @@ extension MultplxUITests {
             field.typeText(path)
             try requireSetup(field.value as? String == path, "Unexpected fixture path")
         }
-        let start = sheet.checkBoxes["mcp-autostart"]
-        try requireSetup(start.existsOrWait(timeout: 5), "Missing startup option")
-        XCTAssertTrue((start.value as? NSNumber)?.boolValue == false || start.value as? String == "0")
-        try libraryClick("mcp-autostart", in: app)
+        try enableServerStartup(in: sheet, app: app)
         try libraryClick("mcp-submit", in: app)
         try reviewShows("Start now and when Multplx opens", in: app)
         try reviewShows("local-ledger", in: app)
@@ -213,6 +240,7 @@ extension MultplxUITests {
         captureReview("Local server before starting with Multplx", in: app)
         let pending = try await ledger()
         XCTAssertEqual(pending.state, "new", "Review ran an unapproved command")
+        XCTAssertEqual(pending.handshakes, 0)
         try libraryClick("mcp-submit", in: app)
         try reviewShows("Added ledger to Tool library.", in: app)
         try await waitForLedger("running", handshakes: 1)
