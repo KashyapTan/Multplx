@@ -5,6 +5,7 @@ struct ProviderLaunchChange: Identifiable, Sendable {
     enum Kind: Sendable { case folder(URL?), proxy(reset: Bool) }
     let kind: Kind
     let id = UUID()
+    var reviewedProxy: (String, String) = ("", "")
 
     // Block pasted credentials and query strings before review. HostBridge
     // separately validates the complete endpoint and bypass list on save.
@@ -39,16 +40,31 @@ struct ProviderLaunchChange: Identifiable, Sendable {
 }
 
 struct DiagnosticLaunchSettings: View {
+    struct Preferences {
+        var inherited: (String) -> (profile: Bool, proxy: Bool, bypass: Bool) = {
+            (NativeEnvironment.profileInherited(for: $0), NativeEnvironment.proxyInherited, NativeEnvironment.bypassInherited)
+        }
+        var read: (String) -> (profile: URL?, endpoint: String, bypass: String) = {
+            (NativeEnvironment.profile(for: $0), NativeEnvironment.proxy, NativeEnvironment.bypass)
+        }
+        var saveProfile: (URL?, String) throws -> Void = NativeEnvironment.setProfile
+        var saveProxy: (String, String) throws -> Void = NativeEnvironment.setProxy
+    }
+
     let provider: ChatHarness
+    var preferences = Preferences()
     @State private var profile: URL?
     @State private var endpoint = ""
     @State private var bypass = ""
-    @State private var storedProxy = false
+    private static let proxySaved = Notification.Name("Multplx.SharedProxySaved")
+    @State private var savedProxy = (endpoint: "", bypass: "")
+    @State private var proxyChanged = false
     @State private var pending: ProviderLaunchChange?
     @State private var message: String?
 
     var body: some View {
         AstraDisclosure("Advanced launch settings") {
+            let inherited = preferences.inherited(provider.rawValue)
             VStack(alignment: .leading, spacing: 8) {
                 Text("Use these settings when Finder can’t see your shell configuration. Existing launch variables take priority.")
                     .foregroundStyle(AstraStyle.muted)
@@ -65,43 +81,53 @@ struct DiagnosticLaunchSettings: View {
                             pending = ProviderLaunchChange(kind: .folder(url))
                         }
                     }
-                    .disabled(NativeEnvironment.profileInherited(for: provider.rawValue))
+                    .disabled(inherited.profile)
                     if let profile {
                         WorkspacePathButton(path: profile.path, actionLabel: "Copy saved profile folder path")
                         Button("Reset folder") { pending = ProviderLaunchChange(kind: .folder(nil)) }
                     }
                 }
-                if NativeEnvironment.profileInherited(for: provider.rawValue) {
+                if inherited.profile {
                     Text("The launch environment specifies this profile.").foregroundStyle(AstraStyle.muted)
                 }
                 Divider()
                 Text("Shared proxy").fontWeight(.medium)
-                if NativeEnvironment.proxyInherited {
+                if inherited.proxy {
                     Text("The launch environment specifies a proxy.").foregroundStyle(AstraStyle.muted)
                 } else {
                     Text("Use http or https with a host and port. Omit credentials and paths.")
                         .foregroundStyle(AstraStyle.muted)
                     TextField("Proxy", text: input($endpoint), prompt: Text("https://host:port"))
                         .accessibilityLabel("Shared proxy endpoint")
-                    if NativeEnvironment.bypassInherited {
+                    if inherited.bypass {
                         Text("The launch environment specifies the bypass list.").foregroundStyle(AstraStyle.muted)
                     } else {
                         TextField("Bypass", text: input($bypass), prompt: Text("Comma-separated hosts, domains or IP addresses"))
                             .accessibilityLabel("Proxy bypass list")
                     }
                 }
+                if proxyChanged {
+                    Text("The shared proxy changed in another panel. Review your edits before replacing it.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Load saved proxy") { synchronize(reload: true) }
+                }
                 HStack {
-                    if !NativeEnvironment.proxyInherited {
-                        Button("Save proxy") { pending = ProviderLaunchChange(kind: .proxy(reset: false)) }
-                            .disabled(endpoint.isEmpty)
+                    if !inherited.proxy {
+                        Button("Save proxy") {
+                            pending = ProviderLaunchChange(kind: .proxy(reset: false), reviewedProxy: savedProxy)
+                        }
+                        .disabled(endpoint.isEmpty)
                     }
-                    if storedProxy {
-                        Button("Reset proxy") { pending = ProviderLaunchChange(kind: .proxy(reset: true)) }
+                    if savedProxy != ("", "") {
+                        Button("Reset proxy") {
+                            pending = ProviderLaunchChange(kind: .proxy(reset: true), reviewedProxy: savedProxy)
+                        }
                     }
                 }
                 if let message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
             }
-            .onAppear { reload() }
+            .onAppear { synchronize() }
+            .onReceive(NotificationCenter.default.publisher(for: Self.proxySaved)) { _ in synchronize() }
             .alert(item: $pending) { change in
                 Alert(title: Text(change.title), message: Text(change.explanation(provider: provider)),
                       primaryButton: .default(Text("Apply after restart")) { apply(change) },
@@ -123,21 +149,39 @@ struct DiagnosticLaunchSettings: View {
         })
     }
 
-    private func reload() {
-        profile = NativeEnvironment.profile(for: provider.rawValue)
-        endpoint = NativeEnvironment.proxy
-        bypass = NativeEnvironment.bypass
-        storedProxy = !endpoint.isEmpty || !bypass.isEmpty
+    // A shared proxy can change while a different provider's editor is open.
+    // Refresh untouched fields, but keep drafts until explicitly reloaded.
+    private func synchronize(reload: Bool = false) {
+        let saved = preferences.read(provider.rawValue)
+        profile = saved.profile
+        let latest = (saved.endpoint, saved.bypass)
+        guard reload || latest != savedProxy else { return }
+        let edited = (endpoint, bypass) != savedProxy
+        savedProxy = latest
+        proxyChanged = edited && !reload
+        if !proxyChanged {
+            endpoint = saved.endpoint
+            bypass = saved.bypass
+            message = nil
+        }
     }
 
     private func apply(_ change: ProviderLaunchChange) {
+        if case .proxy = change.kind {
+            synchronize()
+            guard change.reviewedProxy == savedProxy else {
+                message = "The shared proxy changed during review. Check the settings and review again."
+                return
+            }
+        }
         do {
             try change.apply(provider: provider, endpoint: endpoint, bypass: bypass,
-                             saveProfile: { try NativeEnvironment.setProfile($0, for: $1) },
-                             saveProxy: { try NativeEnvironment.setProxy($0, bypass: $1) })
+                             saveProfile: preferences.saveProfile, saveProxy: preferences.saveProxy)
             switch change.kind {
-            case .folder: profile = NativeEnvironment.profile(for: provider.rawValue)
-            case .proxy: reload()
+            case .folder: profile = preferences.read(provider.rawValue).profile
+            case .proxy:
+                synchronize(reload: true)
+                NotificationCenter.default.post(name: Self.proxySaved, object: nil)
             }
             message = "Restart Multplx and its background service, then verify the account."
         } catch {
