@@ -1514,3 +1514,81 @@ extension ExtensionSettingsTests {
         #expect(!model.canApply && model.pendingApproval?.id == "codexservice")
     }
 }
+
+extension ExtensionSettingsTests {
+    @Test func libraryMountedRowsFollowAssignmentsAcrossSections() async throws {
+        // Saving and removing assignments leave source IDs and revisions intact.
+        let names = ["build-notes", "project-check"]
+        let local = try libraryScan(names.map { libraryRow($0) })
+        let managed = try libraryScan(names.map { libraryRow($0, imported: true, enabled: true) })
+        let peer = ExtensionSettingsPeer([local, .saved, managed, .saved, .saved, local])
+        let host = await peer.connect()
+        let domain = "LibraryAssignments." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        model.filters = LibraryFilters(type: "Skill", origin: .files)
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
+            width: 820, height: 760)
+        defer { view.close() }
+
+        func shows(_ status: String, add: Bool) -> Bool {
+            let elements = view.widgetElements()
+            return names.allSatisfy { name in
+                elements.contains { $0.id == "library-status-" + name && ($0.label == status || $0.value == status) }
+                    && elements.contains { $0.id == "library-add-" + name } == add
+            }
+        }
+        try await view.wait(for: "available local tools") { shows("Available", add: true) }
+        model.selectAll()
+        model.beginReview()
+        try await view.pressWidget("Add")
+        try await view.wait(for: "enabled tools without stale Add actions") { shows("Enabled", add: false) }
+        model.selectAll()
+        model.removingSelection = true
+        try await view.pressWidget("Remove")
+        try await view.wait(for: "available sources after removal") { shows("Available", add: true) }
+        #expect(await peer.kinds == ["library_scan", "library_apply", "library_scan",
+                                     "library_remove", "library_remove", "library_scan"])
+    }
+
+    @Test func libraryMountedRowReflectsProviderRefreshWithoutLeavingBrowse() async throws {
+        let sibling = nativeLibraryRow("draft-tool")
+        let peer = ExtensionSettingsPeer([
+            try libraryScan([nativeLibraryRow("lookup", authenticated: false), sibling]),
+            try libraryScan([nativeLibraryRow("lookup"), sibling])
+        ])
+        let host = await peer.connect()
+        let domain = "LibraryRefresh." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
+            width: 820, height: 760)
+        defer { view.close() }
+
+        func shows(_ status: String, retry: Bool) -> Bool {
+            let elements = view.widgetElements()
+            return elements.contains { $0.id == "library-status-lookup" && ($0.label == status || $0.value == status) }
+                && elements.contains { $0.id == "library-recheck-lookup" } == retry
+        }
+        try await view.wait(for: "authorization required") { shows("Needs sign-in", retry: true) }
+        model.selectCompatible()
+        let draft = model.selected
+        try #require(draft.count == 1 && draft["codexdraft-tool"] != nil)
+        await model.refreshNative(host: host)
+        try await view.wait(for: "authorized tool without retry") { shows("Available natively", retry: false) }
+        #expect(model.selected == draft && model.held.isEmpty)
+        #expect(await peer.kinds == ["library_scan", "library_list"])
+    }
+}

@@ -186,9 +186,7 @@ struct LibrarySettings: View {
                             empty(catalog.items.isEmpty)
                         } else {
                             selection
-                            ForEach(LibrarySection.allCases, id: \.self) { section in
-                                group(section.rawValue, items.filter { $0.section == section })
-                            }
+                            rows(items)
                         }
                     }.scrollTargetLayout().padding(.trailing, 4)
                 }.scrollBounceBehavior(.basedOnSize)
@@ -393,13 +391,34 @@ struct LibrarySettings: View {
         .help("Select compatible new items matching this search. Disabled items stay off.")
     }
 
-    @ViewBuilder private func group(_ title: String, _ items: [LibraryItem]) -> some View {
-        if !items.isEmpty {
-            Text("\(title) · \(items.count)").font(.callout.weight(.medium))
-                .foregroundStyle(AstraStyle.muted).padding(.top, 4).accessibilityAddTraits(.isHeader)
-            ForEach(items) { item in
-                LibraryRow(workspace: workspace, model: model, item: item, scope: scope(item), rescan: { rescan() }, navigate: navigate)
-                    .id(item.id).disabled(!editable)
+    // Search already orders each page by section. Keep one identity per tool
+    // as it moves between sections, including the scroll target.
+    private func rows(_ items: [LibraryItem]) -> some View {
+        let groups = Dictionary(grouping: items, by: \.section)
+        return ForEach(items) { item in
+            let group = groups[item.section]
+            CatalogRow(settings: self, id: item.id, sectionCount: group?.first?.id == item.id ? group?.count : nil)
+        }
+    }
+
+    private struct CatalogRow: View {
+        let settings: LibrarySettings
+        let id: String
+        let sectionCount: Int?
+
+        var body: some View {
+            // Observe the indexed catalog in the mounted row. Assignments can
+            // change without changing either the source ID or its revision.
+            VStack(alignment: .leading, spacing: 10) {
+                if let item = settings.model.item(id: id) {
+                    if let sectionCount {
+                        Text("\(item.section.rawValue) · \(sectionCount)").font(.callout.weight(.medium))
+                            .foregroundStyle(AstraStyle.muted).padding(.top, 4).accessibilityAddTraits(.isHeader)
+                    }
+                    LibraryRow(workspace: settings.workspace, model: settings.model, item: item,
+                               scope: settings.scope(item), rescan: { settings.rescan() }, navigate: settings.navigate)
+                        .disabled(!settings.editable)
+                }
             }
         }
     }
