@@ -669,12 +669,43 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
     // must revalidate even without a human approval breaking up the work.
     lab.mark("lookup-claude.pause");
     h.main(request);
-    h.until(|_| lab.controls.join("lookup-claude.waiting").exists());
+    // Prove the same worker can read the skill before revocation. Its
+    // worktree and provider must be ready before testing the MCP handshake.
+    let allowed = h.until(|s| {
+        let worker = agent(s, "leaf");
+        assert!(
+            worker["paused"] != true && worker["state"] != "failed",
+            "{worker}"
+        );
+        worker["messages"].as_array().unwrap().iter().any(|m| {
+            m["role"] == "system"
+                && m["status"] == "completed"
+                && m["text"] == "Automatic skill read · guide-claude"
+        })
+    });
     let observed = lab
         .events()
         .into_iter()
         .find(|e| e["event"] == "checkout")
         .unwrap();
+    assert_eq!(
+        observed["session"],
+        agent(&allowed, "leaf")["target"]["session_id"]
+    );
+    // The server owns this barrier. Let the host advance the listing and
+    // call without continuously requesting unrelated workspace snapshots.
+    let marker = lab.controls.join("lookup-claude.waiting");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < LIMIT,
+            "second tools/list not held: {:?}",
+            events(&lab)
+        );
+        thread::sleep(STEP);
+    }
+    let listings = ["lookup-claude start", "lookup-claude list"].repeat(2);
+    assert_eq!(events(&lab), listings);
     let checkout = PathBuf::from(observed["data"].as_str().unwrap());
     assert!(checkout.starts_with(&lab.path) && checkout.join(".git").is_file());
     assert_ne!(checkout, original);
@@ -701,10 +732,7 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
         .nth(1)
         .unwrap();
     assert_eq!(handle.len(), 64);
-    assert_eq!(
-        events(&lab),
-        ["lookup-claude start", "lookup-claude list"].repeat(2)
-    );
+    assert_eq!(events(&lab), listings);
 
     // On resume the same denial comes only from Claude's personal project map.
     let config = lab.path.join("home/.claude.json");
@@ -726,8 +754,5 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
     inventory(&mut h, VISIBLE);
     h.quit();
     lab.no_children();
-    assert_eq!(
-        events(&lab),
-        ["lookup-claude start", "lookup-claude list"].repeat(2)
-    );
+    assert_eq!(events(&lab), listings);
 }
