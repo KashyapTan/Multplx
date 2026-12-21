@@ -2,10 +2,20 @@
 //! selected it. Never read or copy the user's settings or credentials.
 pub(super) mod managed;
 use super::*;
+use crate::providers::registry::controlled_digest;
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
+// A pinned protocol peer is portable. The platform restriction applies
+// to the installed Claude CLI, including pre-registry login requests.
 pub(crate) fn supports_cli_login() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_os = "macos") || controlled_digest("claude").is_some()
+}
+
+pub(super) fn login_capable(config: &Config) -> bool {
+    match controlled_digest("claude") {
+        Some(pin) => config.launch_sha256() == pin,
+        None => cfg!(target_os = "macos"),
+    }
 }
 
 fn owned(path: &Path) -> Result<fs::Metadata, Error> {
@@ -49,7 +59,7 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
 }
 
 pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<String, Error> {
-    if !supports_cli_login() || config.existing_native.is_some() || config.claude_home.is_some() {
+    if !login_capable(config) || config.existing_native.is_some() || config.claude_home.is_some() {
         return Err(Error::Policy);
     }
     let digest = profile_digest(config, profile)?;
@@ -103,8 +113,7 @@ mod tests {
         assert_eq!(profile_digest(&c, &custom).unwrap(), pin);
     }
     #[test]
-    #[cfg(target_os = "macos")]
-    fn existing_profile_is_bound_to_cli_account_without_login_or_config_override() {
+    fn existing_profile_requires_a_supported_cli_or_the_exact_pinned_peer() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let profile = root.join(".claude");
@@ -118,6 +127,22 @@ mod tests {
             probe: true,
             ..Default::default()
         };
+        let peer = controlled_digest("claude");
+        if peer.is_some() || !cfg!(target_os = "macos") {
+            assert_eq!(use_cli_profile(&mut c, &profile), Err(Error::Policy));
+            let mut forged = c.clone();
+            forged.native_login = true;
+            forged.claude_home = Some(profile.clone());
+            forged.existing_native = Some(profile_digest(&c, &profile).unwrap());
+            assert!(matches!(new(&forged), Err(Error::Unsupported)));
+        }
+        if let Some(pin) = peer {
+            c.sha256 = pin.into();
+        } else if !cfg!(target_os = "macos") {
+            assert!(!supports_cli_login());
+            return;
+        }
+        assert!(supports_cli_login());
         let selected = use_cli_profile(&mut c, &profile).unwrap();
         c.existing_native = Some(selected);
         let mut a = new(&c).unwrap();

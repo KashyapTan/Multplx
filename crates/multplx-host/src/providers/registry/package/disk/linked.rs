@@ -243,3 +243,6 @@ impl Installed {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

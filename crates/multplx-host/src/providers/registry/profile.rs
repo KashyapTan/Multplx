@@ -13,16 +13,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(in crate::providers) fn controlled_digest(provider: &str) -> Option<&'static str> {
+    if !cfg!(all(feature = "host-fixtures", debug_assertions))
+        || option_env!("MULTPLX_TEST_CLI_PROFILE") != Some("1")
+    {
+        return None;
+    }
+    match provider {
+        "codex" => option_env!("MULTPLX_TEST_CODEX_SHA256"),
+        "claude" => option_env!("MULTPLX_TEST_CLAUDE_SHA256"),
+        "cursor" => option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256"),
+        _ => None,
+    }
+    .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn controlled(provider: &str) -> bool {
-    cfg!(all(feature = "host-fixtures", debug_assertions))
-        && option_env!("MULTPLX_TEST_CLI_PROFILE") == Some("1")
-        && match provider {
-            "codex" => option_env!("MULTPLX_TEST_CODEX_SHA256"),
-            "claude" => option_env!("MULTPLX_TEST_CLAUDE_SHA256"),
-            "cursor" => option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256"),
-            _ => None,
-        }
-        .is_some_and(|s| s.len() == 64)
+    super::controlled_digest(provider).is_some()
 }
 
 pub(super) fn standard() -> bool {

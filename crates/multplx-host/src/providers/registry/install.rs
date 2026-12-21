@@ -1,6 +1,6 @@
 //! Only the explicit installation operation may change the user's Homebrew
 //! prefix. Never upgrade, force-link or replace a detected installation.
-use super::{Error, Registry, detect, standard_home};
+use super::{Error, Registry, detect, package::discovery::Detection, standard_home};
 use crate::providers::driver::environment;
 use std::{
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -35,9 +35,14 @@ fn vacant(path: &Path) -> bool {
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
+const PREFIX: &str = "/opt/homebrew";
+
 pub(super) fn brew(provider: &str) -> Option<PathBuf> {
     standard_home().ok()?;
-    let prefix = Path::new("/opt/homebrew");
+    brew_at(Path::new(PREFIX), provider)
+}
+
+fn brew_at(prefix: &Path, provider: &str) -> Option<PathBuf> {
     if !vacant(&destination(&prefix.join("bin"), provider)?) {
         return None;
     }
@@ -100,20 +105,42 @@ impl Registry {
         allow_downgrade: bool,
     ) -> Result<(), Error> {
         let home = standard_home()?;
-        let program = brew(provider).ok_or(Error::Unsupported)?;
-        let installed =
-            destination(Path::new("/opt/homebrew/bin"), provider).ok_or(Error::Unsupported)?;
-        let mut command = installation(&program, provider, &home)?;
+        let (path, version) = self.install_candidate(
+            provider,
+            &home,
+            Path::new(PREFIX),
+            || detect(provider),
+            Duration::from_secs(600),
+        )?;
+        self.adopt_checked(
+            provider,
+            &path,
+            Some(&version),
+            allow_replacement,
+            allow_downgrade,
+        )
+    }
+
+    // Installation and discovery can complete independently. Only the
+    // canonical link published by this installation may be selected.
+    fn install_candidate(
+        &self,
+        provider: &str,
+        home: &Path,
+        prefix: &Path,
+        discover: impl Fn() -> Detection,
+        timeout: Duration,
+    ) -> Result<(PathBuf, String), Error> {
+        let program = brew_at(prefix, provider).ok_or(Error::Unsupported)?;
+        let installed = destination(&prefix.join("bin"), provider).ok_or(Error::Unsupported)?;
+        let mut command = installation(&program, provider, home)?;
         {
             let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
-            if !self.root.is_absolute()
-                || detect(provider).active().is_some()
-                || !vacant(&installed)
-            {
+            if !self.root.is_absolute() || discover().active().is_some() || !vacant(&installed) {
                 return Err(Error::Stale);
             }
             let mut child = command.spawn().map_err(|_| Error::Transport)?;
-            let until = Instant::now() + Duration::from_secs(600);
+            let until = Instant::now() + timeout;
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => break,
@@ -136,18 +163,12 @@ impl Registry {
                 }
             }
         }
-        let found = detect(provider);
+        let found = discover();
         let (path, version) = found.active().ok_or(Error::Unsupported)?;
         if installed.canonicalize().as_deref().ok() != Some(path) {
             return Err(Error::Stale);
         }
-        self.adopt_checked(
-            provider,
-            path,
-            Some(version),
-            allow_replacement,
-            allow_downgrade,
-        )
+        Ok((path.to_owned(), version.to_owned()))
     }
 }
 
@@ -190,5 +211,110 @@ mod tests {
         assert!(!vacant(&target));
         assert_eq!(std::fs::read_link(&target).unwrap(), grok);
         assert!(destination(tmp.path(), "agent").is_none());
+    }
+
+    use crate::providers::registry::package::discovery::discover;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    #[test]
+    fn only_an_executable_inside_the_expected_prefix_is_considered() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let prefix = home.join("prefix");
+        let bin = prefix.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("brew");
+        let external = home.join("other");
+        fs::write(&external, b"never executed").unwrap();
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&external, &tool).unwrap();
+        assert_eq!(brew_at(&prefix, "claude"), None);
+        fs::remove_file(&tool).unwrap();
+        fs::write(&tool, b"never executed").unwrap();
+        for (mode, available) in [(0o644, false), (0o777, false), (0o755, true)] {
+            fs::set_permissions(&tool, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(brew_at(&prefix, "claude").is_some(), available);
+        }
+        symlink("broken", bin.join("claude")).unwrap();
+        assert_eq!(brew_at(&prefix, "claude"), None);
+    }
+
+    #[test]
+    fn installation_detects_its_own_new_cli_and_never_adopts_a_racing_alternative() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        crate::store::private_directory(&workspace).unwrap();
+        let registry = Registry::load(&workspace);
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let program = bin.join("brew");
+        let run = |body: &str, timeout: Duration| {
+            // Only cp opens the executable for writing. Concurrent test
+            // forks inheriting a writable descriptor can cause ETXTBSY on Linux.
+            let source = program.with_extension("source");
+            fs::write(
+                &source,
+                format!("#!/bin/sh\nset -eu\n[ \"$*\" = 'install --cask claude-code' ]\n{body}\n"),
+            )
+            .unwrap();
+            let copy = Command::new("/bin/cp")
+                .env_clear()
+                .arg(source)
+                .arg(&program)
+                .output()
+                .unwrap();
+            assert!(copy.status.success(), "{copy:?}");
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            registry.install_candidate(
+                "claude",
+                &root,
+                &root,
+                || {
+                    discover(
+                        "claude",
+                        None,
+                        &[&root],
+                        [root.join("preferred"), bin.clone()].into_iter(),
+                        None,
+                    )
+                },
+                timeout,
+            )
+        };
+        let limit = Duration::from_secs(5);
+        // A concurrent installation prevents even starting the new command.
+        let lock = registry.importing.lock().unwrap();
+        assert_eq!(run("exit 77", limit), Err(Error::Busy));
+        drop(lock);
+        assert_eq!(run("exit 77", limit), Err(Error::Transport));
+        assert_eq!(
+            run("exec /bin/sleep 10", Duration::ZERO),
+            Err(Error::Uncertain)
+        );
+        assert_eq!(run("exit 0", limit), Err(Error::Unsupported));
+
+        // Inert executables outside the search path. The test program
+        // installs only symlinks beneath its disposable prefix.
+        let first = root.join("2.1.353/claude");
+        let other = root.join("3.0.0/claude");
+        for file in [&first, &other] {
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(file, b"inert").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir(root.join("preferred")).unwrap();
+        let publish = r#"/bin/ln -s ../2.1.353/claude "$HOME/bin/claude""#;
+        assert_eq!(run(publish, limit), Ok((first, "2.1.353".into())));
+        fs::remove_file(bin.join("claude")).unwrap();
+        let shadow = format!("{publish}\n/bin/ln -s ../3.0.0/claude \"$HOME/preferred/claude\"");
+        assert_eq!(run(&shadow, limit), Err(Error::Stale));
+        fs::remove_file(bin.join("claude")).unwrap();
+        assert_eq!(run("exit 77", limit), Err(Error::Stale));
+        assert!(registry.installation("claude").is_none());
+        assert!(!workspace.join("artifacts").exists());
     }
 }

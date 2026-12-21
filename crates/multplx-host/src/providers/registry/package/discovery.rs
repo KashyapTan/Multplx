@@ -112,7 +112,7 @@ pub(in crate::providers::registry) fn profile_hint(provider: &str, home: &Path) 
     })
 }
 
-fn discover(
+pub(in crate::providers::registry) fn discover(
     provider: &str,
     home: Option<&Path>,
     prefixes: &[&Path],

@@ -428,3 +428,37 @@ fn codex_standalone_needs_an_executable_mach_o_before_signature_verification() {
     .unwrap();
     assert_eq!(at(&root).unwrap().version, "unversioned");
 }
+
+#[test]
+fn unusable_path_falls_back_to_the_vendor_without_running_or_downloading_anything() {
+    let temp = tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let bin = home.join("bin");
+    sparse(&bin.join("agent-host-2.0.25"), 16);
+    symlink("agent-host-2.0.25", bin.join("agent")).unwrap();
+    sparse(&bin.join("cursor-agent"), 16);
+    let vendor = home.join(".local/share/cursor-agent/versions/2028.02.29-next");
+    for name in [
+        "cursor-agent",
+        "node",
+        "index.js",
+        "cursor-agent-worker-sea",
+    ] {
+        sparse(&vendor.join(name), 32);
+    }
+    let search = || discover("cursor", Some(&home), &[], [bin.clone()].into_iter(), None);
+    let found = search();
+    let candidate = found.candidate.unwrap();
+    assert!(candidate.requires_download);
+    assert_eq!(candidate.origin, "vendor");
+    assert_eq!(candidate.path, vendor.join("cursor-agent"));
+    assert!(found.rejected.iter().any(|r| r.reason == "grok"));
+    assert!(found.rejected.iter().any(|r| r.reason == "shim"));
+    fs::rename(&vendor, vendor.with_file_name("2026.12.15-99da7c2")).unwrap();
+    assert!(!search().candidate.unwrap().requires_download);
+    assert_eq!(
+        fs::read_link(bin.join("agent")).unwrap(),
+        Path::new("agent-host-2.0.25")
+    );
+    assert!(!home.join(".cursor").exists());
+}

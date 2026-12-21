@@ -139,7 +139,8 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         || config.retry_private_login
         || config.discovery && (!config.probe || config.account.is_none())
         || config.native_login
-            && (!config.probe
+            && (!profile::login_capable(config)
+                || !config.probe
                 || config.usage_only
                 || config.private_login
                 || config.account.is_some()

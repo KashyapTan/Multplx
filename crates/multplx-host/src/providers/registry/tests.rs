@@ -16,6 +16,27 @@ fn setup() -> (TempDir, Registry, PathBuf) {
     (temp, registry, file)
 }
 
+#[test]
+fn test_transport_cannot_select_the_real_home_or_invoke_the_real_installer() {
+    let (_temp, registry, _) = setup();
+    assert!(!profile::standard());
+    assert_eq!(standard_home(), Err(Error::Unsupported));
+    assert!(controlled_digest("unknown").is_none());
+    for provider in ["codex", "claude", "cursor"] {
+        assert_eq!(install::brew(provider), None);
+        assert_eq!(
+            registry.install_with_homebrew(provider, false, false),
+            Err(Error::Unsupported)
+        );
+        if !cfg!(all(feature = "host-fixtures", debug_assertions))
+            || option_env!("MULTPLX_TEST_CLI_PROFILE") != Some("1")
+        {
+            assert!(controlled_digest(provider).is_none());
+            assert!(!Registry::supports_cli_login(provider));
+        }
+    }
+}
+
 fn target() -> Target {
     Target {
         owner_id: "a".into(),
@@ -254,7 +275,7 @@ fn installed_profile_hint_refreshes_without_opening_login_files_or_following_red
     );
 }
 
-fn linked_package(root: &Path) -> PathBuf {
+pub(super) fn linked_package(root: &Path) -> PathBuf {
     let src = root.join("bin/codex");
     fs::create_dir_all(src.parent().unwrap()).unwrap();
     fs::write(&src, PEER).unwrap();

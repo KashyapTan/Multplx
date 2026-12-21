@@ -245,6 +245,40 @@ fn simultaneous_launchers_admit_a_single_writer() {
     owner.quit();
 }
 
+// A controlled build can have all peers, only Codex (UI), or none.
+// Advertising their capabilities must not require the production OS.
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+#[test]
+fn controlled_fixture_login_capabilities_follow_only_compile_time_pins() {
+    let lab = Lab::new();
+    let mut host = lab.launch();
+    let snapshot = host.read("hello");
+    let providers = snapshot["providers"].as_array().unwrap();
+    for (id, pin) in [
+        ("codex", option_env!("MULTPLX_TEST_CODEX_SHA256")),
+        ("claude", option_env!("MULTPLX_TEST_CLAUDE_SHA256")),
+        ("cursor", option_env!("MULTPLX_TEST_CURSOR_NODE_SHA256")),
+    ] {
+        let expected = option_env!("MULTPLX_TEST_CLI_PROFILE") == Some("1")
+            && pin.is_some_and(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+        let provider = providers.iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(
+            provider["supports_cli_login"] == true,
+            expected,
+            "{id} {provider}"
+        );
+        assert_ne!(provider["supports_private_login"], true);
+        assert!(provider["account"].is_null());
+        if !expected {
+            let refusal = host.reject(json!({"op":"connect","provider":id,
+                "auth_source":"cli","target":main_target(&snapshot)}));
+            assert_eq!(refusal["code"], "unsupported", "{id}");
+        }
+    }
+    assert!(lab.controls.read_dir().unwrap().next().is_none());
+    host.quit();
+}
+
 #[cfg(not(all(feature = "host-fixtures", debug_assertions)))]
 #[test]
 fn regular_host_does_not_adopt_a_controlled_peer() {
