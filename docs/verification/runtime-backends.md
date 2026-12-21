@@ -10,10 +10,20 @@ Treat the following as evidence for specific boundaries.
 | Check | What it establishes | What remains outside its scope |
 | --- | --- | --- |
 | `cargo test --locked -p multplx-host --test native_guidance` | Role inventory, library argument names and types, first-turn context, stale revision and read-only refusal, private catalog and workflow parsing | Provider instruction delivery and automatic workflow execution |
+| `cargo test --locked -p multplx-host --test host_transport` | Slow pipe readers, lease contention, truncated input and closed output | Installed background service and real sleep or wake |
+| `cargo test --locked -p multplx-host --lib host::delivery::` | Message identity, late sends and restart reconciliation | Provider acceptance or external side effects |
+| `cargo test --locked -p multplx-host --lib host::native::` | Partial inventories, changed scope and stale pages | Live tool access and organization policy |
 | `cargo test --locked -p multplx-host --test host_shutdown` | Old clients, replaced generations and newly arrived work prevent a stale shutdown | Signed updates and system service registration |
 | `cargo test --locked -p multplx-host --lib host::lifecycle::` | Session identity, selected-chat pause, parent transfer, lease recovery and refusal of unresolved work | Live provider continuation |
 | `bash crates/multplx-host/tests/host_e2e.sh` | Controlled provider exchanges over private pipes | Live accounts, billing and production provider permissions |
 | `./macos/build.sh` followed by `./macos/test-bundle.sh` | Development bundle, local signatures, copied resources and helper integrity | Developer ID distribution, notarization, Finder quarantine and installed service continuity |
+
+For the [Mac recovery tests](../../macos/Tests/MultplxTests/HostRecoveryTests.swift), set `MX_TEST_PRIVATE_HOST` to the absolute path of the current checkout's built `multplx-host` executable.
+Run `./macos/test.sh --jobs 2 --force-resolved-versions --filter 'HostRecoveryTests|PipeIsolationTests|ConversationRecoveryTests'`.
+The lease test starts two host clients against one temporary workspace.
+Scripted peers exercise delayed replies, interrupted connections and wake handling without requiring the Mac to sleep.
+The [conversation tests](../../macos/Tests/MultplxTests/ConversationRecoveryTests.swift) check draft continuity in open views and rejection of mismatched assignments.
+Verify recovery separately in a running app with a temporary workspace and check for duplicate messages after reconnecting.
 
 At the December 2026 Mac integration checkpoint, the Xcode build passed with Swift 6.4.4.
 Seven host unit checks and two shutdown pipe checks passed at `c71f974`.
@@ -41,7 +51,7 @@ Run `bash crates/multplx-host/tests/host_e2e.sh` to include the [library cases](
 The providers are scripted peers.
 The [local MCP server](../../crates/multplx-host/tests/fixtures/library_server.py) is a separate process.
 Each origin supplies a skill, a supporting reference and a lookup server.
-The [peer](../../crates/multplx-host/examples/host_e2e/library.rs) must read the reference and use its value in an approved lookup to produce the expected answer.
+The [peer](../../crates/multplx-host/examples/host_e2e/library.rs) must read the reference and use its value in an authorized lookup to produce the expected answer.
 
 On macOS the December 19 suite paired each of the three origins with private Codex, Claude Code and Cursor Agent destinations and shared Codex and Claude Code profiles.
 The main chat and a delegated researcher each ran before and after host restart.

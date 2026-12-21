@@ -8,8 +8,30 @@ Foreground connections use private pipes.
 A verified background service can relay the same requests.
 An unavailable owner leaves writes unavailable.
 The selected agent's current binding includes the owner, conversation, attempt, generation, revision and live execution.
+The [transport](../crates/multplx-host/src/host/transport.rs) checks the owner's lease and routes slow inspections separately from workspace writes.
+An inspection can time out without terminating the connection.
+The [Mac client](../macos/Sources/Multplx/NativeHostStore.swift) checks connection health independently and verifies the workspace and snapshot cursor before allowing writes after reconnection.
+
 A durable receipt acknowledges a request without claiming provider completion.
-After disconnection the app refreshes the snapshot and preserves uncertain submissions.
+The composer saves each submission locally before dispatch and tracks its request ID through the queue, provider startup and transcript.
+[Conversation recovery](../macos/Sources/Multplx/ConversationRecovery.swift) can preserve the open view across a verified owner change.
+Actions still require the current target and cannot use that display match to resubmit an old request.
+For an uncertain submission, [`inspect_send`](../crates/multplx-host/src/host/delivery.rs) checks the original ID against the current conversation and stored receipts.
+Before returning `not_saved`, the host records that outcome against the ID so a delayed send cannot take effect after an explicit retry.
+
+[Discovery](../crates/multplx-host/src/host/native/discovery.rs) can publish partial results for display while the host verifies the provider and account.
+The [integration inventory](../crates/multplx-host/src/host/native/integrations.rs) projects access by provider, project, role and conversation for MCP settings and Tool library.
+File definitions, provider reports and saved rules have separate identities even when their names match.
+The host rechecks the assignment, permissions and applicable policy at execution.
+[Successful tool use](../crates/multplx-host/src/host/observations.rs) contributes up to 256 recent records scoped to the original account and workspace.
+These records omit tool arguments and results, confer no permissions and cannot establish a live connection after restart.
+
+[Inbox](../crates/multplx-host/src/host/application/inbox.rs) reads pending application changes and their outcomes from the same records used by Settings.
+A decision updates the event for that proposal.
+The host rechecks the caller, target and eligibility when applying the change.
+New work requires an open chain of coordinators.
+The [assignment checks](../crates/multplx-host/src/host/lifecycle/assignment.rs) allow the user to accept an existing verified result even after a coordinator closes.
+[Graph visibility](mac-app.md#home-and-direct-conversations) is independent of [assignment completion and retirement](mac-app.md#finish-or-keep-an-assignment).
 
 The host supplies a private role-specific digest alongside the first request.
 Tools are scoped to that role and assignment.

@@ -27,6 +27,12 @@ The [2026.10.01-e373342 release archive](https://downloads.cursor.com/lab/2026.1
 The executable names `agent` and `cursor-agent` can point to the same installation.
 The package identity matters because newer CLIs may use the same names.
 
+The [runtime marker check](../../crates/multplx-host/src/providers/registry/package/runtime.rs) handles Cursor's temporary `.running/<pid>` files separately from the verified package contents.
+Only the package root can contain this marker directory.
+The check requires safe permissions, current-user ownership and empty regular files with one link and a positive decimal process ID as the name.
+A marker can outlive its process and grants no authority.
+Run `cargo test --locked -p multplx-host --lib cursor_` for the [concurrent package checks](../../crates/multplx-host/src/providers/registry/package/disk/linked/tests.rs), including invalid markers, changed scripts and redirected aliases.
+
 On December 20, 2026, both 2026.10.01-e373342 and the SHA-256 verified 2026.12.15-99da7c2 download ran on macOS with network access denied.
 Each run used a disposable HOME, an isolated CURSOR_CONFIG_DIR and the file credential store.
 With an empty profile and with a synthetic API key alone, `status --format json` returned the same `unauthenticated` result.
