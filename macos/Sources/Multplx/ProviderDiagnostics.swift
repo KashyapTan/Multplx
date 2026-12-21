@@ -15,7 +15,7 @@ struct ProviderDiagnostics: Decodable, Sendable {
             switch category {
             case "signed_out", "invalid_auth", "credential_mode", "workspace_trust", "environment", "certificate", "proxy", "timeout", "outage",
                  "transport", "metadata", "organization_policy", "permission", "hooks", "tools", "installation",
-                 "model", "quota", "billing", "recovery", "busy", "protocol", "configuration": category
+                 "model", "quota", "billing", "recovery", "busy", "protocol", "oversize", "configuration": category
             default: "unknown"
             }
         }

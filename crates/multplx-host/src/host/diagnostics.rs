@@ -166,7 +166,13 @@ impl Failure {
                 true,
                 "Wait for the active operation to finish, then retry.",
             ),
-            Protocol | Oversize => (
+            Oversize => (
+                "oversize",
+                "CLI response size",
+                false,
+                "The CLI response exceeded the supported limit. Review the provider catalog and report repeated failures.",
+            ),
+            Protocol => (
                 "protocol",
                 "CLI response",
                 true,
@@ -278,6 +284,8 @@ mod tests {
             Error::Quota,
             Error::Billing,
             Error::Model,
+            Error::Protocol,
+            Error::Oversize,
             Error::CodexPreference("sensitive fixture"),
         ] {
             let item = Failure::probe(&error, true, false);

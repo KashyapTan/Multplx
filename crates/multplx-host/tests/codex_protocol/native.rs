@@ -248,6 +248,7 @@ fn catalog_limits_are_scoped_to_notifications_and_correlated_replies() {
 fn real_scale_directory_preserves_late_pages_and_installed_tools() {
     let mut p = discovery();
     assert!(p.current()["params"]["limit"].as_u64().unwrap() >= 5055);
+    assert_eq!(p.current()["params"]["forceRefetch"], false);
     let apps: Vec<_> = (0..5053)
         .map(|i| {
             json!({

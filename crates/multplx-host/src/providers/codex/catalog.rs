@@ -11,16 +11,20 @@ const NOTIFICATION: usize = 32 * MAX_FRAME_BYTES;
 const MARKETPLACE: usize = 96 * MAX_FRAME_BYTES;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+// Ignore additive metadata. Serde still rejects duplicate routing fields.
 struct Envelope<'a> {
     #[serde(default, deserialize_with = "present")]
     id: Option<u64>,
     #[serde(default, deserialize_with = "present", borrow)]
     method: Option<&'a str>,
-    #[serde(borrow)]
+    #[serde(default, deserialize_with = "present")]
+    error: Option<IgnoredAny>,
+    #[serde(borrow, default, deserialize_with = "present")]
     result: Option<&'a RawValue>,
-    #[serde(borrow)]
+    #[serde(borrow, default, deserialize_with = "present")]
     params: Option<&'a RawValue>,
+    #[serde(rename = "emittedAtMs")]
+    _emitted_at_ms: Option<u64>,
     #[serde(rename = "jsonrpc")]
     _version: Option<IgnoredAny>,
 }
@@ -80,6 +84,9 @@ impl Adapter {
             return Err(Error::Oversize);
         }
         let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Error::Oversize)?;
+        if envelope.error.is_some() {
+            return Err(Error::Oversize);
+        }
         let (id, rpc, result) = match (
             envelope.id,
             envelope.method,
@@ -249,6 +256,41 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn large_catalog_accepts_timed_app_updates_between_replies() {
+        let mut a = adapter();
+        a.request(Rpc::Apps, json!({}));
+        let push = format!(
+            r#"{{"method":"app/list/updated","params":{{"data":[{{"id":"guide","name":"Docs","icon":"{}"}}]}},"emittedAtMs":1797851123456,"newTraceMetadata":{{"sequence":1}}}}"#,
+            "x".repeat(MAX_FRAME_BYTES)
+        );
+        let frame = a.large_frame(push.as_bytes()).unwrap();
+        assert!(a.frame(frame).unwrap().is_empty());
+        assert!(matches!(a.waiting.get(&1), Some(Rpc::Apps)));
+        let events = a
+            .discovered(Rpc::NativeSkills, &json!({"data":[]}))
+            .unwrap();
+        assert!(
+            matches!(&events[0], Output::Event(Event::NativeInventory(rows)) if rows.iter().any(|r|r.id=="app:guide"))
+        );
+    }
+
+    #[test]
+    fn large_catalog_ignores_extra_reply_metadata_but_rejects_conflicts() {
+        let mut a = adapter();
+        a.request(Rpc::Servers, json!({}));
+        let raw = br#"{"id":1,"future":{"sample":true},"result":{"data":[]}}"#;
+        assert!(a.large_frame(raw).is_ok());
+        for raw in [
+            r#"{"id":1,"id":2,"result":{"data":[]}}"#,
+            r#"{"id":1,"result":null,"result":{"data":[]}}"#,
+            r#"{"id":1,"result":{},"error":null}"#,
+            r#"{"id":null,"method":"app/list/updated","params":{"data":[]}}"#,
+        ] {
+            assert_eq!(a.large_frame(raw.as_bytes()), Err(Error::Oversize));
+        }
     }
 
     #[test]

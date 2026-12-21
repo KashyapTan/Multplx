@@ -313,7 +313,7 @@ impl Adapter {
             // Codex may push the entire app directory before *each* page.
             // Ask for a directory-sized page, but honor every cursor because
             // notifications can precede the final response by several rows.
-            Rpc::Apps => json!({"limit":APP_PAGE,"cursor":cursor,"forceRefetch":cursor.is_none()}),
+            Rpc::Apps => json!({"limit":APP_PAGE,"cursor":cursor,"forceRefetch":false}),
             Rpc::Installed => json!({"forceRefresh":false}),
             Rpc::Plugins | Rpc::InstalledPlugins => json!({"cwds":[self.config.cwd]}),
             Rpc::Servers => json!({"limit":1,"cursor":cursor,"detail":"toolsAndAuthOnly"}),
