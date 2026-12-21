@@ -1037,6 +1037,10 @@ fn skill_edits_review_literal_references_and_never_record_credentials() {
         "Authorization: Bearer private-fixture",
         "See /tools/api-key-helper\npassword = \"private-fixture\"",
         "sk-private-fixture",
+        "run service --api-key private-fixture",
+        r#"run --api_key "private-fixture""#,
+        "run --api-key '${env:API_KEY:-private-fixture}'",
+        r#"run --api-key "$MY_API_KEY private-fixture""#,
     ] {
         for action in ["validate", "preview", "invoke"] {
             let input = edit(action, body);
@@ -1061,7 +1065,7 @@ fn skill_edits_review_literal_references_and_never_record_credentials() {
             .contains("private-fixture")
     );
 
-    let text = "Use $MY_API_KEY and /tools/api-key-helper.\nAPI_KEY=${env:API_KEY}\nTOKEN=<placeholder>\nAuthorization: Bearer $MY_API_KEY";
+    let text = "Use $MY_API_KEY and /tools/api-key-helper.\nAPI_KEY=${env:API_KEY}\nTOKEN=<placeholder>\nAuthorization: Bearer $MY_API_KEY\nrun --api-key \"$MY_API_KEY\" --token '<placeholder>'";
     for action in ["validate", "preview"] {
         let preview = agent(&mut host, &main, action, edit(action, text));
         assert_eq!(preview["requires_approval"], true);

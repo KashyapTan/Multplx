@@ -461,6 +461,11 @@ fn illustrative_values_are_not_permission_to_copy_credentials() {
         "password: '{{password}}'",
         "TOKEN=$(cat \"$INPUT_FILE\")",
         "secret = os.getenv('AUTH')",
+        r#"/tools/api-key-helper --api-key "$MY_API_KEY" --token '<placeholder>'"#,
+        "run --api_key ${env:API_KEY} --client-secret \"{{secret}}\"",
+        "run --access-token $(security find-generic-password -s service -w)",
+        "run --api-key-file /tools/api-key-helper",
+        r#"["run", "--api-key", "$MY_API_KEY"]"#,
     ] {
         fs::write(&file, format!("{doc}\n{example}")).unwrap();
         assert_eq!(inspect(&dir).blocked, None, "{example}");
@@ -475,6 +480,16 @@ fn illustrative_values_are_not_permission_to_copy_credentials() {
         "Authorization: Bearer forbidden",
         "ghp_forbidden",
         "https://user:forbidden@host",
+        "run --api-key forbidden",
+        "run --apiToken forbidden",
+        "run --api-key $MY_API_KEY]forbidden",
+        r#"["run", "--api-key", "forbidden"]"#,
+        "run --api_key 'forbidden'",
+        "run --API-KEY\t\"forbidden\"",
+        "run --auth-token ${env:API_KEY:-forbidden}",
+        "run --api-key $MY_API_KEY --client-secret forbidden",
+        r#"run --api-key "$MY_API_KEY"forbidden"#,
+        r#"run --api-key "$MY_API_KEY forbidden""#,
     ] {
         fs::write(&file, format!("{doc}\n{example}")).unwrap();
         let candidate = inspect(&dir);

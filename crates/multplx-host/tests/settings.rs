@@ -350,7 +350,17 @@ fn imported_skill_revisions_pin_use_preserve_headers_and_archive_only_the_privat
         assert!(f.run(edit_skill(&v1, text)).is_err());
         assert_eq!(row(), v1);
     }
-    let edit = edit_skill(&v1, "updated body");
+    for text in [
+        "run service --api-key private-fixture",
+        "run --token 'private-fixture'",
+    ] {
+        let error = f.run(edit_skill(&v1, text)).unwrap_err();
+        assert!(!error.contains("private-fixture"));
+        assert_eq!(row(), v1);
+    }
+    let updated = r#"updated body
+/tools/api-key-helper --api-key "$MY_API_KEY" --token <placeholder>"#;
+    let edit = edit_skill(&v1, updated);
     f.run(edit.clone()).unwrap();
     let v2 = row();
     assert_eq!(v2["id"], v1["id"]);
@@ -365,12 +375,12 @@ fn imported_skill_revisions_pin_use_preserve_headers_and_archive_only_the_privat
             .unwrap()
             .contains("updated body")
     );
-    assert!(String::from_utf8_lossy(&invoke(&v2).unwrap().1[0].bytes).ends_with("updated body"));
+    assert!(String::from_utf8_lossy(&invoke(&v2).unwrap().1[0].bytes).ends_with(updated));
     let config = f.root.join("artifacts/settings/config");
     let copy = config.join("skills/imported");
     assert_eq!(
         fs::read_to_string(copy.join("SKILL.md")).unwrap(),
-        format!("{header}updated body")
+        format!("{header}{updated}")
     );
     assert_eq!(
         fs::read_to_string(copy.join("scripts/side")).unwrap(),
