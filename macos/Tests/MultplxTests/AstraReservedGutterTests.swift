@@ -63,6 +63,9 @@ struct AstraReservedGutterTests {
         let margin = compact ? max(13, AstraScrollGutter.reserved.width) : ChatLayout.columnInset
         let expected = min(width - margin * 2, ChatReadingWidth.comfortable.maximum)
 
+        func disclosure() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "chat-message-expand" && $0.role == .button }
+        }
         func waitForVisibility(_ tall: Bool) async throws {
             try await view.wait(for: "reserved gutter, overflow \(tall)") {
                 view.host.layoutSubtreeIfNeeded()
@@ -74,8 +77,19 @@ struct AstraReservedGutterTests {
                 #expect(area.window === view.window)
                 #expect(abs(area.convert(area.bounds, to: view.host).minX - x) < 1)
             }
-            #expect(abs(scroll.contentView.bounds.minX) < 1)
-            #expect((scroll.documentView?.frame.width ?? 0) <= scroll.contentView.frame.width + 1)
+            let clip = scroll.contentView
+            let document = try #require(scroll.documentView)
+            let visible = clip.convert(clip.bounds, to: view.host)
+            let expand = try #require(disclosure()?.frame)
+            let control = view.host.convert(view.window.convertFromScreen(expand), from: nil)
+            for area in initial {
+                let text = area.convert(area.bounds, to: view.host)
+                #expect(text.minX >= visible.minX && text.maxX <= visible.maxX)
+            }
+            #expect(control.minX >= visible.minX && control.maxX <= visible.maxX)
+            #expect(abs(clip.bounds.minX) < 1)
+            #expect(document.frame.width <= clip.frame.width + 1)
+            #expect(abs(clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 100, dy: 0)).minX) < 1)
         }
 
         try await waitForVisibility(initiallyTall)
@@ -101,9 +115,6 @@ struct AstraReservedGutterTests {
             }
         }
 
-        func disclosure() -> HostedWidgetElement? {
-            view.widgetElements().first { $0.id == "chat-message-expand" && $0.role == .button }
-        }
         for title in ["Collapse prompt", "Expand prompt"] {
             try #require(disclosure()).press()
             try await view.wait(for: title) { disclosure()?.label == title }
