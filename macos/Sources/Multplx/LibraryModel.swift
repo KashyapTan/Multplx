@@ -276,6 +276,7 @@ struct LibraryCatalog: Decodable, Sendable {
         var cursor: String?
         var ids = Set<String>()
         var cursors = Set<String>()
+        var waitedForProjection = false
         for _ in 0..<256 {
             guard ExtensionSettings.current(host) == target, context == LibraryContext(host) else {
                 throw NativeHostError.stale
@@ -292,8 +293,16 @@ struct LibraryCatalog: Decodable, Sendable {
                 // pages from two snapshots after a concurrent refresh.
                 throw NativeHostError.stale
             }
+            // A streaming turn can advance the host cursor while a valid page
+            // decodes. Join one pending snapshot per attempt, then enforce all
+            // the usual fences. Never wait indefinitely for a quiet stream.
+            if !waitedForProjection, host.hasLiveSnapshot, !host.isReady,
+               !Task.isCancelled, context == LibraryContext(host) {
+                waitedForProjection = true
+                await host.refresh()
+            }
             if cursor == nil { fileWarningCount = reply.value.fileWarningCount }
-            guard ExtensionSettings.current(host) == target, context == LibraryContext(host),
+            guard !Task.isCancelled, ExtensionSettings.current(host) == target, context == LibraryContext(host),
                   version == LibraryVersion(host) else {
                 throw NativeHostError.stale
             }
