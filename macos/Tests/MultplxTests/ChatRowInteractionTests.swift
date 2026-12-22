@@ -322,8 +322,13 @@ private struct TrackingText: NSViewRepresentable {
         #expect(buttons(copy).isEmpty)
     }
 
-    @Test(arguments: Reader.allCases) @MainActor
-    func onlyHomeBoxesConsecutiveRepliesAndKeepsThemStableWhileStreaming(reader: Reader) async throws {
+    @MainActor private final class RowBounds {
+        var frames: [String: CGRect] = [:]
+    }
+
+    @Test(arguments: Reader.allCases, [CGFloat(276), 370]) @MainActor
+    func onlyHomeBoxesConsecutiveRepliesAndKeepsThemStableWhileStreaming(reader: Reader, width: CGFloat) async throws {
+        let rows = RowBounds()
         let compact = reader != .transcript
         let home = reader == .home
         let work = ChatTurnActivity.begin("tool", at: nil)
@@ -338,13 +343,17 @@ private struct TrackingText: NSViewRepresentable {
                 ForEach(ChatMessageGroup.rows(visible)) { group in
                     ChatMessageView(group: group, assistant: "Orchestrator",
                                     openConversation: compact ? {} : nil, homeStrip: home) { EmptyView() }
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("replies")) }) {
+                            rows.frames[group.id] = $0
+                        }
                 }
             }
-            .frame(width: 370, height: 420, alignment: .topLeading)
+            .frame(width: width, height: 420, alignment: .topLeading)
             .chatMessageSurface(compact: compact)
+            .coordinateSpace(name: "replies")
         }
 
-        let view = HostedView(transcript(next), width: 370, height: 420)
+        let view = HostedView(transcript(next), width: width, height: 420)
         defer { view.close() }
         func frame(_ area: NSView) -> CGRect { area.convert(area.bounds, to: view.host) }
         func messages() -> [ChatMessageHitArea.Area] {
@@ -352,19 +361,36 @@ private struct TrackingText: NSViewRepresentable {
                 .sorted { frame($0).minY < frame($1).minY }
         }
         // The work disclosure has no reply panel. Paragraphs share one.
-        try await view.wait(for: "three messages") { messages().count == 3 }
+        try await view.wait(for: "three messages") {
+            messages().count == 3 && rows.frames[first.id] != nil && rows.frames[next.id] != nil
+        }
+        let before = rows.frames
+        func checkHomeReplies(_ areas: [ChatMessageHitArea.Area]) throws {
+            // The background spans the full row. Only the four-point trailing
+            // inset shared with the native scrollbar lies outside the hit area.
+            for (id, area) in zip([first.id, next.id], areas.dropFirst()) {
+                let strip = try #require(rows.frames[id])
+                let hit = frame(area)
+                #expect(strip.width == width)
+                #expect(strip.minX == 0 && strip.maxX == width)
+                #expect(strip == before[id])
+                #expect(hit.minX == strip.minX && hit.maxX == strip.maxX - 4)
+                #expect(hit.minY == strip.minY && hit.maxY == strip.maxY)
+                #expect(view.host.bounds.contains(hit) && area.action != nil)
+            }
+            #expect(frame(areas[2]).minY - frame(areas[1]).maxY == 3)
+            #expect(frame(areas[1]).width == frame(areas[2]).width)
+        }
         let original = messages()
         let boxes = original.map(frame)
         #expect(boxes[0].minX > boxes[1].minX)
         if home {
             #expect(boxes[0].width < boxes[1].width)
-            #expect(boxes[1].width == 370)
-            #expect(boxes[2].minY - boxes[1].maxY == 3)
-            #expect(boxes[2].width == boxes[1].width)
+            try checkHomeReplies(original)
         } else {
             // Standalone readers retain their natural text width.
-            #expect(boxes[1].width < 370)
-            #expect(boxes[2].width < 370)
+            #expect(boxes[1].width < width)
+            #expect(boxes[2].width < width)
         }
         #expect(boxes[1].maxY < boxes[2].minY)
         if compact {
@@ -383,7 +409,10 @@ private struct TrackingText: NSViewRepresentable {
         #expect(original[2] === updated[2])
         #expect(frame(updated[1]) == boxes[1])
         #expect(frame(updated[2]).origin == boxes[2].origin)
-        if home { #expect(frame(updated[2]).width == boxes[2].width) }
+        if home {
+            try checkHomeReplies(updated)
+            #expect(frame(updated[2]).width == boxes[2].width)
+        }
         if compact {
             #expect(frame(updated[2]).height == boxes[2].height)
         } else {

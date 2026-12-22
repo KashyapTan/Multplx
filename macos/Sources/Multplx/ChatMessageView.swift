@@ -269,27 +269,36 @@ struct ChatMessageView<Actions: View>: View {
         }
     }
 
+    private var compactAnswer: some View {
+        Text(homeStrip ? message.homeAnswerPreview : message.answerPreview)
+            .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+            .frame(minHeight: 20, alignment: .leading)
+    }
+
     @ViewBuilder private var answer: some View {
         if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
         if group.hasAnswer || !message.attachments.isEmpty {
-            messageText {
-                if compact {
-                    let preview = Text(homeStrip ? message.homeAnswerPreview : message.answerPreview)
-                        .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
-                        .frame(minHeight: 20, alignment: .leading)
-                    if homeStrip {
-                        // The Home strip stays the same width as a reply streams.
-                        preview
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(white: 0.06), in: RoundedRectangle(cornerRadius: 10))
+            if compact && homeStrip {
+                // Home shares the prompt's trailing inset with the initial
+                // native track. Keep it outside the reply's hit area without
+                // moving the text or changing the streaming background.
+                let inset = ChatLayout.compactPromptInset
+                messageText {
+                    compactAnswer
+                        .padding(.leading, 10).padding(.trailing, 10 - inset)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.trailing, inset)
+                .background(Color(white: 0.06), in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                messageText {
+                    if compact {
+                        compactAnswer
+                    } else if group.hasAnswer {
+                        ChatMarkdown(source: message.text, size: size).equatable()
                     } else {
-                        preview
+                        Text(verbatim: message.promptPreview).font(.system(size: size))
                     }
-                } else if group.hasAnswer {
-                    ChatMarkdown(source: message.text, size: size).equatable()
-                } else {
-                    Text(verbatim: message.promptPreview).font(.system(size: size))
                 }
             }
             if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }

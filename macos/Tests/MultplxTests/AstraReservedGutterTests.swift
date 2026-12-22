@@ -13,6 +13,12 @@ struct AstraReservedGutterTests {
     private struct Reader: View {
         @ObservedObject var probe: Probe
         let compact: Bool
+        let prompt = ChatMessage(id: "ask", role: .user, text: "Review changes\nInclude tests")
+
+        func row(_ group: ChatMessageGroup) -> some View {
+            ChatMessageView(group: group, assistant: "Reviewer",
+                            openConversation: compact ? {} : nil, homeStrip: compact) { EmptyView() }
+        }
 
         var body: some View {
             AstraScrollView(gutter: compact ? ChatLayout.compactGutter : .reserved) {
@@ -32,12 +38,8 @@ struct AstraReservedGutterTests {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: probe.overflow ? 520 : 0)
                 ForEach(ChatMessageGroup.rows([
-                    ChatMessage(id: "ask", role: .user, text: "Review changes\nInclude tests"),
-                    ChatMessage(id: "reply", role: .assistant, text: "Ready")
-                ])) { group in
-                    ChatMessageView(group: group, assistant: "Reviewer",
-                                    openConversation: compact ? {} : nil, homeStrip: compact) { EmptyView() }
-                }
+                    prompt, ChatMessage(id: "reply", role: .assistant, text: "Ready")
+                ]), content: row)
             }
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("reader")) }) { frame in
@@ -48,11 +50,40 @@ struct AstraReservedGutterTests {
 
     @Test(arguments: [CGFloat(396), 540, 1_140], [false, true])
     func fittingAndOverflowingKeepTheSameCenteredColumn(width: CGFloat, initiallyTall: Bool) async throws {
+        try await checkReader(width: width, compact: width == 396, initiallyTall: initiallyTall)
+    }
+
+    @Test(arguments: [CGFloat(302), 396], [NSScroller.Style.overlay, .legacy])
+    func compactReplyFitsBeforeCustomScrollerInstall(width: CGFloat, style: NSScroller.Style) async throws {
+        try await checkReader(width: width, compact: true, initiallyTall: true, style: style)
+    }
+
+    private func checkReader(width: CGFloat, compact: Bool, initiallyTall: Bool,
+                             style: NSScroller.Style? = nil) async throws {
         let probe = Probe()
         probe.overflow = initiallyTall
-        let compact = width == 396
-        let view = HostedView(Reader(probe: probe, compact: compact)
-            .environment(\.accessibilityEnabled, true), width: width, height: 210)
+        let margin = compact ? 13 : ChatLayout.columnInset
+        let expected = min(width - margin * 2, ChatReadingWidth.comfortable.maximum)
+        let reader = Reader(probe: probe, compact: compact)
+
+        // SwiftUI may omit an icon-only button from an NSScrollView's
+        // accessibility children. Measure its real AX frame on the identical
+        // row at the same column width, then prove the scrolled hit target
+        // with native pointer events at both edges.
+        let reference = HostedView(reader.row(ChatMessageGroup(first: reader.prompt))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.accessibilityEnabled, true), width: expected, height: 180)
+        defer { reference.close() }
+        func disclosure() -> HostedWidgetElement? {
+            reference.widgetElements().first {
+                $0.id == "chat-message-expand" && $0.role == .button && $0.isEnabled
+            }
+        }
+        try await reference.wait(for: "accessible prompt disclosure") {
+            disclosure()?.label == "Expand prompt" && disclosure()?.frame?.isEmpty == false
+        }
+        let referencePrompt = try #require(reference.views(ChatMessageHitArea.Area.self).first)
+        let view = HostedView(reader.environment(\.accessibilityEnabled, true), width: width, height: 210)
         defer { view.close() }
 
         // Capture native text coordinates before the deferred scrollbar install.
@@ -60,40 +91,34 @@ struct AstraReservedGutterTests {
         try #require(initial.count == 2)
         let starts = initial.map { $0.convert($0.bounds, to: view.host).minX }
         let scroll = try #require(view.views(NSScrollView.self).first)
-        let margin = compact ? 13 : ChatLayout.columnInset
-        let expected = min(width - margin * 2, ChatReadingWidth.comfortable.maximum)
-
-        // SwiftUI can omit scroll-area children from navigation order, and
-        // this icon-only button need not own a native subview. Hit-test beside
-        // the actual prompt, then measure and activate the returned AX node.
         let prompt = try #require(initial.first(where: { $0.messageID == "ask" }))
-        func disclosure() -> AnyObject? {
-            view.host.layoutSubtreeIfNeeded()
-            let text = view.window.convertToScreen(prompt.convert(prompt.bounds, to: nil))
-            let half: CGFloat = compact ? 11 : 13
-            let point = CGPoint(x: text.maxX + 4 + half, y: text.maxY - half)
-            guard let node = view.host.accessibilityHitTest(point) as AnyObject?,
-                  node.accessibilityIdentifier?() == "chat-message-expand",
-                  node.accessibilityRole?() == .button, node.isAccessibilityEnabled?() == true else { return nil }
-            return node
-        }
-        func checkControls() throws {
+        let reply = try #require(initial.first(where: { $0.messageID == "reply" }))
+        @discardableResult func checkControls() throws -> CGRect {
             let clip = scroll.contentView
             let visible = clip.convert(clip.bounds, to: view.host)
-            let button = try #require(disclosure(), "Missing accessible disclosure beside the prompt")
-            let expand = try #require(button.accessibilityFrame?())
-            #expect(!expand.isEmpty)
-            let control = view.host.convert(view.window.convertFromScreen(expand), from: nil)
+            let expand = try #require(disclosure()?.frame)
+            let button = reference.host.convert(reference.window.convertFromScreen(expand), from: nil)
+            let source = referencePrompt.convert(referencePrompt.bounds, to: reference.host)
+            let actual = prompt.convert(prompt.bounds, to: view.host)
+            #expect(source.size == actual.size)
+            #expect(!button.isEmpty && button.minX >= source.maxX)
+            let control = button.offsetBy(dx: actual.minX - source.minX, dy: actual.minY - source.minY)
             for area in initial {
                 let text = area.convert(area.bounds, to: view.host)
-                #expect(text.minX >= visible.minX && text.maxX <= visible.maxX)
+                #expect(text.minX >= visible.minX && text.maxX <= visible.maxX,
+                        "Row \(area.messageID ?? "?") \(text) outside clip \(visible), track \(scroll.verticalScroller?.frame.width ?? 0)")
             }
-            #expect(control.minX >= visible.minX && control.maxX <= visible.maxX)
+            #expect(control.minX >= visible.minX && control.maxX <= visible.maxX,
+                    "Disclosure \(control) outside clip \(visible)")
             if compact {
-                let reply = try #require(initial.first(where: { $0.messageID == "reply" }))
-                #expect(abs(reply.convert(reply.bounds, to: view.host).minX - 13) < 1)
+                let answer = reply.convert(reply.bounds, to: view.host)
+                #expect(abs(answer.minX - 13) < 1)
+                #expect(abs(answer.maxX - control.maxX) < 1, "Reply \(answer), disclosure \(control)")
                 #expect(abs(control.maxX - (width - 17)) < 1)
+            } else {
+                #expect(abs(control.maxX - ((width + expected) / 2 - 6)) < 1)
             }
+            return control
         }
         func waitForVisibility(_ tall: Bool) async throws {
             try await view.wait(for: "reserved gutter, overflow \(tall)") {
@@ -115,6 +140,20 @@ struct AstraReservedGutterTests {
         }
 
         try checkControls()
+        if let style {
+            // Exercise both native policies before the deferred replacement.
+            // This setting only affects the test's own scroll view.
+            try #require(!(scroll.verticalScroller is AstraScroller))
+            scroll.scrollerStyle = style
+            scroll.tile()
+            view.host.layoutSubtreeIfNeeded()
+            if style == .legacy {
+                let reserved = scroll.bounds.width - scroll.contentView.frame.width
+                let native = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+                #expect(reserved >= native, "Reserved \(reserved), native track \(native)")
+            }
+            try checkControls()
+        }
         try await waitForVisibility(initiallyTall)
         let bar = try #require(scroll.verticalScroller as? AstraScroller)
         for tall in [!initiallyTall, initiallyTall, false] {
@@ -138,13 +177,19 @@ struct AstraReservedGutterTests {
             }
         }
 
-        for title in ["Collapse prompt", "Expand prompt"] {
-            let button = try #require(disclosure())
-            try #require(button.accessibilityPerformPress?() == true)
-            try await view.wait(for: title) {
-                guard let node = disclosure() else { return false }
-                return (node.accessibilityLabel?() ?? node.accessibilityTitle?()) == title
+        let collapsed = prompt.bounds.height
+        for (expanded, title) in [(true, "Collapse prompt"), (false, "Expand prompt")] {
+            let button = try checkControls()
+            let clip = scroll.contentView
+            try #require(clip.convert(clip.bounds, to: view.host).contains(button))
+            let x = expanded ? button.maxX - 2 : button.minX + 2
+            try view.click(CGPoint(x: x, y: button.midY))
+            try await view.wait(for: "native " + title) {
+                view.host.layoutSubtreeIfNeeded()
+                return expanded ? prompt.bounds.height > collapsed : prompt.bounds.height == collapsed
             }
+            try #require(disclosure()).press()
+            try await reference.wait(for: title) { disclosure()?.label == title }
             try checkControls()
             #expect(bar.isHidden)
         }
