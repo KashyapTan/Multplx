@@ -496,6 +496,15 @@ impl Tree {
         Ok(node.target.clone())
     }
 
+    pub(crate) fn can_isolate_interrupt(&self, target: &Target) -> bool {
+        self.node(target).is_ok_and(|node| {
+            node.admitted
+                && matches!(node.phase, Phase::Open | Phase::Failed)
+                && !node.inbox.pending(target)
+                && !node.inbox.has_wait(target)
+        })
+    }
+
     /// The host has verified the previous lifetime and isolated local effects.
     /// A submitted turn keeps its old correlations historical. Parent routes,
     /// children and existing revision-bound dependency edges are not redirected.

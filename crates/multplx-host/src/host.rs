@@ -552,6 +552,13 @@ impl Host {
                 if agent.state == "uncertain" {
                     let run = self.runs.get(&agent.target.execution_id);
                     chat.project_verification(&mut agent, run.map(|r| &r.target));
+                    if run.is_none()
+                        && agent.turn_verification == Some(TurnVerification::Unverified)
+                        && self.recovery_path(state, &agent.target).ok()
+                            == Some(queue::Isolation::ExitedInterrupt)
+                    {
+                        agent.turn_verification = Some(TurnVerification::ExitedUnconfirmed);
+                    }
                 }
                 chat.project_submission(&mut agent);
                 chat.project_assignment_actions(state, &mut agent);

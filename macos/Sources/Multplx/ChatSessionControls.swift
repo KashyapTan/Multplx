@@ -13,6 +13,12 @@ struct ChatSessionControls: View {
 extension NativeAgent {
     var verificationWarning: String? {
         guard state == "uncertain", !isSettling else { return nil }
+        if turnVerification == "exited_unconfirmed" {
+            return "The provider exited without confirming Stop. Review possible changes before recovery."
+        }
+        if turnVerification == "unverified" {
+            return (reason ?? "The turn is unconfirmed.") + " Check delivery and review pending actions. Recovery needs a verified exit."
+        }
         return (reason ?? "Delivery is unconfirmed.") + " Check the previous turn before sending again."
     }
 }

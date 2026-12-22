@@ -172,6 +172,11 @@ impl Host {
             .any(|job| target.is_none_or(|t| t == &job.target))
     }
 
+    pub(super) fn bridge_pending(&self, target: &Target) -> bool {
+        self.has_library_io(Some(target))
+            || self.bridge.reviews.values().any(|r| r.target == *target)
+    }
+
     pub(super) fn drain_library(&mut self) -> Result<(), Fault> {
         self.cancel_bridges();
         let pending = self

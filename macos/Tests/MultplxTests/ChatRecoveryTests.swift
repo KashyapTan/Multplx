@@ -60,6 +60,20 @@ import Testing
         }
     }
 
+    @Test func interruptedExitOffersVerificationWithoutUnlockingSendOrStop() async throws {
+        var interrupted = ChatFixture.agent(state: "uncertain")
+        interrupted.turnVerification = "exited_unconfirmed"
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([interrupted]))
+        let agent = try #require(chat.main)
+        #expect(agent.verificationWarning?.contains("without confirming Stop") == true)
+        #expect(chat.canReconcile(agent.target))
+        #expect(!chat.canSend(agent))
+        #expect(!chat.canDisplayStop(agent.target))
+        #expect(!chat.canManageQueue(agent.target))
+        #expect(!agent.canResumeQueue)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func unresolvedRequestsAreScopedHistoryAndNeverAuthorize() async throws {
         let main = ChatFixture.agent()
         let worker = ChatFixture.agent("worker", state: "uncertain")
@@ -84,6 +98,7 @@ import Testing
     @Test(arguments: [true, false])
     func recoveryOnlyClosesTheCurrentExecutionAndKeepsDraftAndEdit(submitted: Bool) async throws {
         var interrupted = ChatFixture.agent(state: "uncertain")
+        interrupted.turnVerification = submitted ? "exited_unconfirmed" : "owner_lost"
         let held = NativeQueueItem(id: "slot@2", text: "Original", held: true)
         interrupted.queue = [held, .init(id: "later@0", text: "Later", held: false)]
         let original = previous(interrupted)

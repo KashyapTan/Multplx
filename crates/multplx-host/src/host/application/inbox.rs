@@ -279,6 +279,10 @@ pub(in crate::host) struct ReviewEvent<'a> {
 }
 
 impl ReviewEvent<'_> {
+    pub(in crate::host) fn involves(self, conversation: &str) -> bool {
+        self.origin.conversation_id == conversation || self.caller.requester() == Some(conversation)
+    }
+
     pub(in crate::host) fn pending(self) -> bool {
         self.pending.is_some()
     }

@@ -24,7 +24,11 @@ extension NativeAgent {
 
     var offersRecovery: Bool {
         // Older hosts enforce ownership in the recovery command itself.
-        state == "uncertain" && (turnVerification == "owner_lost" || turnVerification == nil)
+        guard state == "uncertain" else { return false }
+        if turnVerification == "exited_unconfirmed" {
+            return target.sessionID?.isEmpty == false && target.turnID?.isEmpty == false
+        }
+        return turnVerification == "owner_lost" || turnVerification == nil
     }
 
     var needsReconciliation: Bool {

@@ -143,7 +143,24 @@ pub struct ActiveTurn {
     conflict: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Isolation {
+    PreviousOwner,
+    ExitedInterrupt,
+}
+
 impl ActiveTurn {
+    pub(crate) fn interrupted_without_outcome(&self) -> bool {
+        self.stopping
+            && self.interrupt_issued
+            && !self.owner_lost
+            && !self.permission_denied
+            && !self.conflict
+            && self.terminal.is_none()
+            && self.blocked.is_none()
+            && self.uncertain.is_some()
+    }
+
     pub(crate) fn denied(&self) -> bool {
         !self.stopping && self.permission_denied && self.terminal == Some(Outcome::Interrupted)
     }
@@ -229,6 +246,10 @@ impl QueueState {
     pub fn active(&self) -> Option<&ActiveTurn> {
         self.active.as_ref()
     }
+    pub(crate) fn pending_route(&self, routed: &BTreeSet<String>) -> bool {
+        self.pending.iter().any(|p| routed.contains(&p.message.id))
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -447,6 +468,7 @@ impl QueueState {
     /// Preserve a definitely unsent input, never replay an uncertain one.
     pub(crate) fn isolate(
         &mut self,
+        isolation: Isolation,
         submitted: bool,
         routed: &BTreeSet<String>,
         cancelled: bool,
@@ -454,8 +476,11 @@ impl QueueState {
         let active = self
             .active
             .as_ref()
-            .filter(|a| a.owner_lost && a.uncertain.is_some())
-            .ok_or("Reconciliation requires a previous owner's active turn.")?;
+            .filter(|a| match isolation {
+                Isolation::PreviousOwner => a.owner_lost && a.uncertain.is_some(),
+                Isolation::ExitedInterrupt => submitted && a.interrupted_without_outcome(),
+            })
+            .ok_or("The active turn no longer matches the recovery evidence.")?;
         if cancelled && !active.stopping {
             return Err("The cancelled assignment has no matching stop request.".into());
         }

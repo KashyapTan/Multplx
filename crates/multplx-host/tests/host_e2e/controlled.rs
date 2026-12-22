@@ -433,6 +433,23 @@ fn lost_interrupt_holds_replacement_and_queue() {
     assert_eq!(row["queue"][1]["text"], "pending");
     assert!(row["reason"].is_string());
     assert_eq!(lab.inputs(), ["ignore-stop"]);
+    // Failure can precede the driver's separate, matching exit receipt.
+    let ready = host.until(|s| agent(s, "main")["turn_verification"] == "exited_unconfirmed");
+    let old = main_target(&ready).clone();
+    assert_eq!(old, *main_target(&held));
+    host.main(json!({"op":"reconcile"}));
+    let recovered = host.read("snapshot");
+    let next = main_target(&recovered);
+    assert_eq!(next["owner_id"], old["owner_id"]);
+    assert_eq!(next["epoch"], old["epoch"]);
+    assert_ne!(next["attempt_id"], old["attempt_id"]);
+    assert!(next["session_id"].is_null() && next["turn_id"].is_null());
+    let current = agent(&recovered, "main");
+    assert_eq!(current["state"], "interrupted");
+    assert_eq!(current["paused"], true);
+    assert_eq!(current["queue"], row["queue"]);
+    host.reject(json!({"op":"reconcile","target":old}));
+    assert_eq!(lab.inputs(), ["ignore-stop"]);
     host.quit();
     lab.no_children();
 }

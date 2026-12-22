@@ -79,6 +79,12 @@ impl Inbox {
         })
     }
 
+    pub(super) fn has_wait(&self, target: &Target) -> bool {
+        self.waits
+            .values()
+            .any(|w| same_assignment(target, &w.target) && (!w.resolved || w.notify))
+    }
+
     pub(super) fn digest(&self, target: &Target) -> String {
         let pending: Vec<_> = self
             .questions
