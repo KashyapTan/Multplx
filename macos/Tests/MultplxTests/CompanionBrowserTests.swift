@@ -255,7 +255,11 @@ struct CompanionBrowserTests {
         for path in ["/redirect", "/download", "/auth"] {
             page.input = origin + path
             page.visit()
-            try await host.wait(for: path) { server.requests.contains(path) && !page.loading }
+            // The listener records the request before sending its response.
+            // A reused web view can still be idle until its delegate runs.
+            try await host.wait(for: "warning and settled navigation for \(path)") {
+                server.requests.contains(path) && page.error != nil && !page.loading
+            }
             try #require(page.error != nil, "Missing warning for \(path)")
         }
         page.input = origin + "/two"
