@@ -244,7 +244,7 @@ struct ChatActionScope: Hashable {
     }
 
     func canReconcile(_ target: NativeTarget) -> Bool {
-        isReady && sending[target.conversationID] == nil && queueAgent(target)?.state == "uncertain"
+        isReady && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
     }
 
     /// The host alone verifies that the previous execution is gone. This

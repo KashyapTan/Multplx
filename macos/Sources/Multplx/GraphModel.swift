@@ -112,7 +112,7 @@ struct GraphModel {
         let rootAgent = primary?.nativeAgent
         let rootStatus: GraphNode.Status = if let rootAgent {
             if rootAgent.needsReconciliation || primary?.identityVerified == false { .unavailable }
-            else if rootAgent.state == "busy" { .active }
+            else if rootAgent.state == "busy" || rootAgent.isSettling { .active }
             else if rootAgent.state == "blocked" { .attention }
             else { .waiting }
         } else { verifiedLive ? .active : .unavailable }
@@ -188,6 +188,7 @@ struct GraphModel {
         if task.state == "cancelled" || task.state == "retired" { return .unavailable }
         if task.state == "completed" || (task.nativeTarget == nil && task.isHistory) { return .complete }
         if task.isReconciliation { return .unavailable }
+        if task.nativeAgent?.isSettling == true { return .active }
         let observed = task.observationQuality == "current" ? task.observationState ?? task.state : task.state
         switch observed {
         case "working", "running", "busy": return .active

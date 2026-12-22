@@ -205,6 +205,7 @@ impl State {
             cancellation_blocker: None,
             history_truncated: false,
             has_pending_effects: None,
+            turn_verification: None,
             question_account_matches: None,
         };
         Self {
@@ -548,6 +549,10 @@ impl Host {
             .values()
             .map(|chat| {
                 let mut agent = chat.project(state);
+                if agent.state == "uncertain" {
+                    let run = self.runs.get(&agent.target.execution_id);
+                    chat.project_verification(&mut agent, run.map(|r| &r.target));
+                }
                 chat.project_submission(&mut agent);
                 chat.project_assignment_actions(state, &mut agent);
                 if chat.awaiting_model.is_none()

@@ -129,6 +129,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var canArchive: Bool?
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
+    var turnVerification: String?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
     var preferences: NativePreferences?
@@ -139,6 +140,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
+        case turnVerification = "turn_verification"
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"

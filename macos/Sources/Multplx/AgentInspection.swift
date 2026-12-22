@@ -139,7 +139,9 @@ private struct AgentLifecycle: View {
                     Text("Review the verified result before choosing Mark complete.")
                 }
             }
-            if agent.state == "uncertain" {
+            if agent.isSettling {
+                Text("Waiting for this turn to finish.")
+            } else if agent.state == "uncertain" {
                 Text("Delivery unconfirmed. Saved work stays paused until the host verifies the result.")
             } else if agent.state == "cancelled" && !agent.queue.isEmpty {
                 Text("This assignment is cancelled. You can copy unsent text or discard an individual draft. Routed messages are protected.")

@@ -1268,8 +1268,7 @@ impl Host {
 }
 
 #[cfg(test)]
-#[test]
-fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
+fn terminal_fixture(outcome: Outcome) -> (State, Target, ProcessProof) {
     let tmp = tempfile::TempDir::new().unwrap();
     let host = Host::open(&tmp.path().join("Workspace")).unwrap();
     let mut state = host.store.state().clone();
@@ -1291,10 +1290,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
         provider_turn_id: "turn".into(),
     })
     .unwrap();
-    chat.observe(TurnEvent::Terminal {
-        outcome: Outcome::Interrupted,
-    })
-    .unwrap();
+    chat.observe(TurnEvent::Terminal { outcome }).unwrap();
     target.turn_id = Some("turn".into());
     chat.agent.target = target.clone();
     let process = ProcessProof {
@@ -1310,7 +1306,7 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
     chat.execution = Some(Dispatch {
         proof: Some(process.clone()),
         submitted: true,
-        terminal: Some(Outcome::Interrupted),
+        terminal: Some(outcome),
         ..Default::default()
     });
     for (id, role, status) in [
@@ -1331,6 +1327,74 @@ fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
         });
     }
     state.tree.update_target(&target).unwrap();
+    (state, target, process)
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_before_exit_is_live_only_and_never_releases_the_queue() {
+    let (mut state, target, process) = terminal_fixture(Outcome::Completed);
+    let project = |state: &State, live: Option<&Target>| {
+        let chat = &state.chats[MAIN];
+        let mut agent = chat.project(state);
+        assert_eq!(agent.state, "uncertain");
+        chat.project_verification(&mut agent, live);
+        assert_eq!(agent.state, "uncertain");
+        agent
+    };
+    let live = Some(&target);
+    let pending = project(&state, live);
+    assert_eq!(
+        pending.turn_verification,
+        Some(TurnVerification::AwaitingExit)
+    );
+    assert!(pending.reason.is_none());
+    assert!(state.chats[MAIN].queue.active().is_some());
+    assert!(state.chats[MAIN].agent.turn_verification.is_none());
+
+    let unverified = Some(TurnVerification::Unverified);
+    let mut stale = target.clone();
+    stale.epoch += 1;
+    assert_eq!(project(&state, Some(&stale)).turn_verification, unverified);
+    assert_eq!(project(&state, None).turn_verification, unverified);
+    let mut unsafe_tool = state.clone();
+    let chat = unsafe_tool.chat(&target).unwrap();
+    chat.record().unwrap().tools.insert("open".into());
+    assert_eq!(project(&unsafe_tool, live).turn_verification, unverified);
+    let mut conflict = state.clone();
+    conflict
+        .chat(&target)
+        .unwrap()
+        .observe(TurnEvent::Terminal {
+            outcome: Outcome::Failed,
+        })
+        .unwrap();
+    assert_eq!(project(&conflict, live).turn_verification, unverified);
+    let mut failed = state.clone();
+    failed.finish(&target, None).unwrap();
+    assert_eq!(project(&failed, live).turn_verification, unverified);
+    assert!(project(&failed, None).reason.is_some());
+
+    state
+        .finish(
+            &target,
+            Some(ExitProof {
+                process,
+                output_closed: true,
+                code: Some(0),
+                signal: None,
+                escalated: false,
+            }),
+        )
+        .unwrap();
+    assert_eq!(state.chats[MAIN].queue.state(), "idle");
+    assert!(state.chats[MAIN].queue.active().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn a_settled_tool_does_not_hide_the_rest_of_its_turn() {
+    let (mut state, target, process) = terminal_fixture(Outcome::Interrupted);
     for reason in [CommandRefusal::ReadOnly, CommandRefusal::UnsupportedScope] {
         let mut refused = state.clone();
         let chat = refused.chat(&target).unwrap();

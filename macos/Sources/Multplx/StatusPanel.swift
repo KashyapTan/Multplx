@@ -28,7 +28,7 @@ enum StatusScope: String, CaseIterable, Identifiable {
             return snapshot.tasks.filter { task in
                 guard let agent = task.nativeAgent, !agent.archived, task.observationQuality == "current",
                       !task.decisions.contains(where: \.isOpen) else { return false }
-                return ["failed", "interrupted", "uncertain", "unavailable"].contains(agent.state)
+                return !agent.isSettling && ["failed", "interrupted", "uncertain", "unavailable"].contains(agent.state)
             }
         case .active: return snapshot.active.filter { !$0.isCompletedForStatus }
         case .completed: return snapshot.tasks.filter(\.isCompletedForStatus)

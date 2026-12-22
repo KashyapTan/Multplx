@@ -362,6 +362,7 @@ impl State {
                 cancellation_blocker: None,
                 history_truncated: false,
                 has_pending_effects: None,
+                turn_verification: None,
                 question_account_matches: None,
             };
             if self.chats.contains_key(cid) {

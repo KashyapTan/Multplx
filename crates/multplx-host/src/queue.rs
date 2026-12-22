@@ -149,9 +149,11 @@ impl ActiveTurn {
     }
 
     pub(crate) fn completed_cleanly(&self) -> bool {
-        self.terminal == Some(Outcome::Completed)
-            && !self.stopping
-            && !self.permission_denied
+        !self.stopping && !self.permission_denied && self.uncontested_terminal(Outcome::Completed)
+    }
+
+    pub(crate) fn uncontested_terminal(&self, outcome: Outcome) -> bool {
+        self.terminal == Some(outcome)
             && !self.owner_lost
             && !self.conflict
             && self.uncertain.is_none()

@@ -10,6 +10,13 @@ struct ChatSessionControls: View {
     }
 }
 
+extension NativeAgent {
+    var verificationWarning: String? {
+        guard state == "uncertain", !isSettling else { return nil }
+        return (reason ?? "Delivery is unconfirmed.") + " Check the previous turn before sending again."
+    }
+}
+
 private struct SessionActions: View {
     @ObservedObject var controller: ChatController
     let agent: NativeAgent
@@ -35,10 +42,10 @@ private struct SessionActions: View {
 
     private var warning: String? {
         if let problem = controller.problem { return problem }
-        if agent.state == "uncertain" {
-            return (agent.reason ?? "Delivery is unconfirmed.") + " Check the previous turn before sending again."
+        if let warning = agent.verificationWarning { return warning }
+        if agent.state == "stopping" || (agent.isSettling && agent.paused) {
+            return "Waiting for confirmation that this turn stopped."
         }
-        if agent.state == "stopping" { return "Waiting for confirmation that this turn stopped." }
         if let blocker = agent.reportingBlocker { return blocker }
         if agent.paused { return agent.reason ?? "Queue paused" }
         if !controller.hasLiveSnapshot || !writable || agent.archived { return "Read-only conversation" }
@@ -48,7 +55,8 @@ private struct SessionActions: View {
     var body: some View {
         let review = writable && workspace != nil ? controller.accountReview(for: agent.target) : nil
         HStack(spacing: 10) {
-            if ChatActivityIndicator.shouldShow(active: agent.isWorking,
+            let active = agent.isWorking || (agent.isSettling && !agent.paused && controller.hasLiveSnapshot)
+            if ChatActivityIndicator.shouldShow(active: active,
                                                  primaryVisible: agent.target.taskID == "main", reduceMotion: reduceMotion) {
                 ChatActivityIndicator()
             }
@@ -87,7 +95,7 @@ private struct SessionActions: View {
                     .help("Keep this conversation and its queue while replacing the provider session.")
                     .accessibilityIdentifier("chat-replace-session")
             }
-            if agent.state == "uncertain" && writable {
+            if agent.offersRecovery && writable {
                 Button("Recover conversation…") { recovery = agent.target }
                     .disabled(!controller.canReconcile(agent.target))
                     .accessibilityIdentifier("chat-recover")
@@ -113,6 +121,8 @@ private struct SessionActions: View {
                 .accessibilityIdentifier("chat-resume")
             }
         }
+        // Preserve the button row between Stop and the verified next action.
+        .frame(minHeight: agent.isSettling ? 32 : nil)
         .disabled(operation != nil)
         .buttonStyle(AstraButtonStyle())
         .padding(.bottom, 8)

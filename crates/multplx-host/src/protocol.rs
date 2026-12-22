@@ -965,6 +965,15 @@ pub struct Preferences {
     pub reason: Option<String>,
 }
 
+/// Snapshot-only detail. No variant authorizes a write or establishes idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnVerification {
+    AwaitingExit,
+    Unverified,
+    OwnerLost,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub target: Target,
@@ -1023,6 +1032,8 @@ pub struct Agent {
     /// Absent on older frames and stored chat records, never proof of idleness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_pending_effects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_verification: Option<TurnVerification>,
     /// Only the host can compare the bound recipient with the verified account.
     /// Absence on older snapshots or chat records does not establish a match.
     #[serde(default, skip_serializing_if = "Option::is_none")]

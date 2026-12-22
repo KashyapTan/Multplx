@@ -16,8 +16,20 @@ extension NativeAgent {
                       "completed", "failed"].contains(state)
     }
 
+    // A live terminal still fences writes. Never use this display hint to
+    // authorize Send, Stop, session replacement or queue changes.
+    var isSettling: Bool {
+        state == "uncertain" && turnVerification == "awaiting_exit" && target.turnID?.isEmpty == false
+    }
+
+    var offersRecovery: Bool {
+        // Older hosts enforce ownership in the recovery command itself.
+        state == "uncertain" && (turnVerification == "owner_lost" || turnVerification == nil)
+    }
+
     var needsReconciliation: Bool {
         switch state {
+        case "uncertain" where isSettling: false
         case "idle", "queued", "waiting", "starting", "busy", "blocked", "stopping",
              "interrupted", "completed", "cancelled", "retired": false
         default: true
@@ -31,6 +43,7 @@ extension NativeAgent {
         case "starting": "Starting"
         case "queued": "Queued"
         case "busy": "Working"
+        case "uncertain" where isSettling: paused ? "Stopping" : "Working"
         case "waiting": "Waiting"
         case "blocked" where awaitingModel: "Awaiting model"
         case "blocked" where !queue.isEmpty && target.turnID == nil: "Waiting · \(queue.count) queued"

@@ -13,6 +13,53 @@ import Testing
         return NativeQuestion(id: "permission", target: target, kind: "permission", text: "Review file change", status: status)
     }
 
+    @Test func pendingExitKeepsWorkingPresentationWithoutAnyTurnAction() async throws {
+        var main = ChatFixture.agent(state: "uncertain")
+        main.turnVerification = "awaiting_exit"
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main]))
+        let current = try #require(chat.main)
+        #expect(current.portfolioLabel == "Working")
+        #expect(!current.needsReconciliation)
+        #expect(current.verificationWarning == nil)
+        #expect(!current.offersRecovery)
+        #expect(!chat.canReconcile(current.target))
+        #expect(!chat.canSend(current))
+        #expect(!chat.canDisplayStop(current.target))
+        #expect(!chat.canReplaceSession(current.target))
+        #expect(!chat.canManageQueue(current.target))
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(main.target) }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func offlineCacheCannotExtendALiveExitObservation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = NativeHostCache(home: directory.appending(path: "Workspace"))
+        var main = ChatFixture.agent(state: "uncertain")
+        main.turnVerification = "awaiting_exit"
+        await cache.save(ChatFixture.projection([main]))
+        let saved = await cache.load()
+        let cached = try #require(saved?.main)
+        #expect(cached.needsReconciliation)
+        #expect(!cached.offersRecovery)
+    }
+
+    @Test func verificationWarningAndRecoveryFollowHostEvidenceImmediately() async throws {
+        for detail: String? in ["unverified", "owner_lost", "unknown", nil] {
+            var agent = ChatFixture.agent(state: "uncertain")
+            agent.turnVerification = detail
+            agent.reason = "Execution exit could not be verified."
+            let (chat, _) = try await ChatFixture.open(ChatFixture.projection([agent]))
+            let current = try #require(chat.main)
+            #expect(current.needsReconciliation)
+            #expect(current.portfolioLabel == "Needs verification")
+            #expect(current.verificationWarning?.contains("could not be verified") == true)
+            #expect(chat.canReconcile(current.target) == (detail == "owner_lost" || detail == nil))
+            #expect(!chat.canManageQueue(current.target))
+        }
+    }
+
     @Test func unresolvedRequestsAreScopedHistoryAndNeverAuthorize() async throws {
         let main = ChatFixture.agent()
         let worker = ChatFixture.agent("worker", state: "uncertain")

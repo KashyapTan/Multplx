@@ -196,6 +196,13 @@ fn cancelled_orphan_requires_proof_and_never_creates_a_successor() {
     let lost = seed_with_cancellation(&tmp, true, Some(gone()), false, true, true);
     let cid = &lost.conversation_id;
     let mut host = open(&tmp);
+    let snapshot = host.snapshot();
+    let worker = snapshot
+        .agents
+        .iter()
+        .find(|a| a.target == host.store.state().chats[cid].agent.target)
+        .unwrap();
+    assert_eq!(worker.turn_verification, Some(TurnVerification::OwnerLost));
     let previous = &host.store.state().chats[cid];
     let target = previous.agent.target.clone();
     let drafts = previous.queue.items();

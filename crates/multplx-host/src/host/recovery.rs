@@ -15,6 +15,37 @@ pub(super) struct Orphan {
 }
 
 impl Chat {
+    // Ended and Exited are separate observations. Only a matching live run
+    // with an uncontested terminal can be waiting normally for its exit proof.
+    // Keep the queue and its write fence unchanged, including across restart.
+    pub(super) fn project_verification(&self, agent: &mut Agent, live: Option<&Target>) {
+        agent.turn_verification = Some(TurnVerification::Unverified);
+        let Some(dispatch) = self.execution.as_ref() else {
+            return;
+        };
+        if dispatch.lost.is_some() {
+            if live.is_none() {
+                agent.turn_verification = Some(TurnVerification::OwnerLost);
+            }
+            return;
+        }
+        if live == Some(&agent.target)
+            && dispatch.submitted
+            && dispatch.proof.is_some()
+            && dispatch.failure.is_none()
+            && dispatch.tools.is_empty()
+            && self.permissions.is_empty()
+            && let Some(outcome) = dispatch.terminal
+            && let Some(active) = self.queue.active()
+            && agent.target.turn_id.is_some()
+            && agent.target.turn_id == active.provider_turn_id
+            && active.uncontested_terminal(outcome)
+        {
+            agent.turn_verification = Some(TurnVerification::AwaitingExit);
+            agent.reason = None;
+        }
+    }
+
     // Previously isolated turns stay visible as uncertain history. They do
     // not establish a current execution and cannot authorize any effect.
     pub(super) fn has_pending_effects(&self) -> bool {
