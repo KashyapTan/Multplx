@@ -25,6 +25,8 @@ enum ChatReadingWidth: String, CaseIterable, Identifiable {
 enum ChatLayout {
     static let sidebarWidth: CGFloat = 247
     static let columnInset: CGFloat = 24
+    static let compactPromptInset: CGFloat = 4
+    static let compactGutter = AstraScrollGutter.padded(trailing: compactPromptInset)
     static let defaultTextSize = 16
     static let textSizes = 12...24
 }
@@ -56,6 +58,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             didSet { if scale != oldValue { scheduleFit() } }
         }
         var onAvailableContent: ((CGSize) -> Void)?
+        private var lastAvailableContent: CGSize?
         private var fitScheduled = false
         private var eventMonitor: Any?
         private weak var observedWindow: NSWindow?
@@ -129,7 +132,11 @@ struct WorkspaceTitlebar: NSViewRepresentable {
                       !self.transitioningFullScreen, !window.styleMask.contains(.fullScreen),
                       let area = window.screen?.visibleFrame else { return }
                 let chrome = max(0, window.frame.height - window.contentLayoutRect.height)
-                self.onAvailableContent?(CGSize(width: area.width, height: max(0, area.height - chrome)))
+                let size = CGSize(width: area.width, height: max(0, area.height - chrome))
+                if self.lastAvailableContent != size, let publish = self.onAvailableContent {
+                    self.lastAvailableContent = size
+                    publish(size)
+                }
                 let frame = Self.fittedFrame(window.frame, in: area)
                 if frame != window.frame { window.setFrame(frame, display: true) }
             }
@@ -165,6 +172,7 @@ struct WorkspaceTitlebar: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
             observedWindow?.titleVisibility = originalTitleVisibility
             observedWindow = nil
+            lastAvailableContent = nil
             transitioningFullScreen = false
             restoreWindow()
         }
@@ -239,19 +247,20 @@ extension EnvironmentValues {
 }
 
 extension View {
-    func chatConversationColumn(inset: CGFloat = ChatLayout.columnInset) -> some View {
-        modifier(ChatConversationColumn(inset: inset))
+    func chatConversationColumn(inset: CGFloat = ChatLayout.columnInset, gutter: AstraScrollGutter = .automatic) -> some View {
+        modifier(ChatConversationColumn(inset: inset, gutter: gutter))
     }
 }
 
 private struct ChatConversationColumn: ViewModifier {
     @Environment(\.chatReadingWidth) private var readingWidth
     let inset: CGFloat
+    let gutter: AstraScrollGutter
 
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: readingWidth.maximum)
-            .padding(.horizontal, inset)
+            .padding(gutter.insets(inset))
             .frame(maxWidth: .infinity)
     }
 }
@@ -300,9 +309,17 @@ struct ChatRowSections {
     let history: ArraySlice<ChatMessageGroup>
     let recent: [Section]
 
-    init(groups: [ChatMessageGroup], retained: Set<String>) {
-        let cutoff = max(0, groups.count - 6)
-        let indices = groups.indices.filter { $0 >= cutoff || retained.contains(groups[$0].id) }
+    init(groups: [ChatMessageGroup], retained: Set<String>, restoredMessage: String? = nil) {
+        // Keep the one explicit resume target addressable even outside the
+        // measured tail. No history scan on ordinary transcript updates.
+        let tail = groups.indices.suffix(6)
+        var indices = [Int]()
+        if !retained.isEmpty || restoredMessage != nil {
+            indices = groups.indices.dropLast(tail.count).filter {
+                retained.contains(groups[$0].id) || groups[$0].first.id == restoredMessage
+            }
+        }
+        indices.append(contentsOf: tail)
         history = groups[..<(indices.first ?? groups.count)]
         recent = zip(indices, indices.dropFirst() + [groups.count]).map { index, end in
             Section(group: groups[index], history: groups[(index + 1)..<end])
@@ -315,6 +332,7 @@ struct ChatMessageRows<Actions: View>: View {
     var assistant: String = "Multplx"
     var lazyHistorySpacing: CGFloat?
     var resumeViewport: CGFloat?
+    var restoredMessage: String?
     var pasteboard: NSPasteboard = .general
     @State private var retained = Set<String>()
     @ViewBuilder var actions: (ChatMessage) -> Actions
@@ -322,11 +340,11 @@ struct ChatMessageRows<Actions: View>: View {
     var body: some View {
         let groups = ChatMessageGroup.rows(messages)
         if let lazyHistorySpacing {
-            let sections = ChatRowSections(groups: groups, retained: retained)
+            let sections = ChatRowSections(groups: groups, retained: retained, restoredMessage: restoredMessage)
             history(sections.history, spacing: lazyHistorySpacing)
             ForEach(sections.recent) { section in
                 VStack(alignment: .leading, spacing: lazyHistorySpacing) {
-                    row(section.group)
+                    row(section.group).id(ChatReaderTarget.message(section.id))
                     history(section.history, spacing: lazyHistorySpacing)
                 }
                 .onPreferenceChange(ChatRowInteraction.self) { interacting in

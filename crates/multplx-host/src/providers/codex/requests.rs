@@ -2,7 +2,9 @@
 //! A tool's callId, in contrast, is durable and scopes the host receipt.
 use super::*;
 
+mod approval;
 mod interactive;
+pub(super) use approval::ActiveMcp;
 
 pub(crate) const INTERACTIVE_REFUSAL: &str = "Codex requested input that Multplx cannot safely collect. Use the provider’s own interface for sign-in or verification. Ask for a plain, non-sensitive question for other input.";
 

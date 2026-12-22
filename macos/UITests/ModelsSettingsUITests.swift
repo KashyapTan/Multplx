@@ -1,6 +1,64 @@
+import AppKit
 import XCTest
 
 extension MultplxUITests {
+    @MainActor @objc
+    func testModelChoicesSurviveWorkerCompletionAndStartOneBatchFromInbox() async throws {
+        let app = try await launch(connectedChat: true)
+        try createTask("wait", name: "Observer", in: app)
+        try await waitForEvent("input")
+        let prompt = "Choose models for three reviews."
+        send(prompt, in: app)
+        try received("Requested three reviews", in: app)
+        try await waitForEvent("terminal")
+        openInbox(app, summary: "1 open question")
+        let list = app.windows["Multplx"].sheets.firstMatch
+        let request = list.buttons["choose-models"]
+        try requireSetup(request.existsOrWait(timeout: 8) && request.isEnabled, "Missing model batch")
+        request.click()
+        let picker = inboxDetail(app, control: "model-start")
+        let start = picker.buttons["model-start"]
+        XCTAssertFalse(start.isEnabled)
+        let search = picker.textFields["model-search"]
+        for index in 1...3 {
+            try requireSetup(ownsForeground(app) && search.isHittable, "Model search unavailable")
+            search.click()
+            search.typeText("fixture")
+            search.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+            if index < 3 {
+                expect(search, NSPredicate(format: "value == %@", ""))
+                XCTAssertFalse(start.isEnabled)
+            }
+            if index == 1 {
+                // Change the workspace cursor underneath the still-open picker.
+                try await peer("finish-wait")
+                try await waitForEvent("terminal", count: 2)
+                try await observed(["wait", prompt])
+            }
+        }
+        expect(start, NSPredicate(format: "enabled == true"))
+        XCTAssertEqual(picker.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture · Codex")).count, 3)
+        // The picker can replace its controls with a terminal outcome. Check
+        // the complete child sheet, including that state, above the same list.
+        let modelSheet = list.sheets.containing(.any, identifier: "model-picker").element
+        try requireSetup(modelSheet.exists && modelSheet.buttons["model-start"].isHittable,
+                         "Expected the selected batch in the nested model sheet")
+        start.click()
+        guard modelSheet.waitForNonExistence(timeout: 8) else {
+            let outcome = modelSheet.staticTexts["model-outcome"].exists
+            XCTFail("The submitted model sheet stayed open. Outcome shown: \(outcome)")
+            return
+        }
+        returnedToInbox(app, category: "All")
+        XCTAssertTrue(request.waitForNonExistence(timeout: 8))
+        closeSheet(app, "orbit-inbox-close")
+        expect(button("orbit-inbox-button", app), NSPredicate(format: "value CONTAINS %@", "0 open questions"))
+        XCTAssertFalse(app.buttons["choose-models"].exists)
+        try await waitForEvent("terminal", count: 5)
+        let calls = try await observed(["wait", prompt, "wait", "wait", "wait"])
+        XCTAssertEqual(Set(calls.filter { $0.name == "input" }.map(\.session)).count, 5)
+    }
+
     @MainActor @objc
     func testConnectProvidersAndSaveIndependentModelDefaults() async throws {
         let app = try await launch(connectedChat: true)
@@ -284,8 +342,19 @@ extension MultplxUITests {
         expect(status, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Ready", "Ready"))
         let copy = sheet.buttons["diagnostics-copy-codex"]
         try requireSetup(copy.existsOrWait(timeout: 8) && copy.isEnabled, "Missing sanitized report action")
-        XCTAssertEqual(copy.label.isEmpty ? copy.title : copy.label, "Copy sanitized report")
+        XCTAssertEqual(copy.label.isEmpty ? copy.title : copy.label, "Copy diagnostics")
         assertDetailsHidden(["fixture-only", "user@example.invalid"], in: sheet)
+        revealSettingsControl(copy, in: sheet, paneAnchor: "models-details-codex")
+        prepareClipboard()
+        copy.click()
+        expect(copy, NSPredicate(format: "label == %@ OR title == %@", "Report copied", "Report copied"))
+        let report = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        XCTAssertTrue(report.contains("Provider: Codex"))
+        XCTAssertTrue(report.contains("Execution: Ready"))
+        let root = try settingsRoot()
+        for privateValue in [root, "fixture-only", "user@example.invalid", "auth.openai.com"] {
+            XCTAssertFalse(report.contains(privateValue), "The copied report exposed private details")
+        }
         let events = try await observed([])
         XCTAssertFalse(events.contains { ["thread/start", "turn/start", "account/login/start"].contains($0.name) })
     }

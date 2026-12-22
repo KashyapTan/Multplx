@@ -89,6 +89,18 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    if text == "Review two servers." {
+        // Only propose. The human decisions and any inventory changes must
+        // take the normal app route, even after a workspace restart.
+        for name in ["ledger-east", "ledger-west"] {
+            let request = json!({"action":"invoke","operation":"add_mcp","arguments":{
+                "server":{"name":name,"targets":["codex"],"transport":"stdio","command":"/usr/bin/false"}
+            }});
+            let (success, result) = rpc("mx_application", json!({"request":request.to_string()}));
+            assert!(success && result["status"] == "pending", "{result}");
+        }
+        return Some("Requested two servers".into());
+    }
     if text == "Choose models for three reviews." {
         let jobs = ["alpha","beta","gamma"].map(|id| json!({
             "id":id,"name":format!("Review {id}"),"role":"researcher","text":"wait","task_route":"ask"
@@ -114,7 +126,60 @@ pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Opt
         }
         result
     };
+    if let Some(definition) = stage.strip_prefix("propose ") {
+        let server: Value = serde_json::from_str(definition).unwrap();
+        let preview = json!({"action":"inspect","operation":"library_preview_local",
+            "arguments":{"server":server}});
+        let view = call("mx_application", json!({"request":preview.to_string()}));
+        let row = named(&view["items"], server["name"].as_str().unwrap());
+        let request = json!({"action":"invoke","operation":"library_add_local","arguments":{
+            "server":server,"choices":[{"id":row["id"],"revision":row["revision"],
+                "enabled":true,"providers":["codex"],"roles":["orchestrator"]}]
+        }});
+        let result = call("mx_application", json!({"request":request.to_string()}));
+        assert_eq!(result["status"], "pending");
+        return Some("Approval requested".into());
+    }
     let view = call("mx_list_capabilities", json!({}));
+    if stage == "large" {
+        let id = &named(&view["servers"], "lookup-codex")["id"];
+        let first = call("mx_list_mcp_tools", json!({"id":id}));
+        assert_eq!(first["total"], 1001);
+        assert_eq!(first["status"], "partial");
+        let second = call(
+            "mx_list_mcp_tools",
+            json!({"id":id,"cursor":first["next_cursor"]}),
+        );
+        let offset = first["tools"].as_array().unwrap().len();
+        assert_eq!(second["tools"][0]["name"], format!("entry_{offset}"));
+        let filtered = call("mx_list_mcp_tools", json!({"id":id,"query":"look"}));
+        assert_eq!(filtered["status"], "complete");
+        assert_eq!(filtered["total"], 1);
+        let lookup = named(&filtered["tools"], "lookup");
+        // A later page under the same credential and catalog must not
+        // revoke a previously displayed selection.
+        let other = call("mx_list_mcp_tools", json!({"id":id,"query":"entry_999"}));
+        assert_eq!(other["total"], 1);
+        let response = call(
+            "mx_call_mcp",
+            json!({
+                "id":id, "tool":"lookup", "schema_digest":lookup["schema_digest"],
+                "arguments":json!({"key":"large"}).to_string()
+            }),
+        );
+        return Some(response["content"][0]["text"].as_str().unwrap().to_owned());
+    }
+    if let Some(name) = stage.strip_prefix("lookup ") {
+        let server = named(&view["servers"], name);
+        let listing = call("mx_list_mcp_tools", json!({"id":server["id"]}));
+        let tool = named(&listing["tools"], "lookup");
+        let response = call(
+            "mx_call_mcp",
+            json!({"id":server["id"],"tool":tool["name"],
+            "schema_digest":tool["schema_digest"],"arguments":json!({"key":"sample"}).to_string()}),
+        );
+        return Some(response["content"][0]["text"].as_str().unwrap().to_owned());
+    }
     let names = |kind: &str| {
         let mut list: Vec<_> = view[kind]
             .as_array()

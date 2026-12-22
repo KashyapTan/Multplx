@@ -231,6 +231,11 @@ jobs:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
+    # Fresh runners never reuse incremental artifacts. Keep source locations
+    # for backtraces without hashing full type information on every host open.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
     strategy:
       fail-fast: false
       matrix:

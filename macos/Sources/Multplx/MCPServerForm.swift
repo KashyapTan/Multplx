@@ -10,11 +10,14 @@ struct MCPServerForm: View {
                 Text("Server name").fontWeight(.medium)
                 TextField("e.g. team-docs", text: $draft.name).astraField()
                     .accessibilityLabel("Server name").accessibilityIdentifier("mcp-name")
+                    .disabled(draft.editing != nil)
             }
-            HStack(spacing: 2) {
-                AstraSegment(title: "Remote URL", selected: draft.remote) { draft.remote = true }
-                AstraSegment(title: "Local command", selected: !draft.remote) { draft.remote = false }
-            }.padding(3).astraCard()
+            if draft.editing?.canEditLocal != true {
+                HStack(spacing: 2) {
+                    AstraSegment(title: "Remote URL", selected: draft.remote) { draft.remote = true }
+                    AstraSegment(title: "Local command", selected: !draft.remote) { draft.remote = false }
+                }.padding(3).astraCard()
+            }
             VStack(alignment: .leading, spacing: 8) {
                 if draft.remote {
                     Text("Server URL").fontWeight(.medium)
@@ -39,9 +42,18 @@ struct MCPServerForm: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Tool library · This workspace only").fontWeight(.medium)
             LibraryMenus(audience: draft.audience) { draft.audience = $0 }
+            if draft.editing != nil {
+                Text("Saving stops the previous command and clears its credential bindings. Review access before enabling it again.")
+                Toggle("Enable the updated command", isOn: $draft.enableLocal)
+                    .toggleStyle(.checkbox).accessibilityIdentifier("mcp-edit-enable-local")
+                    .onChange(of: draft.enableLocal) { _, enabled in
+                        if !enabled { draft.autostart = false }
+                    }
+            }
             Toggle("Start now and when Multplx opens", isOn: $draft.autostart)
+                .disabled(draft.editing != nil && !draft.enableLocal)
                 .toggleStyle(.checkbox).accessibilityIdentifier("mcp-autostart")
-            Text("Leave off to start on demand. Agents need Full Access and each tool call needs approval.")
+            Text("Leave off to start on demand. Agents need Full Access. Provider and organization rules still apply.")
                 .font(.callout).foregroundStyle(AstraStyle.muted)
         }.padding(16).astraCard()
     }
@@ -62,7 +74,10 @@ struct MCPServerForm: View {
                     })).toggleStyle(.checkbox)
                 }
             }
-            if draft.targets.contains(.codex) {
+            if draft.editing != nil && (draft.targets.contains(.codex) || draft.editing?.codexEnabled == true) {
+                Text("Saving turns off this server for new Codex sessions. Enable it separately after review.")
+                    .font(.callout).foregroundStyle(AstraStyle.muted)
+            } else if draft.targets.contains(.codex) {
                 Divider()
                 Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
                     .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
@@ -90,10 +105,12 @@ struct MCPServerForm: View {
     }
 
     @ViewBuilder private var command: some View {
-        HStack(spacing: 2) {
-            AstraSegment(title: "Tool library", selected: !draft.workspaceSettings) { draft.workspaceSettings = false }
-            AstraSegment(title: "Workspace settings", selected: draft.workspaceSettings) { draft.workspaceSettings = true }
-        }.padding(3).astraCard()
+        if draft.editing == nil {
+            HStack(spacing: 2) {
+                AstraSegment(title: "Tool library", selected: !draft.workspaceSettings) { draft.workspaceSettings = false }
+                AstraSegment(title: "Workspace settings", selected: draft.workspaceSettings) { draft.workspaceSettings = true }
+            }.padding(3).astraCard()
+        }
         Text("Executable").fontWeight(.medium)
         HStack {
             let prompt = draft.usesLibrary ? "Program name or path" : "Absolute executable path"

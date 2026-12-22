@@ -51,8 +51,8 @@ struct AgentTransfer: Encodable, Identifiable, Sendable {
         }
     }
 
-    static func hasUnresolvedDrafts(_ drafts: ChatDrafts) -> Bool {
-        drafts.managing || drafts.edit != nil || drafts.storageProblem != nil ||
+    @MainActor static func hasUnresolvedDrafts(_ drafts: ChatDrafts) -> Bool {
+        !drafts.deliveries.isEmpty || drafts.managing || drafts.edit != nil || drafts.storageProblem != nil ||
             ([drafts.draft] + drafts.alternates).contains { $0.hasContent || $0.busy || $0.unconfirmed }
     }
 
@@ -61,7 +61,25 @@ struct AgentTransfer: Encodable, Identifiable, Sendable {
             throw WorkspaceFailure("Review the saved draft before transferring this assignment.")
         }
         guard host.isReady, let current = host.snapshot, isCurrent(in: current) else { throw NativeHostError.stale }
-        return try await host.request("transfer", self, id: id.uuidString)
+        guard host.pendingAgentActions[target] == nil, host.pendingTransfers.insert(target).inserted else {
+            throw NativeHostError.overloaded
+        }
+        defer { host.pendingTransfers.remove(target) }
+        let receipt: NativeReceipt = try await host.request("transfer", self, id: id.uuidString)
+        guard receipt.status == "saved", receipt.id == id.uuidString else {
+            throw NativeHostError(code: "unconfirmed", message: "Check the current parent before transferring again.")
+        }
+        return receipt
+    }
+
+    func confirmsTransfer(in snapshot: NativeHostSnapshot) -> Bool {
+        guard !snapshot.readOnly, snapshot.ownerID == target.ownerID,
+              snapshot.agents.contains(where: { $0.target.homeID == parent.homeID && $0.id == parent.conversationID }),
+              let updated = snapshot.agents.first(where: { $0.id == target.conversationID }) else { return false }
+        let next = updated.target
+        return next.ownerID == target.ownerID && next.homeID == target.homeID && next.taskID == target.taskID
+            && next.attemptID != target.attemptID && next.generation > target.generation
+            && updated.parentID == parent.conversationID
     }
 }
 
@@ -70,7 +88,9 @@ struct AgentTransferButton: View {
     @Environment(NativeHostStore.self) private var host
     @EnvironmentObject private var controller: ChatController
     @State private var selected: AgentTransfer?
-    @State private var working = false
+    @State private var submission: MutationOutcome?
+    @State private var checking = false
+    private var working: Bool { submission == .pending || host.pendingTransfers.contains(agent.target) }
     @State private var outcome: String?
 
     var body: some View {
@@ -82,11 +102,34 @@ struct AgentTransferButton: View {
                         Button("\(choice.label) · \(choice.parent.conversationID)") { selected = choice }
                     }
                 }
-                .fixedSize().disabled(working || !host.isReady)
+                .fixedSize().disabled(working || host.pendingAgentActions[agent.target] != nil || submission == .uncertain || !host.isReady)
                 .accessibilityIdentifier("agent-transfer")
             }
-            if working { ProgressView().controlSize(.small) }
-            if let outcome { Text(verbatim: outcome).textSelection(.enabled) }
+            if working {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(checking ? "Checking current parent…" : "Transferring assignment…")
+                }
+            }
+            if submission == .uncertain {
+                Button("Check current parent") {
+                    guard submission == .uncertain else { return }
+                    submission = .pending
+                    checking = true
+                    Task {
+                        defer { checking = false }
+                        await host.refresh()
+                        guard host.isReady, let current = host.snapshot?.agents.first(where: { $0.id == agent.id }),
+                              let parent = host.snapshot?.agents.first(where: { $0.id == current.parentID }) else {
+                            submission = .uncertain
+                            return
+                        }
+                        outcome = "Current parent · \(parent.name)"
+                        submission = nil
+                    }
+                }
+            }
+            if let outcome, !working { Text(verbatim: outcome).textSelection(.enabled) }
         }
         .sheet(item: $selected) { intent in
             let drafts = controller.drafts.drafts(for: intent.target)
@@ -104,18 +147,27 @@ struct AgentTransferButton: View {
                 if !current { Text("The assignment or parent changed. Review the current team before continuing.") }
                 HStack {
                     Spacer()
-                    Button("Cancel") { selected = nil }.keyboardShortcut(.cancelAction)
+                    Button("Cancel") { selected = nil; submission = .cancelled; outcome = nil }.keyboardShortcut(.cancelAction)
                     Button("Transfer assignment") {
-                        guard !working, current, !hasDraft else { return }
-                        working = true
+                        guard !working, submission != .uncertain, current, !hasDraft else { return }
+                        submission = .pending
+                        outcome = nil
                         selected = nil
                         Task {
-                            defer { working = false }
                             do {
-                                let receipt = try await intent.submit(host: host, drafts: drafts)
-                                outcome = "\(GraphModel.display(receipt.status)) · \(receipt.message)"
+                                _ = try await intent.submit(host: host, drafts: drafts)
+                                guard host.isReady, let snapshot = host.snapshot, intent.confirmsTransfer(in: snapshot) else {
+                                    submission = .uncertain
+                                    outcome = "Parent change unconfirmed. Check the current team before trying again."
+                                    return
+                                }
+                                submission = .confirmed
+                                outcome = "Transferred to \(intent.label)."
                             } catch {
-                                outcome = error.localizedDescription
+                                submission = MutationOutcome.afterDispatch(error)
+                                outcome = submission == .uncertain
+                                    ? "Transfer unconfirmed. Check the current parent before trying again."
+                                    : error.localizedDescription
                             }
                         }
                     }.disabled(!current || working || hasDraft).accessibilityIdentifier("agent-confirm-transfer")

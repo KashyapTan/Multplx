@@ -131,8 +131,8 @@ import SwiftUI
             if data.names.count < data.untracked {
                 Text("Showing the first \(data.names.count) names.").foregroundStyle(.orange)
             }
-            ForEach(data.names.indices, id: \.self) { index in
-                let path = data.names[index]
+            ForEach(AstraStringItem.rows(data.names)) { item in
+                let path = item.text
                 HStack(spacing: 6) {
                     Text(verbatim: fileName(path, distinguishing: names)).font(.callout.monospaced()).textSelection(.enabled)
                     WorkspacePathButton(path: path, actionLabel: "Copy file path")

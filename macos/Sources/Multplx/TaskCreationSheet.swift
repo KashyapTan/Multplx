@@ -45,7 +45,7 @@ struct TaskCreationSheet: View {
                         ForEach(model.pending) { batch in
                             Button(batch.items.first?.title ?? "Tasks") { model.show(batch.id) }
                         }
-                    }.fixedSize().disabled(model.sending)
+                    }.fixedSize().disabled(model.sending || model.needsSave)
                 }
             }
             Divider()
@@ -53,7 +53,7 @@ struct TaskCreationSheet: View {
                 if model.selectedRequest != nil {
                     delivery(batch, snapshot)
                 } else if let item = batch.items.first(where: { $0.id == selectedID }) ?? batch.items.first {
-                    editor(batch, item, snapshot)
+                    editor(batch, item, snapshot).disabled(model.sending)
                 }
             } else {
                 ContentUnavailableView {
@@ -70,6 +70,7 @@ struct TaskCreationSheet: View {
             footer
         }
         .padding(22).frame(width: 660, height: 570).astraPanel()
+        .disabled(model.closing)
         .interactiveDismissDisabled()
         .task(id: host.snapshot?.homeID) { model.open(host) }
         .confirmationDialog("Discard this draft?", isPresented: $confirmDiscard) {
@@ -172,7 +173,7 @@ struct TaskCreationSheet: View {
                             HStack {
                                 Text(item.title).font(.headline).lineLimit(2)
                                 Spacer()
-                                Text(agent?.state.capitalized ?? (model.receipt == nil ? "Unconfirmed" : "Saved"))
+                                Text(agent?.state.capitalized ?? deliveryStatus)
                             }
                             let provider = agent?.provider ?? (item.provider.isEmpty ? "Role default" : item.provider)
                             let requested = agent?.requestedModel ?? (item.model.isEmpty ? nil : item.model)
@@ -209,7 +210,11 @@ struct TaskCreationSheet: View {
 
     private var footer: some View {
         HStack {
-            if !host.hasLiveSnapshot || model.displayed == nil {
+            if model.sending, model.selectedRequest != nil {
+                // The request is already in the private pending archive. The
+                // user can keep working and inspect that same receipt later.
+                Text("Reopen New Task to check delivery.").font(.callout).foregroundStyle(AstraStyle.muted)
+            } else if !host.hasLiveSnapshot || model.displayed == nil {
                 Button("Reconnect") { Task { await host.refresh(); model.open(host) } }
             } else if model.selectedRequest == nil {
                 Button("Discard Draft", role: .destructive) { confirmDiscard = true }
@@ -217,16 +222,24 @@ struct TaskCreationSheet: View {
                 Button("Back to Draft") { model.show(nil) }
             }
             Spacer()
-            Button(model.selectedRequest != nil || model.draft == nil ? "Done" : "Save & Close") {
-                if model.finish() { dismiss() } else { confirmClose = true }
-            }.keyboardShortcut(.cancelAction).accessibilityIdentifier("taskCreation.done")
+            if model.sending, model.selectedRequest != nil {
+                Button("Hide") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("taskCreation.hide")
+                    .disabled(model.needsSave)
+            } else {
+                let title = model.selectedRequest != nil || model.draft == nil ? "Done" : "Save & Close"
+                Button(model.closing ? "Saving…" : title) {
+                    Task {
+                        guard !model.closing, !model.sending else { return }
+                        if await model.finish() { dismiss() } else { confirmClose = true }
+                    }
+                }.keyboardShortcut(.cancelAction).accessibilityIdentifier("taskCreation.done")
+            }
             if model.selectedRequest == nil, let draft = model.draft {
                 let state = submission
-                Button(draft.items.count == 1 ? "Create Task" : "Create \(draft.items.count) Tasks") {
-                    Task {
-                        guard submission == .ready else { return }
-                        await model.submit(host)
-                    }
+                let title = draft.items.count == 1 ? "Create Task" : "Create \(draft.items.count) Tasks"
+                Button(model.sending ? "Preparing…" : title) {
+                    guard submission == .ready else { return }
+                    model.startSubmission(host)
                 }.keyboardShortcut(.return, modifiers: .command)
                     .disabled(state != .ready)
                     .accessibilityIdentifier("taskCreation.submit")
@@ -239,11 +252,11 @@ struct TaskCreationSheet: View {
                         guard !Task.isCancelled else { return }
                         wasReady = state == .ready
                     }
-            } else if model.selectedRequest != nil, model.receipt == nil {
+            } else if !model.sending, model.selectedRequest != nil, model.receipt == nil {
                 Button("Check Receipt") { Task { await model.inspect(host) } }
                     .accessibilityIdentifier("taskCreation.inspect")
             }
-        }.disabled(model.sending)
+        }.disabled(model.sending && model.selectedRequest == nil)
     }
 }
 

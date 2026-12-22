@@ -30,6 +30,10 @@ struct LibraryIndex: Sendable {
     var sources: [String] = []
     var types: [String] = []
     var savedFiles = 0
+    struct Name: Hashable {
+        let provider, kind, name: String
+    }
+    var nativeNames: [Name: [Int]] = [:]
 
     static func build(_ items: [LibraryItem]) async -> LibraryIndex {
         var index = Self()
@@ -40,6 +44,10 @@ struct LibraryIndex: Sendable {
             sources.formUnion(item.sources)
             types.insert(item.typeLabel)
             if item.native == nil && item.imported { index.savedFiles += 1 }
+            if let native = item.native, native.available && item.blocked == nil {
+                let key = Name(provider: native.provider, kind: item.kind, name: item.name)
+                index.nativeNames[key, default: []].append(row)
+            }
         }
         index.sources = sources.sorted()
         index.types = types.sorted()

@@ -123,6 +123,16 @@ fn valid_uuid(id: &str) -> bool {
         })
 }
 
+/// Staged composer registrations have a stable client UUID and slot. Older
+/// registrations and already pinned references keep their original ownership.
+pub(crate) fn registration_owner(request_id: &str) -> Option<&str> {
+    let (id, index) = request_id
+        .strip_prefix("chat-add-")
+        .or_else(|| request_id.strip_prefix("chat-edit-"))?
+        .rsplit_once('-')?;
+    (valid_uuid(id) && matches!(index.as_bytes(), [b'0'..=b'7'])).then_some(id)
+}
+
 fn child_directory(parent: &File, name: &str, create: bool) -> Result<File> {
     if create {
         match mkdirat(parent, name, Mode::RWXU) {
@@ -238,6 +248,35 @@ impl Attachments {
             .files
             .values()
             .any(|file| file.recipient == key && !file.pinned))
+    }
+
+    /// Retire only registrations belonging to a specific submission and
+    /// recipient, preserving prior receipts and all handles pinned by history.
+    /// This runs on the staged image before accepting either Send or its fence.
+    pub(crate) fn discard_registrations(&mut self, target: &Target, id: &str) -> Result<bool> {
+        if !valid_uuid(id) {
+            return Ok(false);
+        }
+        let expected = recipient(target)?;
+        let mut unused = Vec::new();
+        for key in ["chat-add", "chat-edit"]
+            .into_iter()
+            .flat_map(|kind| (0..8).map(move |index| format!("{kind}-{id}-{index}")))
+        {
+            if let Some(handle) = self.receipts.get(&key)
+                && let Some(file) = self.files.get(handle)
+                && !file.pinned
+            {
+                if file.recipient != expected {
+                    return Err(INVALID.into());
+                }
+                unused.push(handle);
+            }
+        }
+        for handle in &unused {
+            self.files.remove(*handle);
+        }
+        Ok(!unused.is_empty())
     }
 
     /// Return only after Store::lookup matched the complete original request.

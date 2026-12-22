@@ -77,6 +77,8 @@ else
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
       /^test controlled::cli::four_workers_share_cli_profile .* ok$/ { workers = 1 }
       /^test controlled::library::(codex|claude|cursor)_clean_cli .* ok$/ { matrix++ }
+      /^test controlled::library::shared_catalog_call_.* ok$/ { large_shared = 1 }
+      /^test controlled::library::conversation::.* ok$/ { registration = 1 }
       /^test controlled::library::startup::.* ok$/ { startup++ }
       /^test controlled::library::compatibility::.* ok$/ { compatibility++ }
       /^test controlled::library::(codex|claude|cursor)_cli .* ok$/ { shared++ }
@@ -88,6 +90,8 @@ else
       /^test controlled::enterprise::claude_discovery_.* ok$/ { connector = 1 }
       /^test controlled::enterprise::native_apps_.* ok$/ { apps = 1 }
       /^test controlled::enterprise::timeout_before_submission_.* ok$/ { retry = 1 }
+      /^test controlled::enterprise::paged_discovery_.* ok$/ { pages = 1 }
+      /^test controlled::workflow::(identical_messages|cursor_starts|conversational_servers|hidden_question)_.* ok$/ { workflows++ }
       /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
@@ -96,9 +100,10 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
+        if (!(pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
-        if (!(matrix == 3 && shared == 3 && controls == 4)) exit 1
+        if (!(large_shared && matrix == 3 && shared == 3 && controls == 4)) exit 1
         if (!(claude && cursor && borrowed && cli && sessions == 6 && recovery == 4 && consent == 2)) exit 1
         if (!(personal >= 4 && capacity && stale && nested && crash && update && continuity >= 4)) exit 1
       }

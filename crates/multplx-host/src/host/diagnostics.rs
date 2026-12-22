@@ -4,10 +4,19 @@ use super::{Fault, Host, now};
 use crate::providers::{Error, driver::environment};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+// Host-local references only. Request IDs can be supplied by a client.
+static NEXT_FAILURE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize)]
 pub(super) struct Failure {
     operation: &'static str,
+    stage: &'static str,
+    elapsed_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    correlation_id: u64,
     category: &'static str,
     capability: &'static str,
     retryable: bool,
@@ -33,16 +42,62 @@ impl Failure {
         Self::new(error, "execution")
     }
 
+    pub(super) fn installation(error: &Error) -> Self {
+        Self::new(error, "installation")
+    }
+
+    pub(super) fn recovery(error: &Error) -> Self {
+        Self::new(error, "recovery")
+    }
+
+    pub(super) fn measured(mut self, stage: &'static str, started: Instant) -> Self {
+        if self.timeout_ms.is_none() {
+            self.stage = stage;
+        }
+        self.elapsed_ms = started.elapsed().as_millis().try_into().ok();
+        self
+    }
+
     fn new(error: &Error, operation: &'static str) -> Self {
         use Error::*;
         // Project only static labels. A future error with a payload cannot
         // accidentally pass provider text to diagnostics or a bug report.
         let (category, capability, retryable, recommendation) = match error {
+            AccountChanged => (
+                "account_changed",
+                "Account binding",
+                false,
+                "Restore the original CLI account and workspace, then verify the connection.",
+            ),
             Auth => (
                 "signed_out",
                 "Sign-in",
                 false,
                 "Sign in to the original account and verify again.",
+            ),
+            CursorAlias => (
+                "cursor_alias",
+                "Command resolution",
+                false,
+                "Check that the selected command still points to Cursor Agent, then recheck the installation.",
+            ),
+            CursorPackage => (
+                "cursor_package",
+                "Package integrity",
+                false,
+                "Repair the changed Cursor Agent package before verifying the installation.",
+            ),
+            CursorRuntime => (
+                "cursor_runtime",
+                "Runtime markers",
+                false,
+                "Close Cursor Agent and recheck the installation. Repair it if verification still fails.",
+            ),
+            CursorEntitlement => (
+                "cursor_entitlement",
+                "Model access",
+                false,
+                "Choose an available model or ask your administrator about account access.",
             ),
             CursorWorkspace => (
                 "workspace_trust",
@@ -85,6 +140,12 @@ impl Failure {
                 "Proxy",
                 false,
                 "Check the system proxy and your organization’s network settings.",
+            ),
+            Deadline(_) => (
+                "timeout",
+                "CLI deadline",
+                operation != "execution" && operation != "recovery",
+                "Check CLI activity and pending work before retrying the timed-out operation.",
             ),
             Timeout => (
                 "timeout",
@@ -151,6 +212,12 @@ impl Failure {
                 false,
                 "Refresh the conversation and verify the current turn and pending actions before continuing.",
             ),
+            InvalidConfig | Protocol if operation == "installation" => (
+                "installation",
+                "Package verification",
+                false,
+                "Check the selected executable and its reported product and version, then verify the package again.",
+            ),
             Unsupported | Stale => (
                 "installation",
                 "CLI",
@@ -206,8 +273,16 @@ impl Failure {
                 "Review the CLI configuration and permissions, then validate the profile.",
             ),
         };
+        let (stage, timeout_ms) = match error {
+            Deadline(kind) => (kind.stage(), Some(kind.seconds() * 1000)),
+            _ => (operation, None),
+        };
         Self {
             operation,
+            stage,
+            timeout_ms,
+            elapsed_ms: None,
+            correlation_id: NEXT_FAILURE.fetch_add(1, Ordering::Relaxed),
             category,
             capability,
             retryable,
@@ -404,6 +479,44 @@ mod tests {
     }
 
     #[test]
+    fn account_fences_distinguish_policy_identity_and_rejected_credentials() {
+        use crate::providers::{Event, Observation};
+        let mut account = crate::host::setup::Account {
+            identity: "cli:one".into(),
+            cli_profile: Some("local".into()),
+            ..Default::default()
+        };
+        for event in [
+            Observation::Failure(Error::AccountChanged),
+            Observation::Event(Event::Blocked(Error::AccountChanged)),
+        ] {
+            assert!(account.fence_identity("codex", &event));
+            assert_eq!(account.verification_reason, Some("account_changed"));
+            assert!(account.verification_required);
+            assert!(account.login_advice().is_none());
+            assert_eq!(account.identity, "cli:one");
+        }
+        assert_eq!(
+            Failure::execution(&Error::AccountChanged).category,
+            "account_changed"
+        );
+        assert_eq!(Failure::execution(&Error::Auth).category, "signed_out");
+        account.hold_login(&Observation::Event(Event::Account("cli:two".into())));
+        assert_eq!(account.verification_reason, Some("account_changed"));
+        account.hold_login(&Observation::Failure(Error::CodexManagedProfile));
+        assert_eq!(account.verification_reason, Some("provider_policy"));
+        assert_eq!(account.login_advice(), None);
+        account.hold_login(&Observation::Failure(Error::InvalidAuth));
+        assert_eq!(account.verification_reason, None);
+        assert!(account.login_advice().is_some());
+        assert!(
+            !serde_json::to_string(&account)
+                .unwrap()
+                .contains("verification_reason")
+        );
+    }
+
+    #[test]
     fn diagnostics_keep_verified_observation_times_but_withhold_private_context() {
         let (temp, mut host, target) = open_host();
         let candidate = temp.path().join("private-fixture-cli");
@@ -533,10 +646,45 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_timing_preserves_real_deadlines_without_guessing_network_timeouts() {
+        use crate::providers::Deadline;
+        assert_eq!(
+            Failure::installation(&Error::InvalidConfig).category,
+            "installation"
+        );
+        let start = Instant::now();
+        let timeout = Error::Deadline(Deadline::Discovery);
+        let failure = Failure::probe(&timeout, true, true).measured("driver", start);
+        assert_eq!(failure.category, "timeout");
+        assert_eq!(failure.stage, "discovery");
+        assert_eq!(
+            failure.timeout_ms,
+            Some(Deadline::Discovery.seconds() * 1000)
+        );
+        assert!(failure.elapsed_ms.is_some());
+        let network = Failure::execution(&Error::Timeout).measured("driver", start);
+        assert_eq!(network.stage, "driver");
+        assert_eq!(network.timeout_ms, None);
+        assert_ne!(network.correlation_id, failure.correlation_id);
+        for (error, category) in [
+            (Error::CursorAlias, "cursor_alias"),
+            (Error::CursorPackage, "cursor_package"),
+            (Error::CursorRuntime, "cursor_runtime"),
+            (Error::CursorEntitlement, "cursor_entitlement"),
+        ] {
+            let entry = Failure::installation(&error).measured("package", start);
+            assert_eq!(entry.category, category);
+            assert!(!entry.retryable);
+            assert_eq!(Failure::recovery(&error).operation, "recovery");
+        }
+    }
+
+    #[test]
     fn diagnostics_distinguish_failures_without_error_payloads() {
         let mut categories = std::collections::BTreeSet::new();
         for error in [
             Error::Auth,
+            Error::AccountChanged,
             Error::CursorCredential,
             Error::InvalidAuth,
             Error::Environment,

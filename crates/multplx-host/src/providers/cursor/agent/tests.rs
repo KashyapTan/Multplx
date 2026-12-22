@@ -72,10 +72,20 @@ fn native_team_account_is_stable_across_upgrade_and_refuses_an_account_switch() 
     assert!(a.recheck_status());
     let mut changed = status();
     changed["userInfo"]["teamId"] = json!(456);
-    assert_eq!(a.status(0, changed), Err(Error::Auth));
+    assert_eq!(a.status(0, changed), Err(Error::AccountChanged));
     let mut changed = status();
     changed["userInfo"]["userId"] = json!("user-456");
-    assert_eq!(new(&c).unwrap().status(0, changed), Err(Error::Auth));
+    let mut unknown = status();
+    unknown["userInfo"]["userId"] = Value::Null;
+    for (response, error) in [
+        (unknown, Error::AccountMetadata),
+        (changed, Error::AccountChanged),
+    ] {
+        let mut rejected = new(&c).unwrap();
+        assert_eq!(rejected.status(0, response), Err(error));
+        assert!(rejected.login_args().is_none());
+        assert!(rejected.handle(Input::Open).is_err());
+    }
     fs::rename(dir.path().join(".cursor"), dir.path().join("previous")).unwrap();
     fs::create_dir(dir.path().join(".cursor")).unwrap();
     assert_eq!(check_cli_launch(&c), Err(Error::Auth));
@@ -242,7 +252,8 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
     fs::write(&definition, &settings).unwrap();
     c.account = Some(identity(None, "user-123", "123"));
     c.probe = false;
-    c.model = Some("worker".into());
+    let requested = "gemini-test";
+    c.model = Some(requested.into());
     for (version, transport) in [
         ("2026.10.01-e373342", "http"),
         ("2026.12.15-99da7c2", "sse"),
@@ -266,7 +277,7 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
             .unwrap();
         assert_eq!(sent(&out)["method"], "cursor/list_available_models");
         let mut out = a
-            .handle(reply(2, json!({"models":[{"value":"worker"}]})))
+            .handle(reply(2, json!({"models":[{"value":requested}]})))
             .unwrap();
         if let Some(session) = &c.resume {
             assert_eq!(sent(&out)["method"], "session/list");
@@ -289,12 +300,13 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
         let out = a.handle(reply(sent(&out)["id"].as_u64().unwrap(),json!({
             "sessionId":"managed","cwd":c.cwd,"configOptions":[
                 {"category":"mode","id":"mode","type":"select","currentValue":"ask","options":[{"value":"ask"}]},
-                {"category":"model","id":"model","type":"select","currentValue":"worker","options":[{"value":"worker"}]}
+                {"category":"model","id":"model","type":"select","currentValue":requested,"options":[{"value":requested}]}
             ]
         }))).unwrap();
-        let Some(Output::Event(Event::Ready { session, .. })) = out.last() else {
+        let Some(Output::Event(Event::Ready { session, model })) = out.last() else {
             panic!()
         };
+        assert_eq!(model, requested);
         c.resume = Some(session.clone());
         let out = a
             .handle(Input::Start {
@@ -355,4 +367,34 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
         ));
         assert_eq!(fs::read_to_string(&definition).unwrap(), settings);
     }
+}
+
+#[test]
+fn cursor_entitlements_do_not_authorize_login_or_retry_after_a_turn_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(dir.path());
+    c.native_login = true;
+    let mut adapter = new(&c).unwrap();
+    let mut denied = status();
+    denied["message"] = json!("This account does not have access to Grok Build");
+    assert_eq!(adapter.status(0, denied), Err(Error::CursorEntitlement));
+    assert!(adapter.login_args().is_none());
+
+    let mut adapter = new(&c).unwrap();
+    adapter.status(0, status()).unwrap();
+    initialize(&mut adapter);
+    let error = json!({"code":-32000,"message":"denied","data":{"code":"MISSING_ENTITLEMENT"}});
+    assert_eq!(
+        adapter.rpc_error(&error).err(),
+        Some(Error::CursorEntitlement)
+    );
+    assert!(adapter.login_args().is_none());
+    let policy = json!({"code":-32000,"message":"blocked by policy"});
+    assert_eq!(
+        adapter.rpc_error(&policy).err(),
+        Some(Error::OrganizationPolicy)
+    );
+    adapter.phase = Phase::Prompt;
+    adapter.started = true;
+    assert_eq!(adapter.rpc_error(&error).err(), Some(Error::Uncertain));
 }

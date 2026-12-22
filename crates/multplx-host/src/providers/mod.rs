@@ -300,6 +300,7 @@ impl Execution {
             .spawn(move || {
                 let provider = config.provider.clone();
                 let probe = config.probe;
+                let discovery = config.discovery;
                 let mut driver = match Driver::launch(
                     &local.guard,
                     config,
@@ -336,7 +337,7 @@ impl Execution {
                 };
                 let result = worker
                     .publish(Observation::Launched(proof))
-                    .and_then(|()| worker.connect(&mut driver, binding, probe));
+                    .and_then(|()| worker.connect(&mut driver, binding, probe, discovery));
                 if let Err(err) = result {
                     (worker.callback)(Observation::Failure(err));
                 }
@@ -485,12 +486,13 @@ impl Worker {
         driver: &mut Driver,
         mut binding: ExecutionBinding,
         probe: bool,
+        discovery: bool,
     ) -> Result<(), Error> {
         let first = self
             .receiver
             .recv_timeout(HANDSHAKE)
             .map_err(|failure| match failure {
-                mpsc::RecvTimeoutError::Timeout => Error::Timeout,
+                mpsc::RecvTimeoutError::Timeout => Error::Deadline(Deadline::Launch),
                 mpsc::RecvTimeoutError::Disconnected => Error::Transport,
             })?;
         if first.target != binding.target {
@@ -503,7 +505,12 @@ impl Worker {
         }
         let mut events = driver.open()?;
         let mut cancelling = false;
-        let mut until = Instant::now() + HANDSHAKE;
+        let mut stage = if discovery {
+            Deadline::Discovery
+        } else {
+            Deadline::Handshake
+        };
+        let mut until = Instant::now() + Duration::from_secs(stage.seconds());
         loop {
             let mut ready = false;
             for event in events {
@@ -524,7 +531,10 @@ impl Worker {
                         self.update(&binding.target)?;
                         ready = true;
                     }
-                    Event::SignedOut => until = Instant::now() + LOGIN,
+                    Event::SignedOut if stage != Deadline::Login => {
+                        stage = Deadline::Login;
+                        until = Instant::now() + LOGIN;
+                    }
                     _ => (),
                 }
                 self.publish(Observation::Event(event))?;
@@ -536,7 +546,7 @@ impl Worker {
                 return self.run_turn(driver, binding);
             }
             if Instant::now() >= until {
-                return Err(Error::Timeout);
+                return Err(Error::Deadline(stage));
             }
             events = match self.receive(&binding.target)? {
                 Some(Control::Login) => driver.input(Input::Login)?,
@@ -544,6 +554,7 @@ impl Worker {
                     // A delayed login/start response may still supply the ID.
                     // Bound both that wait and the subsequent cancellation RPC.
                     cancelling = true;
+                    stage = Deadline::CancelLogin;
                     until = Instant::now() + CANCEL_LOGIN;
                     driver.input(Input::CancelLogin)?
                 }

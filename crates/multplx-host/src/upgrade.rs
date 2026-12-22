@@ -444,6 +444,43 @@ impl Upgrades {
             })
     }
 
+    /// Project only the first outstanding installation fence. The review
+    /// token is the same generation and work binding checked by apply().
+    pub(crate) fn installation_hold(
+        &self,
+        provider: &str,
+    ) -> Option<(&'static str, Option<String>)> {
+        if self.bundle_block().is_some() {
+            return Some(if BUNDLE.iter().all(|id| self.recoverable(id)) {
+                ("workspace_changed", Some(self.expected("app")))
+            } else {
+                ("workspace_unverified", None)
+            });
+        }
+        let component = self.components.get(provider)?;
+        if component.phase == Phase::Current {
+            return None;
+        }
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|check| check.provider == provider)
+        {
+            return Some(("recovery_running", None));
+        }
+        Some(if self.recoverable(provider) {
+            ("installation_changed", Some(self.expected(provider)))
+        } else {
+            ("installation_unverified", None)
+        })
+    }
+
+    fn recoverable(&self, id: &str) -> bool {
+        self.components
+            .get(id)
+            .is_some_and(|component| matches!(component.phase, Phase::Changed | Phase::Deferred))
+    }
+
     pub fn can_adopt(&self, provider: &str, agents: &[Agent]) -> Result<(), String> {
         if !PROVIDERS.contains(&provider) {
             return Err(STALE.into());
@@ -518,7 +555,7 @@ impl Upgrades {
                     "candidate": candidate.map(|a| &a.version),
                     "state": c.phase,
                     "reason": c.reason,
-                    "can_recover": available && matches!(c.phase, Phase::Changed | Phase::Deferred),
+                    "can_recover": available && self.recoverable(id),
                     "can_defer": available && c.phase == Phase::Changed,
                     "can_rollback": available && c.can_rollback(id)
                 })

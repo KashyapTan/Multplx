@@ -177,7 +177,8 @@ struct ModelDefaults: Codable, Equatable, Sendable {
                   main.provider == choice.harness.rawValue || target.sessionID == nil else { throw NativeHostError.stale }
             let receipt: NativeReceipt = try await host.request("set_model",
                 Selection(target: target, provider: choice.harness.rawValue, model: choice.model))
-            guard receipt.status == "saved", let confirmed = host.snapshot?.main,
+            guard receipt.status == "saved", host.isReady, let confirmed = host.snapshot?.main,
+                  confirmed.target.homeID == target.homeID, confirmed.target.ownerID == target.ownerID,
                   confirmed.target.conversationID == target.conversationID,
                   confirmed.provider == choice.harness.rawValue, confirmed.requestedModel == choice.model
             else { throw unconfirmed }
@@ -189,7 +190,7 @@ struct ModelDefaults: Codable, Equatable, Sendable {
         next[role] = reviewed
         let request = Request(target: target, action: .init(kind: "save_models", defaults: next, expected: self))
         let receipt: NativeReceipt = try await host.request("settings", request)
-        guard receipt.status == "saved", try await Self.load(host: host, target: target) == next else { throw unconfirmed }
+        guard receipt.status == "saved", (try? await Self.load(host: host, target: target)) == next else { throw unconfirmed }
         return next
     }
 }

@@ -232,6 +232,8 @@ struct NativeHostTests {
         let main = try #require(host.snapshot?.main)
         #expect(main.messages.isEmpty)
         #expect(main.target.turnID == nil)
+        await host.checkHealth()
+        #expect(host.isReady && host.diagnostics.isEmpty)
         await host.refresh()
         #expect(host.isReady)
         let reviewed = try #require(host.snapshot)

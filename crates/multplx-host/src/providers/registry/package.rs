@@ -12,6 +12,7 @@ pub(super) mod discovery;
 mod disk;
 mod hint;
 mod native;
+mod runtime;
 pub(super) use native::Package;
 mod vendor;
 use super::{Error, private_directory};

@@ -384,9 +384,10 @@ impl Account {
     ) -> Result<bool, Fault> {
         use crate::providers::{Error, Event, Observation};
         let drift = match observation {
-            Observation::Failure(Error::Auth | Error::InvalidAuth)
+            Observation::Failure(Error::Auth | Error::InvalidAuth | Error::AccountChanged)
             | Observation::Event(
-                Event::Blocked(Error::Auth | Error::InvalidAuth) | Event::SignedOut,
+                Event::Blocked(Error::Auth | Error::InvalidAuth | Error::AccountChanged)
+                | Event::SignedOut,
             ) => true,
             Observation::Event(Event::Account(value)) => value != &self.identity,
             Observation::Event(Event::Ready { .. }) => seen != Some(&self.identity),
@@ -884,6 +885,15 @@ fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
             .is_ok()
     );
     assert!(state.chats[MAIN].launch_account(&state).is_ok());
+    let mut changed = state.providers["cursor"].clone();
+    assert!(
+        changed
+            .invalidate_plan(&Observation::Failure(Error::AccountChanged), Some(&id))
+            .is_ok_and(|invalidated| invalidated)
+    );
+    assert!(changed.verification_required);
+    assert!(!changed.plan_allowed("cursor"));
+    assert_eq!(changed.verification_reason, Some("account_changed"));
     assert!(
         state
             .providers

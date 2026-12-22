@@ -25,7 +25,35 @@ struct Grant {
     options: Vec<String>,
     #[serde(default)]
     efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction: Option<Directive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     used: bool,
+}
+
+// Only compact, fully consumed user directives can repair a missing
+// reference. Existing saved grants and forwarded excerpts never acquire it.
+#[derive(Clone, Serialize, Deserialize)]
+enum Directive {
+    Single,
+    Task(String),
+}
+
+impl Directive {
+    fn covers(&self, item: &BatchItem, count: usize) -> bool {
+        match self {
+            Self::Single => count == 1,
+            Self::Task(id) => {
+                let mut title = item.name.split_whitespace();
+                let literal = title.next().is_some_and(|s| s.eq_ignore_ascii_case("task"));
+                item.id.eq_ignore_ascii_case(id)
+                    && (!literal || title.next().is_some_and(|s| s.eq_ignore_ascii_case(id)))
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -99,6 +127,13 @@ impl State {
         Ok(account)
     }
 
+    fn model_label(&self, option: &ModelOption) -> Option<&str> {
+        self.verified_account(&option.provider)?
+            .model_labels
+            .get(&option.model)
+            .map(String::as_str)
+    }
+
     pub(super) fn capture_routes(&mut self, target: &Target) {
         let chat = &self.chats[&target.conversation_id];
         let Some(active) = chat.queue.active() else {
@@ -111,7 +146,9 @@ impl State {
         let routes = if chat.routed.contains(&active.message.id) {
             None
         } else {
-            let entries = language::parse(&key, &active.message.text, &self.model_options());
+            let entries = language::index(&key, &active.message.text, &self.model_options(), |o| {
+                self.model_label(o)
+            });
             (!entries.is_empty()).then_some(Grants {
                 source: key,
                 entries,
@@ -128,17 +165,33 @@ impl State {
             return None;
         }
         let options = self.model_options();
+        let names = language::names(&options, |o| self.model_label(o));
         let mut rows = Vec::new();
         for grant in &grants.entries {
             if grant.used {
                 continue;
             }
             let mut data = json!({"ref":grant.token,"task":if grants.transferred {&grant.label}else{&grant.span}});
-            if let [id] = grant.options.as_slice()
-                && let Some(o) = options.iter().find(|o| &o.id == id)
+            if let [o] = language::current(grant, &names).as_slice()
+                && grant.options.len() == 1
             {
                 data["provider"] = json!(o.provider);
                 data["model"] = json!(o.model);
+                let efforts: Vec<_> = o
+                    .efforts
+                    .iter()
+                    .filter(|e| grant.efforts.contains(e))
+                    .collect();
+                if !efforts.is_empty() {
+                    data["efforts"] = json!(efforts);
+                }
+                if let Some(level) = grant
+                    .inline_effort
+                    .as_deref()
+                    .and_then(|e| language::effort(grant, o, e))
+                {
+                    data["effort"] = json!(level);
+                }
             }
             rows.push(data);
         }
@@ -154,6 +207,7 @@ impl State {
     ) -> Result<Vec<(Decision, Option<Grants>)>, String> {
         const EXPIRED: &str = "That model reference changed or was already used. Inspect this turn and check existing assignments.";
         let catalog = self.model_options();
+        let names = language::names(&catalog, |o| self.model_label(o));
         let chat = self.chat(parent)?;
         let active = chat.route_key();
         let grants = chat
@@ -182,8 +236,33 @@ impl State {
                 let mut parts = s.splitn(2, ':');
                 (parts.next(), parts.next())
             });
-            let reference = plan.and_then(|p| p.task_route.as_deref()).or(old_ref);
+            let supplied = plan.and_then(|p| p.task_route.as_deref()).or(old_ref);
+            // A generic ask can be the orchestrator's inability to map a
+            // display name. Never override an explicit choice request,
+            // forwarded route, conflicting task binding or competing match.
+            let reference = if matches!(supplied, None | Some("ask" | "route-ask"))
+                && grants.as_ref().is_some_and(|g| !g.transferred)
+                && plan.is_none_or(|p| p.forward_routes.is_empty())
+                && let [grant] = entries
+                && !grant.used
+                && let Some(direction) = &grant.direction
+                && direction.covers(item, items.len())
+                && items
+                    .iter()
+                    .filter(|i| direction.covers(i, items.len()))
+                    .count()
+                    == 1
+            {
+                Some(grant.token.as_str())
+            } else {
+                supplied
+            };
             let effort = plan.and_then(|p| p.effort.as_deref()).or(old_effort);
+            let legacy = if old_ref == Some("route-ask") && reference != supplied {
+                reference
+            } else {
+                old_ref
+            };
             if effort.is_some() && reference.is_none() {
                 return Err("Link an explicit effort to this task's user model choice, or omit it to use role defaults.".into());
             }
@@ -208,7 +287,7 @@ impl State {
                     named.push((reference, labels));
                 }
             }
-            routes.push((item, plan, reference, old_ref, effort));
+            routes.push((item, plan, reference, legacy, effort, old_effort));
         }
         for (reference, labels) in &named {
             // A caller can submit one item at a time. If its literal
@@ -241,7 +320,7 @@ impl State {
             }
         }
         let mut result = Vec::new();
-        for (item, plan, reference, legacy, effort) in routes {
+        for (item, plan, reference, legacy, effort, old_effort) in routes {
             let mut transfer = None;
             if let Some(plan) = plan.filter(|p| !p.forward_routes.is_empty()) {
                 if !matches!(item.role.as_str(), "coordinator" | "sub-orchestrator")
@@ -293,25 +372,23 @@ impl State {
                         return Err(EXPIRED.into());
                     }
                     direct.insert(reference.to_owned());
-                    let matches: Vec<_> = catalog
-                        .iter()
-                        .filter(|o| grant.options.contains(&o.id))
-                        .collect();
+                    let matches = language::current(grant, &names);
                     let conflict =
                         conflict.contains(reference) || legacy.is_some_and(|r| r != reference);
+                    let requested = effort.or(grant.inline_effort.as_deref());
+                    let level =
+                        requested.and_then(|e| language::effort(grant, matches.first()?, e));
                     if let [option] = matches.as_slice()
                         && grant.options.len() == 1
                         && !conflict
-                        && (item.provider.is_empty() || item.provider == option.provider)
-                        && (item.model.is_empty() || item.model == option.model || legacy.is_some())
-                        && effort.is_none_or(|e| {
-                            grant.efforts.iter().any(|f| f == e)
-                                && option.efforts.iter().any(|f| f == e)
-                        })
+                        && language::matches_provider(&item.provider, &option.provider)
+                        && (language::matches_model(&item.model, grant, option) || legacy.is_some())
+                        && (requested.is_none() || level.is_some())
+                        && old_effort.is_none_or(|e| language::effort(grant, option, e) == level)
                     {
                         Decision::Selected {
                             option: (*option).clone(),
-                            effort: effort.map(str::to_owned),
+                            effort: level.map(str::to_owned),
                         }
                     } else {
                         let reason = if matches.is_empty() {
@@ -325,9 +402,7 @@ impl State {
                             group: batch.into(),
                             reason: reason.into(),
                             suggested: grant.options.clone(),
-                            preferred_effort: effort
-                                .filter(|e| grant.efforts.iter().any(|f| f == e))
-                                .map(str::to_owned),
+                            preferred_effort: level.map(str::to_owned),
                         })
                     }
                 }

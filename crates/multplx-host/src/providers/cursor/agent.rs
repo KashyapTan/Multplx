@@ -253,10 +253,7 @@ impl Adapter {
             return Err(Error::Auth);
         }
         if native {
-            if let Some(error) = v["message"]
-                .as_str()
-                .and_then(crate::providers::driver::environment::failure)
-            {
+            if let Some(error) = v["message"].as_str().and_then(super::failure) {
                 return Err(error);
             }
             if v["hasApiKey"] == true
@@ -346,7 +343,11 @@ impl Adapter {
             .as_ref()
             .is_some_and(|expected| expected != &self.binding)
         {
-            return Err(Error::Auth);
+            return Err(if native {
+                Error::AccountChanged
+            } else {
+                Error::Auth
+            });
         }
         if reconfirm {
             if agent.usage.spend_limit_reached == Some(true)
@@ -448,6 +449,7 @@ impl Adapter {
             }
         }
         let mut details = vec![];
+        let mut labels = ModelLabels::default();
         for entry in models {
             let Ok(name) = field(entry, "value") else {
                 continue;
@@ -456,6 +458,9 @@ impl Adapter {
                 continue;
             }
             names.push(name.to_owned());
+            for key in ["name", "displayName", "label"] {
+                labels.record(&self.config, name, &entry[key]);
+            }
             let effort = controls::selector(entry, "effort")
                 .ok()
                 .flatten()
@@ -492,7 +497,10 @@ impl Adapter {
         }
         if self.config.probe {
             out.push(Output::Event(Event::Models(names)));
-            out.extend(details);
+            labels.emit(&mut out);
+            if !self.config.model_labels_only {
+                out.extend(details);
+            }
             out.push(Output::Event(Event::Probed));
             self.phase = Phase::Done;
         } else {

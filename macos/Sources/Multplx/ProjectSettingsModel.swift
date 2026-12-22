@@ -69,6 +69,7 @@ struct ProjectRegistration: Encodable, Sendable {
     private var host: NativeHostStore?
     private var editTarget: NativeTarget?
     private(set) var busy = false
+    private var requiresRefresh = false
     private(set) var error: String?
     private(set) var notice: String?
     private(set) var edit: Edit?
@@ -86,7 +87,7 @@ struct ProjectRegistration: Encodable, Sendable {
     var groups: [NativeProjectGroup] { catalog?.groups ?? [] }
     var selected: NativeProjectGroup? { groups.first { $0.id == selection } }
     var target: NativeTarget? {
-        host?.isReady == true ? displayedTarget : nil
+        !requiresRefresh && host?.isReady == true ? displayedTarget : nil
     }
     private var displayedTarget: NativeTarget? {
         guard host?.hasLiveSnapshot == true, let main = catalog?.main, !main.archived else { return nil }
@@ -94,6 +95,7 @@ struct ProjectRegistration: Encodable, Sendable {
     }
     var connectionIssue: String? {
         guard let host else { return "Connect a workspace to manage projects." }
+        if requiresRefresh { return "Refresh projects to check the last change." }
         return host.problem?.message ?? (displayedTarget == nil ? "Projects are read-only until the workspace reconnects." : nil)
     }
 
@@ -116,6 +118,7 @@ struct ProjectRegistration: Encodable, Sendable {
         let next = home?.path == host.home.path ? host : nil
         if next !== self.host {
             self.host = next
+            requiresRefresh = false
             groupsExpanded = false
             search = ""
             begin(nil)
@@ -128,6 +131,8 @@ struct ProjectRegistration: Encodable, Sendable {
         defer { busy = false }
         await host.refresh()
         guard host === self.host else { return }
+        guard host.isReady else { return }
+        requiresRefresh = false
         if selected == nil { selection = nil }
         error = nil
         notice = nil
@@ -148,7 +153,7 @@ struct ProjectRegistration: Encodable, Sendable {
 
     // A pending confirmation stays bound to the exact group, member, and
     // conversation that the user saw, even when a new snapshot arrives.
-    var needsReview: Bool { edit != nil && (editTarget != displayedTarget || !matchesCurrentCatalog) }
+    var needsReview: Bool { edit != nil && (requiresRefresh || editTarget != displayedTarget || !matchesCurrentCatalog) }
 
     private var matchesCurrentCatalog: Bool {
         switch edit {
@@ -170,7 +175,7 @@ struct ProjectRegistration: Encodable, Sendable {
     }
 
     func submit() async {
-        guard !busy, let edit else { return }
+        guard !busy, !requiresRefresh, let edit else { return }
         guard let target = editTarget, target == self.target, !needsReview else {
             error = "The workspace changed. Review your edit before continuing."
             return
@@ -231,17 +236,19 @@ struct ProjectRegistration: Encodable, Sendable {
         notice = nil
         defer { busy = false }
         let submitted = edit
+        let previousSearch = search
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let receipt: NativeReceipt = try await host.request(operation, payload)
             guard host === self.host else { return }
             guard receipt.status == "saved" else {
-                error = "The workspace did not confirm this change. Refresh projects before trying again."
+                requiresRefresh = true
+                error = "Change unconfirmed. Refresh projects before trying again."
                 return
             }
             begin(nil)
             switch submitted {
-            case .register: search = ""
+            case .register: if search == previousSearch { search = "" }
             case .author: notice = "Commit author saved for future implementation tasks."
             case .clearAuthor: notice = "Commit author override cleared for future implementation tasks."
             case .create: selection = groups.first { $0.name == name }?.id
@@ -252,7 +259,10 @@ struct ProjectRegistration: Encodable, Sendable {
             if operation == "review_project" { notice = receipt.message }
         } catch {
             guard host === self.host else { return }
-            self.error = error.localizedDescription
+            if MutationOutcome.afterDispatch(error) == .uncertain {
+                requiresRefresh = true
+                self.error = "Change unconfirmed. Refresh projects to check the saved changes before trying again."
+            } else { self.error = error.localizedDescription }
         }
     }
 }

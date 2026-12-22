@@ -9,6 +9,9 @@ use std::path::Path;
 #[path = "library/compatibility.rs"]
 mod compatibility;
 
+#[path = "library/conversation.rs"]
+mod conversation;
+
 #[path = "library/startup.rs"]
 mod startup;
 
@@ -237,19 +240,21 @@ fn decide(h: &mut Host, question: &Value, allow: bool) {
     h.reject(decision);
 }
 
+fn answered(s: &Value, task: &str, expected: &str) -> bool {
+    let row = agent(s, task);
+    assert!(row["paused"] != true && row["state"] != "failed", "{row}");
+    row["state"] == "idle"
+        && row["queue"] == json!([])
+        && row["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|m| m["role"] == "assistant")
+            .is_some_and(|m| m["text"].as_str().is_some_and(|s| s.ends_with(expected)))
+}
+
 fn answer(h: &mut Host, task: &str, expected: &str) -> Value {
-    let done = h.until(|s| {
-        let row = agent(s, task);
-        assert!(row["paused"] != true && row["state"] != "failed", "{row}");
-        row["state"] == "idle"
-            && row["queue"] == json!([])
-            && row["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rfind(|m| m["role"] == "assistant")
-                .is_some_and(|m| m["text"].as_str().is_some_and(|s| s.ends_with(expected)))
-    });
+    let done = h.until(|s| answered(s, task, expected));
     agent(&done, task).clone()
 }
 
@@ -289,18 +294,7 @@ fn matrix(destination: &str, configured: bool) {
             let name = format!("lookup-{source}");
             let token = format!("{source}-{}", nonce(&lab));
             let key = format!("{stage}-{token}");
-            let question = pending(&mut h, task, &name);
-            assert!(question["text"].as_str().unwrap().contains(&key));
-            if source == "codex" {
-                helpers.push_str(&format!("{stage}\n"));
-                assert_eq!(
-                    fs::read_to_string(lab.controls.join("helper-events")).unwrap(),
-                    helpers
-                );
-            }
             log.extend([format!("{name} start"), format!("{name} list")]);
-            assert_eq!(events(&lab), log, "only listing may run before approval");
-            decide(&mut h, &question, true);
             expected.push_str(&format!(" {token}={}-{name}/{key}", nonce(&lab)));
             log.extend([
                 format!("{name} start"),
@@ -309,6 +303,20 @@ fn matrix(destination: &str, configured: bool) {
             ]);
         }
         let row = answer(&mut h, task, &expected);
+        helpers.push_str(&format!("{stage}\n"));
+        assert_eq!(
+            fs::read_to_string(lab.controls.join("helper-events")).unwrap(),
+            helpers
+        );
+        assert!(
+            !h.read("snapshot")["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("mx-library-")))
+        );
         assert_eq!(row["provider"], destination);
         assert_eq!(
             row["role"],
@@ -325,6 +333,30 @@ fn matrix(destination: &str, configured: bool) {
         }
     }
     assert_ne!(sessions["main"], sessions["reader"]);
+    let library = saved(&mut h);
+    let inventory = read(&mut h, json!({"kind":"mcp"}));
+    for source in PROVIDERS {
+        let entry = item(&library, &format!("lookup-{source}"));
+        let matches = inventory["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["library_id"] == entry["id"] && r["revision"] == entry["revision"])
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "{entry}");
+        assert!(
+            matches[0]["last_used_at"].as_u64().is_some_and(|t| t > 0),
+            "{}",
+            matches[0]
+        );
+        assert!(
+            matches[0]["tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("lookup"))
+        );
+    }
+    assert!(!inventory.to_string().contains(nonce(&lab)));
     compatibility::verify(&mut h, &lab, profiles);
     if configured {
         let file = match destination {
@@ -490,14 +522,36 @@ fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
 fn denied_and_changed_while_pending_never_execute() {
     let lab = Lab::new();
     seed(&lab);
+    // An explicit provider rule still requires one fresh decision per call.
+    let profile = lab.path.join("home/.codex/config.toml");
+    let config = fs::read_to_string(&profile).unwrap();
+    write(
+        &profile,
+        &config.replacen(
+            "[mcp_servers.lookup-codex]",
+            "[mcp_servers.lookup-codex]\ntools.lookup.approval_mode = \"prompt\"",
+            1,
+        ),
+    );
     let mut h = session(&lab, "codex", false);
     let original = saved(&mut h);
     let listed = ["lookup-codex start", "lookup-codex list"];
     h.main(batch("library deny"));
     let question = pending(&mut h, "leaf", "lookup-codex");
+    let text = question["text"].as_str().unwrap();
+    assert!(text.contains("Full Access") && text.contains("approval rule"));
+    assert_eq!(events(&lab), listed);
     decide(&mut h, &question, false);
     answer(&mut h, "leaf", "Lookup declined");
     assert_eq!(events(&lab), listed);
+    let after_denial = read(&mut h, json!({"kind":"mcp"}));
+    assert!(
+        after_denial["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["last_used_at"].is_null())
+    );
 
     h.queue("library changed");
     let question = pending(&mut h, "main", "lookup-codex");
@@ -536,6 +590,31 @@ fn denied_and_changed_while_pending_never_execute() {
     h.quit();
     lab.no_children();
     assert_eq!(events(&lab), listed.repeat(2));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn shared_catalog_call_reaches_a_late_page_through_the_provider_bridge() {
+    let lab = Lab::new();
+    seed(&lab);
+    lab.mark("lookup-codex.large");
+    let mut h = lab.connected();
+    let view = scan(&mut h);
+    apply(&mut h, &[choice(item(&view, "lookup-codex"))]);
+    h.queue("library large");
+    answer(
+        &mut h,
+        "main",
+        &format!("{}-lookup-codex/large", nonce(&lab)),
+    );
+    let events = events(&lab);
+    assert_eq!(
+        events.iter().filter(|e| e.ends_with(" list")).count(),
+        5 * 11
+    );
+    assert_eq!(events.iter().filter(|e| e.contains(" call ")).count(), 1);
+    h.quit();
+    lab.no_children();
 }
 
 #[test]
@@ -586,13 +665,47 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
     let project = h.read("snapshot")["projects"][0]["id"].clone();
     let mut request = batch("library checkout");
     request["items"][0]["project_id"] = project;
+    // Pause at the second listing, inside the authorized call. The host
+    // must revalidate even without a human approval breaking up the work.
+    lab.mark("lookup-claude.pause");
     h.main(request);
-    let q = pending(&mut h, "leaf", "lookup-claude");
+    // Prove the same worker can read the skill before revocation. Its
+    // worktree and provider must be ready before testing the MCP handshake.
+    let allowed = h.until(|s| {
+        let worker = agent(s, "leaf");
+        assert!(
+            worker["paused"] != true && worker["state"] != "failed",
+            "{worker}"
+        );
+        worker["messages"].as_array().unwrap().iter().any(|m| {
+            m["role"] == "system"
+                && m["status"] == "completed"
+                && m["text"] == "Automatic skill read · guide-claude"
+        })
+    });
     let observed = lab
         .events()
         .into_iter()
         .find(|e| e["event"] == "checkout")
         .unwrap();
+    assert_eq!(
+        observed["session"],
+        agent(&allowed, "leaf")["target"]["session_id"]
+    );
+    // The server owns this barrier. Let the host advance the listing and
+    // call without continuously requesting unrelated workspace snapshots.
+    let marker = lab.controls.join("lookup-claude.waiting");
+    let start = Instant::now();
+    while !marker.exists() {
+        assert!(
+            start.elapsed() < LIMIT,
+            "second tools/list not held: {:?}",
+            events(&lab)
+        );
+        thread::sleep(STEP);
+    }
+    let listings = ["lookup-claude start", "lookup-claude list"].repeat(2);
+    assert_eq!(events(&lab), listings);
     let checkout = PathBuf::from(observed["data"].as_str().unwrap());
     assert!(checkout.starts_with(&lab.path) && checkout.join(".git").is_file());
     assert_ne!(checkout, original);
@@ -603,7 +716,7 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
     let deny =
         json!({"disabledMcpServers":["lookup-claude"],"skillOverrides":{"guide-claude":"off"}});
     write(&local, &deny.to_string());
-    decide(&mut h, &q, true);
+    fs::remove_file(lab.controls.join("lookup-claude.pause")).unwrap();
     let first = answer(&mut h, "leaf", " revoked");
     let reply = first["messages"]
         .as_array()
@@ -619,7 +732,7 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
         .nth(1)
         .unwrap();
     assert_eq!(handle.len(), 64);
-    assert_eq!(events(&lab), ["lookup-claude start", "lookup-claude list"]);
+    assert_eq!(events(&lab), listings);
 
     // On resume the same denial comes only from Claude's personal project map.
     let config = lab.path.join("home/.claude.json");
@@ -641,5 +754,5 @@ fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resum
     inventory(&mut h, VISIBLE);
     h.quit();
     lab.no_children();
-    assert_eq!(events(&lab), ["lookup-claude start", "lookup-claude list"]);
+    assert_eq!(events(&lab), listings);
 }

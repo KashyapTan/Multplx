@@ -600,6 +600,8 @@ fn git_transfer_reconciles_a_crash_after_rebind_before_adoption() {
     host.store.commit(state).unwrap();
 }
 
+mod archive;
+mod assignment;
 mod retirement;
 
 #[test]

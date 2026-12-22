@@ -3,6 +3,21 @@ use crate::queue::Message;
 use channel::message;
 use multplx_domain::lifecycle::subagent_model::OwnershipTransfer;
 
+fn decline_id(target: &Target) -> String {
+    key(
+        "decline",
+        &[&target.attempt_id, &target.revision.to_string()],
+    )
+}
+
+impl Wake {
+    pub(crate) fn declined_by_user(&self) -> bool {
+        self.envelope.kind == "final-disposition"
+            && self.envelope.artifact.is_none()
+            && self.envelope.correlation_id == decline_id(&self.origin)
+    }
+}
+
 impl Tree {
     pub fn children(&self, target: &Target) -> Result<Vec<Target>> {
         self.node(target)?;
@@ -40,6 +55,33 @@ impl Tree {
             Phase::Cancelled => "cancelled",
             Phase::Retired => "retired",
         })
+    }
+
+    /// New work needs a live reporting chain. Never apply this gate to
+    /// settlement, which must remain possible after an ancestor fails.
+    pub(crate) fn check_reporting_route(
+        &self,
+        target: &Target,
+        archived: impl Fn(&Target) -> bool,
+    ) -> Result<()> {
+        let mut next = self.node(target)?.parent.as_ref();
+        for _ in 0..self.nodes.len() {
+            let Some(id) = next else { return Ok(()) };
+            let node = self
+                .nodes
+                .get(id)
+                .ok_or("Missing coordinator. Review the assignment in Tasks.")?;
+            if node.phase != Phase::Open {
+                return Err("A coordinator has closed. Review any finished result or cancel outstanding work in Tasks. Ask the orchestrator for a new assignment.".into());
+            }
+            if archived(&node.target) {
+                return Err(
+                    "Restore the archived coordinator in Tasks before sending more work.".into(),
+                );
+            }
+            next = node.parent.as_ref();
+        }
+        Err("The reporting route is invalid. Review the assignment in Tasks.".into())
     }
 
     fn children_settled(&self, target: &Target) -> Result<()> {
@@ -123,7 +165,7 @@ impl Tree {
         if self.item(actor)?.is_none_or(|a| a.hold_seconds == 0) {
             return Err("no accepted hold".into());
         }
-        self.report_event(actor, id, "done", text, Some(evidence_id))
+        self.report_event(actor, id, "done", text, Some(evidence_id), true)
     }
 
     pub fn report(
@@ -137,7 +179,21 @@ impl Tree {
         if status == "done" && self.item(actor)?.is_some_and(|a| a.hold_seconds > 0) {
             return Err("only verified timer expiry may complete a hold".into());
         }
-        self.report_event(actor, id, status, text, evidence_id)
+        self.report_event(actor, id, status, text, evidence_id, true)
+    }
+
+    /// A user already accepted this reply. Record it on the parent channel
+    /// without starting another paid turn to ask for a second acceptance.
+    pub(crate) fn accept_reply(&mut self, actor: &Target, id: &str, evidence: &str) -> Result<()> {
+        self.report_event(
+            actor,
+            id,
+            "done",
+            "User accepted the final reply as the report.",
+            Some(evidence),
+            false,
+        )?;
+        Ok(())
     }
 
     fn report_event(
@@ -147,10 +203,10 @@ impl Tree {
         status: &str,
         text: &str,
         evidence_id: Option<&str>,
+        notify: bool,
     ) -> Result<Option<Message>> {
         let node = self.open(actor)?;
-        let parent = self
-            .parent(actor)?
+        self.parent(actor)?
             .ok_or("main is the delivery destination")?;
         let kind = match status {
             "progress" | "working" => "working",
@@ -176,7 +232,7 @@ impl Tree {
             "failed" => Phase::Failed,
             _ => Phase::Open,
         };
-        let notice = (kind != "working" && self.node(parent)?.phase == Phase::Open).then(|| {
+        let notice = (notify && kind != "working" && self.check_reporting_route(actor, |_| false).is_ok()).then(|| {
             let reference = evidence_id.map_or_else(String::new,|e|format!(" Evidence {e}."));
             message(
                 key("notice", &[&actor.home_id, id]),
@@ -200,6 +256,19 @@ impl Tree {
     /// report. Recheck the ledger's current checkout/artifact before calling.
     pub fn deliver(&mut self, parent: &Target, child: &Target, id: &str, text: &str) -> Result<()> {
         self.verify_parent(parent, child)?;
+        self.commit_delivery(child, id, text)
+    }
+
+    /// Host only, after explicit user review and current ledger validation.
+    /// Record the same durable receipt even when a coordinator can no longer
+    /// act. This never authenticates a parent, reopens it or schedules work.
+    pub(crate) fn accept_user_result(&mut self, child: &Target, id: &str) -> Result<()> {
+        self.parent(child)?
+            .ok_or("Only child assignments have results to deliver.")?;
+        self.commit_delivery(child, id, "User reviewed and accepted this result.")
+    }
+
+    fn commit_delivery(&mut self, child: &Target, id: &str, text: &str) -> Result<()> {
         self.children_settled(child)?;
         let node = self.node(child)?;
         let Phase::Done(evidence) = &node.phase else {
@@ -222,20 +291,53 @@ impl Tree {
         Ok(())
     }
 
-    pub fn cancel(&mut self, target: &Target) -> Result<()> {
+    pub(crate) fn check_cancel(&self, target: &Target) -> Result<()> {
         let node = self.node(target)?;
         if node.parent.is_none() || !matches!(node.phase, Phase::Open | Phase::Failed) {
-            return Err("assignment cannot be cancelled".into());
+            return Err("Only open or failed assignments can be cancelled.".into());
         }
-        self.children_settled(target)?;
+        self.children_settled(target)
+            .map_err(|_| "Settle child assignments before cancelling.".into())
+    }
+
+    pub fn cancel(&mut self, target: &Target) -> Result<()> {
+        self.check_cancel(target)?;
+        let id = key(
+            "cancel",
+            &[&target.attempt_id, &target.revision.to_string()],
+        );
+        self.commit_cancel(target, &id, "Cancellation accepted")
+    }
+
+    // A closed coordinator cannot revise or decline a child's report.
+    // Only the user can decline it in this case. Keep the original fact and
+    // artifact, with a separate disposition that never counts as delivery.
+    pub(crate) fn check_decline(&self, target: &Target) -> Result<()> {
+        if !matches!(self.node(target)?.phase, Phase::Done(_))
+            || self.check_reporting_route(target, |_| false).is_ok()
+        {
+            return Err(
+                "Only an unaccepted report with a closed coordinator can be declined.".into(),
+            );
+        }
+        self.quiescent(target)
+    }
+
+    pub(crate) fn decline(&mut self, target: &Target) -> Result<()> {
+        self.check_decline(target)?;
+        self.commit_cancel(
+            target,
+            &decline_id(target),
+            "User cancelled without accepting the report.",
+        )
+    }
+
+    fn commit_cancel(&mut self, target: &Target, id: &str, reason: &str) -> Result<()> {
         self.relay(
             target,
-            &key(
-                "cancel",
-                &[&target.attempt_id, &target.revision.to_string()],
-            ),
+            id,
             "final-disposition",
-            "Cancellation accepted",
+            reason,
             None,
             Disposition::Handled,
         )?;
@@ -245,17 +347,24 @@ impl Tree {
 
     /// Check queues, retained checkouts and external ownership separately in
     /// the host before revoking the durable assignment.
-    pub fn retire(&mut self, target: &Target) -> Result<()> {
+    pub(crate) fn check_retire(&self, target: &Target) -> Result<()> {
         let node = self.node(target)?;
-        if node.parent.is_none()
-            || node.admitted
-            || node.live_inbox().is_some_and(|inbox| inbox.pending(target))
-            || !matches!(
-                node.phase,
-                Phase::Delivered(_) | Phase::Cancelled | Phase::Failed
-            )
-        {
-            return Err("unfinished assignment, delivery, reply or execution".into());
+        if node.parent.is_none() {
+            return Err("The main conversation cannot be retired.".into());
+        }
+        if node.live_inbox().is_some_and(|inbox| inbox.pending(target)) {
+            return Err("Resolve the outstanding question and its reply in Inbox first.".into());
+        }
+        self.quiescent(target)?;
+        match node.phase {
+            Phase::Open => {
+                return Err("This assignment is open. Complete or cancel it first.".into());
+            }
+            Phase::Done(_) => {
+                return Err("This result awaits delivery. Review and deliver it first.".into());
+            }
+            Phase::Retired => return Err("This assignment is already retired.".into()),
+            Phase::Delivered(_) | Phase::Cancelled | Phase::Failed => {}
         }
         if matches!(node.phase, Phase::Delivered(_))
             && self
@@ -264,18 +373,56 @@ impl Tree {
         {
             return Err("The coordinator result includes this child. Resolve or retire the coordinator first.".into());
         }
+        if self.has_dependents(target) {
+            return Err(
+                "Another assignment depends on this result. Resolve or retire it first.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_archive(&self, target: &Target) -> Result<()> {
+        let node = self.node(target)?;
+        if node.live_inbox().is_some_and(|inbox| inbox.pending(target)) {
+            return Err("Resolve the question and its reply in Inbox before archiving.".into());
+        }
+        if matches!(node.phase, Phase::Done(_)) {
+            return Err("Review and deliver this result before archiving.".into());
+        }
+        if matches!(node.phase, Phase::Open)
+            && !node
+                .dependencies
+                .iter()
+                .all(|dep| self.current_completion(dep))
+        {
+            return Err("Resolve the pending prerequisites before archiving.".into());
+        }
         if self.nodes.values().any(|other| {
+            !matches!(
+                other.phase,
+                Phase::Delivered(_) | Phase::Cancelled | Phase::Retired
+            ) && other
+                .dependencies
+                .iter()
+                .any(|edge| same_assignment(edge, target))
+        }) {
+            return Err("Resolve assignments that depend on this work before archiving.".into());
+        }
+        self.quiescent(target)
+    }
+
+    pub(crate) fn has_dependents(&self, target: &Target) -> bool {
+        self.nodes.values().any(|other| {
             !matches!(other.phase, Phase::Cancelled | Phase::Retired)
                 && other
                     .dependencies
                     .iter()
                     .any(|edge| same_assignment(edge, target))
-        }) {
-            return Err(
-                "Another assignment depends on this result. Resolve or retire it first.".into(),
-            );
-        }
-        self.children_settled(target)?;
+        })
+    }
+
+    pub fn retire(&mut self, target: &Target) -> Result<()> {
+        self.check_retire(target)?;
         self.relay(
             target,
             &key("retire", &[&target.attempt_id]),
@@ -318,6 +465,7 @@ impl Tree {
     fn change(&mut self, target: &Target, id: &str, text: &str, follow_up: bool) -> Result<Target> {
         check_text(text)?;
         check_id(id)?;
+        self.check_reporting_route(target, |_| false)?;
         self.children_settled(target)?;
         if self.node(target)?.admitted {
             return Err("assignment has an outstanding execution".into());
@@ -346,6 +494,15 @@ impl Tree {
         a.item.hold_seconds = 0;
         node.phase = Phase::Open;
         Ok(node.target.clone())
+    }
+
+    pub(crate) fn can_isolate_interrupt(&self, target: &Target) -> bool {
+        self.node(target).is_ok_and(|node| {
+            node.admitted
+                && matches!(node.phase, Phase::Open | Phase::Failed)
+                && !node.inbox.pending(target)
+                && !node.inbox.has_wait(target)
+        })
     }
 
     /// The host has verified the previous lifetime and isolated local effects.
@@ -407,6 +564,7 @@ impl Tree {
         let old_parent = self.parent(target)?.ok_or("cannot replace main")?.clone();
         let node = self.node(target)?;
         let parent = self.open(new_parent)?;
+        self.check_reporting_route(new_parent, |_| false)?;
         parent.accepts(self.item(target)?.expect("child"))?;
         if !isolated
             || node.admitted

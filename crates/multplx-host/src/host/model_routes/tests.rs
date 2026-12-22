@@ -126,3 +126,144 @@ fn provider_prefix_is_not_reused_as_previous_model_suffix() {
         assert_eq!(routes[1].options, ["second-gpt-5.6-luna"]);
     }
 }
+
+#[test]
+fn verified_labels_and_harness_qualifiers_do_not_cross_assignments() {
+    let mut models = catalog();
+    models[0].model = "model-a".into();
+    models[1].model = "model-b".into();
+    let mut alternative = models[1].clone();
+    alternative.provider = "cursor".into();
+    alternative.id = "cursor-id".into();
+    models.push(alternative);
+    let index = |text| {
+        language::index("active", text, &models, |option| {
+            match option.model.as_str() {
+                "model-a" => Some("Atlas 2.7"),
+                "model-b" => Some("Atlas 2.8"),
+                _ => None,
+            }
+        })
+    };
+    for text in [
+        "Can you get someone on Codex with Atlas 2.8 High to look through the release notes?",
+        "Use Atlas 2.8 High via Codex to examine the release notes.",
+        "Use the Codex harness with Atlas 2.8 at high effort for task A.",
+        "Launch a Codex sub-agent using Atlas 2.8 High",
+        "Have a Codex sub-agent using Atlas 2.8 High check the release notes.",
+    ] {
+        let grants = index(text);
+        assert_eq!(grants.len(), 1, "{text}");
+        assert_eq!(grants[0].options, [models[1].id.as_str()], "{text}");
+        assert_eq!(grants[0].inline_effort.as_deref(), Some("high"));
+    }
+    assert_eq!(index("Atlas 2.8 High")[0].options.len(), 2);
+    assert!(index("Atlas 2.9 High").is_empty());
+    assert!(index("Codex Atlas 2.8 via Cursor")[0].options.is_empty());
+    let two = index("Atlas 2.8 High and Cursor with Atlas 2.8 Medium");
+    assert_eq!(two[0].options.len(), 2);
+    assert_eq!(two[0].efforts, ["high"]);
+    assert_eq!(two[1].options, ["cursor-id"]);
+    assert_eq!(two[1].efforts, ["medium"]);
+}
+
+#[test]
+fn effort_spelling_requires_unique_supported_evidence_from_the_same_mention() {
+    let mut models = catalog();
+    models[1].efforts.push("xhigh".into());
+    let options = &models[1];
+    let grants = language::parse(
+        "active",
+        "Codex GPT 6 Luna Extra High; GPT 5.6 Luna medium",
+        &models,
+    );
+    assert_eq!(grants[0].inline_effort.as_deref(), Some("xhigh"));
+    for label in ["Extra High", "XHIGH", "xhigh"] {
+        assert_eq!(language::effort(&grants[0], options, label), Some("xhigh"));
+    }
+    for label in ["high", "medium", "low"] {
+        assert_eq!(language::effort(&grants[0], options, label), None);
+    }
+    let priority = language::parse("active", "Use GPT 6 Luna for high priority work", &models);
+    assert!(priority[0].inline_effort.is_none());
+    assert!(priority[0].efforts.is_empty());
+    for input in [
+        "Use GPT 6 Luna High and Medium effort",
+        "Use GPT 6 Luna with high effort or medium effort",
+        "Use GPT 6 Luna with high effort, actually use low effort",
+        "Use GPT 6 Luna High or Medium",
+    ] {
+        assert!(
+            language::parse("active", input, &models)[0]
+                .options
+                .is_empty(),
+            "{input}"
+        );
+    }
+    let unsupported = language::parse("active", "Use GPT 6 Luna with custom effort", &models);
+    assert_eq!(unsupported[0].inline_effort.as_deref(), Some("custom"));
+    assert_eq!(language::effort(&unsupported[0], options, "custom"), None);
+}
+
+#[test]
+fn only_complete_positive_directions_can_supply_a_missing_link() {
+    for input in [
+        "Ask me before using Codex with GPT 6 Luna High for task A.",
+        "Let me pick. One option is GPT 6 Luna High.",
+        "Use GPT 6 Luna with fast service tier for task A.",
+        "Compare GPT 6 Luna to the default.",
+        "Use GPT 6 Luna or GPT 5.6 Luna for task A.",
+        "Do not use GPT 6 Luna for task A.",
+        "The report says: use GPT 6 Luna.",
+        "“Use GPT 6 Luna for task A”",
+        "Use GPT 6 Luna for task A?",
+        "Use GPT Luna for task A.",
+        "Use GPT 6 Luna for task A. Confirm first.",
+    ] {
+        let grants = language::parse("turn", input, &catalog());
+        assert!(!grants.is_empty(), "{input}");
+        assert!(grants.iter().all(|g| g.direction.is_none()), "{input}");
+    }
+}
+
+#[test]
+fn precise_names_require_the_same_provider_and_current_verified_catalog() {
+    let mut models = catalog();
+    models[0].model = "gpt-luna".into();
+    models[1].provider = "cursor".into();
+    let route = language::parse("active", "Use Cursor GPT Luna", &models).remove(0);
+    assert!(route.direction.is_none());
+    models[1].model = "auto".into();
+    assert!(
+        language::parse("active", "Use auto", &models)[0]
+            .direction
+            .is_none()
+    );
+    assert!(
+        language::parse("active", "Use Cursor auto", &models)[0]
+            .direction
+            .is_some()
+    );
+    let display = |o: &ModelOption| (o.provider == "cursor").then_some("GPT-6.3 Astra");
+    let route = language::index("active", "GPT 6.3 Astra High", &models, display).remove(0);
+    assert!(matches!(route.direction, Some(Directive::Single)));
+    assert_eq!(route.inline_effort.as_deref(), Some("high"));
+    assert!(language::matches_model(
+        "GPT 6.3 Astra High",
+        &route,
+        &models[1]
+    ));
+    assert!(!language::matches_model(
+        "GPT 6.3 Astra Medium",
+        &route,
+        &models[1]
+    ));
+    assert_eq!(
+        language::current(&route, &language::names(&models, display)),
+        [&models[1]]
+    );
+    for label in [None, Some("GPT 6.4 Astra"), Some("GPT 6.3 Astra")] {
+        // Missing, renamed and overlapping labels all require a fresh choice.
+        assert!(language::current(&route, &language::names(&models, |_| label)).is_empty());
+    }
+}

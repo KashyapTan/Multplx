@@ -1,6 +1,7 @@
 //! App-only, scoped lifecycle transitions. All mutation is on the staged domain
 //! image. The host publishes it with the request receipt before any new work.
 use super::*;
+mod assignment;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
@@ -82,62 +83,21 @@ impl Host {
                 "Resolve outstanding activity in this conversation first.".into(),
             ));
         }
-        // An empty queue alone cannot prove a provider has exited. Session IDs
-        // survive a pause, so the original exit proof remains the authority.
-        let execution = state.upgrades.session_execution(target);
-        if target.session_id.is_some() {
-            if !chat.exits.get(execution).is_some_and(|proof| {
-                proof.output_closed
-                    && !proof.process.launch_id.is_empty()
-                    && matches!(
-                        (proof.code, proof.signal),
-                        (Some(0..=255), None) | (None, Some(1..))
-                    )
-            }) {
-                return Err(Fault(
-                    "uncertain",
-                    "Wait for verified provider exit before continuing.".into(),
-                ));
-            }
-            if chat.account.as_ref().is_none_or(|account| {
-                account.is_empty()
-                    || purpose != Purpose::ReplaceSession
-                        && state
-                            .providers
-                            .get(&chat.agent.provider)
-                            .is_none_or(|p| p.identity != *account)
-            }) {
-                return Err(Fault(
-                    "blocked",
-                    "Reconnect the account that owns this session.".into(),
-                ));
-            }
-        }
-        Ok(())
+        state.check_session_exit(target, purpose)
     }
 
     pub(super) fn retire(&self, state: &mut State, target: &Target) -> Result<String, Fault> {
-        self.lifecycle_check(state, target, Purpose::Retire)?;
-        if state.attachments.has_drafts(target)? {
-            return Err(Fault(
-                "blocked",
-                "Resolve draft attachments before retiring.".into(),
-            ));
-        }
-        if let Some(parent) = state.tree.parent(target)?
-            && matches!(state.tree.state(parent)?, "idle" | "blocked")
-            && state.ledger.recorded_by_assignment(parent)
-            && state.tree.delivered(target)?
-        {
-            return Err(Fault(
-                "blocked",
-                "Resolve pending coordinator evidence before retiring this child.".into(),
-            ));
-        }
+        self.validate_assignment_action(
+            state,
+            &Command::Retire {
+                target: target.clone(),
+            },
+        )?;
         state.tree.retire(target)?;
         state.chat(target)?.agent.archived = true;
         self.store.verify()?;
-        Ok(state.projects.retire(target)?)
+        state.projects.retire(target)?;
+        Ok("Agent retired. Historical records and files are preserved.".into())
     }
 
     pub(super) fn lifecycle(
@@ -263,5 +223,43 @@ impl Host {
     }
 }
 
+impl State {
+    fn check_session_exit(&self, target: &Target, purpose: Purpose) -> Result<(), Fault> {
+        let state = self;
+        let chat = &state.chats[&target.conversation_id];
+        // An empty queue alone cannot prove a provider has exited. Session IDs
+        // survive a pause, so the original exit proof remains the authority.
+        let execution = state.upgrades.session_execution(target);
+        if target.session_id.is_some() {
+            if !chat.exits.get(execution).is_some_and(|proof| {
+                proof.output_closed
+                    && !proof.process.launch_id.is_empty()
+                    && matches!(
+                        (proof.code, proof.signal),
+                        (Some(0..=255), None) | (None, Some(1..))
+                    )
+            }) {
+                return Err(Fault(
+                    "uncertain",
+                    "Wait for verified provider exit before continuing.".into(),
+                ));
+            }
+            if chat.account.as_ref().is_none_or(|account| {
+                account.is_empty()
+                    || purpose != Purpose::ReplaceSession
+                        && state
+                            .providers
+                            .get(&chat.agent.provider)
+                            .is_none_or(|p| p.identity != *account)
+            }) {
+                return Err(Fault(
+                    "blocked",
+                    "Reconnect the account that owns this session.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests;

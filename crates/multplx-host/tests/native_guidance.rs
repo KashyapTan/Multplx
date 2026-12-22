@@ -169,7 +169,7 @@ fn check_library_guidance(inventory: &[Value]) {
     for (name, fields) in [
         ("mx_list_capabilities", &[][..]),
         ("mx_read_skill", &["id", "reference"]),
-        ("mx_list_mcp_tools", &["id"]),
+        ("mx_list_mcp_tools", &["id", "query", "cursor"]),
         ("mx_call_mcp", &["id", "tool", "schema_digest", "arguments"]),
     ] {
         assert!(CONTRACT.contains(&format!("`{name}`")));
@@ -185,7 +185,7 @@ fn check_library_guidance(inventory: &[Value]) {
             assert_eq!(schema["properties"][field]["type"], "string");
             assert_eq!(
                 required.iter().any(|key| key == field),
-                field != "reference",
+                !matches!(field, "reference" | "query" | "cursor"),
                 "{name}.{field}"
             );
         }

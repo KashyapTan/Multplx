@@ -981,8 +981,108 @@ fn event_selection_requires_both_keys_and_no_action_fields() {
     assert!(!host.schedule);
 }
 
+mod application;
+
 mod codex_prompt;
 
 mod outcomes;
 
 mod records;
+
+#[test]
+fn human_acceptance_keeps_the_authorship_of_agent_reports() {
+    for from_reply in [false, true] {
+        let (_tmp, mut host, main, parent, child) = fixture();
+        let mut state = host.store.state().clone();
+        let id = complete(&mut state, &child);
+        state
+            .tree
+            .deliver(&parent, &child, "finish", "Reviewed")
+            .unwrap();
+        state.ledger.record_user_acceptance(id, from_reply);
+        host.store.commit(state).unwrap();
+        let events = all(&mut host, &main);
+        let delivery = find(&events, "delivery");
+        assert!(delivery.accepted_by_user && delivery.actor_id.is_none());
+        assert_eq!(delivery.actor, "human");
+        let result = find(&events, "result");
+        assert!(result.accepted_by_user && result.delivered);
+        assert_eq!(result.actor, if from_reply { "human" } else { "agent" });
+    }
+}
+
+#[test]
+fn closed_coordinator_preserves_question_history_and_live_provider_decisions() {
+    let (_tmp, mut host, main, parent, child) = fixture();
+    let mut state = host.store.state().clone();
+    state.tree.ask(&child, "pick", "Which plan?").unwrap();
+    assert_eq!(state.inbox_questions()[0].status, "pending");
+    state.chat(&parent).unwrap().agent.archived = true;
+    assert_eq!(state.inbox_questions()[0].status, "unavailable");
+    state.chat(&parent).unwrap().agent.archived = false;
+    assert_eq!(state.inbox_questions()[0].status, "pending");
+    let queue = &mut state.chat(&child).unwrap().queue;
+    let Some(QueueEffect::Start { turn_id, .. }) = queue.release().unwrap() else {
+        panic!()
+    };
+    queue
+        .observe(
+            &turn_id,
+            TurnEvent::Started {
+                provider_turn_id: "turn".into(),
+            },
+        )
+        .unwrap();
+    state.request_permission(serde_json::from_value(json!({
+        "id":"live","kind":"permission","target":child,"text":"Allow edit?","status":"pending"
+    })).unwrap()).unwrap();
+    state
+        .tree
+        .report(&parent, "failure", "failed", "Failed", None)
+        .unwrap();
+    assert!(state.tree.answer(&child, "answer", "pick", "A").is_err());
+    host.store.commit(state).unwrap();
+    let snapshot = host.snapshot();
+    assert_eq!(
+        snapshot
+            .questions
+            .iter()
+            .find(|q| q.id == "pick")
+            .unwrap()
+            .status,
+        "unavailable"
+    );
+    let global = all(&mut host, &main);
+    assert_eq!(global.counts, snapshot.inbox_counts.unwrap());
+    assert_eq!(global.counts.questions, 0);
+    assert_eq!(global.counts.approvals, 1);
+    let scoped = page(&mut host, &read(&child, true, None, None, 100));
+    assert_eq!(scoped.counts, global.counts);
+    let row = find(&scoped, "question");
+    assert!(row.target.is_none() && row.status == "unavailable");
+    assert!(row.text.contains("Which plan?") && row.text.contains("cancel"));
+    assert_eq!(find(&scoped, "permission").status, "pending");
+    assert!(
+        host.handle(&request(
+            "answer",
+            Command::Answer {
+                target: child.clone(),
+                question_id: "pick".into(),
+                text: "A".into(),
+            }
+        ))
+        .is_err()
+    );
+    apply(
+        &mut host,
+        &request(
+            "deny",
+            Command::Decide {
+                target: child,
+                question_id: "live".into(),
+                allow: false,
+            },
+        ),
+    );
+    assert_eq!(all(&mut host, &main).counts.approvals, 0);
+}

@@ -86,19 +86,35 @@ pub(super) fn status(
     adapter.status(code, status_value(&c.provider, code, &bytes)?)
 }
 
+fn failure(provider: &str, message: &str) -> Option<Error> {
+    if provider == "cursor" {
+        crate::providers::cursor::failure(message)
+    } else {
+        environment::failure(message)
+    }
+}
+
 fn status_value(provider: &str, code: i32, bytes: &[u8]) -> Result<serde_json::Value, Error> {
     // Claude uses exit 1 for a signed-out JSON status. Other nonzero
     // exits are failed probes and cannot justify opening a browser.
     let value = serde_json::from_slice::<serde_json::Value>(bytes);
     if let Ok(v) = &value {
         for field in [&v["error"]["message"], &v["error"]["code"], &v["error"]] {
-            if let Some(error) = field.as_str().and_then(environment::failure) {
+            if let Some(error) = field.as_str().and_then(|s| failure(provider, s)) {
                 return Err(error);
             }
         }
+        if provider == "cursor"
+            && code != 0
+            && let Some(error) = v["message"]
+                .as_str()
+                .and_then(crate::providers::cursor::failure)
+        {
+            return Err(error);
+        }
     } else if let Some(error) = std::str::from_utf8(bytes)
         .ok()
-        .and_then(environment::failure)
+        .and_then(|s| failure(provider, s))
     {
         return Err(error);
     }
@@ -172,7 +188,7 @@ pub(super) fn prepare(
     if proof.code != Some(0) {
         return Err(std::str::from_utf8(&bytes)
             .ok()
-            .and_then(environment::failure)
+            .and_then(|s| failure(&c.provider, s))
             .unwrap_or(Error::Auth));
     }
     if interrupted(worker, target) {
@@ -203,6 +219,32 @@ mod tests {
         assert_eq!(status_value("claude", 2, signed_out), Err(Error::Transport));
         assert_eq!(status_value("cursor", 1, b"{}"), Err(Error::Transport));
     }
+    #[test]
+    fn cursor_status_distinguishes_entitlement_errors_from_auth_and_account_data() {
+        for payload in [
+            br#"{"error":{"code":"ENTITLEMENT_REQUIRED"}}"#.as_slice(),
+            br#"{"message":"Your account is not entitled to this model"}"#,
+            b"Model access denied",
+        ] {
+            assert_eq!(
+                status_value("cursor", 1, payload),
+                Err(Error::CursorEntitlement)
+            );
+        }
+        assert_eq!(
+            status_value("claude", 2, b"Model access denied"),
+            Err(Error::Transport)
+        );
+        assert!(
+            status_value(
+                "cursor",
+                0,
+                br#"{"userInfo":{"teamName":"Model access denied"}}"#
+            )
+            .is_ok()
+        );
+    }
+
     #[test]
     fn preflight_accepts_no_prompt_login_or_script_substitution() {
         let mut c = Config {

@@ -28,16 +28,34 @@ extension NativeAgent {
     var isWorking: Bool { ["starting", "busy"].contains(state) }
     var canInterrupt: Bool { isWorking || (state == "blocked" && target.turnID != nil) }
     var canResumeQueue: Bool {
-        paused && ["idle", "interrupted", "failed", "completed"].contains(state)
+        reportingBlocker == nil && paused && ["idle", "interrupted", "failed", "completed"].contains(state)
+    }
+}
+
+/// Drafts survive a verified host restart. An in-flight operation, result or
+/// confirmation belongs only to the assignment and host that initiated it.
+struct ChatActionScope: Hashable {
+    private let assignment: ChatDraftKey
+    private let owner: String
+    private let epoch: UInt64
+
+    init(_ target: NativeTarget) {
+        assignment = ChatDraftKey(target)
+        owner = target.ownerID
+        epoch = target.epoch
     }
 }
 
 @MainActor final class ChatController: ObservableObject {
     @Published private(set) var pendingPrompts: [NativeQuestion] = []
     @Published private(set) var primaryProvider: ChatHarness?
-    @Published private(set) var snapshot: NativeHostSnapshot?
-    @Published private var outgoing: [String: (NativeTarget, ChatMessage)] = [:]
-    @Published private var writing = Set<String>()
+    private(set) var snapshot: NativeHostSnapshot?
+    private struct Sender {
+        let id: String
+        let task: Task<Void, Error>
+    }
+    @Published private var sending: [String: Sender] = [:]
+    @Published private var writing = Set<ChatActionScope>()
     @Published private var outcomes: [String: (NativeTarget, String)] = [:]
     private var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
@@ -73,9 +91,21 @@ extension NativeAgent {
         drafts.bind(home: host.home)
         host.addObserver { [weak self] snapshot in
             guard let self else { return }
+            // Always advance the authoritative cursor. A clock tick, unrelated
+            // project or evidence update alone does not invalidate every chat.
+            let before = self.snapshot
+            let changed = before?.agents != snapshot.agents || before?.questions != snapshot.questions
+                || before?.providers != snapshot.providers || before?.modelRequests != snapshot.modelRequests
+                || before?.service != snapshot.service || before?.readOnly != snapshot.readOnly
+                || before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
+            if changed { self.objectWillChange.send() }
             self.snapshot = snapshot
+            guard changed else { return }
+            self.drafts.reconcile(snapshot)
             self.replies = self.replies.filter { key, _ in
-                snapshot.questions.contains { $0.id == key.id && $0.target == key.target && $0.status == "pending" }
+                snapshot.questions.contains {
+                    $0.id == key.id && $0.target == key.target && ["pending", "unavailable"].contains($0.status)
+                }
             }
             let provider = snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) }
             if self.primaryProvider != provider { self.primaryProvider = provider }
@@ -92,25 +122,43 @@ extension NativeAgent {
     func refresh() async { await host?.refresh() }
 
     func agent(for target: NativeTarget) -> NativeAgent? {
-        snapshot?.agents.first { $0.target.belongsToAssignment(target) }
+        snapshot?.agents.first {
+            $0.target.ownerID == target.ownerID && $0.target.epoch == target.epoch
+                && $0.target.belongsToAssignment(target)
+        }
     }
 
-    /// A verified recovery may advance the attempt while the user is viewing
-    /// it. No other change of attempt is allowed to redirect a selection.
+    func isCurrentFollowUp(from previous: NativeTarget, to current: NativeTarget) -> Bool {
+        drafts.follows(current, from: previous) && agent(for: current)?.target == current
+    }
+
+    /// A verified recovery may advance the attempt. A proven user follow-up
+    /// can advance the revision within this attempt, without forwarding an
+    /// earlier Send to a changed assignment.
     func displayedAgent(for target: NativeTarget) -> NativeAgent? {
         if let current = agent(for: target) { return current }
+        // A verified restart can rebind the displayed conversation. Never
+        // substitute this target in a command captured by the old editor.
+        if let restored = host?.recoveredTarget(for: target), let current = agent(for: restored),
+           current.target == restored { return current }
+        if let current = snapshot?.agents.first(where: { $0.id == target.conversationID }),
+           isCurrentFollowUp(from: target, to: current.target) { return current }
         guard let recovery = recoveredSelections[target.conversationID],
+              recovery.original.ownerID == target.ownerID, recovery.original.epoch == target.epoch,
               recovery.original.belongsToAssignment(target) else { return nil }
         return agent(for: recovery.current)
     }
 
     func transcript(for agent: NativeAgent) -> [ChatMessage] {
-        let pending = outgoing[agent.id].flatMap { agent.target.belongsToAssignment($0.0) ? $0.1 : nil }
-        return ChatTranscript.rows(for: agent, pending: pending)
+        let local = host == nil ? [] : drafts.drafts(for: agent.target).deliveries
+        return ChatTranscript.rows(for: agent, deliveries: local)
     }
 
-    func outcome(for agent: NativeAgent) -> String? {
-        guard let (target, text) = outcomes[agent.id], agent.target.belongsToAssignment(target) else { return nil }
+    func outcome(for agent: NativeAgent, includeDelivery: Bool = true) -> String? {
+        if includeDelivery, host != nil, let detail = drafts.drafts(for: agent.target).deliveries.last?.detail {
+            return detail
+        }
+        guard let (target, text) = outcomes[agent.id], ChatActionScope(agent.target) == ChatActionScope(target) else { return nil }
         return text
     }
 
@@ -120,7 +168,7 @@ extension NativeAgent {
             // On restart the host preserves the permission's ORIGINAL owner
             // and turn as evidence. Assignment matching grants no authority.
             if $0.status == "uncertain" { return $0.target.belongsToAssignment(agent.target) }
-            return $0.target == agent.target && ["pending", "saved", "sent"].contains($0.status)
+            return $0.target == agent.target && ["pending", "saved", "sent", "unavailable"].contains($0.status)
         } ?? []
     }
 
@@ -134,7 +182,8 @@ extension NativeAgent {
         guard isReady, target.turnID == nil, let agent = queueAgent(target),
               agent.canResumeQueue, agent.allowsConversation, !agent.queue.isEmpty,
               let info = provider(agent), info.accountSource == .cli,
-              ProviderAccount(info).status == .verificationRequired else { return nil }
+              ProviderAccount(info).status == .verificationRequired || info.executionHold?.installationHold == true ||
+                info.executionHold == .usageLimit else { return nil }
         return ChatHarness(rawValue: agent.provider)
     }
 
@@ -158,7 +207,7 @@ extension NativeAgent {
     private func queueAgent(_ target: NativeTarget) -> NativeAgent? {
         guard target.ownerID == snapshot?.ownerID,
               let agent = agent(for: target), agent.target == target, !agent.archived,
-              !writing.contains(agent.id) else { return nil }
+              !writing.contains(ChatActionScope(target)) else { return nil }
         return agent
     }
 
@@ -170,11 +219,11 @@ extension NativeAgent {
     }
 
     func canManageQueue(_ target: NativeTarget) -> Bool {
-        isReady && canDisplayQueue(target)
+        sending[target.conversationID] == nil && isReady && canDisplayQueue(target)
     }
 
     func canReplaceSession(_ target: NativeTarget) -> Bool {
-        guard isReady, let current = queueAgent(target), target.sessionID != nil,
+        guard canManageQueue(target), let current = queueAgent(target), target.sessionID != nil,
               target.turnID == nil, current.queue.isEmpty || current.paused else { return false }
         return ["idle", "interrupted", "failed", "completed"].contains(current.state)
     }
@@ -195,16 +244,25 @@ extension NativeAgent {
     }
 
     func canReconcile(_ target: NativeTarget) -> Bool {
-        isReady && queueAgent(target)?.state == "uncertain"
+        isReady && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
     }
 
     /// The host alone verifies that the previous execution is gone. This
     /// operation has no message, answer, permission or resume payload.
     func reconcile(_ target: NativeTarget) async throws {
         try await perform(target, recovery: true) { host in
+            guard let previous = host.snapshot?.agents.first(where: { $0.target == target }) else {
+                throw NativeHostError.stale
+            }
             let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
-            guard receipt.status == "saved", host.isReady,
-                  let current = self.snapshot?.agents.first(where: { $0.id == target.conversationID }),
+            // An unrelated worker may already have advanced the write fence.
+            // This receipt can carry a draft to its verified paused successor.
+            // Resume and Send still require readiness and their own account checks.
+            guard receipt.status == "saved", host.hasLiveSnapshot, let snapshot = host.snapshot,
+                  snapshot.cursor >= receipt.cursor, snapshot.ownerID == target.ownerID,
+                  let current = snapshot.agents.first(where: { $0.id == target.conversationID }),
+                  current.provider == previous.provider, current.parentID == previous.parentID,
+                  current.projectID == previous.projectID, current.role == previous.role,
                   current.paused, !current.archived, current.target.isRecovery(of: target),
                   current.state == "interrupted" || (current.state == "cancelled" && target.taskID != "main"
                       && current.target.belongsToAssignment(target)) else {
@@ -225,7 +283,8 @@ extension NativeAgent {
         guard agent.isFailedWorker else { return true }
         let drafts = drafts.drafts(for: agent.target)
         return drafts.edit != nil || drafts.current.hasContent || drafts.current.busy ||
-            drafts.current.unconfirmed || drafts.storageProblem != nil
+            drafts.current.unconfirmed || !drafts.deliveries.isEmpty || drafts.storageProblem != nil ||
+            self.drafts.previousDrafts(for: agent.target) != nil
     }
 
     func canSend(_ agent: NativeAgent) -> Bool {
@@ -233,7 +292,8 @@ extension NativeAgent {
     }
 
     func canDisplaySend(_ agent: NativeAgent) -> Bool {
-        canDisplayQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
+        agent.reportingBlocker == nil && self.agent(for: agent.target)?.reportingBlocker == nil &&
+            canDisplayQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }
 
@@ -271,23 +331,196 @@ extension NativeAgent {
 
     func send(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
               id: String = UUID().uuidString) async throws {
-        _ = try submissionAccount(target)
-        guard let agent = agent(for: target), agent.target == target, canSend(agent) else { throw NativeHostError.stale }
-        // Steer is one mutation. Only the host verifies the whole-turn stop and
-        // releases the fresh turn for this one recipient.
-        let effective = mode == "steer" && agent.canInterrupt ? "steer" : "queue"
-        let message = ChatMessage(id: id, role: .user, text: text, attachments: attachments,
-                                  timestamp: .now, status: "sending")
-        outgoing[agent.id] = (target, message)
-        defer { outgoing[agent.id] = nil }
-        try await submit(text, attachments: attachments, to: target, item: nil, mode: effective, id: id)
+        guard isReady else { throw NativeHostError.stale }
+        try await enqueue(text, attachments: attachments, target: target, mode: mode, id: id).value
     }
 
-    func replay(_ replay: ChatReplay, to target: NativeTarget) async throws {
+    /// Capture and publish synchronously. Each recipient drains in submission
+    /// order, even when several Returns arrive before the first host read.
+    @discardableResult
+    func enqueue(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
+                 id: String = UUID().uuidString, from source: MessageDraft? = nil,
+                 replacing failedID: String? = nil) throws -> Task<Void, Error> {
+        guard let account = try submissionAccount(target), let agent = agent(for: target),
+              target == agent.target, canDisplaySend(agent), !id.isEmpty,
+              !agent.messages.contains(where: { $0.id == id }),
+              !agent.queue.contains(where: { $0.clientMessageID == id }) else { throw NativeHostError.stale }
+        try validate(text, attachments: attachments)
+        let effective = mode == "steer" && agent.canInterrupt ? "steer" : "queue"
+        let local = drafts.drafts(for: target)
+        let delivery = ChatDelivery(id: id, text: text, attachments: attachments, timestamp: .now)
+        try local.stage(delivery, from: source, replacing: failedID)
+        let previous = sending[agent.id]
+        let task = Task<Void, Error> {
+            defer {
+                if sending[agent.id]?.id == id { sending[agent.id] = nil }
+            }
+            _ = await previous?.task.result
+            do {
+                guard self.agent(for: target) != nil else { throw NativeHostError.stale }
+                try await local.beginSend(id)
+                if !isReady && hasLiveSnapshot { await refresh() }
+                try await dispatch(delivery, to: target, mode: effective, account: account)
+                local.transition(id, from: [.sending], to: .accepted)
+            } catch {
+                let uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
+                local.transition(id, from: [.pending, .sending], to: uncertain ? .uncertain : .failed,
+                                 detail: error.localizedDescription)
+                throw error
+            }
+        }
+        sending[agent.id] = Sender(id: id, task: task)
+        return task
+    }
+
+    private func dispatch(_ delivery: ChatDelivery, to target: NativeTarget, mode: String,
+                          account: NativeProviderInfo) async throws {
+        // A queued follow-up can span a turn boundary in this assignment.
+        // A steer can stop exactly the turn that was visible when submitted.
+        for attempt in 0...1 {
+            guard let current = agent(for: target), canSend(current),
+                  current.target == target || (mode == "queue" && current.target.ownerID == target.ownerID
+                    && current.target.epoch == target.epoch && !current.target.executionID.hasPrefix("replaced:")
+                    && !current.target.executionID.hasPrefix("recovered-")
+                    && (target.sessionID == nil || current.target.sessionID == target.sessionID)),
+                  let info = try submissionAccount(current.target),
+                  info.id == account.id, info.version == account.version, info.account == account.account,
+                  info.authSource == account.authSource else { throw NativeHostError.stale }
+            do {
+                try await submit(delivery.text, attachments: delivery.attachments, to: current.target,
+                                 item: nil, mode: mode, id: delivery.id)
+                return
+            } catch let error as NativeHostError where attempt == 0 && mode == "queue"
+                && error.code == "stale_target" && !delivery.attachments.contains(where: { $0.reference == nil }) {
+                // Only a definite refusal permits this retry, with the same ID.
+                await refresh()
+                guard agent(for: target)?.target != current.target else { throw error }
+            }
+        }
+    }
+
+    func retry(_ message: ChatMessage, for agent: NativeAgent) {
+        let local = drafts.drafts(for: agent.target)
+        guard let input = local.deliveries.first(where: { $0.id == message.id && $0.state == .failed }),
+              !input.missingAttachment else { return }
+        do {
+            // Never turn a failed steer into an interruption of a different turn.
+            try enqueue(input.text, attachments: input.attachments, target: agent.target,
+                        mode: "queue", replacing: input.id)
+        } catch {
+            local.transition(input.id, from: [.failed], to: .failed, detail: error.localizedDescription)
+        }
+    }
+
+    func editFailed(_ message: ChatMessage, for agent: NativeAgent) {
+        drafts.drafts(for: agent.target).restoreFailed(message.id)
+    }
+
+    func removeFailed(_ message: ChatMessage, for agent: NativeAgent) {
+        let local = drafts.drafts(for: agent.target)
+        guard local.deliveries.contains(where: { $0.id == message.id && $0.state == .failed }) else { return }
+        local.discardDelivery(message.id)
+    }
+
+    private struct Inspection: Encodable {
+        let target: NativeTarget
+        let requestID: String
+    }
+
+    /// Held edits and pre-upgrade draft markers need authoritative inspection
+    /// before the editor may discard or resubmit their input.
+    func checkDraftDelivery(_ message: MessageDraft, for target: NativeTarget, earlier: Bool = false) {
+        guard let local = earlier ? drafts.previousDrafts(for: target) : drafts.drafts(for: target) else { return }
+        let editing = local.edit === message
+        guard let id = message.deliveryID, !message.busy, !local.managing,
+              editing || local.draft === message || local.alternates.contains(where: { $0 === message }),
+              let host else { return }
+        message.sending = true
+        message.error = nil
+        Task {
+            defer { message.sending = false }
+            do {
+                await refresh()
+                guard isReady, let live = agent(for: target), message.deliveryID == id else {
+                    throw NativeHostError.stale
+                }
+                let request = Inspection(target: live.target, requestID: id)
+                let receipt: NativeReceipt = try await host.request(editing ? "inspect_edit" : "inspect_send", request)
+                guard message.deliveryID == id else { return }
+                switch receipt.status {
+                case "saved", "removed":
+                    if editing, let held = local.heldID, local.edit === message {
+                        local.finishEditing(held)
+                    } else if !editing, local.draft === message || local.alternates.contains(where: { $0 === message }) {
+                        message.text = ""
+                        message.discardAttachments(using: ChatAttachmentStore(home: host.home))
+                        message.deliveryID = nil
+                    }
+                case "not_saved":
+                    message.deliveryID = nil
+                    message.error = "This change wasn’t saved. Check the draft before trying again."
+                default:
+                    throw NativeHostError.invalidFrame
+                }
+            } catch {
+                message.error = "Couldn’t confirm delivery. Check again after reconnecting."
+            }
+        }
+    }
+
+    func checkDelivery(_ message: ChatMessage, for agent: NativeAgent, earlier: Bool = false) {
+        guard let local = earlier ? drafts.previousDrafts(for: agent.target) : drafts.drafts(for: agent.target),
+              let host, local.transition(message.id, from: [.queued, .accepted, .uncertain], to: .checking) else { return }
+        Task {
+            do {
+                await refresh()
+                guard let current = self.agent(for: agent.target), isReady,
+                      local.deliveries.contains(where: { $0.id == message.id && $0.state == .checking }) else {
+                    throw NativeHostError.stale
+                }
+                if current.queue.contains(where: { $0.clientMessageID == message.id }) {
+                    local.transition(message.id, from: [.checking], to: .queued)
+                    return
+                }
+                let request = Inspection(target: current.target, requestID: message.id)
+                let receipt: NativeReceipt = try await host.request("inspect_send", request)
+                switch receipt.status {
+                case "saved":
+                    // Saved may mean queued, reserved or complete. A clipped
+                    // history alone never proves that a reservation settled.
+                    let projected = earlier && current.messages.contains {
+                        $0.id == message.id && $0.settlesSubmission
+                    }
+                    if projected || receipt.submissionState == "settled" {
+                        local.discardDelivery(message.id)
+                    } else if receipt.submissionState == "uncertain" {
+                        local.transition(message.id, from: [.checking], to: .uncertain,
+                                         detail: "The workspace saved this message. The turn is still unconfirmed.")
+                    } else {
+                        local.transition(message.id, from: [.checking], to: .accepted)
+                    }
+                case "removed":
+                    local.discardDelivery(message.id)
+                case "not_saved":
+                    local.transition(message.id, from: [.checking], to: .failed,
+                                     detail: earlier ? "This message was not sent. Copy the text to a new draft if needed."
+                                         : "The workspace did not save this message. You can retry.")
+                default:
+                    throw NativeHostError.invalidFrame
+                }
+            } catch {
+                local.transition(message.id, from: [.checking], to: .uncertain,
+                                 detail: "Couldn’t confirm delivery. Check again after reconnecting.")
+            }
+        }
+    }
+
+    func replay(_ replay: ChatReplay, to target: NativeTarget) throws {
         guard let agent = agent(for: target), agent.target == target,
               agent.messages.contains(where: { $0.id == replay.original.id }),
               transcript(for: agent).contains(where: replay.matches) else { throw NativeHostError.stale }
-        try await send(replay.validatedContent(), attachments: replay.original.attachments, target: target, mode: BusyFollowUp.mode(for: target))
+        try enqueue(replay.validatedContent(), attachments: replay.original.attachments,
+                    target: target, mode: BusyFollowUp.mode(for: target))
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {
@@ -299,7 +532,8 @@ extension NativeAgent {
         // duplicates, and refuse to guess if another hold raced this one.
         let previous = Set(agent.queue.filter(\.held).map(\.id))
         let held = self.agent(for: target)?.queue.filter { $0.held && !previous.contains($0.id) } ?? []
-        guard held.count == 1, let new = held.first, new.text == item.text, new.attachments == item.attachments else {
+        guard held.count == 1, let new = held.first, new.clientMessageID == item.clientMessageID,
+              new.text == item.text, new.attachments == item.attachments else {
             throw ChatFailure.uncertain("Check the queue before editing. The held message could not be verified.")
         }
         return new
@@ -318,6 +552,9 @@ extension NativeAgent {
 
     func delete(_ item: NativeQueueItem, target: NativeTarget) async throws {
         try await change("delete", item, target: target)
+        if let id = item.clientMessageID {
+            drafts.drafts(for: target).discardDelivery(id)
+        }
     }
 
     private func change(_ operation: String, _ item: NativeQueueItem, target: NativeTarget) async throws {
@@ -331,10 +568,27 @@ extension NativeAgent {
         }
     }
 
+    /// A stream invalidation arrives before each new character. Keep Stop
+    /// available on a healthy projection and verify the exact turn on click.
+    func canDisplayStop(_ target: NativeTarget) -> Bool {
+        guard sending[target.conversationID] == nil, canDisplayQueue(target),
+              let current = agent(for: target), current.canInterrupt else { return false }
+        if target.turnID == nil { return true }
+        return target.turnID?.isEmpty == false && !target.executionID.isEmpty
+            && (current.state == "busy" || current.state == "blocked")
+    }
+
     func stop(_ target: NativeTarget) async throws {
-        guard agent(for: target)?.canInterrupt == true else { throw NativeHostError.stale }
-        try await perform(target) { host in
-            try await host.request("stop", NativeTargetPayload(target: target))
+        guard canDisplayStop(target) else { throw NativeHostError.stale }
+        if !isReady { await refresh() }
+        // A stream can overtake even the second read. Only the typed Stop
+        // can use that live projection, with the same captured provider turn.
+        // Starts and timers without provider turn IDs still require readiness.
+        let turn = target.turnID?.isEmpty == false && !target.executionID.isEmpty
+        guard canDisplayStop(target) else { throw NativeHostError.stale }
+        try await perform(target, stoppingTurn: turn) { host in
+            if turn { return try await host.stopCurrentTurn(target) }
+            return try await host.request("stop", NativeTargetPayload(target: target))
         }
     }
 
@@ -377,6 +631,17 @@ extension NativeAgent {
         }
     }
 
+    private func validate(_ text: String, attachments: [ChatAttachment]) throws {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
+            throw ChatFailure.unavailable("Enter a message or add an attachment.")
+        }
+        let maximum = 512 * 1024
+        guard attachments.count <= 8, attachments.allSatisfy({ (0...maximum).contains($0.byteCount) }),
+              attachments.reduce(0, { $0 + $1.byteCount }) <= maximum else {
+            throw ChatFailure.unavailable("Attach up to eight files totaling 512 KB.")
+        }
+    }
+
     private func submit(_ text: String, attachments: [ChatAttachment], to target: NativeTarget,
                         item: NativeQueueItem?, mode: String, id: String) async throws {
         struct Send: Encodable {
@@ -393,21 +658,17 @@ extension NativeAgent {
             let target: NativeTarget
             let attachmentID: String
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else {
-            throw ChatFailure.unavailable("Enter a message or add an attachment.")
-        }
-        let maximum = 512 * 1024
-        guard attachments.count <= 8, attachments.allSatisfy({ (0...maximum).contains($0.byteCount) }),
-              attachments.reduce(0, { $0 + $1.byteCount }) <= maximum else {
-            throw ChatFailure.unavailable("Attach up to eight files totaling 512 KB.")
-        }
+        try validate(text, attachments: attachments)
         let original = try submissionAccount(target, editing: item != nil)
         var added = [String]()
+        var references = [String]()
         do {
-            try await perform(target) { host in
-                var references = [String]()
+            try await perform(target, submission: item == nil) { host in
                 for attachment in attachments {
-                    let reference = try await attachment.register(host: host, target: target)
+                    // A lost add receipt can be reconciled from the durable Send ID alone.
+                    let prefix = item == nil ? "chat-add" : "chat-edit"
+                    let request = "\(prefix)-\(id)-\(added.count)"
+                    let reference = try await attachment.register(host: host, target: target, id: request)
                     if attachment.reference == nil { added.append(reference) }
                     references.append(reference)
                 }
@@ -426,26 +687,43 @@ extension NativeAgent {
                 return try await host.request("send", Send(target: target, text: text, mode: mode,
                                                            attachments: references), id: id)
             }
+            if let originalID = item?.clientMessageID, let current = agent(for: target) {
+                drafts.drafts(for: target).retainEdit(originalID, text: text, files: references, in: current)
+            }
         } catch {
             if (error as? ChatFailure)?.isDeliveryUnconfirmed != true, let host {
                 for reference in added {
-                    let payload = Remove(target: target, attachmentID: reference)
-                    let _: NativeReceipt? = try? await host.request("remove_attachment", payload)
+                    guard let current = agent(for: target) else {
+                        throw ChatFailure.uncertain("Check delivery to release the saved attachment.")
+                    }
+                    let payload = Remove(target: current.target, attachmentID: reference)
+                    guard let receipt: NativeReceipt = try? await host.request("remove_attachment", payload),
+                          receipt.status == "saved" else {
+                        throw ChatFailure.uncertain("Check delivery to release the saved attachment.")
+                    }
                 }
             }
             throw error
         }
     }
 
-    /// Serialize writes only within one conversation. The store refreshes the
-    /// projection before returning a receipt. No mutation is retried here.
-    private func perform(_ target: NativeTarget, recovery: Bool = false,
-                         request: (NativeHostStore) async throws -> NativeReceipt) async throws {
-        guard let host, recovery ? canReconcile(target) : canManageQueue(target) else { throw NativeHostError.stale }
+    /// Sends already own a serialized per-conversation task. Keep the editor
+    /// live while that task waits, without interleaving queue mutations.
+    private func perform(_ target: NativeTarget, recovery: Bool = false, submission: Bool = false,
+                         stoppingTurn: Bool = false, request: (NativeHostStore) async throws -> NativeReceipt) async throws {
+        let allowed = submission ? (isReady && canDisplayQueue(target))
+            : recovery ? canReconcile(target) : stoppingTurn ? canDisplayStop(target) : canManageQueue(target)
+        guard let host, allowed else { throw NativeHostError.stale }
         let key = target.conversationID
-        writing.insert(key)
-        outcomes[key] = nil
-        defer { writing.remove(key) }
+        let scope = ChatActionScope(target)
+        if !submission { writing.insert(scope) }
+        if outcomes[key] != nil { outcomes[key] = nil }
+        defer { if !submission { writing.remove(scope) } }
+        func record(_ message: String, for destination: NativeTarget) {
+            guard !submission, destination.ownerID == target.ownerID, destination.epoch == target.epoch,
+                  agent(for: destination) != nil else { return }
+            outcomes[key] = (destination, message)
+        }
         do {
             let receipt = try await request(host)
             switch receipt.status {
@@ -458,20 +736,23 @@ extension NativeAgent {
                     let message = current.state == "cancelled"
                         ? "Previous session closed. The assignment remains cancelled."
                         : "Previous session closed. Review pending messages before resuming."
-                    outcomes[key] = (current.target, message)
-                } else { outcomes[key] = (target, detail) }
+                    record(message, for: current.target)
+                } else { record(detail, for: target) }
             default: throw ChatFailure.uncertain("Check delivery. The workspace returned an unknown receipt.")
             }
         } catch {
             let failure: Error
             if let error = error as? NativeHostError,
-               ["disconnected", "timeout", "invalid_frame", "uncertain", "unconfirmed", "storage"].contains(error.code) {
+               ["disconnected", "timeout", "invalid_frame", "uncertain", "unconfirmed", "storage", "conflict"].contains(error.code) {
                 failure = ChatFailure.uncertain("Delivery unconfirmed. " + error.message)
+            } else if submission && !(error is NativeHostError) && !(error is ChatFailure)
+                        && !(error is ChatAttachmentError) {
+                failure = ChatFailure.uncertain("Delivery unconfirmed. Check this message before retrying.")
             } else {
                 failure = error
             }
             let destination = recovery ? displayedAgent(for: target)?.target ?? target : target
-            outcomes[key] = (destination, failure.localizedDescription)
+            record(failure.localizedDescription, for: destination)
             throw failure
         }
     }

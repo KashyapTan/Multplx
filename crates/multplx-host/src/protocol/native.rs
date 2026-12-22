@@ -17,6 +17,15 @@ pub struct NativeCapability {
     pub authenticated: Option<bool>,
     pub accessible: Option<bool>,
     pub restricted: bool,
+    /// Only set for explicit provider-managed organization sources.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub organization: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_scoped: bool,
+    /// Display hint for a provisional label only. Never persisted or accepted
+    /// as provider evidence for an assignment, connection or invocation.
+    #[serde(skip)]
+    pub registration_hint: bool,
     /// True only where the adapter gates use by assignment.
     pub selectable: bool,
     pub excludable: bool,
@@ -39,6 +48,9 @@ pub struct NativeExclusion {
 
 #[derive(Serialize)]
 pub struct NativeItem {
+    /// Unverified discovery metadata cannot be assigned or invoked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclusions: Vec<NativeExclusion>,
     pub provider: String,

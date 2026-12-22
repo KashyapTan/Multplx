@@ -38,8 +38,9 @@ struct SessionPermission: Sendable, Equatable {
         }
         let action = Request.Action(kind: "save_permissions", expected: permission.rawValue, permission: proposed.rawValue)
         let receipt: NativeReceipt = try await host.request("settings", Request(target: target, action: action))
-        guard receipt.status == "saved" else { throw NativeHostError.stale }
-        let confirmed = try await Self.load(host, target: target)
+        guard receipt.status == "saved", let confirmed = try? await Self.load(host, target: target) else {
+            throw NativeHostError(code: "unconfirmed", message: "Check the saved permission before trying again.")
+        }
         guard confirmed.permission == proposed else { throw NativeHostError.stale }
         return confirmed
     }
@@ -77,7 +78,7 @@ struct PermissionSettings: View {
                         Text("Saved · \(reviewed.permission.title)").foregroundStyle(AstraStyle.muted)
                         Spacer()
                         Button("Cancel") { self.proposed = reviewed.permission }
-                        Button("Save default") { Task { await check(saving: proposed) } }
+                        Button(busy ? "Saving…" : "Save default") { Task { await check(saving: proposed) } }
                             .buttonStyle(AstraButtonStyle(primary: true))
                             .accessibilityIdentifier("settings-save-permissions")
                     }
@@ -127,8 +128,13 @@ struct PermissionSettings: View {
             self.proposed = result.permission
             issue = nil
         } catch {
-            issue = proposed == nil ? "Couldn’t read the default. Check your workspace connection."
-                                    : "Change unconfirmed. Check the saved default before trying again."
+            if proposed == nil {
+                issue = "Couldn’t read the default. Check your workspace connection."
+            } else if MutationOutcome.afterDispatch(error) == .failed {
+                issue = "Couldn’t apply this default. Check the current permissions and try again."
+            } else {
+                issue = "Change unconfirmed. Check the saved default before trying again."
+            }
         }
     }
 }

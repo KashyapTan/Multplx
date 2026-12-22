@@ -14,6 +14,7 @@ struct AgentInspection: View {
         let target = agent.target
         VStack(alignment: .leading, spacing: 12) {
             Text("Assignment").font(.headline)
+            AgentGraphControl(agent: agent, readOnly: readOnly)
             if let parentID = agent.parentID {
                 let parent = snapshot.tasks.first { $0.nativeTarget?.conversationID == parentID }
                 value("Parent", parent?.title ?? (parentID == snapshot.primary?.nativeTarget?.conversationID
@@ -123,11 +124,24 @@ private struct AgentLifecycle: View {
         let resume: AgentResume?
     }
 
+    private var pending: Bool {
+        working || host.pendingAgentActions[agent.target] != nil || host.pendingTransfers.contains(agent.target)
+    }
+
     var body: some View {
         let actions = host.snapshot.map { AgentAction.available(for: agent.target, in: $0) } ?? []
         VStack(alignment: .leading, spacing: 10) {
             Divider()
-            if agent.state == "uncertain" {
+            if let reason = agent.reportingBlocker, !agent.archived,
+               !["cancelled", "retired"].contains(agent.state) {
+                Text(verbatim: reason).textSelection(.enabled)
+                if actions.contains(.complete) {
+                    Text("Review the verified result before choosing Mark complete.")
+                }
+            }
+            if agent.isSettling {
+                Text("Waiting for this turn to finish.")
+            } else if agent.state == "uncertain" {
                 Text("Delivery unconfirmed. Saved work stays paused until the host verifies the result.")
             } else if agent.state == "cancelled" && !agent.queue.isEmpty {
                 Text("This assignment is cancelled. You can copy unsent text or discard an individual draft. Routed messages are protected.")
@@ -136,14 +150,36 @@ private struct AgentLifecycle: View {
                     Text(verbatim: item.text).textSelection(.enabled)
                     if !item.attachments.isEmpty { Text("Attachments · \(item.attachments.count)") }
                     Button("Discard unsent draft…") { discard = request }
-                        .disabled(working || readOnly || !host.isReady || !request.available(in: host.snapshot))
+                        .disabled(pending || readOnly || !host.isReady || !request.available(in: host.snapshot))
                 }
             } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
-                Text("Unsent drafts block cancellation. Send or delete your drafts in Chat first.")
+                Text("Review queued messages in Chat. Cancellation protects unsent drafts.")
             } else if actions.isEmpty && !agent.allowsConversation {
                 Text("Read-only entry.")
             }
-            if let result {
+            if agent.target.taskID != "main", agent.state != "retired", !agent.archived,
+               agent.hasLifecycleProjection {
+                AstraDisclosure("Unavailable actions") {
+                    if let snapshot = host.snapshot, let reason = AgentAction.archiveRestriction(agent, in: snapshot) {
+                        Text("Archive entry · \(reason)").textSelection(.enabled)
+                    }
+                    if let reason = agent.retirementBlocker {
+                        Text("Retire agent · \(reason)").textSelection(.enabled)
+                    }
+                    if let reason = agent.completionBlocker {
+                        Text("Mark complete · \(reason)").textSelection(.enabled)
+                    }
+                    if let reason = agent.cancellationBlocker {
+                        Text("Cancel assignment · \(reason)").textSelection(.enabled)
+                    }
+                }
+            }
+            if pending {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for confirmation…")
+                }.accessibilityElement(children: .combine)
+            } else if let result {
                 HStack {
                     Text(verbatim: result).textSelection(.enabled)
                     if let recoveryPath { WorkspacePathButton(path: recoveryPath, actionLabel: "Copy recovery folder path") }
@@ -155,12 +191,13 @@ private struct AgentLifecycle: View {
                 VStack(alignment: .leading) { controls(actions) }
             }
             .buttonStyle(AstraButtonStyle())
-            .disabled(working)
+            .disabled(pending)
         }
         .alert("Discard this unsent draft?", isPresented: Binding(presenting: $discard), presenting: discard) { request in
             Button("Discard Draft", role: .destructive) {
-                guard !working, !readOnly, agent.target == request.target else { return }
+                guard !pending, !readOnly, agent.target == request.target else { return }
                 working = true
+                result = nil
                 recoveryPath = nil
                 Task {
                     defer { working = false }
@@ -183,18 +220,21 @@ private struct AgentLifecycle: View {
                     Text("Routed messages will stay in the assignment history. If any unsent drafts remain, cancellation will stop without deleting them.")
                 }
                 if let review = intent.resume?.review { Text(verbatim: review) }
+                if intent.target != agent.target || !actions.contains(intent.action) {
+                    Text("This action is no longer available. Go back to review the latest assignment details.")
+                }
                 let children = host.snapshot?.agents.filter { $0.parentID == intent.target.conversationID } ?? []
                 if !children.isEmpty {
                     Text("Only this agent is affected. These direct reports keep their own work and questions.")
                     Text(verbatim: children.map(\.name).joined(separator: ", ")).textSelection(.enabled)
                 }
-                Text("Conversation \(intent.target.conversationID) · Revision \(intent.target.revision)")
+                Text("\(GraphModel.display(agent.provider)) · Revision \(intent.target.revision)")
                     .foregroundStyle(AstraStyle.muted).textSelection(.enabled)
                 HStack {
                     Spacer()
                     Button("Go back") { confirmation = nil }.keyboardShortcut(.cancelAction)
                     Button(intent.action.title) { perform(intent) }
-                        .disabled(working || readOnly || intent.target != agent.target || !actions.contains(intent.action)
+                        .disabled(pending || readOnly || !host.isReady || intent.target != agent.target || !actions.contains(intent.action)
                                   || (intent.action == .resume && intent.resume != AgentResume(agent.target, in: host.snapshot)))
                         .accessibilityHint(Text(intent.action.detail))
                         .accessibilityIdentifier("agent-confirm-action")
@@ -206,6 +246,7 @@ private struct AgentLifecycle: View {
     @ViewBuilder private func controls(_ actions: [AgentAction]) -> some View {
         Button("Check delivery") {
             working = true
+            result = nil
             recoveryPath = nil
             Task {
                 defer { working = false }
@@ -230,14 +271,19 @@ private struct AgentLifecycle: View {
     }
 
     private func perform(_ intent: Intent) {
-        guard !working, !readOnly, intent.target == agent.target else { return }
+        guard !pending, !readOnly, intent.target == agent.target else { return }
         confirmation = nil
         working = true
+        result = nil
         recoveryPath = nil
         Task {
             defer { working = false }
             do {
                 let receipt = try await intent.action.perform(on: intent.target, host: host, id: intent.id.uuidString, reviewed: intent.resume)
+                guard host.isReady, let current = host.snapshot, current.cursor >= receipt.cursor else {
+                    result = "Change unconfirmed. Check delivery before trying again."
+                    return
+                }
                 if intent.action == .retire, let path = ProjectWorkSnapshot.recoveryPath(receipt.message) {
                     result = "\(GraphModel.display(receipt.status)) · Agent retired. Branch and files kept on disk."
                     recoveryPath = path
@@ -246,6 +292,7 @@ private struct AgentLifecycle: View {
                 }
             } catch {
                 result = error.localizedDescription
+                if host.isReady { await host.refresh() }
             }
         }
     }

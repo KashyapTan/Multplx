@@ -101,6 +101,7 @@ impl Inventory<'_> {
             if self.full() {
                 break;
             }
+            self.watch(&parent, true);
             let Ok(children) = open(&parent, true).and_then(|d| files::names(&d)) else {
                 continue;
             };
@@ -119,6 +120,10 @@ impl Inventory<'_> {
                     continue;
                 }
                 let path = dir.join(format!(".{}-plugin/plugin.json", root.source));
+                self.watch(&path, false);
+                for name in [".mcp.json", "mcp.json"] {
+                    self.watch(&dir.join(name), false);
+                }
                 let manifest = match files::config(&path) {
                     Ok(data) => data,
                     Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,

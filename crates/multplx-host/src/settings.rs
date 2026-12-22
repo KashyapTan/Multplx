@@ -5,11 +5,11 @@ mod history;
 mod servers;
 mod skills;
 use servers::inventory;
-pub(crate) use servers::validate_mcp_add;
 pub use servers::{apply_mcp_status, codex_servers, prepare_codex_profile};
 pub(crate) use servers::{
     conflicts_native_codex, prepare_cursor_profile, same_server, same_server_name,
 };
+pub(crate) use servers::{validate_mcp_add, validate_mcp_edit};
 pub(crate) use skills::{checkout_guidance, resolve_in_checkout};
 pub use skills::{file_refs, resolve_skills, skill_guidance};
 
@@ -245,6 +245,16 @@ fn report(root: &Path, days: u16, csv: Option<&str>) -> Result<Value, String> {
     serde_json::to_value(result).map_err(|_| ENCODE.into())
 }
 
+/// The unified view handles pagination after adding provider and workspace rows.
+pub(crate) fn mcp_inventory(root: &Path) -> Result<Value, String> {
+    inventory(
+        root,
+        &workspace(root, false)?,
+        mcp::Action::List,
+        &Value::Null,
+    )
+}
+
 /// The profiles argument is a consistency check, never a redirect. Callers
 /// derive projects exclusively from currently authorized checkout bindings.
 pub fn execute(
@@ -280,6 +290,12 @@ pub fn execute(
         }
         Mcp => inventory(root, &home, mcp::Action::List, &Value::Null)?,
         AddMcp { server } => inventory(root, &home, mcp::Action::Add, server)?,
+        ReadMcp { name, revision } => servers::definition(root, &home, name, revision)?,
+        EditMcp {
+            name,
+            revision,
+            server,
+        } => servers::edit(root, &home, name, revision, server)?,
         ReviewMcp { name, revision } => servers::review(root, &home, name, revision)?,
         SetMcpEnabled {
             name,

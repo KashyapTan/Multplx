@@ -171,7 +171,10 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
             } else if item.native?.provider == "claude" && item.kind == "command" {
                 reason = "Claude CLI only"
             } else if !item.canUse(in: agent) {
-                if item.native?.selectable == true && item.native?.available == true && !item.assigned {
+                if let status = item.accessStatus(for: agent),
+                   !["available", "assigned", "connected", "configured"].contains(status) {
+                    reason = LibraryAccess.reason(status)
+                } else if item.native?.selectable == true && item.native?.available == true && !item.assigned {
                     reason = "Assign in Tools"
                 } else if item.kind == "mcp" && item.native == nil && item.active {
                     reason = item.isLocal ? "Needs Full access" : "Needs Workspace edit"
@@ -186,7 +189,8 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
             let source = item.unverifiedCommand ? "Cursor · Unverified command" :
                 item.originLabel + (item.native == nil ? " · Library" : " · Native")
             return Self(id: item.id, name: item.name, summary: ActivityText.clean(item.summary) ?? "",
-                        source: source, skill: item.kind == "skill", assigned: item.assigned, invocation: action,
+                        source: source, skill: item.kind == "skill",
+                        assigned: item.assigned || item.accessStatus(for: agent) == "assigned", invocation: action,
                         path: item.sourcePath, reason: reason)
         }
         // Legacy copies have independent references. Project basenames are

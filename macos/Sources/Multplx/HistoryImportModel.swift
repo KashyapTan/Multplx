@@ -63,6 +63,7 @@ import Observation
     var search = ""
     var busy = false
     var status: String?
+    private(set) var removalNeedsCheck = false
     var rows: [Row] = []
     private var folders: [String: String] = [:]
     var folderHint: String? { folders[provider.rawValue] }
@@ -86,8 +87,11 @@ import Observation
     }
 
     private func write(_ action: Action) async throws {
-        let receipt: NativeReceipt = try await request(action)
-        guard receipt.status == "saved" else { throw NativeHostError.disconnected }
+        guard current else { throw NativeHostError.stale }
+        let receipt: NativeReceipt = try await host.request("settings", Request(target: target, action: action))
+        guard receipt.status == "saved" else {
+            throw NativeHostError(code: "unconfirmed", message: "Check the imported chats before trying again.")
+        }
     }
 
     private func load(_ digest: String) async throws {
@@ -99,11 +103,11 @@ import Observation
     }
 
     private func list(prefer digest: String? = nil) async throws {
-        rows = []
-        active = nil
-        transcript = nil
         guard search.utf8.count <= 512 else { throw WorkspaceFailure("Search with a shorter phrase.") }
         let reply: Reply<Archive> = try await request(Action(kind: "history_list", query: search))
+        removalNeedsCheck = false
+        active = nil
+        transcript = nil
         folders = reply.value.folders
         rows = reply.value.rows.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         if let row = rows.first(where: { $0.digest == digest }) ?? rows.first {
@@ -116,8 +120,10 @@ import Observation
         busy = true
         defer { busy = false }
         status = nil
+        let previous = reviewing ? nil : active
         choices = []
-        do { try await list() }
+        if previous == nil { active = nil; transcript = nil }
+        do { try await list(prefer: previous) }
         catch { status = ExtensionSettings.message(error, writing: false) }
     }
 
@@ -182,6 +188,8 @@ import Observation
             }
         }
         choices = []
+        active = nil
+        transcript = nil
         search = ""
         status = note ?? "Saved to Imported chats. Identical copies appear once."
         do { try await list(prefer: saved.first) }
@@ -189,15 +197,24 @@ import Observation
     }
 
     func remove(_ digest: String) async {
-        guard !busy, !reviewing, active == digest else { return }
+        guard !busy, !reviewing, !removalNeedsCheck, active == digest else { return }
         busy = true
         defer { busy = false }
         status = nil
         do {
             try await write(Action(kind: "history_remove", digest: digest))
-            try await list()
         } catch {
-            status = ExtensionSettings.message(error, writing: true)
+            removalNeedsCheck = MutationOutcome.afterDispatch(error) == .uncertain
+            status = removalNeedsCheck
+                ? "Removal unconfirmed. Check the list before trying again."
+                : ExtensionSettings.message(error, writing: true)
+            return
         }
+        rows.removeAll { $0.digest == digest }
+        transcript = nil
+        active = nil
+        status = "Removed the imported copy."
+        do { try await list() }
+        catch { status = "Removed the imported copy. Search again to refresh the list." }
     }
 }

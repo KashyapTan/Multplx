@@ -2,7 +2,7 @@ import Foundation
 
 /// An exclusion on a required integration applies to its children too.
 /// A narrower project exception only restores the selected role and chat.
-struct NativeExclusion: Decodable, Sendable {
+struct NativeExclusion: Decodable, Equatable, Sendable {
     let roles: [String]?
     let conversationID: String?
     let exceptRoles: [String]?
@@ -39,14 +39,14 @@ struct LibraryNative: Decodable, Sendable {
     let provider: String
     let installed, enabled, authenticated, accessible: Bool?
     let restricted, selectable, partial: Bool
-    let excludable: Bool?
+    let preview, excludable: Bool?
     let exclusions: [NativeExclusion]?
     let requiresInstallation: Bool?
     let invocation: String?
 
     enum CodingKeys: String, CodingKey {
         case provider, installed, enabled, authenticated, accessible, restricted, selectable, partial
-        case excludable, exclusions, invocation, requiresInstallation = "requires_installation"
+        case preview, excludable, exclusions, invocation, requiresInstallation = "requires_installation"
     }
 
     var needsInstallation: Bool {
@@ -62,12 +62,13 @@ struct LibraryNative: Decodable, Sendable {
     }
 
     var canAssign: Bool {
-        !restricted && !needsInstallation && enabled != false && authenticated != false && accessible != false
+        preview != true && !restricted && !needsInstallation && enabled != false && authenticated != false && accessible != false
     }
 
     var available: Bool { canAssign && accessible == true }
 
     var status: String {
+        if preview == true { return "Discovering…" }
         if restricted { return "Restricted by policy" }
         if needsInstallation { return "Not installed" }
         if enabled == false { return "Off at provider" }
@@ -121,6 +122,7 @@ extension LibraryItem {
         let inherited = project != nil && !imported
         if exclusionRequested { return inherited ? "Workspace exclusion" : "Exclusion requested" }
         if enabled { return inherited ? "Assigned by workspace" : "Assigned in Multplx" }
+        if effective?["assigned"]?.isEmpty == false { return "Access inherited from an assignment" }
         if savedEnabled { return "Assignment needs review" }
         return "No active Multplx assignment"
     }
@@ -189,11 +191,15 @@ struct LibraryFilters: Equatable {
              .workspace where item.source != "multplx": return false
         default: break
         }
+        let inherited = item.effective?["assigned"]?.isEmpty == false
+        let available = item.effective?["available"]?.isEmpty == false || inherited
+        let defaultAccess = item.native?.hasExclusions != true && (item.active || (item.native?.available == true &&
+            item.native?.selectable == false && !item.exclusionRequested))
+        let verified = item.effective?.isEmpty == false ? available : defaultAccess
         switch activation {
-        case .assigned where !item.savedEnabled && !item.enabled,
-             .unassigned where item.savedEnabled || item.enabled,
-             .available where item.native?.hasExclusions == true || !item.active && (item.native?.available != true ||
-                item.native?.selectable == true || item.exclusionRequested),
+        case .assigned where !item.savedEnabled && !item.enabled && !inherited,
+             .unassigned where item.savedEnabled || item.enabled || inherited,
+             .available where !verified,
              .off where !item.disabled && item.native?.enabled != false,
              .excluded where !item.exclusionRequested && item.native?.hasExclusions != true,
              .review where !item.changed && !item.configurationIssue && !item.blockedDestinations && item.authenticationState != .required

@@ -337,10 +337,14 @@ pub(super) fn cursor_files(root: &Path) -> Result<String, Error> {
     while let Some(dir) = pending.pop() {
         ensure(dir.canonicalize().map_err(io_error)? == dir)?;
         for entry in fs::read_dir(&dir).map_err(io_error)? {
-            budget = budget.checked_sub(1).ok_or(Error::Oversize)?;
             let entry = entry.map_err(io_error)?;
             let path = entry.path();
             let name = file_name(path.strip_prefix(root).map_err(io_error)?)?;
+            if name == runtime::DIRECTORY {
+                runtime::check(&path)?;
+                continue;
+            }
+            budget = budget.checked_sub(1).ok_or(Error::Oversize)?;
             let kind = entry.file_type().map_err(io_error)?;
             if kind.is_dir() {
                 pending.push(path);

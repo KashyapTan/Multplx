@@ -207,7 +207,7 @@ impl Identity {
         if self.binding()? == expected {
             Ok(())
         } else {
-            Err(Error::Auth)
+            Err(Error::AccountChanged)
         }
     }
 

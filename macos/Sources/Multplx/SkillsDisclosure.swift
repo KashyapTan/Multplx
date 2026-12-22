@@ -7,6 +7,7 @@ struct ExtensionDisclosure: View {
     let status: String?
     let attention: Bool
     let expanded: Bool
+    var subtitle: String?
     let toggle: () -> Void
     @Environment(\.layoutDirection) private var direction
 
@@ -17,7 +18,13 @@ struct ExtensionDisclosure: View {
                     .flipsForRightToLeftLayoutDirection(true).foregroundStyle(AstraStyle.muted)
                 Text(verbatim: name).fontWeight(.medium)
                     .lineLimit(expanded ? nil : 1).truncationMode(.middle)
-                    .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: subtitle == nil || expanded ? .infinity : nil, alignment: .leading)
+                if let subtitle, !expanded {
+                    Text(verbatim: subtitle).font(.callout).foregroundStyle(AstraStyle.muted)
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading).layoutPriority(-1)
+                }
                 if let status {
                     HStack(spacing: 5) {
                         if attention {

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ApplicationReview: View {
     let model: ApplicationPreferences
-    let perform: (ApplicationHandoff) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -10,6 +9,7 @@ struct ApplicationReview: View {
                 AstraLabel("Agent changes", icon: "shield-check")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
+                if model.busy { ProgressView("Syncing…").controlSize(.small) }
                 AstraIconButton("Refresh changes", icon: "refresh") { model.refresh() }
                     .disabled(model.busy)
             }
@@ -19,12 +19,15 @@ struct ApplicationReview: View {
                 Text("Reconnect to review changes.").foregroundStyle(AstraStyle.muted)
             }
             if let state = model.state, let host = model.host {
-                ForEach(state.pending) { proposal in
-                    ApplicationProposalReview(model: model, proposal: proposal, perform: perform)
-                }
                 access("Worker access", detail: "Allow workers to change ordinary preferences. Sensitive changes still need review.",
                        key: "application.worker_access", identifier: "settings-worker-access", state: state)
-                access("Command line access", detail: "Allow local command line requests. Review each change here.",
+                if state.values["application.worker_access"] == .boolean(true) {
+                    access("Worker MCP proposals",
+                           detail: "Workers can suggest new servers. Each requires your review in Inbox. Listing tools can start an approved local command. Turning off either control cancels pending worker server requests.",
+                           key: "application.worker_mcp_proposals", identifier: "settings-worker-mcp-proposals", state: state)
+                        .padding(.leading, 16)
+                }
+                access("Command line access", detail: "Allow local command line requests. Review each change in Inbox.",
                        key: "application.cli_access", identifier: "settings-cli-access", state: state)
                 if state.values["application.cli_access"] == .boolean(true) {
                     ApplicationCLISettings(host: host)
@@ -72,37 +75,20 @@ struct ApplicationReview: View {
     }
 }
 
-private struct ApplicationProposalReview: View {
+/// Only mounted inside the Inbox detail for this exact application event.
+/// Pin the reviewed account and arguments until the user closes the sheet.
+struct ApplicationProposalReview: View {
     let model: ApplicationPreferences
     let proposal: ApplicationState.Proposal
-    let perform: (ApplicationHandoff) -> Void
-    @State private var reviewing = false
+    let validation: String?
+    let validate: (Bool) -> Bool
+    let completion: (ApplicationHandoff?, String?) -> Void
     @State private var reviewed: ApplicationHandoff?
-
-    private var title: String {
-        if proposal.operation == "set" {
-            let count = proposal.arguments.count
-            return count == 1 ? "Change a preference" : "Change \(count) preferences"
-        }
-        return proposal.summary ?? proposal.operation.replacingOccurrences(of: "_", with: " ").capitalized
-    }
+    @State private var original: ApplicationState.Proposal?
+    @State private var sending = false
 
     var body: some View {
-        Divider()
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title)
-                    .fontWeight(.medium)
-                Text(verbatim: "Requested by " + proposal.actor)
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
-            }
-            Spacer()
-            Button(reviewing ? "Close" : "Review") {
-                reviewed = model.handoff(proposal)
-                reviewing.toggle()
-            }.accessibilityIdentifier("settings-review-change")
-        }
-        if reviewing {
+        VStack(alignment: .leading, spacing: 12) {
             if proposal.operation == "set" {
                 ForEach(proposal.arguments.keys.sorted(), id: \.self) { key in
                     if let detail = model.reviewDetail(for: key) {
@@ -112,7 +98,10 @@ private struct ApplicationProposalReview: View {
             }
             let tools = ReviewedTool.validated(proposal)
             let missingReview = proposal.needsToolReview && tools == nil
-            if proposal.needsToolReview {
+            let hiddenArguments = proposal.hasHiddenServerArguments
+            if hiddenArguments {
+                Text("Some server arguments are private. Decline this request and configure the server in Settings without credentials in its arguments.")
+            } else if proposal.needsToolReview {
                 if let tools {
                     ForEach(tools) { item in
                         ApplicationToolReview(item: item, snapshot: model.host?.snapshot)
@@ -131,10 +120,6 @@ private struct ApplicationProposalReview: View {
             } else {
                 ApplicationFields(fields: proposal.arguments, previous: model.state?.values ?? [:])
             }
-            let hiddenArguments = proposal.hasHiddenServerArguments
-            if hiddenArguments {
-                Text("Some server arguments are private. Decline this request and configure the server in Settings without credentials in its arguments.")
-            }
             let stale = reviewed == .unavailable || reviewed != model.handoff(proposal)
             if stale {
                 Text("This request is unavailable or the account has changed. Review it again or decline.")
@@ -146,14 +131,42 @@ private struct ApplicationProposalReview: View {
                 Text(verbatim: "Refresh @" + connection.identity.user.login + " on " + connection.account.registration.site.host)
                     .fontWeight(.medium).privacySensitive()
             }
+            if let validation {
+                Text(verbatim: validation).textSelection(.enabled).foregroundStyle(.orange)
+            }
+            if original != nil && original != proposal {
+                Text("The proposed change has been updated. Close and reopen it to review the new details.")
+            }
             HStack {
-                Button("Decline") { model.decide(proposal, allow: false) }
-                    .accessibilityIdentifier("settings-deny-change")
-                Button("Allow once") { model.decide(proposal, allow: true, reviewed: reviewed, perform: perform) }
-                    .disabled(stale || missingReview || hiddenArguments)
+                Button("Decline") { decide(false) }
+                    .accessibilityIdentifier("orbit-inbox-deny-change")
+                Button("Allow once") { decide(true) }
+                    .disabled(stale || missingReview || hiddenArguments || validation != nil)
                     .buttonStyle(AstraButtonStyle(primary: true))
-                    .accessibilityIdentifier("settings-allow-change")
-            }.disabled(!model.current)
+                    .accessibilityIdentifier("orbit-inbox-allow-change")
+                if sending { ProgressView("Submitting…").controlSize(.small) }
+            }
+            .disabled(!model.current || sending || original != proposal || model.unconfirmed == proposal.id)
+            if model.unconfirmed == proposal.id {
+                Button("Check decision") { model.refresh() }.disabled(model.busy)
+            }
+        }
+        .onAppear {
+            guard original == nil else { return }
+            original = proposal
+            reviewed = model.handoff(proposal)
+        }
+    }
+
+    private func decide(_ allow: Bool) {
+        guard !sending, original == proposal, (!allow || validation == nil), validate(allow) else {
+            completion(nil, "Activity is updating. Check this request before trying again.")
+            return
+        }
+        sending = true
+        model.decide(proposal, allow: allow, reviewed: reviewed) { message in
+            sending = false
+            completion(allow && message == nil ? reviewed : nil, message)
         }
     }
 }

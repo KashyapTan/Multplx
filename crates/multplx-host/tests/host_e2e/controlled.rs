@@ -4,6 +4,9 @@ use std::fs::File;
 #[path = "controlled/accounts.rs"]
 mod accounts;
 
+#[path = "controlled/workflow.rs"]
+mod workflow;
+
 #[path = "controlled/library.rs"]
 mod library;
 
@@ -326,7 +329,19 @@ fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() 
     lab.mark("hold-ready");
     host.main(json!({"op":"resume"}));
     let pending = host.until(|_| lab.events().iter().any(|e| e["event"] == "ready-held"));
-    assert_eq!(agent(&pending, "main")["state"], "starting");
+    let reserving = agent(&pending, "main");
+    assert_eq!(reserving["state"], "starting");
+    assert_eq!(reserving["queue"], json!([]));
+    let row = reserving["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(row["role"], "user");
+    assert_eq!(row["status"], "starting");
+    assert_eq!(row["id"], request["id"]);
+    assert_eq!(row["text"], request["text"]);
+    let active = host.accept(
+        json!({"op":"inspect_send","target":main_target(&pending),"request_id":request["id"]}),
+    );
+    assert_eq!(active["status"], "saved");
+    assert_eq!(active["submission_state"], "active");
     host.accept(json!({"op":"stop","target":main_target(&pending)}));
     assert_eq!(agent(&host.read("snapshot"), "main")["state"], "stopping");
     lab.mark("release-ready");
@@ -344,6 +359,7 @@ fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() 
         assert_eq!(main["paused"], true);
         assert_eq!(main["queue"].as_array().unwrap().len(), 1);
         assert_eq!(main["queue"][0]["text"], request["text"]);
+        assert_eq!(main["queue"][0]["client_message_id"], request["id"]);
         assert_eq!(main["messages"], agent(&original, "main")["messages"]);
         assert!(main["actual_model"].is_null());
     }
@@ -387,6 +403,9 @@ fn crash_after_input_before_ack_holds_pending_work_and_never_replays() {
     assert_ne!(main_target(&recovered)["owner_id"], pending["owner_id"]);
     assert_eq!(agent(&recovered, "main")["state"], "uncertain");
     assert_eq!(agent(&recovered, "main")["queue"][0]["text"], "keep me");
+    let inspected = next.main(json!({"op":"inspect_send","request_id":request["id"]}));
+    assert_eq!(inspected["status"], "saved");
+    assert_eq!(inspected["submission_state"], "uncertain");
     assert_eq!(next.accept(request.clone()), saved);
     let mut conflict = request;
     conflict["text"] = json!("different");
@@ -413,6 +432,23 @@ fn lost_interrupt_holds_replacement_and_queue() {
     assert_eq!(row["queue"][0]["text"], "replacement");
     assert_eq!(row["queue"][1]["text"], "pending");
     assert!(row["reason"].is_string());
+    assert_eq!(lab.inputs(), ["ignore-stop"]);
+    // Failure can precede the driver's separate, matching exit receipt.
+    let ready = host.until(|s| agent(s, "main")["turn_verification"] == "exited_unconfirmed");
+    let old = main_target(&ready).clone();
+    assert_eq!(old, *main_target(&held));
+    host.main(json!({"op":"reconcile"}));
+    let recovered = host.read("snapshot");
+    let next = main_target(&recovered);
+    assert_eq!(next["owner_id"], old["owner_id"]);
+    assert_eq!(next["epoch"], old["epoch"]);
+    assert_ne!(next["attempt_id"], old["attempt_id"]);
+    assert!(next["session_id"].is_null() && next["turn_id"].is_null());
+    let current = agent(&recovered, "main");
+    assert_eq!(current["state"], "interrupted");
+    assert_eq!(current["paused"], true);
+    assert_eq!(current["queue"], row["queue"]);
+    host.reject(json!({"op":"reconcile","target":old}));
     assert_eq!(lab.inputs(), ["ignore-stop"]);
     host.quit();
     lab.no_children();

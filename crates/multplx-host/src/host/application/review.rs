@@ -114,9 +114,9 @@ fn selection(row: &Value, choice: &Value, project: Option<&str>) -> Result<Value
         } else if row["kind"] == "skill" {
             "Allow the selected agents to use the reviewed skill and its bundled files."
         } else if item["local_stdio"] == true {
-            "Allow the local server to start on demand. Listing tools can run this program. Calls require approval. Existing service access resets."
+            "Allow the local server to start on demand. Listing tools can run this program. Session permissions and source approval rules apply. Existing service access resets."
         } else {
-            "Allow on-demand connections to this server. Listing tools can contact the service. Calls require approval. Existing service access resets."
+            "Allow on-demand connections to this server. Listing tools can contact the service. Session permissions and source approval rules apply. Existing service access resets."
         });
     }
     if row["imported"] == true {
@@ -156,7 +156,7 @@ impl Host {
             return Ok(vec![]);
         };
         let inspect = |read: SettingsAction| {
-            inspection::Settings::capture(self)
+            inspection::Settings::for_read(self, &read)
                 .execute(&read, "review")
                 .map_err(|_| STALE.to_owned())
         };
@@ -176,6 +176,55 @@ impl Host {
                     .zip(choices.iter())
                     .map(|(row, choice)| selection(row, &json!(choice), scope))
                     .collect::<Result<_, _>>()?
+            }
+            LibraryEditLocal {
+                id,
+                revision,
+                server,
+                choice,
+            } => {
+                let prior = inspect(LibraryReadLocal {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                })?;
+                // A command edit must not discard protected input mappings,
+                // expand the saved audience or reauthorize service access.
+                if prior["env_vars"] != json!([]) {
+                    return Err(PRIVATE.into());
+                }
+                if prior["providers"] != json!(choice.providers)
+                    || prior["roles"] != json!(choice.roles)
+                    || prior["conversation_id"] != json!(choice.conversation_id)
+                    || prior["name"] != server.name
+                    || choice.id != *id
+                {
+                    return Err(
+                        "Keep the saved name and assignment. Review scope changes separately."
+                            .into(),
+                    );
+                }
+                let source = inspect(LibraryPreviewEditLocal {
+                    id: id.clone(),
+                    revision: revision.clone(),
+                    server: server.clone(),
+                })?;
+                let row = find(&source, "items", id)?;
+                if row["local_stdio"] != true
+                    || row["imported"] != false
+                    || row["blocked"].is_string()
+                    || row["disabled"] == true
+                    || row["source"] != "multplx"
+                    || row["name"] != server.name
+                    || row["detail"].as_str().is_none_or(str::is_empty)
+                {
+                    return Err(STALE.into());
+                }
+                let mut item = selection(row, &json!(choice), None)?;
+                item["prior_revision"] = json!(revision);
+                item["effect"] = json!(
+                    "Replace this command for the saved assignment. Disable access and automatic startup, clear service access and require a separate review to enable it."
+                );
+                vec![item]
             }
             LibraryAddLocal { server, choice } => {
                 let source = inspect(LibraryPreviewLocal {
@@ -253,6 +302,44 @@ impl Host {
                     "providers":row["providers"],"roles":[],"enabled":enabled,"remove":remove,"effect":effect}),
                 ]
             }
+            EditMcp {
+                name,
+                revision,
+                server,
+            } => {
+                let prior = inspect(ReadMcp {
+                    name: name.clone(),
+                    revision: revision.clone(),
+                })?;
+                if server["name"] != name.as_str() || prior["name"] != server["name"] {
+                    return Err(STALE.into());
+                }
+                let was = prior["targets"]
+                    .as_array()
+                    .ok_or(STALE)?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let (transport, detail) = if let Some(command) = server["command"].as_str() {
+                    let args = server.get("args").cloned().unwrap_or_else(|| json!([]));
+                    ("local command", format!("{command} {args}"))
+                } else {
+                    (
+                        "HTTP endpoint",
+                        server["url"].as_str().ok_or(STALE)?.to_owned(),
+                    )
+                };
+                let effect = format!(
+                    "Replace the saved configuration for {was} with this {transport} for the providers below. Removed destinations lose their workspace copy. Codex requires separate activation."
+                );
+                vec![
+                    json!({"id":name,"name":name,"revision":revision,"kind":"mcp",
+                    "source":"Multplx","roles":[],"enabled":false,"remove":false,
+                    "providers":server["targets"],"local_stdio":server["command"].is_string(),
+                    "file_detail":detail,"effect":effect}),
+                ]
+            }
             SetMcpEnabled { .. } | RemoveMcp { .. } => {
                 let (name, revision, enabled, remove) = match action {
                     SetMcpEnabled {
@@ -264,7 +351,9 @@ impl Host {
                     RemoveMcp { name, revision } => (name, revision, false, true),
                     _ => unreachable!(),
                 };
-                let source = inspect(Mcp)?;
+                // The unified inventory may place this entry on a later page.
+                // Resolve only owned profiles, independent of display order.
+                let source = settings::mcp_inventory(&self.home).map_err(|_| STALE)?;
                 let row = source["servers"]
                     .as_array()
                     .and_then(|rows| {

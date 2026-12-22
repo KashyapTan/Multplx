@@ -45,7 +45,7 @@ struct WorkspacePathButton: View {
                 .accessibilityHint("Press Down Arrow to inspect the path")
                 .accessibilityAction(named: Text(verbatim: inspectionLabel)) { reviewing = true }
                 .accessibilityValue(Text(verbatim: showsReviewButton || !reviewing ? "" : visiblePath(presentedPath)))
-                .onHover { hovered = $0 }
+                .onHover { if hovered != $0 { hovered = $0 } }
                 .onKeyPress(.downArrow, phases: .down) { press in
                     guard enabled, !path.isEmpty,
                           press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty

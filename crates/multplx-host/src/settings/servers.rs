@@ -184,15 +184,13 @@ pub(super) fn activate(
     Ok(Value::Null)
 }
 
-pub(super) fn inventory(
+fn profile_paths(
     root: &Path,
     home: &Path,
-    action: mcp::Action,
-    body: &Value,
-) -> Result<Value, String> {
+    read_only: bool,
+) -> Result<BTreeMap<Provider, PathBuf>, String> {
     let [(_, codex), (_, claude), (_, cursor)] = profiles(root)?;
     let (receipt, path) = files(home);
-    let read_only = action == mcp::Action::List;
     if !read_only {
         prepare_codex_profile(root)?;
     }
@@ -211,11 +209,67 @@ pub(super) fn inventory(
         }
         detached
     };
-    let paths = BTreeMap::from([
+    Ok(BTreeMap::from([
         (Provider::Codex, path),
         (Provider::Claude, claude.join(".claude.json")),
         (Provider::Cursor, cursor_path),
-    ]);
+    ]))
+}
+
+pub(crate) fn validate_mcp_edit(body: &Value) -> Result<(), String> {
+    validate_mcp_add(body)?;
+    let arguments = body["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    if crate::library::skills::sensitive(&body.to_string())
+        || body["command"]
+            .as_str()
+            .into_iter()
+            .chain(arguments)
+            .any(crate::library::discovery::sensitive_server_argument)
+    {
+        return Err(PRIVATE.into());
+    }
+    Ok(())
+}
+
+pub(super) fn definition(
+    root: &Path,
+    home: &Path,
+    name: &str,
+    revision: &str,
+) -> Result<Value, String> {
+    let paths = profile_paths(root, home, true)?;
+    let body = mcp::read_owned(&files(home).0, &paths, name, revision)?;
+    validate_mcp_edit(&body)?;
+    Ok(body)
+}
+
+pub(super) fn edit(
+    root: &Path,
+    home: &Path,
+    name: &str,
+    revision: &str,
+    server: &Value,
+) -> Result<Value, String> {
+    validate_mcp_edit(server)?;
+    mcp::validate_add(server)?;
+    let paths = profile_paths(root, home, false)?;
+    mcp::edit_owned(&files(home).0, &paths, name, revision, server)?;
+    Ok(Value::Null)
+}
+
+pub(super) fn inventory(
+    root: &Path,
+    home: &Path,
+    action: mcp::Action,
+    body: &Value,
+) -> Result<Value, String> {
+    let read_only = action == mcp::Action::List;
+    let paths = profile_paths(root, home, read_only)?;
+    let receipt = files(home).0;
     let mut body = body.clone();
     if action == mcp::Action::Add {
         validate_mcp_add(&body)?;
@@ -271,6 +325,14 @@ pub(super) fn inventory(
 
 /// Join live observations only by exact managed revision, never by label alone.
 pub fn apply_mcp_status(inventory: &mut Value, observed: &[McpStatus]) {
+    if observed.is_empty() {
+        return;
+    }
+    // Reserve the reply envelope and space for every status update. A full
+    // catalog remains usable by the adapter even if this display needs a
+    // preview. Include the count so Settings can disclose omitted names.
+    let mut remaining = crate::protocol::MAX_FRAME_BYTES
+        .saturating_sub(inventory.to_string().len() + 4096 + observed.len() * 256);
     let Some(servers) = inventory["servers"].as_array_mut() else {
         return;
     };
@@ -295,7 +357,22 @@ pub fn apply_mcp_status(inventory: &mut Value, observed: &[McpStatus]) {
         };
         let (status, detail) = match sample.status.as_str() {
             "active" => ("connected", "Connected in the active Codex session."),
-            "unavailable" => ("failed", "Unavailable in the active Codex session."),
+            "unavailable" => (
+                "failed",
+                "Unavailable in this Codex session. Check the connection and try again.",
+            ),
+            "slow" => (
+                "unavailable",
+                "The server took too long to respond. Codex will retry on the next turn.",
+            ),
+            "incomplete" => (
+                "failed",
+                "The server returned an incomplete or invalid tool list. Check the server and try again.",
+            ),
+            "auth_required" => (
+                "auth_required",
+                "Sign in to the server through Codex and try again.",
+            ),
             "changed" => (
                 "conflict",
                 "The active session reported a different configuration.",
@@ -305,14 +382,21 @@ pub fn apply_mcp_status(inventory: &mut Value, observed: &[McpStatus]) {
         row["status"] = json!(status);
         row["detail"] = json!(detail);
         if status == "connected" {
-            server["tools"] = json!(
-                sample
-                    .tools
-                    .iter()
-                    .filter(|s| s.len() <= 64 && mcp::visible(s) && !sensitive(s))
-                    .take(128)
-                    .collect::<Vec<_>>()
-            );
+            server["tool_count"] = json!(sample.tools.len());
+            let mut tools = vec![];
+            for name in &sample.tools {
+                if name.len() > 64 || !mcp::visible(name) || sensitive(name) {
+                    continue;
+                }
+                // Visible names use an ASCII alphabet with no JSON escapes.
+                let cost = name.len() + 3;
+                if remaining < cost {
+                    break;
+                }
+                remaining -= cost;
+                tools.push(Value::String(name.clone()));
+            }
+            server["tools"] = Value::Array(tools);
         }
     }
 }

@@ -5,11 +5,15 @@ use crate::protocol::NativeCapability;
 use rustix::fs::{Mode, OFlags, open};
 use std::{fs, io::Read};
 
-fn names(root: &Path, kind: &str, out: &mut Vec<NativeCapability>) {
+fn names(root: &Path, kind: &str, out: &mut Vec<NativeCapability>, budget: &mut usize) {
     let Ok(entries) = root.read_dir() else {
         return;
     };
-    for entry in entries.take(1024).flatten() {
+    for entry in entries.take(*budget).flatten() {
+        *budget -= 1;
+        if out.len() >= NativeCapability::MAX_ITEMS - 1 {
+            break;
+        }
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -37,7 +41,7 @@ fn names(root: &Path, kind: &str, out: &mut Vec<NativeCapability>) {
 }
 
 fn add(out: &mut Vec<NativeCapability>, kind: &str, name: &str) {
-    if out.len() >= 512 {
+    if out.len() >= NativeCapability::MAX_ITEMS - 1 {
         return;
     }
     out.push(NativeCapability {
@@ -54,16 +58,17 @@ pub(super) fn discover(config: &Config) -> Vec<NativeCapability> {
         return vec![];
     };
     let mut out = vec![];
-    names(&root.join("commands"), "command", &mut out);
-    names(&root.join("plugins"), "plugin", &mut out);
-    names(&root.join("plugins/local"), "plugin", &mut out);
+    let mut budget = 2 * NativeCapability::MAX_ITEMS;
+    names(&root.join("commands"), "command", &mut out, &mut budget);
+    names(&root.join("plugins"), "plugin", &mut out, &mut budget);
+    names(&root.join("plugins/local"), "plugin", &mut out, &mut budget);
     if let Ok(markets) = root.join("plugins/cache").read_dir() {
         for market in markets
             .take(128)
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir()))
         {
-            names(&market.path(), "plugin", &mut out);
+            names(&market.path(), "plugin", &mut out, &mut budget);
         }
     }
     // No command bodies, plugin metadata or credential references.
@@ -93,4 +98,39 @@ pub(super) fn discover(config: &Config) -> Vec<NativeCapability> {
         ..Default::default()
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_inventory_keeps_large_hook_sets_without_command_bodies() {
+        let home = tempfile::tempdir().unwrap();
+        let hooks: serde_json::Map<_, _> = (0..1200)
+            .map(|index| {
+                (
+                    format!("hook_{index}"),
+                    json!([{"command":"private payload"}]),
+                )
+            })
+            .collect();
+        fs::write(
+            home.path().join("hooks.json"),
+            json!({"hooks":hooks}).to_string(),
+        )
+        .unwrap();
+        let rows = discover(&Config {
+            cursor_home: Some(home.path().to_owned()),
+            ..Default::default()
+        });
+        assert_eq!(rows.iter().filter(|row| row.kind == "hook").count(), 1200);
+        assert!(rows.last().is_some_and(|r| r.partial));
+        assert!(rows.iter().all(|r| !r.selectable && r.accessible.is_none()));
+        assert!(
+            !serde_json::to_string(&rows)
+                .unwrap()
+                .contains("private payload")
+        );
+    }
 }

@@ -12,6 +12,9 @@ private actor SettingsCursorPeer: NativeHostTransport {
     private(set) var writes: [String] = []
     private var state = "connected"
     private var owner = "owner"
+    private var usageLimited = false
+
+    func limitUsage() { usageLimited = true }
 
     func announce(_ next: String = "connected", owner: String = "owner") {
         state = next
@@ -50,7 +53,8 @@ private actor SettingsCursorPeer: NativeHostTransport {
                                state: "idle", preferences: prefs)
         let provider = NativeProviderInfo(id: "codex", state: state, models: state == "connected" ? ["example"] : [],
                                           account: "fixture-account", version: "0.174.0", authSource: "cli",
-                                          supportsCLILogin: true, roles: state == "connected" ? ["orchestrator"] : [])
+                                          supportsCLILogin: true, roles: state == "connected" ? ["orchestrator"] : [],
+                                          executionBlocked: usageLimited, executionBlockReason: usageLimited ? "usage_limit" : nil)
         let snapshot = NativeHostSnapshot(ownerID: owner, homeID: "fixture", cursor: cursor, service: "foreground",
                                           readOnly: false, observedAtMs: 1, agents: [main], providers: [provider])
         return try JSONEncoder().encode(Reply(id: id, snapshot: snapshot))
@@ -59,6 +63,37 @@ private actor SettingsCursorPeer: NativeHostTransport {
 
 @MainActor
 struct SettingsCursorTests {
+    @Test func liveCursorGapDisablesUsageAndVerificationWithoutClaimingSuccess() async throws {
+        for action in [ProviderSetup.Action.verifyAccount, .refreshUsage] {
+            let peer = SettingsCursorPeer()
+            let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            let host = NativeHostStore(home: home, transport: peer)
+            if action == .refreshUsage { await peer.limitUsage() }
+            await host.refresh()
+            let connections = ProviderConnections()
+            connections.bind(host: host)
+            if action == .verifyAccount {
+                await peer.announce("verification_required")
+                try await waitForSettings { !host.isReady }
+                await peer.release()
+                try await waitForSettings { host.isReady && connections.setup.offers(.verifyAccount) }
+            }
+            let review = connections.setup
+            #expect(review.offers(action))
+            #expect(connections.canSelect(action, from: review))
+            await peer.announce()
+            try await waitForSettings { !host.isReady }
+            #expect(host.hasLiveSnapshot)
+            #expect(!connections.canSelect(action, from: review))
+            connections.select(action, from: review)
+            await Task.yield()
+            #expect(connections.notice(.codex) == nil)
+            #expect(await peer.writes.isEmpty)
+            await peer.release()
+            try await waitForSettings { host.isReady }
+        }
+    }
+
     @Test func cursorGapPreservesVisibleAccountModelAndDraftWithoutGrantingEdits() async throws {
         let peer = SettingsCursorPeer()
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),

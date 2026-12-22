@@ -1,20 +1,30 @@
 //! Public tool activity is a closed projection. Never use provider titles,
 //! tool identifiers, arguments, results, paths or command text as labels.
 use serde_json::Value;
+mod integration;
+pub(crate) use integration::Integration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolActivity {
     label: &'static str,
     pub(crate) status: &'static str,
     exit: Option<i32>,
+    pub(crate) integration: Option<Box<Integration>>,
 }
 
 impl ToolActivity {
-    pub(crate) fn text(self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self.exit {
             Some(code) => format!("{} · exit {code}", self.label),
             None => self.label.into(),
         }
+    }
+
+    pub(in crate::providers) fn with_integration(mut self, use_: Option<Integration>) -> Self {
+        if self.status == "completed" {
+            self.integration = use_.map(Box::new);
+        }
+        self
     }
 
     pub(in crate::providers) fn codex(kind: &str, item: &Value) -> Self {
@@ -50,6 +60,7 @@ impl ToolActivity {
             label,
             status,
             exit,
+            integration: None,
         }
     }
 
@@ -71,6 +82,7 @@ impl ToolActivity {
             label,
             status,
             exit: None,
+            integration: None,
         }
     }
 
@@ -94,6 +106,7 @@ impl ToolActivity {
             label,
             status,
             exit: None,
+            integration: None,
         }
     }
 }

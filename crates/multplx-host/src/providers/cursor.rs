@@ -52,6 +52,47 @@ pub struct Adapter {
 
 type Outputs = Result<Vec<Output>, Error>;
 
+// Classify only CLI error fields, before accepting a turn. An unavailable
+// entitlement does not prove the user is signed out or permit a CLI switch.
+pub(super) fn failure(message: &str) -> Option<Error> {
+    let reason = message.to_ascii_lowercase().replace(['_', '-'], " ");
+    let access_denied = [
+        "does not have access to",
+        "do not have access to",
+        "don't have access to",
+        "doesn't have access to",
+    ]
+    .iter()
+    .any(|pattern| reason.contains(pattern))
+        && [
+            "model",
+            "grok build",
+            "cursor agent",
+            "subscription",
+            "plan",
+        ]
+        .iter()
+        .any(|scope| reason.contains(scope));
+    if access_denied
+        || [
+            "not entitled",
+            "no entitlement",
+            "missing entitlement",
+            "entitlement required",
+            "entitlement denied",
+            "insufficient entitlement",
+            "not enabled for your account",
+            "not available on your plan",
+            "model access denied",
+        ]
+        .iter()
+        .any(|pattern| reason.contains(pattern))
+    {
+        return Some(Error::CursorEntitlement);
+    }
+    crate::providers::driver::environment::failure(message)
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -481,14 +522,20 @@ impl Adapter {
         {
             return Err(Error::CursorWorkspace);
         }
-        if !self.started
-            && !matches!(self.phase, Phase::Closing(_))
-            && let Some(message) = error["message"].as_str()
-        {
-            if let Some(error) = crate::providers::driver::environment::failure(message) {
-                return Err(error);
+        if !self.started && !matches!(self.phase, Phase::Closing(_)) {
+            for field in [
+                &error["data"]["code"],
+                &error["message"],
+                &error["data"]["message"],
+            ] {
+                if let Some(error) = field.as_str().and_then(failure) {
+                    return Err(error);
+                }
             }
-            let reason = message.to_ascii_lowercase();
+            let reason = error["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             if [
                 "rate limit reached",
                 "rate limit exceeded",

@@ -73,7 +73,8 @@ private actor RefreshPeer: NativeHostTransport {
 }
 
 extension NativeSessionTests {
-    @Test @MainActor func orbitRefreshPreservesEditorDuringStreamAndStillBlocksWrites() async throws {
+    @Test(arguments: WorkspaceZoom.levels)
+    @MainActor func orbitRefreshPreservesEditorDuringStreamAndStillBlocksWrites(zoom: Int) async throws {
         try #require(Bundle.main.bundleURL.pathExtension != "app")
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -81,8 +82,13 @@ extension NativeSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let peer = RefreshPeer()
         let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
-        let workspace = Workspace(demo: false, host: host)
+        let domain = "OrbitRefresh.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(zoom, forKey: MacPreference.workspaceZoom.rawValue)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
         await workspace.reconcile()
+        try #require(workspace.zoom.percent == zoom)
         let agent = try #require(host.snapshot?.main)
         let draft = workspace.chat.drafts.drafts(for: agent.target).draft
         draft.text = "An unsent thought"
@@ -91,13 +97,19 @@ extension NativeSessionTests {
                                hasDraft: true, restoreStatusItem: { "" })
             .environment(workspace).environment(host).environment(workspace.store)
             .environmentObject(workspace.chat)
+            .defaultAppStorage(defaults)
         let view = HostedView(sheet, width: 1104, height: 736)
         defer { view.close() }
         func editor() -> NSTextView? {
             view.views(NSTextView.self).first { $0.isEditable && $0.string == "An unsent thought" }
         }
-        try await view.wait(for: "draft in the agent transcript") { editor() != nil }
+        try await view.wait(for: "draft and initial agent event page") {
+            editor() != nil && host.events(for: agent.target).isCurrent
+        }
         let original = try #require(editor())
+        // Compare displayed AppKit geometry at both ends. A newly mounted
+        // NSTextView can exist before its first backing-pixel alignment pass.
+        view.window.displayIfNeeded()
         let position = original.convert(original.bounds, to: nil)
         for cursor in 2...5 {
             await peer.announce()
@@ -118,7 +130,9 @@ extension NativeSessionTests {
             try await view.wait(for: "new streaming reply") {
                 host.isReady && workspace.chat.main?.messages.last?.text == "Progress \(cursor)"
             }
+            view.window.displayIfNeeded()
             #expect(editor() === original)
+            #expect(original.convert(original.bounds, to: nil) == position)
             #expect(workspace.chat.canSend(agent))
         }
         await peer.disconnect()

@@ -27,6 +27,22 @@ fn main() -> ExitCode {
             }
         };
     }
+    // A SwiftPM integration fixture must never fall through to normal
+    // account discovery when given a production binary by mistake.
+    #[cfg(all(feature = "host-fixtures", debug_assertions))]
+    let args = {
+        let mut args = args;
+        if let [_, path, _, marker] = args.as_slice()
+            && marker == OsStr::new("--require-library-fixture")
+            && Path::new(path).file_name() == Some(OsStr::new("Workspace"))
+            && let Some(root) = Path::new(path).parent()
+            && env::var_os("MULTPLX_LIBRARY_FIXTURE_HOME").as_deref()
+                == Some(root.join("user").as_os_str())
+        {
+            args.pop();
+        }
+        args
+    };
     if let [home, path, transport] = &args[..]
         && home == OsStr::new("--home")
         && transport == OsStr::new("--stdio")
@@ -36,7 +52,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(reason) => {
                 eprintln!("multplx-host: {reason}");
-                ExitCode::FAILURE
+                ExitCode::from(reason.exit_status())
             }
         };
     }

@@ -234,7 +234,10 @@ struct HistorySheet: View {
                 Text("Read-only copies stay in this workspace. Chats won’t resume.")
                     .font(.callout).foregroundStyle(AstraStyle.muted)
                 Spacer()
-                if let digest = model.active {
+                if model.removalNeedsCheck {
+                    Button("Check removal") { Task { await model.refresh() } }
+                        .accessibilityIdentifier("history-check-removal")
+                } else if let digest = model.active {
                     AstraIconButton("Remove chat copy", icon: "trash") { confirming = true }
                         .accessibilityIdentifier("history-remove")
                         .alert("Remove this copy?", isPresented: $confirming) {

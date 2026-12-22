@@ -35,26 +35,34 @@ pub(super) fn candidate(server: &LocalServer) -> LibraryResult<Candidate> {
     Ok(item)
 }
 
+pub(super) fn definition(item: &Candidate) -> Option<LocalServer> {
+    if item.source != SOURCE || item.project || item.kind != "mcp" {
+        return None;
+    }
+    let Server::Stdio {
+        command,
+        args,
+        cwd,
+        env,
+        ..
+    } = item.server()?
+    else {
+        return None;
+    };
+    Some(LocalServer {
+        name: item.name.clone(),
+        command: command.clone(),
+        args: args.clone(),
+        cwd: cwd.clone(),
+        env_vars: env.keys().cloned().collect(),
+    })
+}
+
 pub(super) fn refresh(selected: &[&Candidate], scan: &mut Scan) {
-    for item in selected.iter().filter(|item| item.source == SOURCE) {
-        let Some(Server::Stdio {
-            command,
-            args,
-            cwd,
-            env,
-            ..
-        }) = item.server()
-        else {
-            continue;
-        };
-        let definition = LocalServer {
-            name: item.name.clone(),
-            command: command.clone(),
-            args: args.clone(),
-            cwd: cwd.clone(),
-            env_vars: env.keys().cloned().collect(),
-        };
-        if let Ok(current) = candidate(&definition) {
+    for item in selected {
+        if let Some(definition) = definition(item)
+            && let Ok(current) = candidate(&definition)
+        {
             scan.items.push(current);
         }
     }
@@ -261,5 +269,214 @@ mod tests {
         assert!(run(&root, json!({"kind":"library_add_local","server":{"name":"different","command":"cat"},"choice":forged})).is_err());
         assert_eq!(list()["revision"], existing["revision"]);
         assert_eq!(list()["enabled"], true);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use crate::protocol::SessionCredentials;
+    use std::fs;
+
+    fn run(root: &Path, action: Value) -> LibraryResult<Value> {
+        execute(root, None, &serde_json::from_value(action).unwrap())
+    }
+
+    fn save(root: &Path, definition: &Value) -> Value {
+        let row = run(
+            root,
+            json!({"kind":"library_preview_local","server":definition}),
+        )
+        .unwrap()["items"][0]
+            .clone();
+        let choice = json!({"id":row["id"],"revision":row["revision"],"providers":["claude"],
+            "roles":["reviewer"],"enabled":true,"autostart":true,"approve_environment":true});
+        run(
+            root,
+            json!({"kind":"library_add_local","server":definition,"choice":choice}),
+        )
+        .unwrap();
+        list(root)
+    }
+
+    fn list(root: &Path) -> Value {
+        run(root, json!({"kind":"library_list"})).unwrap()["items"][0].clone()
+    }
+
+    fn action(row: &Value, server: &Value) -> Value {
+        json!({"kind":"library_preview_edit_local","id":row["id"],"revision":row["revision"],"server":server})
+    }
+
+    fn read(root: &Path, row: &Value) -> LibraryResult<Value> {
+        run(
+            root,
+            json!({"kind":"library_read_local","id":row["id"],"revision":row["revision"]}),
+        )
+    }
+
+    fn reviewed(root: &Path, row: &Value, server: &Value) -> Value {
+        let mut edit = action(row, server);
+        let preview = run(root, edit.clone()).unwrap()["items"][0].clone();
+        assert_eq!(preview["id"], row["id"]);
+        assert_ne!(preview["revision"], row["revision"]);
+        assert!(preview["blocked"].is_null(), "{preview}");
+        assert_eq!(preview["imported"], false);
+        assert_eq!(preview["enabled"], false);
+        assert_eq!(preview["autostart"], false);
+        edit["kind"] = json!("library_edit_local");
+        edit["choice"] = json!({"id":row["id"],"revision":preview["revision"],
+            "providers":["cursor"],"roles":["researcher"],"enabled":false});
+        edit
+    }
+
+    #[test]
+    fn local_edit_replaces_disabled_definition_and_revokes_credentials_without_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("workspace");
+        crate::store::private_directory(&root).unwrap();
+        fs::create_dir(user_home(&root).unwrap()).unwrap();
+        let definition = json!({"name":"orbit","command":"cat","env_vars":["OBS_KEY"]});
+        let row = save(&root, &definition);
+        let id = row["id"].as_str().unwrap();
+        let revision = row["revision"].as_str().unwrap();
+        let private = "fixture-credential";
+        let inputs = SessionCredentials(BTreeMap::from([("OBS_KEY".into(), private.into())]));
+        secrets::prepare(&root, id.into(), revision.into(), inputs, vec![]).unwrap()().unwrap();
+        let original = read(&root, &row).unwrap();
+        assert_eq!(original["env_vars"], json!(["OBS_KEY"]));
+        assert_eq!(original["providers"], json!(["claude"]));
+        assert_eq!(original["revision"], revision);
+        assert!(!original.to_string().contains(private));
+
+        let cwd = base.join("scripts");
+        crate::store::private_directory(&cwd).unwrap();
+        let script = cwd.join("serve.sh");
+        fs::write(&script, "echo started > launched\n").unwrap();
+        let replacement = json!({"name":"orbit","command":"sh","args":["serve.sh"],"cwd":cwd,
+            "env_vars":["DATA_REGION"]});
+        let edit = reviewed(&root, &row, &replacement);
+        let mut renamed = replacement.clone();
+        renamed["name"] = json!("different");
+        assert!(run(&root, action(&row, &renamed)).is_err());
+        let mut forged = edit.clone();
+        forged["choice"]["id"] = json!("a".repeat(64));
+        assert!(run(&root, forged).is_err());
+        let mut retargeted = edit.clone();
+        retargeted["choice"]["conversation_id"] = "another-chat".into();
+        assert!(run(&root, retargeted).is_err());
+        let mut missing = edit.clone();
+        missing["choice"]["enabled"] = true.into();
+        assert!(run(&root, missing).is_err());
+        fs::write(&script, "echo changed > launched\n").unwrap();
+        assert!(run(&root, edit).is_err());
+        assert_eq!(list(&root)["revision"], revision);
+        assert_ne!(secrets::generation(&root, id, revision), 0);
+
+        let edit = reviewed(&root, &row, &replacement);
+        run(&root, edit.clone()).unwrap();
+        assert!(run(&root, edit).is_err());
+        assert!(read(&root, &row).is_err());
+        assert_eq!(secrets::generation(&root, id, revision), 0);
+        let saved = list(&root);
+        assert_eq!(saved["id"], id);
+        assert_ne!(saved["revision"], revision);
+        assert_eq!(saved["saved_enabled"], false);
+        assert_eq!(saved["autostart"], false);
+        assert_eq!(saved["providers"], json!(["cursor"]));
+        assert_eq!(saved["roles"], json!(["researcher"]));
+        let current = read(&root, &saved).unwrap();
+        for field in ["args", "cwd", "env_vars"] {
+            assert_eq!(current[field], replacement[field]);
+        }
+        assert!(!cwd.join("launched").exists());
+    }
+
+    #[test]
+    fn local_edit_repairs_changed_or_missing_sources_and_rechecks_assignments() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("workspace");
+        crate::store::private_directory(&root).unwrap();
+        fs::create_dir(user_home(&root).unwrap()).unwrap();
+        let script = base.join("serve.sh");
+        fs::write(&script, "exit 0\n").unwrap();
+        let definition = json!({"name":"orbit","command":"sh","args":[script]});
+        let saved = save(&root, &definition);
+        fs::write(&script, "exit 1\n").unwrap();
+        let changed = list(&root);
+        assert_ne!(saved["revision"], changed["revision"]);
+        assert_eq!(read(&root, &changed).unwrap()["args"], definition["args"]);
+        let replacement = json!({"name":"orbit","command":"cat"});
+        let obsolete = reviewed(&root, &changed, &replacement);
+        fs::remove_file(&script).unwrap();
+        assert!(run(&root, obsolete).is_err());
+        let missing = list(&root);
+        assert!(missing["blocked"].is_string());
+        assert_eq!(missing["local_stdio"], true);
+        let mut edit = reviewed(&root, &missing, &replacement);
+        edit["choice"]["enabled"] = true.into();
+        run(&root, edit).unwrap();
+        assert_eq!(list(&root)["enabled"], true);
+        assert_eq!(
+            approved(&root, None, "cursor", "researcher").unwrap().len(),
+            1
+        );
+        assert!(
+            approved(&root, None, "claude", "reviewer")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn local_edit_refuses_provider_imports_even_with_matching_ids_and_revisions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("workspace");
+        crate::store::private_directory(&root).unwrap();
+        let source = user_home(&root).unwrap().join(".codex");
+        fs::create_dir_all(&source).unwrap();
+        let path = source.join("config.toml");
+        let original = "[mcp_servers.docs]\ncommand='cat'\n";
+        fs::write(&path, original).unwrap();
+        let scan = run(&root, json!({"kind":"library_scan"})).unwrap();
+        let row = &scan["items"][0];
+        let choice = json!({"id":row["id"],"revision":row["revision"],"providers":["claude"],
+            "roles":["reviewer"],"enabled":true});
+        run(&root, json!({"kind":"library_apply","choices":[choice]})).unwrap();
+        let saved = list(&root);
+        assert_eq!(saved["source"], "codex");
+        assert!(read(&root, &saved).is_err());
+        let definition = json!({"name":"docs","command":"cat"});
+        let mut edit = action(&saved, &definition);
+        assert!(run(&root, edit.clone()).is_err());
+        edit["kind"] = json!("library_edit_local");
+        edit["choice"] = choice;
+        assert!(run(&root, edit).is_err());
+        assert_eq!(list(&root)["revision"], saved["revision"]);
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
+    #[test]
+    fn local_edit_rechecks_old_command_privacy_before_display() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("workspace");
+        crate::store::private_directory(&root).unwrap();
+        fs::create_dir(user_home(&root).unwrap()).unwrap();
+        let mut row = save(&root, &json!({"name":"legacy","command":"cat"}));
+        // Simulate an older, otherwise valid record from before credential
+        // argument rejection. The editor must still refuse to disclose it.
+        let mut catalog = disk::load(&root).unwrap();
+        let id = row["id"].as_str().unwrap();
+        let record = catalog.saved.get_mut(id).unwrap();
+        let Some(Payload::Mcp(Server::Stdio { args, .. })) = &mut record.copy.payload else {
+            unreachable!()
+        };
+        *args = vec!["--token".into(), "fixture-value".into()];
+        record.revision = record.digest(id).unwrap();
+        row["revision"] = json!(record.revision);
+        disk::save(&root, &catalog).unwrap();
+        let failure = read(&root, &row).unwrap_err();
+        assert!(!failure.contains("fixture-value"));
     }
 }

@@ -25,6 +25,14 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub struct Ledger {
     records: BTreeMap<String, Record>,
     current: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    user_acceptances: BTreeMap<String, AcceptedResult>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum AcceptedResult {
+    Report,
+    Reply,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +279,56 @@ impl Ledger {
             return Err("worker evidence requires an active turn".into());
         }
         self.insert(tree, projects, actor, id, submission, false)
+    }
+
+    /// Attribute acceptance by the exact proof, independent of user-visible
+    /// report text and later follow-ups in the same conversation.
+    pub(crate) fn record_user_acceptance(&mut self, id: String, from_reply: bool) {
+        let source = if from_reply {
+            AcceptedResult::Reply
+        } else {
+            AcceptedResult::Report
+        };
+        self.user_acceptances.insert(id, source);
+    }
+
+    pub(crate) fn accepted_by_user(&self, id: &str) -> bool {
+        self.user_acceptances.contains_key(id)
+    }
+
+    pub(crate) fn user_reply(&self, id: &str) -> bool {
+        matches!(self.user_acceptances.get(id), Some(AcceptedResult::Reply))
+    }
+
+    /// Only a direct human action or its bound approval may accept a settled
+    /// text reply. Preserve its provenance and the usual ledger bindings.
+    pub(crate) fn accept_reply(
+        &mut self,
+        tree: &Tree,
+        projects: &Projects,
+        actor: &Target,
+        id: &str,
+        reply: String,
+    ) -> Result<Evidence> {
+        if actor.turn_id.is_some() || self.recorded_by_assignment(actor) {
+            return Err("Review the existing result before completing.".into());
+        }
+        self.insert(
+            tree,
+            projects,
+            actor,
+            id,
+            Submission {
+                summary: "User accepted the final reply as the report.".into(),
+                artifact: Some(reply),
+                commit: None,
+                checks: vec![],
+                limitations:
+                    "Acceptance covers the reply only. No implementation or checks were verified."
+                        .into(),
+            },
+            false,
+        )
     }
 
     /// Only the host timing owner calls this after it verifies the arm and

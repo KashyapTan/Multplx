@@ -75,6 +75,17 @@ class SelectionTests(unittest.TestCase):
 
 
 class FixturesTests(unittest.TestCase):
+    def test_bulk_review_changes_one_source_and_preserves_the_workspace(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "bulk-skills")
+            skills = root / "user/.codex/skills"
+            self.assertEqual(len(list(skills.glob("*/SKILL.md"))), 32)
+            lab.request(url + "revise-skill")
+            self.assertEqual(list(skills.glob("*/references/revision.md")),
+                             [skills / "annual-report/references/revision.md"])
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            lab.verify()
+
     @contextmanager
     def isolated(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,9 +1,68 @@
 import SwiftUI
 
+/// Failed submissions belong to the outbox. Only historical messages may
+/// open the replay editor, which intentionally starts a separate turn.
+struct ConversationMessageActions: View {
+    @ObservedObject var controller: ChatController
+    let agent: NativeAgent
+    let message: ChatMessage
+
+    var body: some View {
+        if let delivery = message.localDelivery {
+            switch delivery {
+            case .failed:
+                failureActions
+            case .uncertain:
+                Button("Check delivery") { controller.checkDelivery(message, for: agent) }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("chat-delivery-check")
+            case .queued, .accepted:
+                Button {
+                    controller.checkDelivery(message, for: agent)
+                } label: {
+                    AstraIcon("refresh", size: 12)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .astraSelection(false)
+                .help("Check delivery")
+                .accessibilityLabel("Check delivery")
+                .accessibilityIdentifier("chat-delivery-check")
+            case .pending, .sending, .checking:
+                EmptyView()
+            }
+        } else if controller.canDisplaySend(agent) {
+            ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
+                try controller.replay($0, to: agent.target)
+            }
+            .disabled(!controller.isReady)
+        }
+    }
+
+    private var failureActions: some View {
+        let drafts = controller.drafts.drafts(for: agent.target)
+        return HStack(spacing: 12) {
+            Button("Retry") { controller.retry(message, for: agent) }
+                .disabled(!controller.canSend(agent) || message.hasUnrestorableInput)
+                .help(message.hasUnrestorableInput ? "Edit to replace missing attachments." : "Retry this submission")
+                .accessibilityIdentifier("chat-delivery-retry")
+            Button("Edit") { controller.editFailed(message, for: agent) }
+                .disabled(drafts.edit != nil || drafts.draft.busy || drafts.managing)
+                .help("Move this message to the composer")
+                .accessibilityIdentifier("chat-delivery-edit")
+            Button("Remove", role: .destructive) { controller.removeFailed(message, for: agent) }
+                .help("Discard this failed submission and its attachments")
+                .accessibilityIdentifier("chat-delivery-remove")
+        }
+        .buttonStyle(.borderless)
+    }
+}
+
 struct ChatMessageActions: View {
     let message: ChatMessage
     let unavailable: String?
-    let onSend: (ChatReplay) async throws -> Void
+    let onSend: (ChatReplay) throws -> Void
 
     @State private var presentation: Presentation?
 
@@ -20,7 +79,7 @@ struct ChatMessageActions: View {
         let id = UUID()
         let action: Action
         let message: ChatMessage
-        let send: (ChatReplay) async throws -> Void
+        let send: (ChatReplay) throws -> Void
     }
 
     var body: some View {
@@ -56,8 +115,7 @@ struct ChatMessageActions: View {
         let close: () -> Void
         @Environment(\.chatTextSize) private var textSize
         @State private var draft: String
-        @State private var sending = false
-        @State private var uncertain = false
+        @State private var submitted = false
         @State private var error: String?
         @FocusState private var editing: Bool
 
@@ -72,7 +130,7 @@ struct ChatMessageActions: View {
         }
 
         private var ready: Bool {
-            !sending && !uncertain && (request.action == .retry || replay.hasEdits)
+            !submitted && (request.action == .retry || replay.hasEdits)
         }
 
         var body: some View {
@@ -91,7 +149,7 @@ struct ChatMessageActions: View {
                         .astraCard()
                         .frame(height: 125)
                         .focused($editing)
-                        .disabled(sending)
+                        .disabled(submitted)
                         .accessibilityLabel("Edited message")
                         .accessibilityIdentifier("chat-message-edit-draft")
                 } else if !request.message.text.isEmpty {
@@ -114,10 +172,9 @@ struct ChatMessageActions: View {
                 }
                 HStack {
                     Spacer()
-                    if sending { ProgressView().controlSize(.small) }
                     Button("Cancel", role: .cancel, action: close)
                         .keyboardShortcut(.cancelAction)
-                        .disabled(sending)
+                        .disabled(submitted)
                         .accessibilityIdentifier("chat-message-action-cancel")
                     Button(action: submit) {
                         Text(request.action.button)
@@ -133,7 +190,6 @@ struct ChatMessageActions: View {
             .padding(20)
             .frame(width: 450)
             .astraPanel()
-            .interactiveDismissDisabled(sending)
             .onAppear { editing = request.action == .edit }
         }
 
@@ -146,18 +202,15 @@ struct ChatMessageActions: View {
 
         private func submit() {
             guard ready else { return }
-            let action = replay
-            sending = true
-            error = nil
-            Task { @MainActor in
-                defer { sending = false }
-                do {
-                    try await request.send(action)
-                    close()
-                } catch {
-                    self.error = error.localizedDescription
-                    uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
-                }
+            // A staged replay has its own transcript row. Keep the editor
+            // open only for validation failures before that handoff.
+            submitted = true
+            do {
+                try request.send(replay)
+                close()
+            } catch {
+                submitted = false
+                self.error = error.localizedDescription
             }
         }
     }

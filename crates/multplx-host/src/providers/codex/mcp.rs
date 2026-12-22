@@ -4,6 +4,7 @@
 use super::*;
 use multplx_core::mcp::{endpoint, visible};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 fn hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -212,37 +213,82 @@ fn transport(s: &ApprovedServer, v: &Value) -> bool {
     }
 }
 
-fn inspect(s: &ApprovedServer, v: &Value) -> McpStatus {
-    let unavailable = || row(s, "unavailable");
-    let Some([server]) = v["data"].as_array().map(Vec::as_slice) else {
-        return unavailable();
-    };
-    if server["name"] != s.name || !transport(s, server) || !current(s) {
-        return row(s, "changed");
-    }
-    if v.get("nextCursor") != Some(&Value::Null)
-        || server["runtimeStatus"] != "connected"
-        || !matches!(
+// The 32-server approval limit also bounds concurrency. A cursor never
+// extends the time available to that server or starts another connection.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_PAGES: usize = 128;
+pub(super) const MAX_TOOLS: usize = 8192;
+
+pub(super) struct Pending {
+    index: usize,
+    until: Instant,
+    cursors: BTreeSet<String>,
+    tools: BTreeSet<String>,
+}
+
+impl Pending {
+    fn inspect<'a>(
+        &mut self,
+        s: &ApprovedServer,
+        v: &'a Value,
+    ) -> std::result::Result<Option<&'a str>, &'static str> {
+        let Some([server]) = v["data"].as_array().map(Vec::as_slice) else {
+            return Err("unavailable");
+        };
+        let Some(name) = server["name"].as_str() else {
+            return Err("unavailable");
+        };
+        if name != s.name
+            || !server["pluginId"].is_null()
+            || !server["environmentId"].is_null()
+            || ((!server["httpOrigin"].is_null() || !server["httpUrl"].is_null())
+                && !transport(s, server))
+        {
+            return Err("changed");
+        }
+        if server["runtimeStatus"] == "authenticationRequired"
+            || server["authStatus"] == "notLoggedIn"
+        {
+            return Err("auth_required");
+        }
+        if server["runtimeStatus"] != "connected" || server.get("toolsError") != Some(&Value::Null)
+        {
+            return Err("unavailable");
+        }
+        if !transport(s, server) {
+            return Err("changed");
+        }
+        if !matches!(
             server["authStatus"].as_str(),
             Some("unsupported" | "unknown")
-        )
-        || server.get("toolsError") != Some(&Value::Null)
-    {
-        return unavailable();
+        ) {
+            return Err("unavailable");
+        }
+        let tools = server["tools"].as_object().ok_or("incomplete")?;
+        if tools.len() > MAX_TOOLS
+            || tools.iter().any(|(name, tool)| {
+                name.len() > 64
+                    || !visible(name)
+                    || tool["name"] != *name
+                    || self.tools.len() == MAX_TOOLS
+                    || !self.tools.insert(name.clone())
+            })
+        {
+            return Err("incomplete");
+        }
+        match v.get("nextCursor") {
+            Some(Value::Null) => Ok(None),
+            Some(Value::String(cursor))
+                if !cursor.is_empty()
+                    && cursor.len() <= 4096
+                    && self.cursors.len() < MAX_PAGES - 1
+                    && self.cursors.insert(cursor.clone()) =>
+            {
+                Ok(Some(cursor))
+            }
+            _ => Err("incomplete"),
+        }
     }
-    let Some(tools) = server["tools"].as_object() else {
-        return unavailable();
-    };
-    if tools.len() > 128
-        || tools
-            .iter()
-            .any(|(name, tool)| name.len() > 64 || !visible(name) || tool["name"] != *name)
-    {
-        return unavailable();
-    }
-    let mut info = row(s, "active");
-    info.tools = tools.keys().cloned().collect();
-    info
 }
 
 impl Adapter {
@@ -271,33 +317,93 @@ impl Adapter {
     }
 
     pub(super) fn inventory(&mut self) -> Outputs {
-        if let Some(next) = self.config.mcp_servers.get(self.mcp.len()) {
-            // Omitting either selector starts a separate discovery connection.
-            let params =
-                json!({"threadId":self.session,"serverName":next.name,"detail":"toolsAndAuthOnly"});
-            return Ok(vec![self.request(Rpc::Mcp, params)]);
+        if self.config.mcp_servers.is_empty() {
+            return Ok(vec![self.prepare_submission()]);
         }
-        let mut out = vec![];
-        if !self.mcp.is_empty() {
-            out.push(event(Event::McpStatus(self.mcp.clone())));
-            if self.mcp.iter().any(|s| s.status != "active") {
-                self.phase = Phase::Done;
-                out.push(event(Event::Blocked(Error::Policy)));
-                return Ok(out);
-            }
+        let until = Instant::now() + STATUS_TIMEOUT;
+        let mut requests = Vec::new();
+        for index in 0..self.config.mcp_servers.len() {
+            self.mcp.push(row(&self.config.mcp_servers[index], "slow"));
+            requests.push(self.mcp_request(
+                Pending {
+                    index,
+                    until,
+                    cursors: BTreeSet::new(),
+                    tools: BTreeSet::new(),
+                },
+                None,
+            ));
         }
-        out.push(self.prepare_submission());
-        Ok(out)
+        Ok(requests)
     }
 
-    pub(super) fn status(&mut self, v: &Value) -> Outputs {
-        let server = self
-            .config
-            .mcp_servers
-            .get(self.mcp.len())
-            .ok_or(Error::Protocol)?;
-        self.mcp.push(inspect(server, v));
-        self.inventory()
+    fn mcp_request(&mut self, pending: Pending, cursor: Option<&str>) -> Output {
+        // Omitting either selector starts a separate discovery connection.
+        let server = &self.config.mcp_servers[pending.index];
+        let mut params =
+            json!({"threadId":self.session,"serverName":server.name,"detail":"toolsAndAuthOnly"});
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let request = self.request(Rpc::Mcp, params);
+        self.mcp_pending.insert(self.next, pending);
+        request
+    }
+
+    pub(super) fn mcp_status(
+        &mut self,
+        id: u64,
+        result: std::result::Result<&Value, &'static str>,
+    ) -> Outputs {
+        let mut pending = self.mcp_pending.remove(&id).ok_or(Error::Protocol)?;
+        let index = pending.index;
+        if Instant::now() < pending.until {
+            match result.and_then(|v| pending.inspect(&self.config.mcp_servers[index], v)) {
+                Ok(Some(cursor)) => return Ok(vec![self.mcp_request(pending, Some(cursor))]),
+                Ok(None) => {
+                    self.mcp[index].status = "active".into();
+                    self.mcp[index].tools = pending.tools.into_iter().collect();
+                }
+                Err(reason) => self.mcp[index].status = reason.into(),
+            }
+        }
+        Ok(self.finish_mcp())
+    }
+
+    pub(super) fn expire_mcp(&mut self, now: Instant) -> Vec<Output> {
+        if self.mcp_pending.is_empty() {
+            return vec![];
+        }
+        self.mcp_pending.retain(|&id, pending| {
+            if now < pending.until {
+                return true;
+            }
+            self.waiting.remove(&id);
+            self.discovery.expired.insert(id, Rpc::Mcp);
+            false
+        });
+        self.finish_mcp()
+    }
+
+    fn finish_mcp(&mut self) -> Vec<Output> {
+        if !self.mcp_pending.is_empty() {
+            return vec![];
+        }
+        // No page or timeout can confer authority. Recheck all pins, even
+        // on error, and fail closed on evidence of a different transport.
+        for (status, approved) in self.mcp.iter_mut().zip(&self.config.mcp_servers) {
+            if !current(approved) {
+                *status = row(approved, "changed");
+            }
+        }
+        let mut out = vec![event(Event::McpStatus(self.mcp.clone()))];
+        if self.mcp.iter().any(|s| s.status == "changed") {
+            self.phase = Phase::Done;
+            out.push(event(Event::Blocked(Error::Policy)));
+        } else {
+            out.push(self.prepare_submission());
+        }
+        out
     }
 
     pub(super) fn mcp_tool(&self, v: &Value) -> Result<String> {
@@ -309,17 +415,20 @@ impl Adapter {
                 .config
                 .native_disabled
                 .contains(&format!("mcp:{server}"))
-            && !self.config.mcp_servers.iter().any(|s| s.name == server)
+            && !self
+                .config
+                .mcp_servers
+                .iter()
+                .any(|s| crate::settings::same_server_name(&s.name, &server))
         {
             // This is an observation, never an authorization to run a tool.
             return Ok(format!("{server}/{tool}"));
         }
         if !v["pluginId"].is_null()
             || !v["environmentId"].is_null()
-            || !self
-                .mcp
-                .iter()
-                .any(|s| s.name == server && s.tools.contains(&tool))
+            || !self.mcp.iter().any(|s| {
+                s.name == server && s.status == "active" && s.tools.binary_search(&tool).is_ok()
+            })
         {
             return Err(Error::Policy);
         }

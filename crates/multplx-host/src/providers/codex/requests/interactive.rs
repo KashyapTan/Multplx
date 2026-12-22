@@ -2,6 +2,7 @@
 //! resolution cross the normal permission history boundary. Never turn a
 //! queued chat reply or a generic Allow into form data.
 use super::*;
+use crate::providers::policy::McpPolicy;
 use std::collections::VecDeque;
 
 pub(super) struct Prompt {
@@ -16,6 +17,7 @@ pub(super) struct Prompt {
 struct Source {
     identity: (String, Value),
     item: String,
+    session_offer: bool,
 }
 
 struct Field {
@@ -343,8 +345,8 @@ impl Prompt {
             let mut matching = adapter
                 .mcp_sources
                 .iter()
-                .filter(|(_, value)| **value == identity);
-            let (item, _) = matching.next()?;
+                .filter(|(_, value)| value.identity == identity);
+            let (item, call) = matching.next()?;
             // App-server provides no itemId here. Never guess which of two
             // concurrent calls to the same registration is requesting consent.
             if matching.next().is_some() {
@@ -354,12 +356,24 @@ impl Prompt {
             if !visible(tool) {
                 return None;
             }
+            let policy = McpPolicy::for_config(&adapter.config);
+            let session_offer = policy.full() && call.session_offer(p, tool);
+            let reason = if fields.is_empty() {
+                "Codex requires confirmation"
+            } else {
+                "Codex requires your input"
+            };
             (
                 Some(Source {
+                    session_offer,
                     identity,
                     item: item.clone(),
                 }),
-                format!("MCP request from {tool}\n{}", display(&p["message"])?),
+                format!(
+                    "{} · {reason}\nMCP request from {tool}\n{}",
+                    policy.label(),
+                    display(&p["message"])?
+                ),
                 fields,
             )
         } else {
@@ -422,12 +436,12 @@ impl Adapter {
 
     fn live_source(&self, prompt: &Prompt) -> bool {
         prompt.source.as_ref().is_none_or(|source| {
-            (self.config.writable || self.config.full_access)
+            McpPolicy::for_config(&self.config).external_decision()
                 && !self
                     .config
                     .codex_inactive_servers
                     .contains(&source.identity.0)
-                && self.mcp_sources.get(&source.item) == Some(&source.identity)
+                && self.mcp_sources.get(&source.item).map(|m| &m.identity) == Some(&source.identity)
         })
     }
 
@@ -477,6 +491,13 @@ impl Adapter {
             }
             summary.push_str("\nYour final answer submits all responses. Decline discards them.");
             "codex-input"
+        } else if prompt
+            .source
+            .as_ref()
+            .is_some_and(|source| source.session_offer)
+        {
+            summary.push_str("\nAllow once, or allow this tool with different arguments for the rest of this Codex session?");
+            "codex-input.mcp-scope"
         } else {
             summary.push_str("\nAllow this request once?");
             "codex-confirm"
@@ -494,10 +515,22 @@ impl Adapter {
         }
         let mut prompt = self.requests.prompts.remove(id).ok_or(Error::Stale)?;
         let resolved = event(Event::Resolved(id.into()));
-        let field = prompt.fields.front().ok_or(Error::Stale)?;
         if !self.live_source(&prompt) {
             return Ok(vec![reply(&prompt.rpc, decline(true)), resolved]);
         }
+        if prompt
+            .source
+            .as_ref()
+            .is_some_and(|source| source.session_offer)
+        {
+            let result = match text {
+                "once" => prompt.result(),
+                "session" => json!({"action":"accept","content":{},"_meta":{"persist":"session"}}),
+                _ => return Ok(vec![resolved, self.prompt(prompt, true)]),
+            };
+            return Ok(vec![reply(&prompt.rpc, result), resolved]);
+        }
+        let field = prompt.fields.front().ok_or(Error::Stale)?;
         let Some(value) = field.parse(text) else {
             return Ok(vec![resolved, self.prompt(prompt, true)]);
         };

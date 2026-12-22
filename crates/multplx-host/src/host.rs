@@ -25,12 +25,14 @@ mod accounts;
 mod actions;
 mod application;
 mod bridge;
+mod delivery;
 mod diagnostics;
 mod events;
 mod inspection;
 mod lifecycle;
 mod model_routes;
 mod native;
+mod observations;
 mod performance;
 mod personal;
 mod preferences;
@@ -44,7 +46,7 @@ mod trust;
 mod updates;
 mod usage;
 use provider::{Run, Update};
-pub use transport::serve;
+pub use transport::{HostFailure, serve};
 
 const MAIN: &str = "main";
 
@@ -63,6 +65,8 @@ struct State {
     application: application::Configuration,
     #[serde(default)]
     native: native::Inventory,
+    #[serde(default)]
+    observations: observations::History,
     // Preserve absence through Store::open's lease publication. A missing
     // field identifies the format before users could set delegation policy.
     #[serde(
@@ -109,6 +113,8 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<(Target, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assigned_permission: Option<FileAccess>,
     // A model-only save on a pre-permissions chat keeps its original
@@ -186,16 +192,27 @@ impl State {
             preferences: None,
             usage: None,
             parent_delivered: None,
+            follow_up_message_id: None,
             paused: false,
             archived: false,
+            graph_hidden: false,
+            can_archive: false,
+            archive_blocker: None,
+            reporting_blocker: None,
+            accepted_by_user: false,
+            retirement_blocker: None,
+            completion_blocker: None,
+            cancellation_blocker: None,
             history_truncated: false,
             has_pending_effects: None,
+            turn_verification: None,
             question_account_matches: None,
         };
         Self {
             workspace_approval: BTreeMap::new(),
             application: Default::default(),
             native: Default::default(),
+            observations: Default::default(),
             default_permission: Some(FileAccess::FullAccess),
             history: Default::default(),
             upgrades: crate::upgrade::Upgrades::default(),
@@ -213,6 +230,7 @@ impl State {
                 MAIN.into(),
                 Chat {
                     agent,
+                    follow_up: None,
                     assigned_permission: Some(FileAccess::FullAccess),
                     initial_preference_revision: Some(0),
                     legacy_model_only: false,
@@ -273,15 +291,26 @@ impl Chat {
         let mut agent = self.agent.clone();
         agent.has_pending_effects = Some(self.has_pending_effects());
         agent.parent_delivered = state.tree.delivered(&agent.target).ok();
+        agent.follow_up_message_id = self
+            .follow_up
+            .as_ref()
+            .filter(|(opened, id)| {
+                crate::coordinator::same_assignment(opened, &agent.target)
+                    && self.queue.accepted_send(id)
+            })
+            .map(|(_, id)| id.clone());
         agent.queue = self.queue.items();
         for item in &mut agent.queue {
-            item.routed = item.id.rsplit_once('@').and_then(|(id, _)| {
-                if self.routed.contains(id) {
+            if let Some((id, _)) = item.id.rsplit_once('@') {
+                item.routed = if self.routed.contains(id) {
                     Some(true)
                 } else {
                     self.queue.routed(id)
+                };
+                if item.routed == Some(false) {
+                    item.client_message_id = Some(id.to_owned());
                 }
-            });
+            }
         }
         agent.paused = self.queue.paused();
         agent.state = self.queue.state().into();
@@ -418,14 +447,20 @@ struct Host {
     diagnostics: BTreeMap<String, String>,
     deferred: BTreeMap<String, Request>,
     readers: BTreeMap<String, Target>,
-    // An expired Git read still occupies its slot until the thread exits.
+    application_reads: BTreeMap<String, application::PendingRead>,
+    // An expired read still occupies its slot until the thread exits.
+    read_classes: BTreeMap<String, inspection::ReadClass>,
     change_deadlines: BTreeMap<String, Option<Instant>>,
     results: Vec<Reply>,
 }
 
 impl Host {
-    fn open(home: &Path) -> Result<Self, String> {
-        let mut store = Store::open(home, State::initial).map_err(|e| e.to_string())?;
+    fn open(home: &Path) -> Result<Self, HostFailure> {
+        let store = Store::open(home, State::initial)?;
+        Self::restore(home, store).map_err(|_| HostFailure::Recovery)
+    }
+
+    fn restore(home: &Path, mut store: Store<State>) -> Result<Self, String> {
         let lease = store.lease();
         let mut state = store.state().clone();
         if state
@@ -437,6 +472,7 @@ impl Host {
             .owner_id
             != lease.owner_id
         {
+            state.restore_application_reviews();
             state.migrate_permissions()?;
             state.hold_legacy_profiles();
             for op in state.operations.values_mut().filter(|op| !op.completed) {
@@ -491,6 +527,8 @@ impl Host {
             diagnostics: BTreeMap::new(),
             deferred: BTreeMap::new(),
             readers: BTreeMap::new(),
+            application_reads: BTreeMap::new(),
+            read_classes: BTreeMap::new(),
             change_deadlines: BTreeMap::new(),
             results: vec![],
             store,
@@ -511,6 +549,19 @@ impl Host {
             .values()
             .map(|chat| {
                 let mut agent = chat.project(state);
+                if agent.state == "uncertain" {
+                    let run = self.runs.get(&agent.target.execution_id);
+                    chat.project_verification(&mut agent, run.map(|r| &r.target));
+                    if run.is_none()
+                        && agent.turn_verification == Some(TurnVerification::Unverified)
+                        && self.recovery_path(state, &agent.target).ok()
+                            == Some(queue::Isolation::ExitedInterrupt)
+                    {
+                        agent.turn_verification = Some(TurnVerification::ExitedUnconfirmed);
+                    }
+                }
+                chat.project_submission(&mut agent);
+                chat.project_assignment_actions(state, &mut agent);
                 if chat.awaiting_model.is_none()
                     && agent.paused
                     && !agent.queue.is_empty()
@@ -522,13 +573,11 @@ impl Host {
             })
             .collect();
         agents.sort_by_key(|a| a.target.conversation_id != MAIN);
-        let mut questions = state.tree.questions();
-        for chat in state.chats.values() {
-            questions.extend(chat.permissions.iter().cloned());
-        }
+        let mut questions = state.inbox_questions();
         self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
             application_revision: Some(state.application.revision),
+            native_revision: Some(state.native.revision()),
             model_requests: state.model_requests(),
             inbox_counts: Some(state.counts(None, &questions)),
             owner_id: lease.owner_id.clone(),
@@ -548,8 +597,16 @@ impl Host {
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
         while serde_json::to_vec(&snapshot).is_ok_and(|b| b.len() > MAX_FRAME_BYTES - 4096) {
+            // A busy peer must not erase a just-released user row from an
+            // otherwise empty chat. Drop those rows only as a last resort.
+            let keep_inputs = snapshot.agents.iter().any(|agent| {
+                agent.messages.len() > 1 || agent.messages.first().is_some_and(|m| m.role != "user")
+            });
             let mut changed = false;
             for agent in &mut snapshot.agents {
+                if keep_inputs && matches!(&agent.messages[..], [row] if row.role == "user") {
+                    continue;
+                }
                 let n = agent.messages.len().div_ceil(2);
                 changed |= n > 0;
                 agent.history_truncated |= n > 0;
@@ -588,6 +645,9 @@ impl Host {
                     req.command,
                     Command::SetPreferences { .. }
                         | Command::Open { .. }
+                        | Command::HideFromGraph { .. }
+                        | Command::RestoreToGraph { .. }
+                        | Command::Complete { .. }
                         | Command::Archive { .. }
                         | Command::Resume { .. }
                         | Command::Retire { .. }
@@ -624,6 +684,17 @@ impl Host {
         if !self.connected {
             return Err(Fault("hello_required", "Connect first.".into()));
         }
+        if matches!(req.command, Command::Health) {
+            let lease = self.store.lease();
+            return Ok(Reply::Settings {
+                id,
+                value: serde_json::json!({
+                    "owner_id": lease.owner_id,
+                    "home_id": lease.root_id,
+                    "cursor": self.store.cursor(),
+                }),
+            });
+        }
         let Some(target) = req.command.target() else {
             return Ok(Reply::Snapshot {
                 id,
@@ -635,6 +706,16 @@ impl Host {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        if let Command::InspectSend { request_id, .. } | Command::InspectEdit { request_id, .. } =
+            &req.command
+        {
+            return self.inspect_submission(
+                id,
+                target,
+                request_id,
+                matches!(req.command, Command::InspectEdit { .. }),
+            );
+        }
         if let Command::Settings {
             action: SettingsAction::Application { request },
             ..
@@ -688,6 +769,8 @@ impl Host {
             && !matches!(
                 req.command,
                 Command::Cancel { .. }
+                    | Command::HideFromGraph { .. }
+                    | Command::RestoreToGraph { .. }
                     | Command::ReadEvents { .. }
                     | Command::ReadEvidence { .. }
                     | Command::Open { .. }
@@ -708,6 +791,11 @@ impl Host {
             self.refresh_plan()?;
         }
         let main = target.conversation_id == MAIN;
+        // Capture only the specific roots needed by background inspections.
+        // Copying every transcript here also delays unrelated owner work.
+        if approved.is_none() && inspection::background(&req.command, main) {
+            return self.inspect(req, target);
+        }
         let mut next = self.store.state().clone();
         if let Some(configuration) = approved {
             if next.application.revision.checked_add(1) != Some(configuration.revision) {
@@ -718,6 +806,7 @@ impl Host {
             }
             next.application = configuration;
         }
+        self.validate_assignment_action(&next, &req.command)?;
         let mut control = None;
         let mut message = "Saved".to_owned();
         let mut setup = false;
@@ -809,9 +898,6 @@ impl Host {
                     .ok_or_else(|| Fault("unconfirmed", "Batch receipt not found".into()))?;
                 return Ok(receipt(id, prior));
             }
-            Command::ReadWork { .. } | Command::ReadChanges { .. } => {
-                return self.inspect(req, target);
-            }
             Command::SetCommitIdentity {
                 project_id,
                 name,
@@ -829,6 +915,7 @@ impl Host {
                 });
             }
             Command::AddAttachment { path, .. } => {
+                self.check_registration(target, &id)?;
                 next.attachments
                     .add(&self.home, target, &id, Path::new(path))?;
             }
@@ -911,10 +998,13 @@ impl Host {
                     .ok_or("Permission is no longer pending".to_owned())?;
                 q.status = "saved".into();
                 control = Some(match &req.command {
-                    Command::Answer { text, .. } => Control::AnswerPrompt {
-                        id: question_id.clone(),
-                        text: text.clone(),
-                    },
+                    Command::Answer { text, .. } => {
+                        next.history.answer_prompt(target, question_id, text)?;
+                        Control::AnswerPrompt {
+                            id: question_id.clone(),
+                            text: text.clone(),
+                        }
+                    }
                     Command::Decide { allow, .. } => {
                         if *allow && question_id.starts_with("codex-input.") {
                             return Err("Enter a response to this question.".to_owned().into());
@@ -928,12 +1018,26 @@ impl Host {
                     _ => unreachable!(),
                 });
             }
+            Command::HideFromGraph { .. }
+            | Command::RestoreToGraph { .. }
+            | Command::Complete { .. }
+                if !main =>
+            {
+                message = self.assignment_action(&mut next, req)?;
+            }
             Command::Cleanup { .. } if !main => message = next.cleanup(target)?,
             Command::Retire { .. } if !main => {
                 message = self.retire(&mut next, target)?;
             }
             Command::Cancel { .. } if !main => {
-                control = next.cancel(target, &key)?.map(|_| Control::Interrupt);
+                if next.tree.completion(target)?.is_some() {
+                    next.tree.decline(target)?;
+                    message =
+                        "Assignment cancelled. The report stays in history without acceptance."
+                            .into();
+                } else {
+                    control = next.cancel(target, &key)?.map(|_| Control::Interrupt);
+                }
             }
             Command::Resume { .. }
                 if matches!(next.tree.state(target)?, "cancelled" | "retired") =>
@@ -1076,7 +1180,7 @@ impl Host {
                 });
             }
             Command::Settings { action, .. } if main && action.is_read() => {
-                return self.inspect(req, target);
+                return Err(Fault("invalid_request", "This action is read-only.".into()));
             }
             Command::ApprovePlan {
                 provider,
@@ -1118,7 +1222,9 @@ impl Host {
                             "completed" | "failed" => {
                                 next.idle(target)?;
                                 let new = next.tree.follow_up(target, &key, text)?;
-                                next.chat(target)?.agent.target = new;
+                                let chat = next.chat(target)?;
+                                chat.follow_up = Some((new.clone(), id.clone()));
+                                chat.agent.target = new;
                             }
                             "retired" | "cancelled" => {
                                 return Err("This assignment is closed.".to_owned().into());
@@ -1135,6 +1241,26 @@ impl Host {
                         next.pin_human(&self.home, target, text, attachments)?;
                     }
                     Command::Stop { .. } => {
+                        // A steer, lost acknowledgement or terminal event can
+                        // change eligibility without rotating the target. Reject
+                        // a late app Stop before it pauses the replacement queue.
+                        if let Some(turn) = &target.turn_id {
+                            let chat = &next.chats[cid];
+                            if chat.agent.archived
+                                || !matches!(chat.queue.state(), "busy" | "blocked")
+                                || chat
+                                    .queue
+                                    .active()
+                                    .and_then(|a| a.provider_turn_id.as_ref())
+                                    != Some(turn)
+                            {
+                                return Err(Fault(
+                                    "stale_target",
+                                    "This turn can no longer be stopped. Check the conversation."
+                                        .into(),
+                                ));
+                            }
+                        }
                         next.timing.cancel(target);
                     }
                     _ => {}
@@ -1153,6 +1279,13 @@ impl Host {
         ) {
             next.check_space()?;
         }
+        let collect = match req.command {
+            Command::Send { .. } | Command::Edit { .. } => {
+                next.attachments.discard_registrations(target, &id)?
+            }
+            Command::RemoveAttachment { .. } => true,
+            _ => false,
+        };
         let receipt = self.store.accept(&key, original, next, "saved", &message).map_err(|e| {
             if matches!(req.command, Command::Settings { action: SettingsAction::SavePersonalInstructions { .. }, .. }) {
                 Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
@@ -1164,7 +1297,7 @@ impl Host {
             self.signed_out.remove(provider);
             self.last_failure.remove(provider);
         }
-        if matches!(req.command, Command::RemoveAttachment { .. }) {
+        if collect {
             let _ = self.store.state().attachments.collect(&self.home);
         }
         self.quitting = quit;
@@ -1207,6 +1340,7 @@ fn receipt(id: String, receipt: Receipt) -> Reply {
     Reply::Receipt {
         id,
         attachment_id: None,
+        submission_state: None,
         cursor: receipt.cursor,
         status: receipt.status,
         message: receipt.message,

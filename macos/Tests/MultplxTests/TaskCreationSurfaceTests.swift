@@ -79,11 +79,12 @@ private struct IntakeSheetFixture {
         return model
     }
 
-    func seed(_ item: TaskCreationItem) throws {
+    func seed(_ item: TaskCreationItem) async throws {
         let model = saved()
         var batch = try #require(model.draft)
         batch.items = [item]
         model.edit(batch)
+        try #require(await model.finish())
         try #require(model.storageProblem == nil)
     }
 
@@ -175,7 +176,7 @@ struct TaskCreationSurfaceTests {
         defer { fixture.remove() }
         let item = TaskCreationItem(text: "Update labels", role: .implementer, projectID: "checkout",
                                     provider: "claude", model: "alternate")
-        try fixture.seed(item)
+        try await fixture.seed(item)
         let view = fixture.render()
         defer { view.close() }
         try await view.wait(for: "checkout and clean revision notice") {
@@ -235,6 +236,7 @@ struct TaskCreationSurfaceTests {
         try await view.wait(for: "first brief") { fixture.saved().draft?.items.first?.text == "Review" }
         try view.click(CGPoint(x: 680, y: 201)) // Duplicate
         try await view.wait(for: "named copy") { view.views(NSTextField.self).contains { $0.stringValue == "Review 2" } }
+        try await view.wait(for: "saved copy") { fixture.saved().draft?.items.count == 2 }
         let pair = try #require(fixture.saved().draft?.items)
         #expect(Set(pair.map(\.id)).count == 2)
         try view.click(CGPoint(x: 798, y: 201)) // Add Task
@@ -259,7 +261,7 @@ struct TaskCreationSurfaceTests {
     @Test func timingLimitBlocksSubmissionUntilCorrected() async throws {
         let fixture = try await IntakeSheetFixture()
         defer { fixture.remove() }
-        try fixture.seed(TaskCreationItem(text: "Check tomorrow", holdSeconds: 86_401))
+        try await fixture.seed(TaskCreationItem(text: "Check tomorrow", holdSeconds: 86_401))
         let view = fixture.render()
         defer { view.close() }
         try await view.wait(for: "research controls") { !view.views(NSStepper.self).isEmpty }
@@ -315,22 +317,29 @@ struct TaskCreationSurfaceTests {
 }
 
 extension NativeSessionTests {
-    @Test @MainActor func taskCreationStaysPresentedAcrossCursorGaps() async throws {
+    @Test(arguments: [100, 120]) @MainActor
+    func taskCreationStaysPresentedAcrossCursorGaps(zoom: Int) async throws {
         let fixture = try await IntakeSheetFixture()
         defer { fixture.remove() }
-        try fixture.seed(TaskCreationItem(text: "Keep this task"))
-        let workspace = Workspace(demo: false, host: fixture.host)
+        try await fixture.seed(TaskCreationItem(text: "Keep this task"))
+        let domain = "TaskCreation.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(zoom, forKey: MacPreference.workspaceZoom.rawValue)
+        let workspace = Workspace(demo: false, host: fixture.host, welcomeDefaults: defaults)
+        #expect(workspace.zoom.percent == zoom)
         workspace.showTasks()
         let sheet = OrbitSheet(workspace: workspace, viewport: CGSize(width: 1200, height: 800),
                                hasDraft: false, restoreStatusItem: { "" })
             .environment(workspace).environment(workspace.host).environment(workspace.store)
             .environmentObject(workspace.chat)
+            .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
         let view = HostedView(sheet, width: 1104, height: 736)
         defer { view.close() }
         view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
         try await view.wait(for: "task sidebar") { !view.views(NSScrollView.self).isEmpty }
         // Click New Task only in this offscreen Tasks sheet.
-        try view.click(CGPoint(x: 271, y: 77))
+        try await view.clickButton("New Task")
         try await view.wait(for: "task creation") { view.window.attachedSheet != nil }
         let intake = try #require(view.window.attachedSheet)
         intake.ignoresMouseEvents = true

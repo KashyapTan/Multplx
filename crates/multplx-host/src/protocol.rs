@@ -54,13 +54,24 @@ pub enum ServiceMode {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Health,
     Snapshot,
+    /// Request.id is also the stable client message ID.
     Send {
         target: Target,
         text: String,
         mode: BusyMode,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+    },
+    /// Settle a missing Send receipt. A negative result fences the ID.
+    InspectSend {
+        target: Target,
+        request_id: String,
+    },
+    InspectEdit {
+        target: Target,
+        request_id: String,
     },
     Stop {
         target: Target,
@@ -105,6 +116,15 @@ pub enum Command {
         target: Target,
         question_id: String,
         allow: bool,
+    },
+    HideFromGraph {
+        target: Target,
+    },
+    RestoreToGraph {
+        target: Target,
+    },
+    Complete {
+        target: Target,
     },
     Archive {
         target: Target,
@@ -386,6 +406,7 @@ pub enum SettingsAction {
     ProviderDiagnostics {
         provider: String,
     },
+    NativeProgress {},
     NativePage {
         project_id: Option<String>,
         cursor: String,
@@ -471,6 +492,21 @@ pub enum SettingsAction {
     LibraryScan {
         project_id: Option<String>,
     },
+    LibraryReadLocal {
+        id: String,
+        revision: String,
+    },
+    LibraryPreviewEditLocal {
+        id: String,
+        revision: String,
+        server: Box<LocalServer>,
+    },
+    LibraryEditLocal {
+        id: String,
+        revision: String,
+        server: Box<LocalServer>,
+        choice: LibraryChoice,
+    },
     LibraryPreviewLocal {
         server: Box<LocalServer>,
     },
@@ -509,7 +545,20 @@ pub enum SettingsAction {
         enabled: bool,
     },
     Mcp,
+    McpRefresh {},
+    McpPage {
+        cursor: String,
+    },
     AddMcp {
+        server: serde_json::Value,
+    },
+    ReadMcp {
+        name: String,
+        revision: String,
+    },
+    EditMcp {
+        name: String,
+        revision: String,
         server: serde_json::Value,
     },
     ReviewMcp {
@@ -590,6 +639,7 @@ impl SettingsAction {
                 | Self::DetectProvider { .. }
                 | Self::ReviewWorkspace { .. }
                 | Self::ProviderDiagnostics { .. }
+                | Self::NativeProgress {}
                 | Self::NativePage { .. }
                 | Self::Models
                 // Service sign-in only changes a short-lived host session.
@@ -600,9 +650,14 @@ impl SettingsAction {
                 | Self::LibraryList { .. }
                 | Self::LibraryScan { .. }
                 | Self::LibraryPreviewLocal { .. }
+                | Self::LibraryReadLocal { .. }
+                | Self::LibraryPreviewEditLocal { .. }
+                | Self::ReadMcp { .. }
                 | Self::Skills
                 | Self::ReviewSkill { .. }
                 | Self::Mcp
+                | Self::McpRefresh {}
+                | Self::McpPage { .. }
                 | Self::ReviewMcp { .. }
                 | Self::Usage { .. }
                 | Self::HistoryReview { .. }
@@ -617,8 +672,10 @@ impl SettingsAction {
 impl Command {
     pub fn target(&self) -> Option<&Target> {
         match self {
-            Self::Hello | Self::Snapshot => None,
+            Self::Hello | Self::Health | Self::Snapshot => None,
             Self::Send { target, .. }
+            | Self::InspectSend { target, .. }
+            | Self::InspectEdit { target, .. }
             | Self::Stop { target }
             | Self::Resume { target, .. }
             | Self::Hold { target, .. }
@@ -628,6 +685,9 @@ impl Command {
             | Self::ChooseModels { target, .. }
             | Self::Answer { target, .. }
             | Self::Decide { target, .. }
+            | Self::HideFromGraph { target }
+            | Self::RestoreToGraph { target }
+            | Self::Complete { target }
             | Self::Archive { target }
             | Self::Open { target }
             | Self::Cleanup { target }
@@ -685,6 +745,17 @@ pub struct Frame {
     pub body: Reply,
 }
 
+/// Current disposition of an accepted composer Send. Settlement means
+/// the turn ended, including failed and interrupted outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmissionState {
+    Queued,
+    Active,
+    Settled,
+    Uncertain,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
@@ -723,6 +794,9 @@ pub enum Reply {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         attachment_id: Option<String>,
+        /// Only InspectSend projects this at the returned cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission_state: Option<SubmissionState>,
     },
     Error {
         id: String,
@@ -823,6 +897,8 @@ pub struct BatchItem {
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -889,6 +965,18 @@ pub struct Preferences {
     pub reason: Option<String>,
 }
 
+/// Snapshot-only detail. No variant authorizes a write or establishes idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnVerification {
+    AwaitingExit,
+    /// A matching local exit was recorded after an interrupt. The outcome
+    /// remains unknown. The host still has to prove absence on confirmation.
+    ExitedUnconfirmed,
+    Unverified,
+    OwnerLost,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub target: Target,
@@ -918,16 +1006,37 @@ pub struct Agent {
     /// parent disposition. Verification still requires the scoped event page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_delivered: Option<bool>,
+    /// Direct Send that opened this exact revision after completion or failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_message_id: Option<String>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graph_hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_by_user: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_archive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporting_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation_blocker: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_truncated: bool,
     /// Computed from the full chat and its isolation receipts before clipping.
     /// Absent on older frames and stored chat records, never proof of idleness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_pending_effects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_verification: Option<TurnVerification>,
     /// Only the host can compare the bound recipient with the verified account.
     /// Absence on older snapshots or chat records does not establish a match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -936,6 +1045,9 @@ pub struct Agent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueItem {
+    /// Direct composer submission. The separate id changes on every edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routed: Option<bool>,
     pub id: String,
@@ -1076,6 +1188,10 @@ pub struct ProviderInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub execution_blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_block_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<ConnectionPreview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at_ms: Option<u64>,
@@ -1212,6 +1328,12 @@ impl Request {
             } => {
                 origin.validate()?;
                 identifier(event_id)?;
+            }
+            Command::InspectSend { request_id, .. } | Command::InspectEdit { request_id, .. } => {
+                identifier(request_id)?;
+                if request_id == &self.id {
+                    return Err("Use a separate receipt lookup ID".into());
+                }
             }
             Command::Send {
                 text, attachments, ..
@@ -1504,7 +1626,17 @@ impl Request {
                     }
                     SettingsAction::ProviderDiagnostics { provider }
                     | SettingsAction::DetectProvider { provider } => identifier(provider)?,
-                    SettingsAction::LibraryAddLocal { choice, .. } => {
+                    SettingsAction::LibraryReadLocal { id, revision }
+                    | SettingsAction::LibraryPreviewEditLocal { id, revision, .. } => {
+                        archive_digest(id)?;
+                        archive_digest(revision)?;
+                    }
+                    SettingsAction::LibraryAddLocal { choice, .. }
+                    | SettingsAction::LibraryEditLocal { choice, .. } => {
+                        if let SettingsAction::LibraryEditLocal { id, revision, .. } = action {
+                            archive_digest(id)?;
+                            archive_digest(revision)?;
+                        }
                         crate::library::validate_choices(std::slice::from_ref(choice))?;
                         archive_digest(&choice.id)?;
                         archive_digest(&choice.revision)?;
@@ -1553,7 +1685,10 @@ impl Request {
                         archive_digest(skill_id)?;
                         archive_digest(revision)?;
                     }
-                    SettingsAction::ReviewMcp { name, revision }
+                    SettingsAction::McpPage { cursor } => identifier(cursor)?,
+                    SettingsAction::ReadMcp { name, revision }
+                    | SettingsAction::EditMcp { name, revision, .. }
+                    | SettingsAction::ReviewMcp { name, revision }
                     | SettingsAction::SetMcpEnabled { name, revision, .. } => {
                         identifier(name)?;
                         identifier(revision)?;

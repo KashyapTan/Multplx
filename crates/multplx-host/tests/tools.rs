@@ -832,7 +832,25 @@ fn library_operations_have_closed_schemas_for_every_role() {
         );
         assert_eq!(
             call(&s, actor, "mx_list_mcp_tools", json!({"id":id})).unwrap(),
-            Action::Library(LibraryAction::List { id: id.clone() })
+            Action::Library(LibraryAction::List {
+                id: id.clone(),
+                query: None,
+                cursor: None
+            })
+        );
+        assert_eq!(
+            call(
+                &s,
+                actor,
+                "mx_list_mcp_tools",
+                json!({"id":id,"query":"lookup","cursor":"next"})
+            )
+            .unwrap(),
+            Action::Library(LibraryAction::List {
+                id: id.clone(),
+                query: Some("lookup".into()),
+                cursor: Some("next".into())
+            })
         );
         assert_eq!(
             call(&s, actor, "mx_call_mcp", request.clone()).unwrap(),

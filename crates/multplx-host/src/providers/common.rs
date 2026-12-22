@@ -1,5 +1,9 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 mod activity;
+mod labels;
+pub(crate) use labels::{ModelLabels, spelling as model_spelling};
+pub(crate) mod projection;
+pub(crate) use activity::Integration;
 pub use activity::ToolActivity;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -86,6 +90,8 @@ pub struct Config {
     pub apply_preferences: bool,
     pub resume: Option<String>, // verified session ID or None
     pub probe: bool,
+    /// Pinned, non-interactive model catalog only. Never opens a session.
+    pub model_labels_only: bool,
     pub usage_only: bool,  // read the pinned account without sign-in or a turn
     pub logout: bool,      // explicit Codex-only probe of the pinned account
     pub tools: Vec<Value>, // {name,description,inputSchema} for direct integration only
@@ -172,6 +178,10 @@ pub enum Event {
     AccountDisplay(String), // masked display only, never an identity key
     LoggedOut,         // terminal explicit logout confirmed by the provider
     Models(Vec<String>),
+    /// Optional verified display labels, keyed by Models IDs. Never used as launch IDs.
+    ModelLabels(std::collections::BTreeMap<String, String>),
+    /// Display-only changes from an account-bound discovery in progress.
+    NativePreview(Vec<crate::protocol::NativeCapability>),
     NativeInventory(Vec<crate::protocol::NativeCapability>),
     Controls {
         model: String,
@@ -242,6 +252,51 @@ pub enum End {
     Interrupted,
     Failed,
 }
+/// Only static stages and the actual configured budget enter diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deadline {
+    Launch,
+    Handshake,
+    Discovery,
+    Login,
+    CancelLogin,
+}
+
+impl Deadline {
+    pub fn stage(self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::Handshake => "handshake",
+            Self::Discovery => "discovery",
+            Self::Login => "login",
+            Self::CancelLogin => "cancel_login",
+        }
+    }
+
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Launch | Self::Handshake | Self::Discovery => super::HANDSHAKE,
+            Self::Login => super::LOGIN,
+            Self::CancelLogin => super::CANCEL_LOGIN,
+        }
+        .as_secs()
+    }
+}
+
+impl std::fmt::Display for Deadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Launch => "Provider launch timed out. Recheck the installation.",
+            Self::Handshake => "The CLI did not finish connecting. Check its status and retry.",
+            Self::Discovery => "Tool discovery timed out. Refresh the Tool Library to check again.",
+            Self::Login => "Sign-in timed out. Check the active account in the CLI.",
+            Self::CancelLogin => {
+                "The CLI did not confirm cancellation. Check sign-in status before retrying."
+            }
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("Check the approved installation and provider profile")]
@@ -250,6 +305,10 @@ pub enum Error {
     Unsupported,
     #[error("Verify the provider account and sign in again")]
     Auth,
+    #[error(
+        "The CLI account or workspace no longer matches the saved connection. Restore the original CLI account and workspace, then verify it in Multplx."
+    )]
+    AccountChanged,
     #[error(
         "The CLI could not resolve its environment. Check your macOS user account, profile directory and executable search path."
     )]
@@ -264,6 +323,8 @@ pub enum Error {
     Proxy,
     #[error("The provider timed out. Check connectivity and retry.")]
     Timeout,
+    #[error("{0}")]
+    Deadline(Deadline),
     #[error("The provider is temporarily unavailable. Check its service status and retry later.")]
     Outage,
     #[error(
@@ -276,6 +337,22 @@ pub enum Error {
     InvalidAuth,
     #[error("The provider could not retrieve account details. Check the CLI connection and retry.")]
     AccountMetadata,
+    #[error(
+        "The Cursor Agent command points to a different installation. Recheck the installed CLI."
+    )]
+    CursorAlias,
+    #[error(
+        "Cursor Agent runtime markers failed verification. Close Cursor Agent and recheck the installation."
+    )]
+    CursorRuntime,
+    #[error(
+        "Cursor Agent executable or package files changed. Repair and recheck the installation."
+    )]
+    CursorPackage,
+    #[error(
+        "This account lacks access to the requested model or service. Choose an available Cursor Agent model or ask your administrator for access."
+    )]
+    CursorEntitlement,
     #[error(
         "Check Cursor Agent sign-in. This credential mode cannot be shared safely. Verify the active account in the CLI before reconnecting."
     )]
@@ -373,6 +450,12 @@ pub enum Error {
 }
 
 pub trait AdapterProtocol: Send {
+    /// Called during account-bound discovery and managed MCP startup, including idle reads.
+    /// Partial completion still requires the normal terminal and exit checks.
+    fn discovery_tick(&mut self, _now: std::time::Instant) -> Vec<Output> {
+        Vec::new()
+    }
+
     /// Inbound provider stdout only. A higher transport bound requires
     /// validating the response kind and request ID before accepting it.
     fn frame_limit(&self) -> usize {

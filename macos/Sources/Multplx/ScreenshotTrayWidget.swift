@@ -196,8 +196,8 @@ private struct CopyTraySizeSlider: NSViewRepresentable {
 
     func updateNSView(_ slider: NSSlider, context: Context) {
         context.coordinator.scale = $scale
-        slider.isEnabled = context.environment.isEnabled
-        slider.doubleValue = scale
+        if slider.isEnabled != context.environment.isEnabled { slider.isEnabled = context.environment.isEnabled }
+        if slider.doubleValue != scale { slider.doubleValue = scale }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(scale: $scale) }

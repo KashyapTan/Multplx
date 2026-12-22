@@ -67,6 +67,9 @@ fn defaults(method: &str, loaded: bool) -> Value {
 struct Peer {
     adapter: Adapter,
     sent: Vec<Value>,
+    // Discovery requests may be outstanding simultaneously. Answer newest
+    // first by default, including any cursor returned by that category.
+    pending: Option<Vec<usize>>,
     events: Vec<Event>,
 }
 impl Peer {
@@ -74,22 +77,39 @@ impl Peer {
         let mut peer = Self {
             adapter: codex::new(&c).unwrap(),
             sent: vec![],
+            pending: c.discovery.then(Vec::new),
             events: vec![],
         };
         peer.apply(Input::Open).unwrap();
         peer
     }
     fn apply(&mut self, i: Input) -> Result<(), Error> {
+        if let Some(pending) = &mut self.pending
+            && let Input::Frame(frame) = &i
+            && frame.get("method").is_none()
+        {
+            pending.retain(|&index| self.sent[index]["id"] != frame["id"]);
+        }
         for out in self.adapter.handle(i)? {
             match out {
                 Output::Event(e) => self.events.push(e),
-                Output::Send(v) => self.sent.push(v),
+                Output::Send(v) => {
+                    if let Some(pending) = &mut self.pending
+                        && v.get("id").is_some()
+                    {
+                        pending.push(self.sent.len());
+                    }
+                    self.sent.push(v);
+                }
                 _ => panic!("unexpected close"),
             }
         }
         Ok(())
     }
     fn current(&self) -> &Value {
+        if let Some(index) = self.pending.as_ref().and_then(|p| p.last()) {
+            return &self.sent[*index];
+        }
         self.sent.last().unwrap()
     }
     fn method(&self) -> &str {

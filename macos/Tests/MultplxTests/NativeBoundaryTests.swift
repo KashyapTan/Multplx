@@ -142,12 +142,21 @@ struct NativeBoundaryTests {
         #expect(!Self.forbidden(in: fallback, path: "Multplx/ChatView.swift").isEmpty)
     }
 
-    @Test func onlyProviderAdoptionGetsExtendedForegroundAndBackgroundDeadlines() {
+    @Test func scopedForegroundAndBackgroundDeadlines() {
         for ordinary: TimeInterval in [15, 20] {
             let install = Data(#"{"install_with_homebrew":true}"#.utf8)
             #expect(hostRequestTimeout("adopt_provider", ordinary: ordinary) == 120)
             #expect(hostRequestTimeout("adopt_provider", ordinary: ordinary, request: install) == 720)
-            for op in ["settings", "connect", "snapshot", "hello", "adopt_provider_again"] {
+            #expect(hostRequestTimeout("health", ordinary: ordinary) == 5)
+            #expect(hostRequestTimeout("connect", ordinary: ordinary) == 180)
+            #expect(hostRequestTimeout("connect", ordinary: ordinary, request: install) == 180)
+            #expect(hostRequestTimeout("verify_account", ordinary: ordinary) == 120)
+            #expect(hostRequestTimeout("refresh_usage", ordinary: ordinary) == 120)
+            for kind in ["library_list", "library_scan", "mcp", "mcp_page", "native_page", "history_import"] {
+                let request = Data(#"{"op":"settings","action":{"kind":"\#(kind)"}}"#.utf8)
+                #expect(hostRequestTimeout("settings", ordinary: ordinary, request: request) == 90)
+            }
+            for op in ["settings", "snapshot", "hello", "adopt_provider_again", "send", "answer"] {
                 #expect(hostRequestTimeout(op, ordinary: ordinary) == ordinary)
                 #expect(hostRequestTimeout(op, ordinary: ordinary, request: install) == ordinary)
             }

@@ -417,10 +417,21 @@ final class MultplxUITests: WorkspaceUITestCase {
         composer.click()
         composer.typeText(request)
         XCTAssertTrue(send.isEnabled)
+        try await peer("hold-ready")
         send.click()
+        try await waitForEvent("ready-held")
+        let accepted = app.staticTexts.matching(identifier: "chat-message-status")
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "Accepted", "Accepted")).firstMatch
+        XCTAssertTrue(accepted.existsOrWait(timeout: 5))
+        XCTAssertTrue(message(request, in: app).exists)
+        XCTAssertEqual(composer.value as? String, "")
+        try await observed([])
+        try await peer("release-ready")
 
         let reply = message("Received: " + request, in: app)
         try requireSetup(reply.waitForExistence(timeout: 10), "Missing streamed reply")
+        XCTAssertTrue(accepted.waitForNonExistence(timeout: 5))
+        try await observed([request])
         let expand = button("chat-message-expand", app)
         XCTAssertEqual(expand.value as? String, "Collapsed")
         XCTAssertEqual(expand.label, "Expand prompt")
@@ -578,6 +589,13 @@ class WorkspaceUITestCase: XCTestCase {
             .matching(NSPredicate(format: "label == %@", text)).firstMatch
     }
 
+    // Queued text also appears in the transcript. Verify the editable queue
+    // independently so a prompt bubble cannot satisfy a queue assertion.
+    @MainActor
+    func queuedText(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.scrollViews.containing(.button, identifier: "queue-delete-1").element.staticTexts[text]
+    }
+
     @MainActor
     func openInbox(_ app: XCUIApplication, summary: String) {
         let inbox = button("orbit-inbox-button", app)
@@ -597,6 +615,27 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(rows.firstMatch.existsOrWait(timeout: 12))
         XCTAssertEqual(rows.count, 1)
         return rows.element
+    }
+
+    @MainActor @discardableResult
+    func inboxDetail(_ app: XCUIApplication, control: String = "orbit-inbox-detail-close",
+                     file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let list = app.windows["Multplx"].sheets.firstMatch
+        let child = list.sheets.containing(.button, identifier: control).element
+        XCTAssertTrue(child.existsOrWait(timeout: 8), "Expected a second Inbox sheet", file: file, line: line)
+        XCTAssertTrue(list.buttons["orbit-inbox-close"].exists, file: file, line: line)
+        return child
+    }
+
+    @MainActor
+    func returnedToInbox(_ app: XCUIApplication, category: String,
+                         file: StaticString = #filePath, line: UInt = #line) {
+        let list = app.windows["Multplx"].sheets.firstMatch
+        XCTAssertTrue(list.sheets.firstMatch.waitForNonExistence(timeout: 8), file: file, line: line)
+        XCTAssertTrue(list.buttons["orbit-inbox-close"].wait(for: \.isHittable, toEqual: true, timeout: 5),
+                      "Inbox should remain usable", file: file, line: line)
+        let picker = element("orbit-inbox-category", app)
+        XCTAssertTrue(picker.value as? String == category || picker.title == category, file: file, line: line)
     }
 
     // Settings uses a separate scroll view for navigation. Scroll only the pane

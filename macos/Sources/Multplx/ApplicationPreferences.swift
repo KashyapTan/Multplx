@@ -18,6 +18,17 @@ struct ApplicationState: Decodable, Sendable {
         let id, actor, operation: String
         let summary: String?
         let arguments: ApplicationValues
+        var conversationID, requesterID: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, actor, operation, summary, arguments
+            case conversationID = "conversation_id", requesterID = "requester_id"
+        }
+
+        func matches(_ action: NativeApplicationAction) -> Bool {
+            id == action.id && actor == action.actor && operation == action.operation
+                && conversationID == action.conversationID && requesterID == action.requesterID
+        }
     }
 
     struct Entry: Decodable, Sendable, Identifiable, Equatable {
@@ -171,7 +182,9 @@ struct MacPreferenceCatalog {
             }
         }
         // The host can request a change, but macOS still decides authorization.
-        if let alerts, alerts != workspace.notices.enabled { await workspace.notices.setEnabled(alerts) }
+        if let alerts, alerts != workspace.notices.enabled || (!alerts && workspace.notices.requestingAuthorization) {
+            await workspace.notices.setEnabled(alerts)
+        }
     }
 }
 
@@ -196,11 +209,32 @@ final class ApplicationPreferences {
     private(set) var state: ApplicationState?
     private(set) var issue: String?
     private(set) var busy = false
+    private(set) var unconfirmed: String?
+    private var staleReadTarget: NativeTarget?
     private(set) var menuBarAttention = true
 
     var host: NativeHostStore? { workspace?.host }
     var available: Bool { host?.snapshot?.applicationRevision != nil }
     var pendingCount: Int { state?.pending.count ?? 0 }
+    func pendingCount(for target: NativeTarget) -> Int {
+        guard let snapshot = host?.snapshot, let state,
+              snapshot.ownerID == target.ownerID, snapshot.agents.contains(where: { $0.target == target }),
+              state.revision == snapshot.applicationRevision, catalog?.matches(snapshot) == true else { return 0 }
+        return state.pending.filter {
+            $0.conversationID == target.conversationID || $0.requesterID == target.conversationID
+        }.count
+    }
+
+    func proposal(for event: NativeEvent) -> ApplicationState.Proposal? {
+        guard event.kind == "application", event.category == "permission", event.status == "pending",
+              let action = event.applicationAction, action.id == event.correlationID,
+              let snapshot = host?.snapshot, event.target == snapshot.main?.target,
+              catalog?.matches(snapshot) == true, let state, state.revision == snapshot.applicationRevision else { return nil }
+        let proposals = state.pending.filter { $0.id == action.id }
+        guard proposals.count == 1, let proposal = proposals.first, proposal.matches(action) else { return nil }
+        return proposal
+    }
+
     var current: Bool {
         guard !busy, let host, host.isReady, let snapshot = host.snapshot, let state else { return false }
         return state.revision == snapshot.applicationRevision && catalog?.matches(snapshot) == true
@@ -239,6 +273,24 @@ final class ApplicationPreferences {
         schedule()
     }
 
+    // Only a rejected application read can offer automatic recovery. The
+    // pending event identifies the proposal, never the private arguments.
+    func canRecoverReview(_ event: NativeEvent) -> Bool {
+        guard !busy, unconfirmed == nil, let staleReadTarget, let host,
+              let target = ExtensionSettings.current(host), target == event.target,
+              Self.sameSource(target, staleReadTarget), let snapshot = host.snapshot,
+              snapshot.applicationRevision != nil, catalog?.matches(snapshot) == true,
+              event.kind == "application", event.status == "pending",
+              let action = event.applicationAction, action.id == event.correlationID else { return false }
+        return proposal(for: event) == nil
+    }
+
+    func recoverReview(_ event: NativeEvent) {
+        guard canRecoverReview(event), let target = event.target else { return }
+        busy = true
+        Task { await synchronize(review: target) }
+    }
+
     private func schedule() {
         queued = true
         guard !busy, available, host?.isReady == true else { return }
@@ -259,13 +311,36 @@ final class ApplicationPreferences {
     }
 
     func decide(_ proposal: ApplicationState.Proposal, allow: Bool,
-                reviewed: ApplicationHandoff? = nil, perform: @escaping (ApplicationHandoff) -> Void = { _ in }) {
-        guard state?.pending.contains(proposal) == true,
+                reviewed: ApplicationHandoff? = nil, completion: @escaping (String?) -> Void = { _ in }) {
+        guard unconfirmed != proposal.id, state?.pending.contains(proposal) == true,
               !allow || !proposal.hasHiddenServerArguments,
               !allow || !proposal.needsToolReview || ReviewedTool.validated(proposal) != nil,
-              !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else { return }
-        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) {
-            if allow, let reviewed { perform(reviewed) }
+              !allow || (reviewed == handoff(proposal) && reviewed != .unavailable) else {
+            completion("This change is no longer available. Check the request in Inbox.")
+            return
+        }
+        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) { [weak self] issue in
+            if let issue { completion(issue); return }
+            // A missing proposal alone is not evidence of this choice. It
+            // could also have been revoked, replaced or aged out of history.
+            let entries = self?.state?.history.filter { $0.id == proposal.id } ?? []
+            guard entries.count == 1, let entry = entries.first, entry.operation == proposal.operation else {
+                completion("The decision is unconfirmed. Refresh Inbox to check its status.")
+                return
+            }
+            let verified: Bool
+            if !allow {
+                verified = entry.status == "denied"
+            } else if let reviewed {
+                verified = entry.status == "handoff" && self?.handoff(proposal) == reviewed
+            } else {
+                verified = entry.status == "applied" || (proposal.operation != "set" && entry.status == "approved")
+            }
+            if entry.status == "failed" {
+                completion("The workspace could not apply this change. Check the updated details before requesting it again.")
+            } else {
+                completion(verified ? nil : "The decision is unconfirmed. Refresh Inbox to check its status.")
+            }
         }
     }
 
@@ -275,46 +350,110 @@ final class ApplicationPreferences {
     }
 
     func access(_ key: String, enabled: Bool) {
-        guard ["application.worker_access", "application.cli_access"].contains(key), let state else { return }
+        guard ["application.worker_access", "application.worker_mcp_proposals", "application.cli_access"].contains(key),
+              let state, key != "application.worker_mcp_proposals" || state.values["application.worker_access"] == .boolean(true)
+        else { return }
         submit(ApplicationRequest(action: "set", values: [key: .boolean(enabled)], revision: state.revision))
     }
 
-    private func submit(_ request: ApplicationRequest, confirmed: @escaping () -> Void = {}) {
-        guard current, let host, let target = ExtensionSettings.current(host) else { return }
+    private func submit(_ request: ApplicationRequest, completion: @escaping (String?) -> Void = { _ in }) {
+        guard current, let host, let target = ExtensionSettings.current(host) else {
+            completion("The workspace changed. Check the request before trying again.")
+            return
+        }
         busy = true
         Task {
             do {
-                try await save(request, host: host, target: target)
-                if let latest = ExtensionSettings.current(host), latest.ownerID == target.ownerID,
-                   latest.homeID == target.homeID { confirmed() }
+                let receipt = try await save(request, host: host, target: target)
                 queued = true
-                await synchronize()
+                let deciding = request.action == "decide"
+                if deciding { forceRead = true }
+                await synchronize(confirming: deciding ? target : nil)
+                guard deciding else { completion(issue); return }
+                guard let latest = host.snapshot, host.hasLiveSnapshot, latest.cursor >= receipt.cursor,
+                      let main = latest.main, !main.archived, Self.sameSource(main.target, target),
+                      let state, state.revision == latest.applicationRevision, catalog?.matches(latest) == true,
+                      !state.pending.contains(where: { $0.id == request.id }) else {
+                    if state?.pending.contains(where: { $0.id == request.id }) == true { unconfirmed = request.id }
+                    completion(issue ?? "The change is unconfirmed. Refresh Inbox to check its status.")
+                    return
+                }
+                completion(issue)
             } catch {
                 busy = false
-                issue = ExtensionSettings.message(error, writing: true)
+                if request.action == "decide",
+                   !["invalid_state", "unsupported", "not_sent", "stale_target"].contains((error as? NativeHostError)?.code ?? "") {
+                    unconfirmed = request.id
+                    forceRead = true
+                    issue = "The decision is unconfirmed. Refresh Inbox before trying again."
+                } else {
+                    issue = ExtensionSettings.message(error, writing: true)
+                }
+                completion(issue)
                 if queued { schedule() }
             }
         }
     }
 
-    private func save(_ request: ApplicationRequest, host: NativeHostStore, target: NativeTarget) async throws {
+    // A turn may finish while Inbox is open. Only the same main assignment,
+    // execution, owner and session can confirm the receipt.
+    private static func sameSource(_ latest: NativeTarget, _ reviewed: NativeTarget) -> Bool {
+        latest.belongsToAssignment(reviewed) && latest.ownerID == reviewed.ownerID && latest.epoch == reviewed.epoch
+            && latest.executionID == reviewed.executionID && latest.sessionID == reviewed.sessionID
+    }
+
+    @discardableResult
+    private func save(_ request: ApplicationRequest, host: NativeHostStore, target: NativeTarget) async throws -> NativeReceipt {
         let payload = Payload(target: target, action: Action(request: request))
         let receipt: NativeReceipt = try await host.request("settings", payload)
         guard receipt.status == "saved" else { throw NativeHostError.stale }
+        return receipt
     }
 
     /// Serialize both directions. Preserve edits made while a read or write is
     /// in flight and publish only the changed keys against the reviewed revision.
-    private func synchronize() async {
+    private func synchronize(confirming source: NativeTarget? = nil, review: NativeTarget? = nil) async {
         defer { busy = false }
         guard let workspace else { return }
         let host = workspace.host
         let defaults = workspace.widgetDefaults
         issue = nil
         var reconciled = false
-        while queued, let target = ExtensionSettings.current(host), let snapshot = host.snapshot,
-              let revision = snapshot.applicationRevision {
-            queued = false
+        staleReadTarget = nil
+        var reviewRead = review != nil
+        // One registration, one catch-up, one audit read and one pass for
+        // local edits. A newer cursor or invalidated read consumes a pass
+        // too. Never hold the decision callback until all workers go idle.
+        var confirmationPasses = 4
+        while queued || reviewRead, let snapshot = host.snapshot, let revision = snapshot.applicationRevision {
+            if let review {
+                // Exactly one read. Never register, write defaults back to
+                // the host, or retry a decision from a mounted review.
+                guard reviewRead, ExtensionSettings.current(host) == review,
+                      catalog?.matches(snapshot) == true else { return }
+                reviewRead = false
+            }
+            if source != nil {
+                guard confirmationPasses > 0 else {
+                    // Leave the dirty state for the next host projection. If
+                    // it already arrived, resume ordinary sync separately.
+                    if host.isReady { Task { [weak self] in self?.schedule() } }
+                    return
+                }
+                confirmationPasses -= 1
+            }
+            if let source, !host.isReady, host.hasLiveSnapshot, let main = snapshot.main,
+               Self.sameSource(main.target, source), state?.revision != revision || forceRead {
+                // A later event can overtake the saved receipt before we read
+                // its audit entry. Join the host's projection without sending
+                // another decision.
+                await host.refresh()
+                guard host.isReady || (host.snapshot?.cursor ?? 0) > snapshot.cursor else { return }
+                continue
+            }
+            guard let target = ExtensionSettings.current(host) else { return }
+            if review == nil { queued = false }
+            var reading = false
             do {
                 if catalog?.matches(snapshot) != true {
                     let next = MacPreferenceCatalog(snapshot)
@@ -329,24 +468,40 @@ final class ApplicationPreferences {
                     continue
                 }
                 guard let catalog else { return }
-                if state?.revision != revision || forceRead {
+                if review != nil || state?.revision != revision || forceRead {
+                    reading = true
                     forceRead = false
                     let payload = Payload(target: target, action: Action(request: .init(action: "read")))
                     let reply: Reply = try await host.request("settings", payload)
                     guard ExtensionSettings.current(host) == target, let latest = host.snapshot,
                           catalog.matches(latest), reply.value.revision == latest.applicationRevision else {
-                        if host.snapshot != snapshot { queued = true; continue }
+                        if review == nil && (host.snapshot != snapshot || (source != nil && host.hasLiveSnapshot && !host.isReady)) {
+                            queued = true
+                            if source != nil { forceRead = true }
+                            continue
+                        }
                         throw NativeHostError.stale
                     }
                     let remote = try catalog.validated(reply.value.values)
                     let local = catalog.values(defaults)
                     let changes = remote.filter { local[$0.key] == baseline[$0.key] && local[$0.key] != $0.value }
                     state = reply.value
+                    unconfirmed = nil
+                    workspace.notices.updateApplications(reply.value.pending.map {
+                        WorkspaceNotice.application(home: latest.homeID, id: $0.id)
+                    })
                     baseline = remote
                     await catalog.apply(changes, workspace: workspace)
                     catalog.remember(remote, defaults: defaults)
                     if changes[MacPreference.alertsEnabled.definition.key] != nil,
                        let message = workspace.notices.issue { issue = message }
+                    if review != nil {
+                        // Preserve independent edits made during the read.
+                        if queued || catalog.values(defaults) != baseline {
+                            Task { [weak self] in self?.schedule() }
+                        }
+                        return
+                    }
                     queued = true
                     continue
                 }
@@ -361,13 +516,16 @@ final class ApplicationPreferences {
             } catch {
                 // Only retry a known rejection. A lost reply must first be
                 // reconciled against the new host projection on reconnect.
-                if !reconciled, let failure = error as? NativeHostError,
+                if review == nil, !reconciled, let failure = error as? NativeHostError,
                    ["stale_target", "conflict"].contains(failure.code) {
                     reconciled = true
                     queued = true
                     forceRead = true
                     await host.refresh()
                     continue
+                }
+                if reading, source == nil, (error as? NativeHostError)?.code == "stale_target" {
+                    staleReadTarget = target
                 }
                 if !host.isReady { queued = true; forceRead = true }
                 issue = ExtensionSettings.message(error, writing: false)

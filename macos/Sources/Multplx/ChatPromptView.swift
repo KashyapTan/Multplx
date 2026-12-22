@@ -26,7 +26,9 @@ struct ChatPromptView: View {
             Text(verbatim: "\(agent.name) · \(agent.provider.capitalized) · Brief \(question.target.revision)")
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
             PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
-            if question.status != "pending" {
+            if let reason = question.answerBlocker(for: agent) {
+                Text(verbatim: reason).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if question.status != "pending" {
                 HStack {
                     Text(verbatim: question.status.capitalized)
                     AstraIconButton("Check delivery", icon: "refresh") { Task { await controller.refresh() } }

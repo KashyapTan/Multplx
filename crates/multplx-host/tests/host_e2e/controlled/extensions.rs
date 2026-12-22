@@ -173,3 +173,44 @@ fn selected_skill_is_user_context_only_and_disabled_edits_are_rejected() {
     host.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn managed_mixed_catalog_allows_a_real_prompt_and_preserves_live_status() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    approve_server(&mut host);
+    host.main(json!({"op":"settings","action":{"kind":"add_mcp","server":{"name":"offline","transport":"http",
+        "url":"https://offline.invalid/mcp","targets":["codex"],"enable_codex":true}}}));
+    lab.mark("managed-mixed");
+    host.queue("wait");
+    host.busy();
+    let inventory = read(&mut host, json!({"kind":"mcp"}));
+    let server = |name: &str| {
+        inventory["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name && row["managed"] == true)
+            .unwrap()
+    };
+    let docs = server("docs");
+    assert_eq!(docs["tools"].as_array().unwrap().len(), 1250);
+    assert_eq!(docs["tool_count"], 1250);
+    assert!(
+        docs["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lookup_1249"))
+    );
+    assert_eq!(docs["harnesses"][0]["status"], "connected");
+    assert_eq!(server("offline")["harnesses"][0]["status"], "failed");
+    assert_eq!(server("offline")["tools"], json!([]));
+    assert!(!inventory.to_string().contains("fixture-private-error"));
+    lab.mark("finish-wait");
+    host.idle();
+    assert_eq!(lab.inputs(), ["wait"]);
+    host.quit();
+    cli::no_auth_changes(&lab);
+    lab.no_children();
+}

@@ -21,7 +21,8 @@ struct ModelEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var choice: ModelChoice?
     @State private var provider: NativeProviderInfo?
-    @State private var saving = false
+    @State private var submission: MutationOutcome?
+    private var saving: Bool { submission == .pending }
     @State private var error: String?
     @State private var access: ChatPermissionDraft
     private var permission: AgentPermission? { access.permission }
@@ -128,7 +129,7 @@ struct ModelEditor: View {
                             }.disabled(option.firstChoice == nil)
                         }
                     }
-                    .id(options.map(\.models))
+                    .id(target)
                     .disabled(reductionOnly)
                 }
                 if let choice {
@@ -200,7 +201,7 @@ struct ModelEditor: View {
                 Text(choice?.harness == .cursor ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            if !validChoice && !(reductionOnly && permission == .fullAccess) {
+            if !saving && !validChoice && !(reductionOnly && permission == .fullAccess) {
                 Text("Choose a model from a connected account. If the chat changed, reopen this editor.")
                     .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
@@ -217,7 +218,7 @@ struct ModelEditor: View {
                     else { Task { await save() } }
                 }
                     .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
-                    .disabled(!host.isReady || !validChoice)
+                    .disabled(!host.isReady || !validChoice || submission == .uncertain)
                     .accessibilityIdentifier("models-save")
             }.disabled(saving)
         }
@@ -296,9 +297,10 @@ struct ModelEditor: View {
     }
 
     private func save(allowEditing: Bool = false) async {
-        guard !saving, host.isReady, validChoice else { return }
-        saving = true
-        defer { saving = false }
+        guard !saving, submission != .uncertain, host.isReady, validChoice else { return }
+        guard !Task.isCancelled else { submission = .cancelled; error = "Save cancelled."; return }
+        submission = .pending
+        error = nil
         do {
             if scoped, let choice, let permission, let review {
                 try await review.save(choice, permission: permission, allowEditing: allowEditing,
@@ -307,9 +309,13 @@ struct ModelEditor: View {
             } else {
                 onSave(try await defaults.saving(choice, for: role, host: host, target: target, provider: provider))
             }
+            submission = .confirmed
             dismiss()
         } catch {
-            if scoped {
+            submission = MutationOutcome.afterDispatch(error)
+            if submission == .uncertain {
+                self.error = "Save unconfirmed. Close and reopen this editor to check the saved choices."
+            } else if scoped {
                 self.error = "Settings couldn’t be confirmed. Reopen this conversation to check the account and current choices."
             } else { self.error = error.localizedDescription }
         }

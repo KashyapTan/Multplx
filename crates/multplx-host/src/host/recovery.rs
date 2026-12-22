@@ -1,5 +1,5 @@
-//! User-directed isolation of an orphaned turn. A new owner never resubmits
-//! an uncertain input or attributes the old approval to a new execution.
+//! User-directed isolation after owner loss or verified local exit following
+//! an interrupt. Never resubmit an uncertain input or transfer an approval.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -15,28 +15,88 @@ pub(super) struct Orphan {
 }
 
 impl Chat {
+    // Ended and Exited are separate observations. Only a matching live run
+    // with an uncontested terminal can be waiting normally for its exit proof.
+    // Keep the queue and its write fence unchanged, including across restart.
+    pub(super) fn project_verification(&self, agent: &mut Agent, live: Option<&Target>) {
+        agent.turn_verification = Some(TurnVerification::Unverified);
+        let Some(dispatch) = self.execution.as_ref() else {
+            return;
+        };
+        if dispatch.lost.is_some() {
+            if live.is_none() {
+                agent.turn_verification = Some(TurnVerification::OwnerLost);
+            }
+            return;
+        }
+        if live == Some(&agent.target)
+            && dispatch.submitted
+            && dispatch.proof.is_some()
+            && dispatch.failure.is_none()
+            && dispatch.tools.is_empty()
+            && self.permissions.is_empty()
+            && let Some(outcome) = dispatch.terminal
+            && let Some(active) = self.queue.active()
+            && agent.target.turn_id.is_some()
+            && agent.target.turn_id == active.provider_turn_id
+            && active.uncontested_terminal(outcome)
+        {
+            agent.turn_verification = Some(TurnVerification::AwaitingExit);
+            agent.reason = None;
+        }
+    }
+
+    // Match the entire outstanding transcript, not the clipped presentation.
+    // An older pending input or an unfinished tool row must not be swept into
+    // the history of the interrupted turn.
+    fn isolated_input(&self, ticket: &queue::ActiveTurn) -> bool {
+        let mut input = false;
+        let prefix = format!("{}:", self.agent.target.execution_id);
+        for row in &self.agent.messages {
+            if row.status == "pending" || self.unresolved_history(row) {
+                return false;
+            }
+            if row.status != "sent" {
+                continue;
+            }
+            if !input
+                && row.id == ticket.message.id
+                && matches!(row.role.as_str(), "user" | "system")
+            {
+                input = true;
+            } else if !input || row.role != "assistant" || !row.id.starts_with(&prefix) {
+                return false;
+            }
+        }
+        input
+    }
+
     // Previously isolated turns stay visible as uncertain history. They do
     // not establish a current execution and cannot authorize any effect.
     pub(super) fn has_pending_effects(&self) -> bool {
         self.agent.messages.iter().any(|message| {
             matches!(message.status.as_str(), "sent" | "pending")
-                || (message.status == "uncertain"
-                    && !self
-                        .recovery
-                        .iter()
-                        .any(|old| old.uncertain_message_ids.contains(&message.id)))
+                || self.unresolved_history(message)
         })
+    }
+
+    fn unresolved_history(&self, message: &Message) -> bool {
+        message.status == "uncertain"
+            && !self
+                .recovery
+                .iter()
+                .any(|old| old.uncertain_message_ids.contains(&message.id))
     }
 }
 
 impl Host {
-    /// Only the app may initiate this operation against a freshly fetched
-    /// target. Permission prompts from a dead turn never become live again.
-    pub(super) fn reconcile(&self, state: &mut State, req: &Request) -> Result<String, Fault> {
-        let Command::Reconcile { target } = &req.command else {
-            return Err(Fault("invalid_state", "Missing recovery target.".into()));
-        };
-        self.store.verify()?;
+    // Snapshot eligibility is a reason to offer verification, never authority.
+    // The command repeats these checks and probes both process groups below.
+    pub(super) fn recovery_path(
+        &self,
+        state: &State,
+        target: &Target,
+    ) -> Result<queue::Isolation, Fault> {
         state.check(target)?;
         let cid = &target.conversation_id;
         let chat = &state.chats[cid];
@@ -68,36 +128,91 @@ impl Host {
             .execution
             .as_ref()
             .ok_or_else(|| Fault("blocked", "There is no outstanding execution.".into()))?;
-        let lost = dispatch.lost.as_ref().ok_or_else(|| {
-            Fault(
-                "blocked",
-                "This execution still belongs to the current owner.".into(),
-            )
-        })?;
-        let mut original = target.clone();
-        original.epoch = lost.epoch;
-        original.owner_id.clone_from(&lost.owner_id);
         let ticket = chat
             .queue
             .active()
             .ok_or_else(|| Fault("uncertain", "Missing turn reservation.".into()))?;
-        if lost != &original
-            || lost.epoch >= target.epoch
-            || lost.owner_id == target.owner_id
-            || ticket.provider_turn_id != lost.turn_id
-            || format!("run-{:x}", Sha256::digest(ticket.turn_id.as_bytes())) != lost.execution_id
-            || chat
-                .permissions
-                .iter()
-                .any(|p| p.target != *lost || p.status != "uncertain")
+        if ticket.provider_turn_id != target.turn_id
+            || format!("run-{:x}", Sha256::digest(ticket.turn_id.as_bytes())) != target.execution_id
         {
             return Err(Fault(
                 "stale_target",
-                "The original execution cannot be matched.".into(),
+                "The turn reservation changed.".into(),
             ));
         }
+        if let Some(lost) = dispatch.lost.as_ref() {
+            let mut original = target.clone();
+            original.epoch = lost.epoch;
+            original.owner_id.clone_from(&lost.owner_id);
+            if lost != &original
+                || lost.epoch >= target.epoch
+                || lost.owner_id == target.owner_id
+                || chat
+                    .permissions
+                    .iter()
+                    .any(|p| p.target != *lost || p.status != "uncertain")
+            {
+                return Err(Fault(
+                    "stale_target",
+                    "The original execution cannot be matched.".into(),
+                ));
+            }
+            return Ok(queue::Isolation::PreviousOwner);
+        }
+
+        // The same owner needs a closed, matching exit receipt in addition
+        // to process absence. A timeout or a vanished callback is insufficient.
+        let parent = state.tree.parent(target)?;
+        if lease.home.parent.as_ref() != parent.map(|p| &p.home_id)
+            || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
+            || !ticket.interrupted_without_outcome()
+            || !dispatch.submitted
+            || dispatch.prelaunch
+            || dispatch.failure.is_none()
+            || dispatch.terminal.is_some()
+            || dispatch.completion.is_some()
+            || !dispatch.tools.is_empty()
+            || !chat.permissions.is_empty()
+            || chat.queue.pending_route(&chat.routed)
+            || self.bridge_pending(target)
+            || !state.pending_quits.is_empty()
+            || state.timing.active(target)
+            || !state.tree.can_isolate_interrupt(target)
+            || state.pending_reviews().any(|r| r.involves(cid))
+            || target.session_id.as_ref().is_none_or(String::is_empty)
+            || target.turn_id.as_ref().is_none_or(String::is_empty)
+            || !chat.exits.get(&target.execution_id).is_some_and(|exit| {
+                Some(&exit.process) == dispatch.proof.as_ref()
+                    && exit.output_closed
+                    && matches!(
+                        (exit.code, exit.signal),
+                        (Some(0..=255), None) | (None, Some(1..))
+                    )
+            })
+            || !chat.isolated_input(ticket)
+        {
+            return Err(Fault(
+                "blocked",
+                "The interrupted turn cannot be isolated yet. Check delivery before trying again."
+                    .into(),
+            ));
+        }
+        Ok(queue::Isolation::ExitedInterrupt)
+    }
+
+    /// Only the app may initiate this operation against a freshly fetched
+    /// target. Permission prompts from a dead turn never become live again.
+    pub(super) fn reconcile(&self, state: &mut State, req: &Request) -> Result<String, Fault> {
+        let Command::Reconcile { target } = &req.command else {
+            return Err(Fault("invalid_state", "Missing recovery target.".into()));
+        };
+        self.store.verify()?;
+        let isolation = self.recovery_path(state, target)?;
+        let cid = &target.conversation_id;
+        let chat = &state.chats[cid];
+        let dispatch = chat.execution.as_ref().expect("checked execution");
         if !dispatch.submitted
-            && (lost.turn_id.is_some()
+            && (target.turn_id.is_some()
                 || !dispatch.tools.is_empty()
                 || dispatch.terminal.is_some()
                 || !chat.permissions.is_empty())
@@ -108,7 +223,13 @@ impl Host {
             ));
         }
         match (&dispatch.proof, dispatch.prelaunch, dispatch.submitted) {
-            (Some(proof), false, _) => proof.verify_absent().map_err(|e| Fault("uncertain", e))?,
+            (Some(proof), false, _) => proof.verify_absent().map_err(|e| match isolation {
+                queue::Isolation::PreviousOwner => Fault("uncertain", e),
+                queue::Isolation::ExitedInterrupt => Fault(
+                    "blocked",
+                    format!("{e} Check delivery before trying again."),
+                ),
+            })?,
             (None, true, false) => {}
             _ => {
                 return Err(Fault(
@@ -126,7 +247,9 @@ impl Host {
         state.timing.cancel(target);
         let interrupted_quits = std::mem::take(&mut state.pending_quits);
         let chat = state.chats.get_mut(cid).expect("checked assignment");
-        let (active, routed) = chat.queue.isolate(submitted, &chat.routed, cancelled)?;
+        let (active, routed) = chat
+            .queue
+            .isolate(isolation, submitted, &chat.routed, cancelled)?;
         if cancelled {
             // No successor owns this worktree or its drafts. A proven
             // unsubmitted internal input is historical on a closed job.
@@ -139,7 +262,12 @@ impl Host {
             }
             state.attachments.recover_pending(target, &next, &pending)?;
         }
-        let dispatch = chat.execution.take().expect("checked dispatch");
+        let mut dispatch = chat.execution.take().expect("checked dispatch");
+        // Keep the durable evidence, never a live catalog grant or delivery route.
+        dispatch.library = None;
+        dispatch.listed.clear();
+        dispatch.accepted.clear();
+        dispatch.answered.clear();
         let permissions = std::mem::take(&mut chat.permissions);
         let mut status = if submitted {
             "The previous turn may have had effects. Its input will not be sent again.".to_owned()

@@ -34,8 +34,44 @@ extension ChatHarness {
     }
 }
 
+enum ProviderBlock: String {
+    case installationChanged = "installation_changed"
+    case installationUnverified = "installation_unverified"
+    case workspaceChanged = "workspace_changed"
+    case workspaceUnverified = "workspace_unverified"
+    case recoveryRunning = "recovery_running"
+    case restoreSession = "restore_session"
+    case authenticationExpired = "authentication_expired"
+    case accountChanged = "account_changed"
+    case accountVerification = "account_verification"
+    case profileMigration = "profile_migration"
+    case usageLimit = "usage_limit"
+    case planConsent = "plan_consent"
+    case providerPolicy = "provider_policy"
+    case signedOut = "signed_out"
+    case providerUnavailable = "provider_unavailable"
+    case installationMissing = "installation_missing"
+    case verificationFailed = "verification_failed"
+    case connectionRequired = "connection_required"
+    case connecting
+
+    var installationHold: Bool {
+        switch self {
+        case .installationChanged, .installationUnverified, .workspaceChanged, .workspaceUnverified, .recoveryRunning, .restoreSession: true
+        default: false
+        }
+    }
+}
+
 extension NativeProviderInfo {
-    var needsPackage: Bool { ["missing", "changed"].contains(state) || (state == "failed" && version == nil) }
+    var executionHold: ProviderBlock? {
+        guard executionBlocked, let executionBlockReason else { return nil }
+        return ProviderBlock(rawValue: executionBlockReason)
+    }
+    var needsPackage: Bool {
+        executionHold != .restoreSession &&
+            (["missing", "changed"].contains(state) || (state == "failed" && version == nil))
+    }
     var canChoosePackage: Bool { canUseCLI && (needsPackage || (canPreview && account == nil)) }
 }
 
@@ -45,6 +81,7 @@ struct ProviderSetup: Equatable {
     enum Action: Equatable {
         case review(ProviderCandidate), choose, install, guide
         case connect, open, cancel, check, approvePlan, verifyAccount
+        case recoverInstallation, recheckInstallation, refreshUsage
     }
     struct Option: Equatable {
         let title: String
@@ -57,6 +94,20 @@ struct ProviderSetup: Equatable {
     private let target: NativeTarget?
     private let version, request, reviewedAccount: String?
     private let reviewedPreview: NativeAccountPreview?
+    private let hold: ProviderBlock?
+    private let recoveryExpected: String?
+
+    var recovery: UpdateRequest? {
+        guard let target, let recoveryExpected, !recoveryExpected.isEmpty,
+              hold == .installationChanged || hold == .workspaceChanged,
+              primary?.action == .recoverInstallation else { return nil }
+        let component = hold == .workspaceChanged ? "app" : harness.rawValue
+        return UpdateRequest(target: target, action: .init(kind: "recover", component: component, expected: recoveryExpected))
+    }
+
+    func stillBound(to info: NativeProviderInfo, target: NativeTarget) -> Bool {
+        self.target == target && info.id == harness.rawValue && reviewedAccount == info.account && info.version == version
+    }
     private let discovery: ProviderConnections.Discovery
     private(set) var phase: Phase = .checking
     private(set) var title: String
@@ -108,7 +159,8 @@ struct ProviderSetup: Equatable {
 
     init(target: NativeTarget?, provider: NativeProviderInfo?, discovery: ProviderConnections.Discovery,
          browser: ProviderConnections.Browser?, active: Bool, cancelling: Bool,
-         notice: String?, hostError: String?, harness: ChatHarness = .codex, blocked: Bool = false) {
+         notice: String?, hostError: String?, harness: ChatHarness = .codex, blocked: Bool = false,
+         recovering: Bool = false) {
         self.harness = harness
         let name = harness.packageName
         title = "Checking " + name + "…"
@@ -118,6 +170,8 @@ struct ProviderSetup: Equatable {
         request = provider?.connectID
         reviewedAccount = provider?.account
         reviewedPreview = provider?.preview
+        hold = provider?.executionHold
+        recoveryExpected = provider?.recoveryExpected
         guard target != nil, let provider else {
             if let hostError {
                 phase = .unavailable
@@ -142,17 +196,41 @@ struct ProviderSetup: Equatable {
             return
         }
         let account = ProviderAccount(provider)
+        if recovering || hold == .recoveryRunning {
+            working = true
+            title = notice ?? "Checking saved work…"
+            detail = "Messages stay paused until you review the queue."
+            return
+        }
+        if let hold, hold.installationHold, !provider.needsPackage {
+            phase = .unavailable
+            let workspace = hold == .workspaceChanged || hold == .workspaceUnverified
+            let subject = workspace ? "Multplx" : name
+            title = hold == .restoreSession ? "Restore the original " + name + " and login" :
+                subject + " installation needs review"
+            detail = [notice, provider.reason].compactMap { $0 }.joined(separator: "\n")
+            if (hold == .installationChanged || hold == .workspaceChanged), recoveryExpected?.isEmpty == false {
+                primary = Option(workspace ? "Recover Multplx" : "Recover installation", .recoverInstallation)
+            } else {
+                primary = Option("Recheck installation", .recheckInstallation)
+            }
+            return
+        }
         if account.status == .connected {
             if provider.executionBlocked {
                 phase = .unavailable
                 title = name + " signed in · Action required"
                 detail = notice ?? provider.reason ?? "Review provider diagnostics in Models & accounts."
-                primary = Option("Verify account", .verifyAccount)
+                if hold == .usageLimit {
+                    primary = Option("Refresh usage", .refreshUsage)
+                } else {
+                    primary = Option("Check again", .check)
+                }
                 return
             }
             phase = .ready
             title = name + ((provider.approvalWarning ?? provider.reason) == nil ? " ready" : " ready with limits")
-            detail = [account.display, provider.approvalWarning, provider.reason].compactMap { $0 }.joined(separator: "\n")
+            detail = [account.display, notice, provider.approvalWarning, provider.reason].compactMap { $0 }.joined(separator: "\n")
             return
         }
         guard provider.supportsSetup, provider.state != "unavailable" else {
@@ -176,7 +254,19 @@ struct ProviderSetup: Equatable {
             phase = .account
             title = "Verify your " + name + " account"
             detail = notice ?? provider.reason ?? "Restore the original CLI account, then choose Verify."
-            primary = Option("Verify", .verifyAccount)
+            switch hold {
+            case .authenticationExpired:
+                title = "Renew your sign-in in " + name
+                primary = Option("Verify renewed login", .verifyAccount)
+            case .providerPolicy:
+                title = "Review provider policy"
+                primary = Option("Retry after policy review", .verifyAccount)
+            case .accountChanged:
+                title = "Restore your original " + name + " account"
+                primary = Option("Verify original account", .verifyAccount)
+            default:
+                primary = Option("Verify", .verifyAccount)
+            }
             return
         }
         if discovery == .checking || provider.state == "connecting" {

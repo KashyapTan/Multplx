@@ -5,6 +5,9 @@
 //! and deliver-leaf, then release finish-scope before finish-leaf. After the
 //! leaf-held record, settle-leaf lets the terminal event reach the host.
 
+#[path = "host_e2e/catalog.rs"]
+mod catalog;
+
 #[path = "host_e2e/cli.rs"]
 mod cli;
 
@@ -165,6 +168,10 @@ impl Peer {
                 self.cli_config(&mut response["config"]);
                 response
             }
+            "app/list" if self.controls.join("directory-tail").exists() => {
+                assert!(p["cursor"].is_null());
+                return self.directory_with_update(id);
+            }
             "app/list" if p["cursor"].is_null() => json!({"data":[{"id":"slack","name":"Slack",
                 "isEnabled":true,"isAccessible":true,"isAuthenticated":true}],"nextCursor":"second"}),
             "app/list" => {
@@ -189,10 +196,7 @@ impl Peer {
             "skills/list" => {
                 json!({"data":[{"cwd":self.cwd,"errors":[],"skills":[{"name":"oncall","path":self.controls.join("oncall/SKILL.md"),"description":"Test guide","enabled":true,"scope":"user"}]}]})
             }
-            "mcpServerStatus/list" => {
-                json!({"data":[{"name":"docs","runtimeStatus":"connected","httpOrigin":"https://example.invalid","authStatus":"unsupported","toolsError":null,
-                    "tools":{"lookup":{"name":"lookup"}}}],"nextCursor":null})
-            }
+            "mcpServerStatus/list" => self.mcp_page(p),
             "configRequirements/read" if self.controls.join("deny-local").exists() => {
                 json!({"requirements":{"allowLocal":false}})
             }
@@ -373,10 +377,11 @@ impl Peer {
             }
             "thread/start" | "thread/resume" => {
                 if let Some(servers) = p["config"].get("mcp_servers") {
-                    assert_eq!(
-                        servers,
-                        &json!({"docs":{"url":"https://example.invalid/mcp"}})
-                    );
+                    let mut expected = json!({"docs":{"url":"https://example.invalid/mcp"}});
+                    if self.controls.join("managed-mixed").exists() {
+                        expected["offline"] = json!({"url":"https://offline.invalid/mcp"});
+                    }
+                    assert_eq!(servers, &expected);
                     self.record("reviewed-server", Value::Null);
                 }
                 if method == "thread/start" {
@@ -606,10 +611,21 @@ impl Peer {
             assert_eq!(response["id"], self.call.take().unwrap());
             let result = &response["result"];
             let text = result["contentItems"][0]["text"].as_str().unwrap();
-            (
-                result["success"] == true,
-                serde_json::from_str(text).unwrap(),
-            )
+            let success = result["success"] == true;
+            let value: Value = serde_json::from_str(text).unwrap();
+            if self.text.starts_with("library propose ") && name == "mx_application" {
+                // Stderr goes away with the disposable peer. Retain only the
+                // stage and a known result code, never a command or message.
+                let code = match value["code"].as_str() {
+                    _ if success && sequence == 1 => "ok",
+                    _ if success && value["status"] == "pending" => "pending",
+                    _ if success => "unexpected_status",
+                    Some(c @ ("busy" | "invalid_state" | "denied" | "storage" | "duplicate")) => c,
+                    _ => "unknown",
+                };
+                self.record("proposal-rpc", json!([sequence, code]));
+            }
+            (success, value)
         }) {
             self.text = answer;
             return self.finish("completed");
@@ -684,7 +700,7 @@ impl Peer {
                             method,
                             json!({"threadId":self.session,"turnId":self.turn,
                           "item":{"id":format!("tool-{app}"),"type":"mcpToolCall",
-                          "status":status,"server":"codex_apps","tool":format!("{app}_search")}}),
+                          "status":status,"server":"codex_apps","connectorId":app,"tool":format!("{app}_search")}}),
                         );
                     }
                     self.record("native-call", json!(app));
@@ -963,11 +979,9 @@ impl Peer {
                 json!({"threadId":self.session,"turnId":self.turn,
                 "item":{"id":item["id"],"type":"agentMessage","text":""}}),
             );
-            notify(
-                "item/agentMessage/delta",
-                json!({"threadId":self.session,"turnId":self.turn,
-                "itemId":item["id"],"delta":text}),
-            );
+            if !self.stream(&item["id"], &text) {
+                return;
+            }
             notify(
                 "item/completed",
                 json!({"threadId":self.session,"turnId":self.turn,"item":item}),

@@ -119,7 +119,13 @@ impl Fixture {
             &self.home,
             (&item.id, &item.revision, Some(recipient)),
             server,
-            digest.map(|d| ("send", &args, d)),
+            digest.map_or(
+                mcp::Request::List {
+                    query: None,
+                    cursor: None,
+                },
+                |d| mcp::Request::Call("send", &args, d),
+            ),
             &|| false,
             &|| library::auth_target(&self.home, &item.id, &item.revision).map(drop),
         )

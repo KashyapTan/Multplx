@@ -123,8 +123,8 @@ import Testing
     // A stale picker must not clear the retained recipient. A failed
     // draft save must not allow a fresh attempt to take its place, either.
     let draftDirectory = root.appending(path: "Drafts")
-    let archive = try #require(FileManager.default.contentsOfDirectory(at: draftDirectory,
-        includingPropertiesForKeys: nil).first)
+    ChatDrafts.flushPendingWrites()
+    let archive = try ChatDraftKey(previous).file(in: draftDirectory)
     let backup = root.appending(path: "backup")
     try FileManager.default.moveItem(at: archive, to: backup)
     #expect(!workspace.showConversation(next))

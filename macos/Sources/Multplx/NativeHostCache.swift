@@ -31,7 +31,9 @@ actor NativeHostCache {
     }
 
     func save(_ snapshot: NativeHostSnapshot) {
+        // Actor hops from independent save tasks may arrive out of order.
         guard !snapshot.readOnly, snapshot.service != "recovery",
+              snapshot.cursor >= (saved?.cursor ?? 0),
               saved?.owner != snapshot.ownerID || saved?.cursor != snapshot.cursor else { return }
         let archive = Archive(version: 1, home: home.path, snapshot: snapshot.offlineCopy)
         guard let data = try? JSONEncoder().encode(archive), data.count <= limit,
@@ -67,8 +69,13 @@ actor NativeHostCache {
 
 private extension NativeHostSnapshot {
     var offlineCopy: NativeHostSnapshot {
-        NativeHostSnapshot(ownerID: ownerID, homeID: homeID, cursor: cursor, service: "recovery",
-                           readOnly: true, observedAtMs: observedAtMs, agents: agents, questions: questions,
-                           evidence: evidence, projects: projects, groups: groups)
+        // A saved snapshot cannot establish that a provider is still live.
+        var offline = agents
+        for index in offline.indices where offline[index].turnVerification == "awaiting_exit" {
+            offline[index].turnVerification = "unverified"
+        }
+        return NativeHostSnapshot(ownerID: ownerID, homeID: homeID, cursor: cursor, service: "recovery",
+                                  readOnly: true, observedAtMs: observedAtMs, agents: offline, questions: questions,
+                                  evidence: evidence, projects: projects, groups: groups)
     }
 }

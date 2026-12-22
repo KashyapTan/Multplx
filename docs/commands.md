@@ -76,7 +76,8 @@ Keep standard error connected to your terminal for the one-time code.
 2. Start one of the commands below.
    Within 90 seconds paste the code from your own command into **Agent changes** and choose **Connect**.
    Keep the pane open during the session.
-3. Review each proposed change separately in the app and choose **Allow once** or **Decline**.
+3. Choose **Open Inbox** in Settings to review each proposed change without closing the session.
+   Select **Allow once** or **Decline** in the review.
    Check the result in the app.
    Choose **Disconnect** or close the pane to stop.
 

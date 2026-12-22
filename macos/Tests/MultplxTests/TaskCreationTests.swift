@@ -89,7 +89,7 @@ private actor IntakeFixture: NativeHostTransport {
         #expect(Set(draft.items.map(\.id)).count == 5)
         #expect(items.allSatisfy { $0["project_id"] == nil && $0["hold_seconds"] as? Int == 120 })
         #expect(items.first?["name"] as? String == "Worker 1")
-        #expect(model.finish())
+        #expect(await model.finish())
         let next = TaskCreationModel()
         next.open(host)
         #expect(next.pending.isEmpty)
@@ -164,7 +164,7 @@ private actor IntakeFixture: NativeHostTransport {
         let originalData = try #require(sends.first)
         let original = try #require(try JSONSerialization.jsonObject(with: originalData) as? [String: Any])
         #expect(body["items"] as? NSArray == original["items"] as? NSArray)
-        #expect(restored.finish())
+        #expect(await restored.finish())
         #expect(restored.pending.isEmpty)
     }
 
@@ -200,10 +200,97 @@ private actor IntakeFixture: NativeHostTransport {
         await second.submit(host)
         let sends = await fixture.submissions
         #expect(sends.isEmpty)
-        #expect(second.storageProblem != nil)
+        #expect(second.storageProblem?.contains("another window") == true)
+        #expect(second.draft == other)
+        #expect(await second.finish() == false)
         let reopened = TaskCreationModel()
         reopened.open(host)
         #expect(reopened.draft == first)
+    }
+
+    @Test func burstOfLargeEditsStaysInMemoryUntilCloseAndSavesLatest() async throws {
+        let (host, fixture, model) = try await start(.saved)
+        let root = host.home.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = try #require(model.draft)
+        draft.items = (0..<5).map { _ in TaskCreationItem(text: String(repeating: "x", count: 60_000)) }
+        // Every edit used to read, encode and rewrite the entire ~300 KB
+        // archive inline. No disk work should run in this main actor turn.
+        for index in 0..<256 {
+            draft.items[0].name = "Pass \(index)"
+            model.edit(draft)
+        }
+        #expect(model.draft == draft)
+        #expect(model.needsSave)
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "TaskDrafts").path)
+        #expect(files.isEmpty)
+        try #require(await model.finish())
+        #expect(!model.needsSave)
+        let reopened = TaskCreationModel()
+        reopened.open(host)
+        #expect(reopened.draft == draft)
+        #expect(await fixture.submissions.isEmpty)
+    }
+
+    @Test func heldDirectoryLockBlocksDispatchAndPreservesEditableIntent() async throws {
+        let (host, fixture, model) = try await start(.saved)
+        let root = host.home.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = Darwin.open(root.appending(path: "TaskDrafts").path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try #require(dir >= 0)
+        defer { close(dir) }
+        try #require(flock(dir, LOCK_EX | LOCK_NB) == 0)
+        var draft = try #require(model.draft)
+        draft.items[0].text = "Don't send without a durable intent"
+        model.edit(draft)
+        let submission = try #require(model.startSubmission(host))
+        #expect(model.sending && model.selectedRequest == nil)
+        await submission.value
+        #expect(await fixture.submissions.isEmpty)
+        #expect(model.storageProblem != nil)
+        #expect(model.pending.isEmpty && model.draft == draft)
+        #expect(!model.sending && model.needsSave)
+        try #require(flock(dir, LOCK_UN) == 0)
+        try #require(await model.finish())
+        let reopened = TaskCreationModel()
+        reopened.open(host)
+        #expect(reopened.draft == draft)
+    }
+
+    @Test func terminationFlushesLatestEditBeforeTheAutosaveTimer() async throws {
+        let (host, _, model) = try await start(.saved)
+        let root = host.home.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = try #require(model.draft)
+        draft.items[0].text = "Before quit"
+        model.edit(draft)
+        draft.items[0].text = "Last edit"
+        model.edit(draft)
+        TaskDraftWriter.flushPendingWrites()
+        let reopened = TaskCreationModel()
+        reopened.open(host)
+        #expect(reopened.draft == draft)
+    }
+
+    @Test func onlyNewestQueuedEditRunsItsCompletion() async throws {
+        let (host, _, model) = try await start(.saved)
+        let root = host.home.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var draft = try #require(model.draft)
+        let file = root.appending(path: "TaskDrafts/fixture.json")
+        let writer = TaskDraftWriter(file: file, previous: nil)
+        var saved: [Int] = []
+        for index in 0..<256 {
+            draft.items[0].name = "Pass \(index)"
+            writer.stage(TaskDraftArchive(draft: draft)) { failure in
+                #expect(failure == nil)
+                saved.append(index)
+            }
+        }
+        try await waitForSettings { saved.last == 255 }
+        #expect(saved == [255])
+        let savedData = try #require(try TaskDraftWriter.read(file))
+        #expect(try JSONDecoder().decode(TaskDraftArchive.self, from: savedData).draft == draft)
     }
 
     @Test func testUnsupportedCombinationsAndMalformedInputs() async throws {
@@ -253,6 +340,7 @@ private actor IntakeFixture: NativeHostTransport {
         var draft = try #require(model.draft)
         draft.items[0].text = "Private brief"
         model.edit(draft)
+        try #require(await model.finish())
         let fm = FileManager.default
         let files = try fm.contentsOfDirectory(at: root.appending(path: "TaskDrafts"), includingPropertiesForKeys: nil)
         let file = try #require(files.first)

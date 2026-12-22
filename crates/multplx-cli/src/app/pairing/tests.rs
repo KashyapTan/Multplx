@@ -5,6 +5,65 @@ use std::os::unix::fs::PermissionsExt;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
 
+const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+
+// A signal may interrupt the fixture while it waits for the CLI to close.
+// Retry only EINTR, charging each attempt against the original deadline.
+fn peer_read(
+    mut remaining: impl FnMut() -> Duration,
+    mut read: impl FnMut(Duration) -> io::Result<usize>,
+) -> io::Result<usize> {
+    loop {
+        let left = remaining();
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match read(left) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+impl Channel {
+    #[track_caller]
+    fn assert_eof(&mut self) {
+        let end = Instant::now() + PEER_TIMEOUT;
+        let count = peer_read(
+            || end.saturating_duration_since(Instant::now()),
+            |left| self.read_once(&mut [0], left),
+        );
+        assert_eq!(count.unwrap(), 0, "unexpected byte after the final request");
+    }
+
+    fn receive(&mut self, max: usize) -> Result<Vec<u8>, &'static str> {
+        self.receive_before(max, Instant::now() + PEER_TIMEOUT)
+    }
+}
+
+#[test]
+fn interrupted_peer_read_preserves_eof_bytes_errors_and_deadline() {
+    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    for outcome in [Ok(0), Ok(1), Err(WouldBlock), Err(TimedOut)] {
+        let mut budget = [5, 3].into_iter().map(Duration::from_secs);
+        let result = peer_read(
+            || budget.next().unwrap(),
+            |left| {
+                if left == Duration::from_secs(5) {
+                    return Err(Interrupted.into());
+                }
+                assert_eq!(left, Duration::from_secs(3));
+                outcome.map_err(io::Error::from)
+            },
+        );
+        assert_eq!(result.map_err(|e| e.kind()), outcome);
+    }
+
+    let mut budget = [PEER_TIMEOUT, Duration::ZERO].into_iter();
+    let result = peer_read(|| budget.next().unwrap(), |_| Err(Interrupted.into()));
+    assert_eq!(result.unwrap_err().kind(), TimedOut);
+}
+
 fn peer(stream: UnixStream, code: &str) -> Channel {
     Channel {
         stream,
@@ -36,9 +95,14 @@ fn mutual_handshake_binds_both_peers_and_ordered_replies() {
     a.set_nonblocking(true).unwrap();
     let task = std::thread::spawn(move || {
         let mut client = Channel::open(a, CODE).unwrap();
-        assert!(!client.closed());
+        assert!(!client.closed(Instant::now() + Duration::from_secs(5)));
         assert_eq!(
-            client.exchange(br#"{"action":"read"}"#).unwrap()["revision"],
+            client
+                .exchange(
+                    br#"{"action":"read"}"#,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .unwrap()["revision"],
             2
         );
     });
@@ -50,7 +114,7 @@ fn mutual_handshake_binds_both_peers_and_ordered_replies() {
     assert_eq!(app.receive(1024).unwrap(), br#"{"action":"read"}"#);
     app.send(br#"{"revision":2}"#).unwrap();
     task.join().unwrap();
-    assert!(app.closed());
+    assert!(app.closed(Instant::now() + Duration::from_secs(5)));
 }
 
 #[test]
@@ -116,7 +180,7 @@ fn short_authenticated_challenge_cannot_establish_a_session() {
     app.stream.read_exact(&mut app.binding).unwrap();
     app.send(&[0; 15]).unwrap();
     assert!(client.join().unwrap().is_err());
-    assert!(app.closed());
+    assert!(app.closed(Instant::now() + Duration::from_secs(5)));
 }
 
 /// Connect through the same one-use listener, key and frame sequence as Settings.
@@ -165,7 +229,7 @@ fn dialogue(
     }
     let (result, output) = task.join().unwrap();
     // EOF and local failures must not send another request.
-    assert_eq!(app.stream.read(&mut [0u8]).unwrap(), 0);
+    app.assert_eof();
     let values = std::str::from_utf8(&output)
         .unwrap()
         .lines()
@@ -234,6 +298,114 @@ fn session_reports_rejections_then_continues_in_order_until_eof() {
 }
 
 #[test]
+fn inspection_budgets_include_time_for_the_app_to_reply() {
+    for (operation, seconds) in [
+        ("mcp", 90),
+        ("mcp_page", 90),
+        ("library_list", 90),
+        ("library_scan", 90),
+        ("native_page", 90),
+        ("library_preview_local", 90),
+        ("library_preview_edit_local", 90),
+        ("detect_provider", 120),
+        ("models", 20),
+        ("skills", 20),
+    ] {
+        let request = json!({"action":"inspect","operation":operation});
+        assert_eq!(
+            reply_budget(request.to_string().as_bytes()),
+            Duration::from_secs(seconds) + IO_TIMEOUT
+        );
+    }
+    for body in [
+        r#"{"action":"invoke","operation":"mcp"}"#,
+        r#"{"action":"inspect","operation":"edit_mcp"}"#,
+        r#"{"action":"set","values":{"operation":"detect_provider"}}"#,
+        r#"{"action":"read"}"#,
+    ] {
+        assert_eq!(reply_budget(body.as_bytes()), IO_TIMEOUT);
+    }
+}
+
+#[test]
+fn slow_inspection_completes_once_then_the_paired_session_reads_again() {
+    for failed in [false, true] {
+        let (cli, mut app) = paired();
+        // A manual soak keeps the real handshake timeout. Normal runs model
+        // the same ordering with a shortened inherited socket timeout.
+        let delay = if !failed && std::env::var("MX_TEST_PAIRED_STALL_60S").as_deref() == Ok("1") {
+            Duration::from_secs(60)
+        } else {
+            cli.stream
+                .set_read_timeout(Some(Duration::from_millis(10)))
+                .unwrap();
+            Duration::from_millis(60)
+        };
+        let inspect = r#"{"action":"inspect","operation":"mcp"}"#;
+        let read = r#"{"action":"read"}"#;
+        let input = format!("{inspect}\n{read}\n");
+        let task = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let result = session(
+                Action::Session,
+                cli,
+                || io::Cursor::new(input),
+                &mut output,
+                Instant::now() + delay + Duration::from_secs(5),
+            );
+            (result, String::from_utf8(output).unwrap())
+        });
+        assert_eq!(app.receive(MAX_REQUEST).unwrap(), inspect.as_bytes());
+        std::thread::sleep(delay);
+        let first = if failed {
+            r#"{"error":"Inspection timed out."}"#
+        } else {
+            r#"{"servers":[]}"#
+        };
+        app.send(first.as_bytes()).unwrap();
+        assert_eq!(app.receive(MAX_REQUEST).unwrap(), read.as_bytes());
+        app.send(br#"{"revision":3}"#).unwrap();
+        let (result, output) = task.join().unwrap();
+        assert_eq!(
+            result,
+            if failed {
+                Err("One or more actions failed.")
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(output, format!("{first}\n{{\"revision\":3}}\n"));
+        app.assert_eof();
+    }
+}
+
+#[test]
+fn partial_inspection_at_session_expiry_never_forwards_the_next_action() {
+    let (cli, mut app) = paired();
+    let input = b"{\"action\":\"inspect\",\"operation\":\"library_scan\"}\n{\"action\":\"set\"}\n";
+    let task = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = session(
+            Action::Session,
+            cli,
+            move || io::Cursor::new(input),
+            &mut output,
+            Instant::now() + Duration::from_millis(300),
+        );
+        assert!(result.unwrap_err().starts_with("Connection lost."));
+        assert!(output.is_empty());
+    });
+    assert_eq!(
+        app.receive(MAX_REQUEST).unwrap(),
+        br#"{"action":"inspect","operation":"library_scan"}"#
+    );
+    app.stream.write_all(&40_u32.to_be_bytes()).unwrap();
+    // No body arrives. The session ends without another request or retry.
+    app.assert_eof();
+    task.join().unwrap();
+}
+
+#[test]
 fn empty_malformed_oversize_and_privileged_input_never_reaches_the_app() {
     for (input, message) in [
         (&b""[..], "Expected a JSON action"),
@@ -276,7 +448,7 @@ fn lost_connection_bad_reply_or_broken_output_never_retries_the_action() {
     assert_eq!(app.receive(MAX_REQUEST).unwrap(), br#"{"action":"read"}"#);
     app.send(b"{}").unwrap();
     assert_eq!(task.join().unwrap(), Err("Cannot write the response."));
-    assert_eq!(app.stream.read(&mut [0]).unwrap(), 0);
+    app.assert_eof();
 }
 
 #[test]
@@ -301,4 +473,72 @@ fn session_disconnects_while_stdin_is_idle_or_time_has_expired() {
         );
         assert_eq!(result, Err("Session ended."));
     }
+}
+
+#[test]
+fn interrupted_idle_probe_requires_a_conclusive_empty_socket() {
+    use io::ErrorKind::{ConnectionReset, Interrupted, WouldBlock};
+    for outcome in [
+        Ok(0),
+        Ok(1),
+        Err(WouldBlock),
+        Err(ConnectionReset),
+        Err(Interrupted),
+    ] {
+        let mut reads = [Err(Interrupted), Err(Interrupted), outcome].into_iter();
+        let end = Instant::now() + Duration::from_secs(5);
+        let idle = idle_peer(end, || reads.next().unwrap().map_err(io::Error::from));
+        assert_eq!(idle, outcome == Err(WouldBlock));
+        assert!(reads.next().is_none());
+    }
+    assert!(!idle_peer(Instant::now(), || panic!(
+        "expired session probed"
+    )));
+}
+
+#[test]
+fn interrupted_accept_preserves_pairing_and_honors_cancellation() {
+    let cancelled = AtomicBool::new(false);
+    let end = Instant::now() + Duration::from_secs(5);
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let mut attempts = [Err(io::ErrorKind::Interrupted.into()), Ok(stream)].into_iter();
+    assert!(wait_for_peer(&cancelled, end, || attempts.next().unwrap()).is_ok());
+    let result = wait_for_peer(&cancelled, end, || {
+        assert!(!cancelled.swap(true, Ordering::Relaxed));
+        Err(io::ErrorKind::Interrupted.into())
+    });
+    assert_eq!(result.unwrap_err(), "Pairing cancelled or expired.");
+}
+
+#[test]
+fn closed_peer_delivers_buffered_reply_and_does_not_hide_extra_bytes() {
+    for extra in [false, true] {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut sender = peer(a, CODE);
+        let mut receiver = peer(b, CODE);
+        let reply = br#"{"revision":3}"#;
+        sender.send(reply).unwrap();
+        if extra {
+            sender.stream.write_all(&[7]).unwrap();
+        }
+        drop(sender);
+        assert_eq!(receiver.receive(1024).unwrap(), reply);
+        if extra {
+            let mut byte = [0];
+            assert_eq!(receiver.read_once(&mut byte, PEER_TIMEOUT).unwrap(), 1);
+            assert_eq!(byte, [7]);
+        }
+        receiver.assert_eof();
+    }
+}
+
+#[test]
+fn closed_peer_cannot_complete_a_truncated_frame() {
+    let (mut a, b) = UnixStream::pair().unwrap();
+    let mut receiver = peer(b, CODE);
+    a.write_all(&40_u32.to_be_bytes()).unwrap();
+    a.write_all(&[0; 15]).unwrap();
+    drop(a);
+    assert!(receiver.receive(1024).is_err());
+    assert_eq!(receiver.sequence, 0);
 }

@@ -100,20 +100,39 @@ The native CLI must still recognize the saved session to resume it.
 
 Expand **Provider diagnostics** in **Models & accounts**.
 Check the version, executable, profile, last verification and failed operation.
-Copy the report before disconnecting or restarting, which clears recent failures.
+Open **Technical details** for the stage, error code, timing where available and suggested next step.
+Choose **Copy diagnostics** before disconnecting or restarting, which clears recent failures.
+The report omits account identities, paths, commands and provider output.
+Review it before sharing and avoid screenshots of private account details.
+
 **Run a check** lets you verify the account, initialization or configuration, refresh models, usage or tools, and check local session recovery.
 Several checks share a single profile verification.
 They send no prompt.
 Local recovery checks do not resume a conversation.
-Choose **Copy sanitized report** and review the status, times and counts before sharing.
+Refreshing tools can start configured servers or contact services.
 
-- For an expired login, sign in through the official CLI with the same account and organization, then choose **Verify** when offered.
+- For an expired login, sign in through the official CLI with the same account and organization, then choose **Verify renewed login** when offered.
+- For an account change, restore the original CLI profile, account and workspace or team before choosing **Verify original account**.
 - For a timeout or service failure, check connectivity and retry when service returns.
-  For a policy restriction, ask your administrator about the affected operation.
+- For a policy restriction, ask your administrator about the affected operation before choosing **Retry after policy review**.
 - If Cursor reports sign-in without account details, check certificates and proxy settings before retrying **Test account details**.
   Cursor requires a verifiable OAuth login.
   The app blocks a stored Cursor API key or ambiguous credential store because starting the provider can clear credentials.
   Avoid changing accounts while a check or turn is running.
+
+### If a signed-in provider cannot start work
+
+- If asked to restore a saved session, restore the original CLI and login first.
+  **Recheck installation** checks the installation without restoring the CLI or switching accounts.
+  If you cannot restore the session, review [New session](#updates-and-recovery) where offered.
+- For an installation change, choose **Recheck installation** if offered.
+  Review the component and version before confirming **Recover installation** or **Recover Multplx**.
+  Recovery checks saved work with the original account and leaves messages paused for [review](#updates-and-recovery).
+- For a Cursor runtime marker error, let active work finish, close Cursor Agent and recheck the installation.
+  If package verification still fails, repair the installation through its original installer.
+- For a usage limit, check the provider's terms and choose **Refresh usage** after the limit changes.
+- For a model restriction, choose a model the account can use.
+  If access is managed, ask your administrator about model availability.
 
 ### Finder, proxies and certificates
 
@@ -200,13 +219,19 @@ Select the orchestrator or press **⌘1** to open the full conversation.
 Select a worker on the graph to read its assignment and send a direct message.
 
 Home counts workers and coordinators with current work, even when they are waiting for a decision or parent acceptance.
-Once a parent accepts a result and nothing is pending, the agent leaves the default graph.
-A coordinator stays visible while a child still has work.
+Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
+By default, a coordinator stays visible while a child still has work.
 Results stay in **Inbox**.
 
 Use **Find Agent** (**⌘F**) to search by name, task or role, or **Recenter** to reset the view.
 Open **Previous agents** to browse earlier work or turn on **Show history on graph** to see it alongside current work.
-Sending a follow-up to a completed agent brings it back to the graph.
+An accepted follow-up brings a completed agent back to the active graph unless you hid it.
+
+Choose **Hide from graph** in an agent's toolbar or task details to hide only that agent, even in history.
+Work continues, the assignment stays in **Tasks** and decisions still reach **Inbox**.
+Use **Find Agent → Hidden from graph** to open it and choose **Restore to graph**.
+Restoring follows the usual history filter and leaves the assignment unchanged.
+
 Open **Navigate → Conversation history** to search saved chats without starting a turn.
 Choose **Open conversation** to return to a chat.
 To continue, the provider must recognize the saved session in its original workspace and account.
@@ -217,6 +242,16 @@ Multplx also checks that the selected model and permissions still fit the assign
 Check the recipient and assignment before sending.
 Multplx saves drafts, attachments and queued messages locally for their original conversation.
 Switching agents or reopening the app preserves saved drafts.
+Press Return or choose **Send** to see the message while Multplx submits it.
+
+- **Pending** or **Sending…** means Multplx is still submitting the message.
+- **Queued** means it is waiting for a turn.
+  **Accepted** confirms the workspace received the message, even if the provider hasn't started yet.
+- For **Delivery unconfirmed**, choose **Check delivery** on that message once connected.
+  Sending the same text again creates another request.
+- For a **Failed** submission, choose **Retry** to queue it, **Edit** to correct it or replace missing attachments, or **Remove** to discard it.
+  Retrying a failed Steer queues a follow-up so it can't interrupt a different turn.
+
 Open the conversation's settings and choose **Chat → When busy** to set how follow-ups work.
 The orchestrator and each worker have separate settings.
 
@@ -231,10 +266,11 @@ On Home, an empty composer shows a square **Stop turn** button when the orchestr
 While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
 Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
 A held edit keeps its place and blocks later messages.
+If the assignment changes, open **Review previous drafts** where offered.
+Use **Check delivery** before copying unsent text to a new draft.
 
 Stopping or steering a parent leaves its workers running.
 To stop several turns, choose **Stop Team…** and review the list before confirming.
-**Cancel assignment** applies to the selected task.
 A saved message can still be waiting for capacity, provider access or a decision.
 
 ### Simultaneous turns
@@ -255,19 +291,64 @@ Increasing the limit can increase usage, and provider limits still apply.
 Open the **Tasks** widget on Home to check an assignment, its revision and the available evidence.
 Drag the Tasks panel to move it or drag a corner to resize it.
 Use **Inbox** to review **Questions**, **Approvals**, **Updates** and **Results** together.
+Choose a category or search loaded items, then open a row to review it above the list.
+Press Escape to close the review without responding.
+After you submit an answer or decision, you can continue with the list in place.
+If submission fails, the review stays open with the reason.
+
 Check the sender and current assignment before using **Answer**, **Allow** or **Decline**.
 A chat reply cannot approve a tool request.
+A recorded approval shows what you allowed.
+Check the agent's activity for the outcome.
 For a live Codex input request, review the source and enter only the requested nonsecret value.
 The provider receives the answer and can retain it.
 Decline requests for secrets and use the service's own login instead.
 Saving an answer, sending it and receiving acknowledgement happen separately.
 If delivery is uncertain, choose **Check delivery** before responding again.
 
+### Choose models for new tasks
+
+To choose in chat, name the task, provider and full model name or ID.
+Include the reasoning effort if you want a particular level.
+When your request matches one available model and supported effort on a connected provider, Multplx skips model confirmation.
+For several workers, say which choice applies to each task.
+
+Open **Inbox → Questions** if a choice is unclear or unavailable, if you request additional provider controls or if you ask to pick in the app.
+Check the provider, model and available options for each pending task.
+If the parent is archived, choose **Restore entry** before choosing models.
+The open picker keeps compatible choices during a refresh or reconnection.
+If a task, account or option changes, review the affected choices again.
+Choose **Start task** or **Start tasks** once, then use **Check delivery** if the outcome is uncertain.
+**Later** leaves the request in Inbox.
+Use **Cancel task** or **Cancel tasks** only to stop the listed assignments.
+
+### Finish or keep an assignment
+
 Check reported commits, tests, limitations and source artifacts before accepting a result.
 Implementation, review, publication and merge are separate outcomes.
 Only humans merge pull requests.
 A template describes stages and decisions.
 Its presence in the bundle does not start a workflow.
+
+In the agent's details, review the effect before confirming an action.
+
+- **Mark complete** records your acceptance of a verified result.
+  **Inbox → Results** distinguishes **Accepted by you** from **Accepted by parent**.
+  For a standalone researcher without a project, an eligible final reply can serve as the report if the parent can still receive it.
+- **Cancel assignment** stops remaining work on that task and keeps its history.
+  Resolve live permission requests and send or delete queued drafts first.
+- **Archive entry** moves an eligible conversation to history.
+  Finish outstanding decisions and dependent work first.
+  **Restore entry** brings it back without starting a turn.
+- **Retire agent** permanently ends follow-ups.
+  Multplx can move an unchanged, unused managed checkout to a recovery folder while keeping its files and branch.
+  Check **Review work** for the location.
+
+To send a follow-up or resume a queue, restore any archived coordinators above the worker first.
+If a coordinator has closed, review the worker's result in **Tasks** and use **Mark complete** or **Cancel assignment** where offered.
+Accepting the result keeps it in history without reopening the closed coordinator.
+Ask the orchestrator for a new assignment to continue the work.
+To clear space while work continues, [hide the agent](#home-and-direct-conversations).
 
 ## Workspace settings
 
@@ -298,8 +379,7 @@ Inside a conversation, use **Agent settings** and confirm the name at the top.
   **Remove** archives the imported copy and leaves the original in place.
   Multplx keeps previous versions and removed copies in the private workspace outside the active catalog.
   Only imports that Multplx can verify support editing and removal.
-- **MCP** lets you [add a local server](#adding-a-local-server) or manage workspace entries separately from provider configuration.
-  Check the destination before enabling startup for new Codex sessions.
+- **MCP** lets you [find and manage integrations](#find-and-manage-integrations) or [add a local server](#adding-a-local-server).
 - **Usage** shows available observations.
   Confirm billing with the provider.
 - **Updates & recovery** shows component status and any available recovery actions.
@@ -335,15 +415,33 @@ Sensitive settings and workspace actions require your review.
 Some actions open a Mac control for you to finish.
 Check the result there.
 
-Open **Workspace settings → User Preferences → Agent changes**.
+Open **Inbox → Approvals** for proposed changes to agents, tools and preferences.
 Review who requested each sensitive change and its scope before choosing **Allow once** or **Decline**.
+If the target or tool details have changed, decline and ask for a fresh proposal.
+If a decision is unconfirmed, use **Check decision** before trying again.
 Sign-in, credential entry, spending consent and approvals stay with you.
-**Worker access** is off by default.
-Turning it on allows workers to read and change supported preferences, subject to review for sensitive changes.
+
+Manage access and inspect past changes in **Workspace settings → User Preferences → Agent changes**.
+**Worker access** is off by default and lets workers read and change supported preferences when enabled.
 [Command line access](commands.md#configure-the-running-mac-app) is a separate choice.
-**Change history** keeps the latest 64 entries.
+
+**Change history** keeps the latest 64 entries, including declined changes.
+A submitted request can still fail, so check the outcome before relying on it.
 Use **Undo** where offered for preference values that have not changed since.
 This cannot undo external actions.
+
+#### Let workers propose new servers
+
+Turn on **Worker access** to reveal **Worker MCP proposals**.
+The second switch defaults to off, including when upgrading with **Worker access** already on.
+Turn it on only if you want workers to propose new servers.
+It does not grant permission to browse the server inventory, edit existing entries, manage credentials or enable automatic startup.
+
+Review each request in **Inbox → Approvals**.
+For a local Tool library command, check the program, arguments and recipients before approving.
+Approval lets those recipients use it on demand, and listing tools can start the program.
+Turning off either switch cancels pending worker server requests and leaves **Worker MCP proposals** off.
+To withdraw access already granted, [manage the server](#find-and-manage-integrations) separately.
 
 ### GitHub
 
@@ -396,7 +494,17 @@ If a launch fails and **Permissions** offers a lower setting, you can save it wi
 Review those messages before you select **Resume queue**.
 A Cursor session cannot switch into or out of **Full access** after it starts.
 Choose the desired default before starting a new session.
+The same session permissions apply to MCP tools, including calls made while following skill instructions.
+Delegating again cannot raise access above a saved parent limit.
 Review any individual tool requests in **Inbox → Approvals** and answer questions separately under **Questions**.
+Claude Code can require a decision for a server-wide assignment or an extra policy check.
+Cursor can require confirmation for individual actions even in **Full access**.
+With **Read only**, Claude Code and Cursor may ask for one-time access to an external service.
+That decision can affect remote data outside local file limits.
+Cursor may show only a generic action name without the arguments.
+Decline if you cannot verify what the action will do.
+Multplx rejects requests marked as destructive or potentially writing data in this mode.
+See [Approving server access](#approving-server-access) for review options and permission limits.
 
 If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open **Models & accounts → Cursor → Workspace trust**.
 Select the conversation, choose **Review folder…** and check the exact assigned worktree or Multplx working directory.
@@ -422,6 +530,8 @@ A Model Context Protocol (MCP) server supplies tools through a program or servic
    Choose **Load full directory** to include the other Codex listings.
    A cached listing is for reference until you choose **Refresh full directory** to check current access.
    Provider discovery can contact services and start configured servers.
+   Results appear as providers respond.
+   Use **Provider discovery and retry** to refresh one provider if a check stalls or fails.
 2. Expand a result to check its source, status and permissions.
    For a native item, choose **Assign…** or **Review…** where offered.
    For a local definition, choose **Add…**.
@@ -436,6 +546,12 @@ A Model Context Protocol (MCP) server supplies tools through a program or servic
    Choose **Add** or **Apply**.
    Return to **Edit access…** to change an assignment.
    If a batch stops midway, refresh to see which changes were saved before retrying.
+
+Tool library keeps separate working selections for each project while the app is open.
+After a refresh or reconnection, check your selections and wait for access verification before applying changes.
+Expand **Review changes** to see why Multplx set an item aside.
+Choose **Review latest version** where offered or **Deselect**.
+Only reviewed items are saved.
 
 ### Native integrations and shared tools
 
@@ -533,6 +649,57 @@ Move embedded credentials to an approved external file or provider-managed refer
 - Keep native binaries, automatic hooks and files writable by other users outside the bundle.
   Use the original provider for skills that forbid user invocation or require specific tool rules, execution contexts or dependencies in `agents/openai.yaml`.
 
+### Find and manage integrations
+
+Open **Workspace settings → MCP** and search by integration, provider or tool name.
+This includes servers added through chat and integrations reported by connected providers.
+**Config file** shows a definition found on disk.
+**CLI** shows what a provider reported.
+Both may appear under the same name, and unrelated servers can also share a name.
+Expand **Access & source** to check the provider, project and chat before changing an entry.
+
+- **Available natively** means the provider offers the integration through its own account.
+  Check the chat's access and any required assignment, then ask the agent to use it by name.
+  Native access can work even when a separate import is unavailable.
+- **Configured** or **Assigned** alone cannot confirm a connection.
+  **Only selected tools assigned** means that chat has assignments for individual tools.
+- **Connected at refresh** shows the status when checked.
+  Look for **Connected this turn** beside the relevant chat.
+  **Last used** records a successful call that Multplx could identify.
+  Some providers report only part of the tool list or omit call details.
+- **Unverified tools** are provisional results while discovery runs.
+  Wait for verification before assigning them.
+- **Last known** shows earlier results.
+  Refresh to check the provider's installed tools.
+  For a workspace server enabled in Codex, refresh during a new Codex turn to check for reported tools.
+
+For a provider, plugin or organization integration, change the original configuration through its owner.
+Where offered, use **Manage access…** beside the workspace or project you want to change.
+If a provider stops listing an item, check **Tool library** for saved assignments and exclusions.
+For a shared server, choose **Manage in Tool library…** to review access, startup and [credentials](#signing-in-to-a-service).
+
+### Edit a server
+
+For a server managed by Multplx, ask the orchestrator to propose an edit and review the replacement in **Inbox → Approvals**.
+An approved edit leaves the updated local command disabled or turns off Codex startup for the workspace entry.
+Review access separately before enabling it again.
+Edit commands that use environment variables directly in Settings.
+
+To edit the server yourself, open **Workspace settings → MCP**, expand the server and choose **Edit…** where offered.
+Keep the name and leave secrets out of URLs and command arguments.
+
+- For a local command added to **Tool library**, check the program, arguments, working directory, variable names, destinations and roles.
+  Saving stops the previous command and clears its saved credential links.
+  Choose **Enable the updated command** and review startup, or leave it disabled until you're ready.
+- For a server added to **Workspace settings**, update the URL or absolute executable path and arguments, then review the selected providers.
+  Saving turns off startup for new Codex sessions.
+  For Claude Code and Cursor, these settings alone don't start the server.
+
+Choose **Review → Save changes** and supply missing credentials in Tool library if needed.
+Use **Enable in Codex…** after reviewing the new configuration or **Disable in Codex…** to stop future startup.
+Existing sessions can retain access.
+Removing a workspace entry leaves the original CLI configuration in place.
+
 ### Adding a local server
 
 1. Open **Workspace settings → MCP → Add server**.
@@ -560,14 +727,20 @@ For a loopback URL, start the service separately because an address alone suppli
 
 Once you enable a server, an eligible agent can start its program or contact its service to list tools without asking again.
 Use **Open chat** to choose an eligible conversation without sending a request.
-Each shared MCP tool call requires a separate decision in **Inbox → Approvals**, even under **Full access**.
-Check the program or address, tool name and arguments before you choose **Allow**.
+Under **Full access**, an agent can call an authorized shared tool without an extra Multplx prompt when the source allows it.
+The host checks the service identity, tool list, schema and current assignment again before each shared call.
+A source rule can still require approval, including when Multplx cannot verify whether a tool changes data.
+Check **Inbox → Approvals** for the reason, destination and requested operation.
+If Codex offers **Allow for session** under **Full access**, it may reuse that decision for the same tool with different arguments during the current provider session.
+Choose **Allow once** to limit consent to the displayed request.
+A new provider process can ask again.
+Sign-in, provider and organization decisions and forms that require an answer remain separate.
 Choose **Decline** if you don't recognize the destination or the requested action.
 
 | Session permission | Library server access |
 | --- | --- |
-| **Read only** | No server requests |
-| **Workspace edit** | Web services only |
+| **Read only** | No shared server requests because a server’s read-only hint cannot guarantee it prevents changes |
+| **Workspace edit** | Web services only, with approval for each call |
 | **Full access** | Web services and local programs |
 
 - Local programs communicate over standard input and output (stdio).
@@ -674,10 +847,10 @@ Revoke a token at its service to withdraw access there.
 - For **Needs changes**, expand the item and check each destination's explanation.
   Correct the original file, restore any missing working directory or enable the item at its source, then choose **Rescan after changes**.
   A missing, disabled or changed source makes the saved copy unavailable.
-  After a source change, use the refresh button to **Rescan local tools** and choose **Review changes**.
+  Choose **Review changes** to approve the updated definition.
   If the app cannot confirm a save, rescan before repeating it.
 - If a local server stops or fails to start, check the executable, working directory and credentials.
-  The next approved request can restart it.
+  The next authorized request can restart it.
   To try startup again now, choose **Disable** and then **Enable…**, review access and select automatic startup again.
 - **Disable** keeps the library entry and stops any managed program.
   Use the trash button and **Remove** to delete the Multplx entry.
@@ -749,6 +922,22 @@ An interruption can leave sleep disabled across restarts. If a red **!** appears
 Check whether another app needs to prevent sleep before choosing **Open lid** to restore sleep for the whole Mac.
 
 ## Updates and recovery
+
+A tool check can continue after a timeout while the workspace stays connected.
+Refresh the affected view or retry just that provider.
+
+Multplx tries to reconnect automatically after a temporary interruption.
+Wait for the current workspace to return, then check the conversation, assignment and draft.
+If an open conversation still reports a changed owner or assignment, close that view and reopen the agent from **Find Agent**.
+For the orchestrator, return to Home and press **⌘1**.
+Check [message status](#queue-steer-and-stop) before sending anything again.
+
+If a warning persists, open **Connection details** where offered.
+Check the failed operation, elapsed time, connection state and next step.
+Use **Copy diagnostics** to save the details without message text, file paths or command arguments.
+Review the report before sharing.
+Resolve any access, storage or version warning before choosing **Retry**.
+Check the conversation, Inbox or affected setting before repeating an unconfirmed action.
 
 For a paused queue, check the local messages and the cause in the affected conversation.
 Correct the login, network, permissions or spending issue and verify the original account.

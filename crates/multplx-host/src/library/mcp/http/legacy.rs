@@ -2,7 +2,8 @@
 //! a server-selected destination for outbound POSTs. Both live for one
 //! authorized operation, without redirects, retries or resumption.
 use super::{
-    FRAME, INVALID, Session, UNAVAILABLE, checked, event, response, transport_error, validate_url,
+    FRAME, INVALID, LIMIT, Session, UNAVAILABLE, catalog, checked_limit, event, response,
+    transport_error, validate_url,
 };
 use serde_json::Value;
 use std::io::BufReader;
@@ -108,18 +109,22 @@ impl Stream {
         self.secrets.iter().any(|s| text.contains(s))
     }
 
-    pub(super) fn receive(&mut self, id: Option<u64>) -> Result<Value, String> {
+    pub(super) fn receive(&mut self, id: Option<u64>, frame: usize) -> Result<Value, String> {
         let Some(id) = id else {
             return Ok(Value::Null);
         };
-        let mut left = FRAME;
+        let mut left = frame;
         loop {
             let (kind, data) = event(&mut self.reader, &mut left)?;
             if !matches!(kind.as_str(), "" | "message") {
                 return Err(INVALID.into());
             }
-            if let Some(result) = response(serde_json::from_str(&data).map_err(|_| INVALID)?, id)? {
-                return checked(result, &self.secrets.iter().collect::<Vec<_>>());
+            if let Some(result) = response(catalog::decode(data.as_bytes())?, id)? {
+                return checked_limit(
+                    result,
+                    &self.secrets.iter().collect::<Vec<_>>(),
+                    if frame == FRAME { LIMIT } else { frame },
+                );
             }
         }
     }

@@ -134,6 +134,7 @@ impl Registry {
     }
 
     fn describe(&self, id: &str) -> ProviderInfo {
+        let detail;
         let (state, version, reason) = match self.selected(id) {
             Ok(Some(installed)) if !installed.direct() && installed.release.order != 0 => (
                 "changed",
@@ -146,6 +147,10 @@ impl Registry {
                 "Connect to verify the account and available models.",
             ),
             Err(Error::Unsupported) => ("unavailable", None, "This workspace is unavailable."),
+            Err(error @ (Error::CursorAlias | Error::CursorPackage | Error::CursorRuntime)) => {
+                detail = error.to_string();
+                ("changed", None, detail.as_str())
+            }
             Err(_) => (
                 "changed",
                 None,
@@ -164,6 +169,8 @@ impl Registry {
         };
         ProviderInfo {
             execution_blocked: false,
+            execution_block_reason: None,
+            recovery_expected: None,
             verified_at_ms: None,
             verified_from: None,
             controls: Default::default(),

@@ -57,7 +57,7 @@ private actor InboxPeer: NativeHostTransport {
     var snapshot: NativeHostSnapshot
     var rows: [NativeEvent]
     var calls = [Call]()
-    var writes: [Call] { calls.filter { !["hello", "snapshot", "read_events"].contains($0.op) } }
+    var writes: [Call] { calls.filter { !["hello", "snapshot", "read_events", "read_evidence"].contains($0.op) } }
     var fail: Bool
     let more: Bool
     private var disconnected = false
@@ -66,6 +66,24 @@ private actor InboxPeer: NativeHostTransport {
 
     func withdrawResult() {
         rows.removeAll { $0.id == Self.result.id }
+        advance()
+    }
+
+    func blockReporting(_ reason: String, projectUnavailable: Bool) {
+        for i in snapshot.agents.indices where [Self.leaf, Self.other].contains(snapshot.agents[i].target) {
+            snapshot.agents[i].reportingBlocker = reason
+        }
+        snapshot.inboxCounts = nil
+        if projectUnavailable {
+            let q = Self.ask
+            snapshot.questions[0] = NativeQuestion(id: q.id, target: q.target, kind: q.kind,
+                text: q.text, status: "unavailable", choices: q.choices)
+            let row = Self.question
+            rows[0] = NativeEvent(id: row.id, origin: row.origin, category: row.category, kind: row.kind,
+                status: "unavailable", text: row.text + "\n\n" + reason, actor: row.actor, actorID: row.actorID,
+                parentID: row.parentID, correlationID: row.correlationID, questionID: row.questionID)
+            snapshot.inboxCounts = NativeEventCounts(questions: 0, approvals: 1, results: 1)
+        }
         advance()
     }
 
@@ -78,6 +96,7 @@ private actor InboxPeer: NativeHostTransport {
         advance()
     }
 
+    func setPrompt(_ question: NativeQuestion) { snapshot.questions = [question] }
     func disconnect() { disconnected = true }
     func holdNextPage() { holdRead = true }
 
@@ -226,6 +245,10 @@ struct OrbitInboxTests {
         #expect(Peer.result.evidence(in: snapshot) == nil)
         let accepted = Peer.event("result", id: "reviewed", status: "delivered", evidenceID: "e1")
         #expect(accepted.inboxStatus == "Verified · Accepted by parent")
+        var personal = accepted
+        personal.acceptedByUser = true
+        #expect(personal.inboxStatus == "Verified · Accepted by you")
+        #expect(personal.acceptanceLabel == "Accepted by you")
         let answer = Peer.event("activity", id: "decision", kind: "decision", actor: "human", questionID: "same")
         let reply = Peer.event("activity", id: "reply", kind: "reply", questionID: "same")
         let wrong = Peer.event("activity", id: "other", origin: Peer.other, kind: "reply", questionID: "same")
@@ -244,6 +267,76 @@ struct OrbitInboxTests {
         #expect(selection.matches(Peer.question))
     }
 
+    @Test func disappearingFilteredRowRestoresFocusToASurvivingNeighbor() {
+        let another = Peer.event("permission", id: "p2", status: "pending")
+        let approved = Peer.event("permission", id: "p", status: "resolved")
+        func pending(_ rows: [NativeEvent]) -> InboxListProjection {
+            InboxListProjection(category: .permission, search: "pending", rows: rows, requests: [], snapshot: nil)
+        }
+        let before = pending([Peer.question, Peer.permission, another])
+        #expect(before.focus(after: "p", previous: before) == "p")
+        #expect(pending([approved, another]).focus(after: "p", previous: before) == "p2")
+        #expect(pending([Peer.permission]).focus(after: "p2", previous: before) == "p")
+        #expect(pending([approved]).focus(after: "p", previous: before) == nil)
+    }
+
+    @Test func onlyApplicationProposalsCanFollowAnOrdinaryMainTurnChange() {
+        let target = AgentFixture.target("main", turn: "previous")
+        let actor = NativeApplicationAction(id: "proposal", actor: "Main", operation: "set",
+                                            conversationID: "main", requesterID: "main")
+        let event = NativeEvent(id: "app", origin: target, target: target, category: "permission", kind: "application",
+                                status: "pending", text: "Change a preference", actor: "agent", actorID: "main",
+                                correlationID: "proposal", applicationAction: actor)
+        let selection = InboxSelection(event: event, question: nil)
+        var row = event
+        row.target = AgentFixture.target("main")
+        #expect(selection.acceptsTarget(row))
+        row.applicationAction?.validation = "No longer available"
+        #expect(selection.acceptsTarget(row))
+        for target in [AgentFixture.target("leaf"), AgentFixture.target("main", revision: 3),
+                       AgentFixture.target("main", owner: "other"), AgentFixture.target("main", generation: 2),
+                       AgentFixture.target("main", execution: "new")] {
+            row.target = target
+            #expect(!selection.acceptsTarget(row))
+        }
+        row.target = AgentFixture.target("main")
+        row.applicationAction?.requesterID = "different"
+        #expect(!selection.acceptsTarget(row))
+        var permission = Peer.permission
+        permission.target = AgentFixture.target("other", turn: "next")
+        #expect(!InboxSelection(event: Peer.permission, question: Peer.permit).acceptsTarget(permission))
+    }
+
+    @Test(arguments: ["once", "session", "approved", "denied", "expired"])
+    func permissionHistoryDoesNotInferExecutionOrNeedActivityRows(_ scope: String) async throws {
+        let decision = scope == "expired" ? nil : scope
+        let audit = NativePermissionAudit(choice: decision, decidedAtMs: decision == nil ? nil : 1_000, closedAtMs: 2_000)
+        let event = NativeEvent(id: "prompt", origin: Peer.other, category: "permission", kind: "permission",
+                                status: "resolved", text: "Use tool?", actor: "provider",
+                                correlationID: "correlation", questionID: "codex-input.mcp-scope.example", permissionAudit: audit)
+        let expected = ["once": "Allowed once", "session": "Allowed for session", "approved": "Approved",
+                        "denied": "Declined", "expired": "Closed · No decision recorded"]
+        #expect(event.inboxStatus == expected[scope])
+        let peer = Peer(rows: [event], more: false)
+        let workspace = try await workspace(peer)
+        let feed = workspace.host.events
+        await feed.refresh(category: "permission")
+        feed.pin(event)
+        let selected = try #require(feed.detail)
+        #expect(feed.rows == [event])
+        #expect(selected.permissionAudit == audit)
+        #expect(feed.question(for: selected) == nil)
+        let view = HostedView(OrbitInboxDetail(workspace: workspace, selection: .init(event: selected, question: nil),
+                                               busy: false, mark: { _, _ in Issue.record("Unexpected mark") })
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "typed decision retained in Approvals") {
+            view.displayedText(audit.decision ?? "No decision recorded") != nil
+        }
+        #expect(!view.widgetElements().contains { $0.id == "chat-allow" || $0.id == "chat-decline" })
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func reusedPermissionIDRequiresOriginalTurnAndCorrelation() {
         let prompt = Peer.permission
         let matching = Peer.event("activity", id: "resolved", origin: Peer.other,
@@ -258,6 +351,77 @@ struct OrbitInboxTests {
         legacy.correlationID = nil
         unrelated.correlationID = nil
         #expect(legacy.responses(in: [unrelated]).isEmpty)
+    }
+
+    @Test func closedParentPreservesQuestionHistoryAndLiveProviderActions() async throws {
+        let peer = Peer()
+        let workspace = try await workspace(peer)
+        let chat = workspace.chat
+        let state = chat.inboxDecisions
+        let feed = workspace.host.events
+        await feed.refresh()
+        feed.pin(Peer.question)
+        let selection = InboxSelection(event: Peer.question, question: Peer.ask)
+        let review = InboxReview(selection: selection, feed: feed)
+        try #require(review.accepts(Peer.ask))
+        chat.saveReplyDraft("Print", for: Peer.ask)
+        let reason = "The parent task is closed. Reopen it before answering."
+
+        // A reporting blocker already invalidates an old pending projection.
+        await peer.blockReporting(reason, projectUnavailable: false)
+        await workspace.host.refresh()
+        let pending = try #require(chat.snapshot)
+        let agent = try #require(chat.agent(for: Peer.leaf))
+        #expect(Peer.ask.answerBlocker(for: agent) == reason)
+        #expect(!pending.actionable(Peer.ask))
+        #expect(QuestionsWidgetItem.open(in: pending).isEmpty)
+        #expect(!state.canRespond(Peer.ask, via: chat))
+        #expect(feed.displayedQuestion(for: Peer.question) == nil)
+        #expect(feed.counts.questions == 0 && feed.counts.approvals == 1)
+        #expect(workspace.inbox.pendingCount(for: Peer.leaf, in: workspace) == 0)
+        #expect(workspace.inbox.pendingCount(for: Peer.other, in: workspace) == 1)
+        #expect(throws: WorkspaceFailure.self) { try AgentAnswers.payload(Peer.ask, text: "Print", in: pending) }
+        let portfolio = try PortfolioSnapshot(native: pending, home: AgentFixture.home)
+        #expect(portfolio.attention.isEmpty)
+        #expect(portfolio.tasks.flatMap(\.decisions).map(\.state) == ["unavailable"])
+        await state.submit(.answer("Print"), for: Peer.ask, via: chat)
+        #expect(await peer.writes.isEmpty)
+
+        // The pinned review updates to the remedy without acquiring a fresh target.
+        await peer.blockReporting(reason, projectUnavailable: true)
+        await workspace.host.refresh()
+        await feed.refresh()
+        let unavailable = try #require(selection.current(in: feed))
+        #expect(unavailable.text.hasSuffix(reason))
+        #expect(!unavailable.inboxPriority && unavailable.inboxStatus == "Unavailable")
+        #expect(!selection.acceptsTarget(unavailable))
+        #expect(!review.accepts(Peer.ask))
+        #expect(chat.questions(for: agent).first?.status == "unavailable")
+        #expect(chat.replyDraft(for: Peer.ask) == "Print")
+        #expect(feed.counts.questions == 0 && feed.counts.approvals == 1)
+        #expect(feed.question(for: Peer.permission) == Peer.permit)
+        #expect(state.canRespond(Peer.permit, via: chat))
+        await state.submit(.permission(false), for: Peer.permit, via: chat)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["decide"])
+        #expect(writes.first?.allow == false)
+    }
+
+    @Test func codexInputDoesNotNeedAnOpenParentReportingPath() throws {
+        var snapshot = AgentFixture.snapshot()
+        let target = AgentFixture.target("scope")
+        let index = try #require(snapshot.agents.firstIndex { $0.target == target })
+        snapshot.agents[index].reportingBlocker = "Parent closed"
+        let input = NativeQuestion(id: "codex-input.prompt", target: target, kind: "question",
+                                   text: "Enter input", status: "pending")
+        let permission = NativeQuestion(id: "codex-input.mcp-scope.request", target: target, kind: "permission",
+                                        text: "Use tool?", status: "pending")
+        snapshot.questions = [input, permission]
+        #expect(snapshot.actionable(input))
+        #expect(snapshot.actionable(permission))
+        let answer = try AgentAnswers.payload(input, text: "Data", in: snapshot)
+        #expect(answer.questionID == input.id)
+        #expect(throws: WorkspaceFailure.self) { try AgentAnswers.payload(permission, text: "Data", in: snapshot) }
     }
 
     @Test func exactChoiceAndPermissionNeverCrossEvenWithMatchingIDs() async throws {
@@ -281,6 +445,30 @@ struct OrbitInboxTests {
         #expect(calls[0].text == "Web")
         #expect(calls[1].allow == false && calls[1].text == nil)
         #expect(calls.allSatisfy { $0.questionID == "same" })
+    }
+
+    @Test(arguments: ["once", "session", "deny"])
+    func codexScopedConsentRequiresExplicitChoice(_ scope: String) async throws {
+        let prompt = NativeQuestion(id: "codex-input.mcp-scope.request", target: AgentFixture.target("main"),
+                                    kind: "permission", text: "Use this tool?", status: "pending")
+        let peer = Peer()
+        await peer.setPrompt(prompt)
+        let workspace = try await workspace(peer)
+        let chat = workspace.chat
+        let view = HostedView(OrbitInboxPermission(question: prompt, controller: chat)
+            .environment(\.accessibilityEnabled, true), width: 480, height: 100)
+        defer { view.close() }
+        await chat.inboxDecisions.submit(.prompt("session"), for: prompt, via: chat)
+        #expect(await peer.writes.isEmpty)
+        #expect(!view.widgetElements().contains { $0.id == "codex-input-field" })
+        let label = scope == "deny" ? "Decline" : (scope == "once" ? "Allow once" : "Allow for session")
+        try await view.pressWidget(label)
+        try await view.wait(for: "confirmed scope") { chat.snapshot?.questions.isEmpty == true }
+        let writes = await peer.writes
+        try #require(writes.count == 1)
+        #expect(writes.first?.op == (scope == "deny" ? "decide" : "answer"))
+        #expect(writes.first?.text == (scope == "deny" ? nil : scope))
+        #expect(writes.first?.allow == (scope == "deny" ? false : nil))
     }
 
     @Test func unconfirmedReplyRequiresExplicitReadBeforeRetry() async throws {
@@ -375,10 +563,10 @@ struct OrbitInboxTests {
             view.views(NSScrollView.self).first { $0.bounds.width > 500 }
         }
         func editor() -> NSView? {
-            if let field = view.views(NSTextField.self).first(where: { $0.isEditable && $0.stringValue == draft }) {
+            if let field = view.inboxSheetViews.compactMap({ $0 as? NSTextField }).first(where: { $0.isEditable && $0.stringValue == draft }) {
                 return field
             }
-            return view.views(NSTextView.self).first { $0.isEditable && $0.string == draft }
+            return view.inboxSheetViews.compactMap { $0 as? NSTextView }.first { $0.isEditable && $0.string == draft }
         }
         try await view.wait(for: "loaded Inbox") {
             feed.isCurrent && scroll() != nil && (!openQuestion || (feed.detail == Peer.question && editor() != nil))
@@ -572,18 +760,19 @@ struct OrbitInboxTests {
         let detail = HostedView(OrbitInbox(workspace: live), width: 470, height: 490)
         defer { detail.close() }
         try await detail.wait(for: "notice opened original decision") {
-            live.inbox.routeKey == nil && detail.displayedText(Peer.ask.text) != nil
+            live.inbox.routeKey == nil && detail.inboxSheetShows(Peer.ask.text)
         }
         #expect(await other.writes.isEmpty)
     }
 
-    private func openOlderDetail(_ event: NativeEvent) async throws -> (Peer, Workspace, HostedView<OrbitInbox>) {
+    private func openOlderDetail(_ event: NativeEvent) async throws -> (Peer, Workspace, HostedView<AnyView>) {
         var history = (0..<120).map { Peer.event("activity", id: "private-\($0)", kind: "assignment") }
         history[110] = event
         let peer = Peer(rows: history, more: false)
         let workspace = try await workspace(peer)
         let feed = workspace.host.events
-        let view = HostedView(OrbitInbox(workspace: workspace), width: 768, height: 620)
+        let view = HostedView(AnyView(OrbitInbox(workspace: workspace).environment(\.accessibilityEnabled, true)),
+                              width: 768, height: 620)
         do {
             try await view.wait(for: "three pages including the older row") {
                 feed.rows.count == 120 && view.views(NSScrollView.self).contains { $0.bounds.width > 500 }
@@ -592,8 +781,10 @@ struct OrbitInboxTests {
             let frame = view.host.convert(scroll.bounds, from: scroll)
             try view.click(CGPoint(x: frame.midX, y: frame.minY + 66))
             try await view.wait(for: "opened older detail") {
-                view.displayedText(event.category == "permission" ? Peer.permit.text : event.text) != nil
+                view.inboxSheetShows(event.category == "permission" ? Peer.permit.text : event.text)
             }
+            #expect(view.views(NSScrollView.self).contains { $0 === scroll })
+            #expect(view.window.attachedSheet?.defaultButtonCell == nil)
             return (peer, workspace, view)
         } catch {
             view.close()
@@ -621,8 +812,18 @@ struct OrbitInboxTests {
         #expect(calls.filter { $0.op == "mark_event" }.map(\.marker) == ["read", "acknowledged"])
         #expect(calls.compactMap(\.before) == ["40", "80"])
         #expect(calls.compactMap(\.selected).allSatisfy { $0.id == Peer.result.id && $0.origin == Peer.leaf })
-        try view.click(CGPoint(x: 29, y: 32))
-        try await view.wait(for: "Back cleared detail binding") { feed.detail == nil }
+        try await view.pressInboxButton("orbit-inbox-detail-close")
+        try await view.wait(for: "Close cleared pin and restored all loaded pages") {
+            view.window.attachedSheet == nil && feed.isCurrent && feed.detail == nil && feed.rows.count == 120
+        }
+        // Restoring the list can read another page. It must never replay
+        // the evidence fetch or either receipt for the pinned result.
+        let afterClose = await peer.calls
+        #expect(afterClose.filter { $0.op == "read_evidence" }.map(\.target) == [Peer.leaf])
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["mark_event", "mark_event"])
+        #expect(writes.map(\.marker) == ["read", "acknowledged"])
+        #expect(writes.allSatisfy { $0.eventID == Peer.result.id })
     }
 
     @Test func olderPermissionSurvivesUnrelatedCursorButLosesAuthorityOnWithdrawal() async throws {
@@ -705,6 +906,39 @@ struct OrbitInboxTests {
         try await view.wait(for: "Inbox from status menu") { opens == 1 && workspace.sheet != nil }
         #expect(workspace.attentionCount == 3)
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func applicationAndModelNoticesStayPrivateAndFollowTheirOwnResolution() async throws {
+        let domain = "Multplx.InboxTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var sent = [UNNotificationRequest]()
+        var removed = [String]()
+        let delivery = Notices.Delivery(available: true, authorize: { true }, add: { sent.append($0) },
+                                        remove: { removed += $0 })
+        let notices = Notices(defaults: defaults, delivery: delivery)
+        let model = NativeModelRequest(id: "private-task", revision: "1", target: Peer.leaf,
+                                      items: [], options: [])
+        let change = WorkspaceNotice.application(home: "private-home", id: "private-proposal")
+        let choose = WorkspaceNotice.model(model)
+        notices.updateModels([choose])
+        notices.updateApplications([change])
+        #expect(sent.isEmpty)
+        await notices.setEnabled(true)
+        notices.updateApplications([change])
+        try await waitForDelivery { sent.count == 2 }
+        #expect(sent.allSatisfy { !$0.identifier.contains("private") && !$0.content.body.contains("private") })
+        #expect(Set(sent.compactMap { $0.content.userInfo["task"] as? String }) ==
+                Set([change.inboxRoute, choose.inboxRoute].compactMap { $0 }))
+        #expect(InboxCategory(route: change.inboxRoute ?? "") == .permission)
+        #expect(InboxCategory(route: choose.inboxRoute ?? "") == .question)
+        let restarted = Notices(defaults: defaults, delivery: delivery)
+        restarted.updateApplications([])
+        restarted.updateModels([choose])
+        #expect(removed == [change.key])
+        restarted.updateModels([])
+        #expect(removed == [change.key, choose.key])
+        #expect(sent.count == 2)
     }
 
     @Test func quietResultsAreDeduplicatedAcrossNewSnapshotsAndRestart() async throws {

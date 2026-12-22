@@ -109,6 +109,56 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
     }
 
+    @Test func librarySearchStaysInPlaceWhenARefreshFailsAndRecovers() async throws {
+        let scan = try libraryScan([libraryRow("draft-notes")])
+        let peer = ExtensionSettingsPeer([scan, .rejected, scan])
+        let host = await peer.connect()
+        let domain = "LibraryRefreshSearch." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        model.query = "notes"
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
+            .padding(16).astraPanel().defaultAppStorage(defaults), width: 840, height: 640)
+        defer { view.close() }
+        func field() -> NSTextField? { view.views(NSTextField.self).first(where: \.isEditable) }
+        try await view.wait(for: "loaded search") { model.current(host) && field()?.stringValue == "notes" }
+        let search = try #require(field())
+        try #require(view.window.makeFirstResponder(search))
+        let editor = try #require(search.currentEditor() as? NSTextView)
+        let range = NSRange(location: 3, length: 0)
+        editor.setSelectedRange(range)
+        let initial = search.convert(search.bounds, to: view.host)
+        func checkEditor() {
+            #expect(field() === search && view.window.firstResponder === editor)
+            #expect(search.convert(search.bounds, to: view.host) == initial)
+            #expect(editor.string == "notes" && editor.selectedRange() == range)
+        }
+
+        await model.scan(host: host)
+        try await view.wait(for: "actionable refresh failure") {
+            model.error != nil && view.widgetElements().contains {
+                $0.id == "library-scan" && $0.isEnabled && $0.label == "Rescan"
+            }
+        }
+        checkEditor()
+        await model.scan(host: host)
+        try await view.wait(for: "normal refresh action") {
+            model.current(host) && model.error == nil && view.widgetElements().contains {
+                $0.id == "library-scan" && $0.isEnabled && $0.label == "Refresh providers and local tools"
+            }
+        }
+        checkEditor()
+        editor.insertText("ic", replacementRange: editor.selectedRange())
+        try await view.wait(for: "typing at the original caret") { model.query == "notices" }
+        #expect(await peer.kinds == ["library_scan", "library_scan", "library_scan"])
+    }
+
     @Test func librarySearchKeepsItsEditorWhileTypingAndNarrowingTheWindow() async throws {
         let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("project-api")])])
         let host = await peer.connect()
@@ -459,7 +509,7 @@ extension ExtensionSettingsTests {
         #expect(await peer.kinds == ["library_scan"])
     }
 
-    @Test func libraryKeepsOnlySameScopeUnchangedSelectionsOnRescan() async throws {
+    @Test func libraryKeepsIntentAndReviewsOnlyUnchangedSelectionsOnRescan() async throws {
         let service = libraryRow("service", kind: "mcp", environment: ["KEY"])
         var skill = libraryRow("skill")
         let scan = try libraryScan([service, skill])
@@ -477,9 +527,9 @@ extension ExtensionSettingsTests {
         await peer.advance()
         await host.refresh()
         await model.scan(host: host)
-        #expect(model.selected.count == 1 && model.approvals.isEmpty && !model.reviewing)
+        #expect(model.selected.count == 2 && model.approvals.isEmpty && model.reviewing)
+        #expect(model.review.count == 1 && model.held["codexskill"] != nil)
         #expect(model.review.first?.choice.providers == ["cursor"])
-        model.beginReview()
         #expect(!model.canApply)
         await model.scan(host: host, project: "other")
         #expect(model.selected.isEmpty)
@@ -499,11 +549,15 @@ extension ExtensionSettingsTests {
             model.beginReview()
             await model.apply(host: host)
             #expect(model.error?.contains("Rescan") == true)
-            #expect(model.catalog == nil && model.target == nil && !model.reviewing)
+            #expect(model.catalog != nil && model.target == nil && !model.reviewing)
+            #expect(model.held.count == 1 && !model.canApply)
+            #expect(model.review.isEmpty && model.approvals.isEmpty)
         }
         await model.scan(host: host)
         #expect(model.error?.contains("fixture-secret") == false)
-        #expect(model.catalog == nil)
+        #expect(model.catalog?.items.count == 2 && model.target == nil)
+        #expect(model.held.count == 1 && !model.canApply)
+        #expect(await peer.kinds == ["library_scan", "library_apply", "library_scan", "library_apply", "library_scan"])
     }
 }
 
@@ -1087,6 +1141,7 @@ extension ExtensionSettingsTests {
         #expect(model.visible.last?.status == "Needs verification")
         #expect(model.review.map(\.item.name) == ["local-file"])
         #expect(model.discoveryNotice?.contains("access changed") == true)
+        #expect(model.selected.count == 3 && model.held.count == 2)
         #expect(await peer.kinds == ["library_scan", "discovery", "library_list", "discovery", "library_list"])
         let calls = await peer.calls
         let full = try #require(JSONSerialization.jsonObject(with: calls[1]) as? [String: Any])
@@ -1111,5 +1166,575 @@ extension ExtensionSettingsTests {
         let receipt = try await library.value
         #expect(receipt.id == composer.id)
         #expect(await peer.kinds == ["discovery"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryLargeReviewSurvivesUnavailableSourceAndReconnection() async throws {
+        var rows = (0..<90).map { libraryRow("entry-\($0)") }
+        rows[3]["kind"] = "mcp"
+        rows[3]["source_values"] = true
+        let original = try libraryScan(rows)
+        rows[3]["revision"] = "changed"
+        rows.remove(at: 12)
+        let updated = try libraryScan(rows)
+        let peer = ExtensionSettingsPeer([original, updated, .saved, updated])
+        let host = await peer.connect()
+        let model = host.toolDiscovery.library
+        await model.scan(host: host, project: "fixture")
+        model.source = "codex"
+        model.query = "entry-"
+        model.filters.provider = "codex"
+        model.selectAll()
+        model.customize(.init(destinations: ["codex"], recipients: ["reviewer"]))
+        model.movePage(1)
+        let anchor = try #require(model.pageItems.last)
+        model.anchor = anchor.id
+        model.toggleDetails(anchor)
+        model.accessExpanded.insert(anchor.id)
+        model.beginReview()
+        model.reviewAnchor = anchor.id
+        model.approvals.insert("codexentry-3")
+        #expect(model.canApply)
+        await peer.advance(readOnly: true)
+        await host.refresh()
+        await model.scan(host: host, project: model.projectID)
+        #expect(model.catalog?.items.count == 90 && model.selected.count == 90)
+        #expect(model.reviewing && !model.canApply && model.approvals.isEmpty)
+        model.customize(.init(destinations: ["cursor"], recipients: ["implementer"]), item: anchor)
+        await model.apply(host: host)
+        #expect(await peer.kinds == ["library_scan"])
+        await peer.advance()
+        await host.refresh()
+        await model.scan(host: host, project: model.projectID)
+        #expect(model.selected.count == 90 && model.reviewing && model.review.count == 88)
+        #expect(model.review.last?.choice.providers == ["cursor"])
+        #expect(model.review.last?.choice.roles == ["implementer"])
+        #expect(model.held["codexentry-3"]?.reason.contains("configuration") == true)
+        #expect(model.held["codexentry-12"]?.reason.contains("inventory") == true)
+        #expect(model.projectID == "fixture" && model.query == "entry-" && model.source == "codex")
+        #expect(model.filters.provider == "codex" && model.page == 1 && model.anchor == anchor.id)
+        #expect(model.expanded.contains(anchor.id) && model.accessExpanded.contains(anchor.id))
+        #expect(model.reviewAnchor == anchor.id && model.canApply)
+        await model.apply(host: host)
+        let calls = await peer.calls
+        let choices = try #require(try extensionAction(calls[2])["choices"] as? [[String: Any]])
+        let sent = Set(choices.compactMap { $0["id"] as? String })
+        #expect(sent.count == 88 && !sent.contains("codexentry-3") && !sent.contains("codexentry-12"))
+        #expect(model.selected.count == 2 && model.held.count == 2)
+        model.includeForReview("codexentry-3")
+        model.beginReview()
+        #expect(model.review.count == 1 && !model.canApply && model.pendingApproval?.id == "codexentry-3")
+        #expect(model.review.first?.choice.revision == "changed" && model.review.first?.choice.roles == ["reviewer"])
+    }
+
+    @Test func libraryDiscoveryPublishesHealthyResultsWithoutClosingReview() async throws {
+        let began = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let local = libraryRow("local-tool")
+        let available = nativeLibraryRow("remote")
+        let peer = ExtensionSettingsPeer([
+            try libraryScan([local]), .heldDiscovery(began.continuation, resume.stream),
+            .catalog(#"{"native_discovery":{"codex":"slow"},"native_revision":"partial"}"#),
+            try libraryScan([available]), try libraryScan([available])
+        ], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let discovery = Task { await model.discover(host: host, force: true) }
+        for await _ in began.stream { break }
+        defer { resume.continuation.finish() }
+        model.selectAll()
+        model.beginReview()
+        #expect(model.canApply && model.refreshing && model.review.count == 1)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.visible.count < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.visible.map(\.name) == ["local-tool", "remote"])
+        #expect(model.statuses["codex"] == "slow" && model.refreshing)
+        #expect(model.canApply && model.review.count == 1)
+        resume.continuation.finish()
+        await discovery.value
+        #expect(!model.refreshing && model.canApply)
+        #expect(await peer.kinds == ["library_scan", "discovery", "native_progress", "library_list", "library_list"])
+    }
+
+    @Test func libraryAgentAccessAndImportLimitsRemainIndependent() async throws {
+        var file = libraryRow("linked", kind: "mcp", blocked: "Provider restrictions")
+        file["plugin"] = "Example plugin"
+        file["id"] = "file"
+        file["native_hint"] = "codexlinked"
+        var native = nativeLibraryRow("linked", kind: "mcp")
+        native["origin"] = "organization"
+        native["effective"] = ["available": ["main"], "restricted": ["child"]]
+        var preview = nativeLibraryRow("unverified", kind: "mcp")
+        var fields = try #require(preview["native"] as? [String: Any])
+        fields["preview"] = true
+        preview["native"] = fields
+        let peer = ExtensionSettingsPeer([try libraryScan([file, native, preview])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let local = try #require(model.item(id: "file"))
+        let remote = try #require(model.nativeMatch(for: local))
+        let root = try #require(host.snapshot?.main)
+        let child = try #require(host.snapshot?.agents.first { $0.id == "child" })
+        #expect(local.status == "Provider plugin" && local.compatible.isEmpty && !local.canUse(in: root))
+        #expect(remote.status == "Available natively" && remote.management.contains("organization"))
+        #expect(remote.canUse(in: root) && !remote.canUse(in: child))
+        #expect(remote.accessStatus(for: child) == "restricted")
+        let provisional = try #require(model.item(id: "codexunverified"))
+        #expect(provisional.status == "Discovering…" && provisional.compatible.isEmpty && !provisional.canUse(in: root))
+        model.selectAll()
+        #expect(model.review.map(\.item.id) == [remote.id])
+    }
+
+    @Test func libraryStaleInventoryNeverSendsCachedConsent() async throws {
+        var file = libraryRow("server", kind: "mcp", environment: ["VARIABLE"])
+        let original = try libraryScan([file])
+        file["environment"] = ["NEW_VARIABLE"]
+        let peer = ExtensionSettingsPeer([original, try libraryScan([file])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.beginReview()
+        model.approvals.insert("codexserver")
+        #expect(model.canApply && model.current(host))
+        await peer.inventoryChanged(application: 2)
+        await host.refresh()
+        #expect(!model.current(host))
+        await model.apply(host: host)
+        await model.scan(host: host)
+        #expect(model.held["codexserver"] != nil && model.approvals.isEmpty && !model.canApply)
+        model.includeForReview("codexserver")
+        #expect(model.pendingApproval?.environment == ["NEW_VARIABLE"])
+        #expect(await peer.kinds == ["library_scan", "library_scan"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryAuthoritativeListReplacesSavedRowsAndClearsStaleWarnings() async throws {
+        let a = libraryRow("removed", imported: true, enabled: true)
+        var b = libraryRow("edited", imported: true, enabled: true)
+        let candidate = libraryRow("independent")
+        let body: [String: Any] = [
+            "items": [a, b, candidate], "warnings": ["Check local file", "Unavailable provider"], "file_warning_count": 1,
+            "native_discovery": ["codex": "partial"], "native_full_catalog": ["codex": true],
+            "native_catalog_observed_at": ["codex": 42]
+        ]
+        let first = ExtensionSettingsPeer.Response.catalog(
+            String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+        b["revision"] = "edited"
+        let c = libraryRow("added", imported: true, enabled: true)
+        let peer = ExtensionSettingsPeer([first, try libraryScan([b, c])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        #expect(model.catalog?.directoryStatus(provider: "codex").hasPrefix("Partial") == true)
+        model.selectAll()
+        model.beginReview()
+        await peer.inventoryChanged(native: 3)
+        await host.refresh()
+        #expect(!model.current(host))
+        await model.refreshNative(host: host)
+        #expect(model.current(host))
+        #expect(model.visible.map(\.name) == ["edited", "added", "independent"])
+        #expect(model.catalog?.warnings == ["Check local file"])
+        #expect(Set(model.held.keys) == Set(["codexedited", "codexremoved"]))
+        #expect(model.review.map(\.item.id) == ["codexindependent"])
+        #expect(await peer.kinds == ["library_scan", "library_list"])
+    }
+
+    @Test func libraryProjectDraftRestoresIntentButNeverConsent() async throws {
+        var rows = (0..<35).map { libraryRow("saved-\($0)") }
+        rows[0]["source_values"] = true
+        rows[0]["kind"] = "mcp"
+        let scan = try libraryScan(rows)
+        let peer = ExtensionSettingsPeer([scan, scan, scan, scan])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.query = "saved-"
+        model.source = "codex"
+        model.filters.provider = "claude"
+        model.selectCompatible()
+        model.customize(.init(destinations: ["claude"], recipients: ["reviewer"]))
+        let first = try #require(model.visible.first)
+        model.toggleDetails(first)
+        model.anchor = first.id
+        model.beginReview()
+        model.approvals.insert(first.id)
+        #expect(model.canApply)
+        await model.scan(host: host, project: "fixture")
+        #expect(model.selected.isEmpty && model.query.isEmpty && model.approvals.isEmpty)
+        model.query = "saved-34"
+        model.selectCompatible()
+        await model.scan(host: host)
+        #expect(model.selected.count == 35 && model.reviewing && model.held.isEmpty)
+        #expect(model.query == "saved-" && model.source == "codex" && model.filters.provider == "claude")
+        #expect(model.commonAccess?.providers == ["claude"] && model.commonAccess?.roles == ["reviewer"])
+        #expect(model.expanded.contains(first.id) && model.anchor == first.id)
+        #expect(!model.canApply && model.approvals.isEmpty && model.pendingApproval?.id == first.id)
+        await model.scan(host: host, project: "fixture")
+        #expect(model.query == "saved-34" && model.selected.count == 1 && !model.reviewing)
+        #expect(model.review.first?.item.name == "saved-34")
+    }
+
+    @Test func libraryStaleScanRetriesAndReconcilesWorkerOnlyChanges() async throws {
+        let began = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        var row = nativeLibraryRow()
+        row["effective"] = ["available": ["main"]]
+        let initial = try libraryScan([row])
+        row["effective"] = ["available": ["main", "child"]]
+        let peer = ExtensionSettingsPeer([initial, .heldStale(began.continuation, resume.stream),
+                                          initial, try libraryScan([row])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.beginReview()
+        let scan = Task { await model.scan(host: host) }
+        for await _ in began.stream { break }
+        await peer.inventoryChanged(native: 1)
+        await host.refresh()
+        await model.refreshNative(host: host)
+        #expect(model.reviewing && model.scanning && !model.canApply)
+        resume.continuation.finish()
+        await scan.value
+        #expect(model.current(host) && model.canApply && model.error == nil)
+        let version = LibraryVersion(host)
+        await peer.changeRole("reviewer")
+        await host.refresh()
+        #expect(LibraryVersion(host) != version && !model.current(host))
+        await model.refreshNative(host: host)
+        #expect(model.current(host) && model.canApply)
+        #expect(model.review.first?.item.effective?["available"] == ["main", "child"])
+        #expect(await peer.kinds == ["library_scan", "library_scan", "library_scan", "library_list"])
+    }
+
+    @Test func libraryColdRestartRestoresOnlyIdenticalVerifiedNativeRows() async throws {
+        var rows = (0..<32).map { nativeLibraryRow("native-\($0)") }
+        let initial = try libraryScan(rows)
+        rows[0]["revision"] = "changed"
+        let peer = ExtensionSettingsPeer([initial, try libraryScan([]), try libraryScan(rows)], discoveryAccount: "fixture")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.beginReview()
+        await peer.advance()
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.held.count == 32 && model.review.isEmpty && model.reviewing && !model.canApply)
+        await model.refreshNative(host: host)
+        #expect(model.review.count == 31 && model.selected.count == 32 && model.canApply)
+        #expect(model.held.count == 1 && model.held["codexnative-0"]?.reason.contains("configuration") == true)
+    }
+
+    @Test(arguments: [false, true])
+    func librarySavedOnlyRulesWaitForVerifiedBulkReview(accountless: Bool) async throws {
+        var rows = (0..<36).map { nativeLibraryRow("rule-\($0)", saved: true) }
+        let original = try libraryScan(rows)
+        let pending = try libraryScan(rows.map { row in
+            var rule = row
+            rule["saved_only"] = true
+            rule["enabled"] = false
+            rule["blocked"] = "Refresh provider access."
+            rule["native"] = ["provider": "codex", "selectable": false, "restricted": false, "partial": true] as [String: Any]
+            return rule
+        })
+        rows[0]["revision"] = "new"
+        rows[1]["project_id"] = "another"
+        rows[2]["blocked"] = "Access revoked"
+        rows[3]["roles"] = ["implementer"]
+        let peer = ExtensionSettingsPeer([original, pending, pending, pending, try libraryScan(rows), pending, original],
+                                         discoveryAccount: "original")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.customize(.init(destinations: ["codex"], recipients: ["researcher"]))
+        model.beginReview()
+        try #require(model.review.count == rows.count && model.canApply)
+        await peer.advance()
+        if accountless { await peer.switchAccount(nil) }
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.reviewing && !model.canApply && model.held.count == rows.count)
+        if accountless {
+            await peer.switchAccount("original")
+            await host.refresh()
+        }
+        await model.scan(host: host)
+        await model.refreshNative(host: host)
+        #expect(model.review.isEmpty && !model.canApply && model.held.count == rows.count)
+        #expect(model.held.values.allSatisfy { $0.interrupted && $0.original.active })
+        await model.apply(host: host)
+        await model.refreshNative(host: host)
+        #expect(model.selected.count == rows.count && model.review.count == 32 && model.canApply)
+        #expect(model.commonAccess?.roles == ["researcher"])
+        #expect(Set(model.held.keys) == Set((0..<4).map { "codexrule-\($0)" }))
+        #expect(model.held.values.allSatisfy { !$0.interrupted })
+        await model.refreshNative(host: host)
+        #expect(model.review.isEmpty && !model.canApply)
+        await peer.switchAccount("replacement")
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.selected.isEmpty && model.held.isEmpty && !model.reviewing && !model.canApply)
+        #expect(await peer.kinds == ["library_scan", "library_scan", "library_scan", "library_list",
+                                     "library_list", "library_list", "library_scan"])
+    }
+
+    @Test func libraryLiveObservationDoesNotGrantOrRevokeAssignment() throws {
+        let agent = ChatFixture.agent(provider: "claude")
+        func tool(_ status: String, live: Bool, kind: String = "tool") throws -> Multplx.LibraryItem {
+            var row = nativeLibraryRow("directory", kind: kind)
+            row["source"] = "claude"
+            row["native"] = ["provider": "claude", "installed": true, "enabled": true, "authenticated": true,
+                             "accessible": true, "selectable": true, "restricted": false, "partial": false] as [String: Any]
+            row["effective"] = [status: [agent.id]]
+            row["live_chats"] = live ? [agent.id] : []
+            return try JSONDecoder().decode(Multplx.LibraryItem.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        for live in [false, true] {
+            let child = try tool("assigned", live: live)
+            #expect(child.liveChats?.contains(agent.id) == live)
+            #expect(child.canUse(in: agent) && child.status == "Assigned through provider")
+            #expect(ComposerChoice.choices([child], legacy: [], for: agent).first?.enabled == true)
+            let parent = try tool("limited", live: live, kind: "mcp")
+            #expect(!parent.canUse(in: agent) && parent.status == "Selected tools only")
+            for reason in ["needs_assignment", "restricted", "unknown", "ambiguous"] {
+                let blocked = try tool(reason, live: live)
+                #expect(!blocked.canUse(in: agent))
+                #expect(ComposerChoice.choices([blocked], legacy: [], for: agent).first?.enabled == false)
+            }
+        }
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func librarySameNameNeverSharesAuthorityOrResolvesAnAmbiguousProvider() async throws {
+        let first = nativeLibraryRow("lookup", kind: "mcp")
+        var second = first
+        second["id"] = "another-server"
+        var candidate = libraryRow("lookup", kind: "mcp", blocked: "Only in original plugin")
+        candidate["plugin"] = "Local"
+        candidate["id"] = "file"
+        candidate["native_hint"] = "codexlookup"
+        let peer = ExtensionSettingsPeer([try libraryScan([candidate, first, second])])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        let file = try #require(model.item(id: "file"))
+        #expect(model.nativeMatch(for: file) == nil)
+        let agent = try #require(host.snapshot?.main)
+        let choices = ComposerChoice.choices(model.visible, legacy: [], for: agent)
+        #expect(choices.count == 2 && choices.allSatisfy { !$0.enabled })
+        model.selectAll()
+        #expect(Set(model.selected.keys) == Set(["codexlookup", "another-server"]))
+    }
+
+    @Test func libraryIdleCheckUsesProgressTokenAndOnlyReadsChangedEvidence() async throws {
+        let initial = ExtensionSettingsPeer.Response.catalog(#"{"items":[],"warnings":[],"native_revision":"v1"}"#)
+        let same = ExtensionSettingsPeer.Response.catalog(#"{"native_discovery":{},"native_revision":"v1"}"#)
+        let changed = ExtensionSettingsPeer.Response.catalog(#"{"native_discovery":{},"native_revision":"v2"}"#)
+        let fresh = ExtensionSettingsPeer.Response.catalog(#"{"items":[],"warnings":[],"native_revision":"v2"}"#)
+        let peer = ExtensionSettingsPeer([initial, same, changed, fresh])
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        await model.checkForChanges(host: host)
+        #expect(await peer.kinds == ["library_scan", "native_progress"])
+        await model.checkForChanges(host: host)
+        #expect(model.catalog?.nativeRevision == "v2")
+        #expect(await peer.kinds == ["library_scan", "native_progress", "native_progress", "library_list"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test(arguments: ["original", "replacement"])
+    func libraryReverificationRetainsTheOriginalBindingAcrossAccountlessScans(returning: String) async throws {
+        var rows = (0..<32).map { nativeLibraryRow("saved-\($0)") }
+        let original = try libraryScan(rows)
+        rows[0]["revision"] = "changed"
+        let peer = ExtensionSettingsPeer([original, try libraryScan([]), original, try libraryScan(rows)],
+                                         discoveryAccount: "original")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.customize(.init(destinations: ["codex"], recipients: ["reviewer"]))
+        model.beginReview()
+        #expect(model.canApply)
+        await peer.switchAccount(nil)
+        await host.refresh()
+        #expect(host.snapshot?.providers.first?.state == "connecting")
+        #expect(host.snapshot?.providers.first?.account == nil)
+        await model.scan(host: host)
+        #expect(model.current(host) && model.reviewing && model.held.count == rows.count)
+        #expect(model.review.isEmpty && !model.canApply)
+        // Even a cached copy with the same ID must wait for account verification.
+        await model.scan(host: host)
+        model.includeForReview("codexsaved-1")
+        #expect(model.current(host) && model.held.count == rows.count && !model.canApply)
+        await model.apply(host: host)
+        await peer.switchAccount(returning)
+        await host.refresh()
+        await model.scan(host: host)
+        if returning == "original" {
+            #expect(model.selected.count == rows.count && model.review.count == rows.count - 1)
+            #expect(model.reviewing && model.canApply && model.held.count == 1)
+            #expect(model.commonAccess?.roles == ["reviewer"])
+            #expect(model.held["codexsaved-0"]?.reason.contains("configuration") == true)
+        } else {
+            #expect(model.selected.isEmpty && model.held.isEmpty && !model.reviewing)
+            #expect(model.review.isEmpty && !model.canApply)
+        }
+        #expect(await peer.kinds == Array(repeating: "library_scan", count: 4))
+    }
+
+    @Test func libraryReverificationDoesNotRestoreCredentialApproval() async throws {
+        let service = libraryRow("service", kind: "mcp", environment: ["INPUT"])
+        let scan = try libraryScan([service])
+        let peer = ExtensionSettingsPeer([scan, scan, scan], discoveryAccount: "original")
+        let host = await peer.connect()
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectAll()
+        model.beginReview()
+        model.approvals.insert("codexservice")
+        #expect(model.canApply)
+        await peer.switchAccount(nil)
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.held.count == 1 && model.approvals.isEmpty && !model.canApply)
+        await peer.switchAccount("original")
+        await host.refresh()
+        await model.scan(host: host)
+        #expect(model.review.count == 1 && model.held.isEmpty && model.approvals.isEmpty)
+        #expect(!model.canApply && model.pendingApproval?.id == "codexservice")
+    }
+}
+
+@MainActor private extension HostedView {
+    // The scroll area's navigation children omit static text. Hit-test
+    // across the named disclosure's row and require the matching AX status.
+    func showsLibraryStatus(_ status: String, for name: String, in elements: [HostedWidgetElement]) -> Bool {
+        guard let frame = elements.first(where: { $0.id == "library-details-" + name })?.frame else { return false }
+        let right = window.convertToScreen(host.convert(host.bounds, to: nil)).maxX
+        for x in stride(from: frame.maxX, to: right, by: NSFont.systemFontSize / 2) {
+            let hit = host.accessibilityHitTest(CGPoint(x: x, y: frame.midY)) as AnyObject
+            guard hit.accessibilityIdentifier?() == "library-status-" + name else { continue }
+            let value = (hit.accessibilityValue?() as Any?) as? String
+            return hit.accessibilityLabel?() == status || value == status
+        }
+        return false
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryMountedRowsFollowAssignmentsAcrossSections() async throws {
+        // Saving and removing assignments leave source IDs and revisions intact.
+        let names = ["build-notes", "project-check"]
+        let local = try libraryScan([libraryRow("archive", kind: "mcp")] + names.map { libraryRow($0) })
+        let managed = try libraryScan(names.map { libraryRow($0, imported: true, enabled: true) })
+        let provider = try libraryScan([nativeLibraryRow("extra", kind: "skill")])
+        let peer = ExtensionSettingsPeer([local, provider, .saved, managed, .saved, .saved, local])
+        let host = await peer.connect()
+        let domain = "LibraryAssignments." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
+            width: 820, height: 760)
+        defer { view.close() }
+
+        func shows(_ status: String, add: Bool) -> Bool {
+            let elements = view.widgetElements()
+            return names.allSatisfy { name in
+                view.showsLibraryStatus(status, for: name, in: elements)
+                    && elements.contains { $0.id == "library-add-" + name } == add
+            }
+        }
+        try await view.wait(for: "initial catalog") { model.current(host) }
+        view.window.setContentSize(CGSize(width: 340, height: 760))
+        func menu(_ title: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "library-filters" && $0.menuName == title }
+        }
+        try await view.wait(for: "compact filter menu") { menu("Filters") != nil && view.host.bounds.width == 340 }
+        let field = view.views(NSTextField.self).first(where: \.isEditable)
+        let search = try #require(field)
+        let initial = search.convert(search.bounds, to: view.host)
+        model.filters.origin = .files
+        try await view.wait(for: "local files filter") { menu("Local files") != nil }
+        #expect(model.pageItems.count == 3)
+        model.filters.type = "Skill"
+        await model.refreshNative(host: host)
+        try await view.wait(for: "combined filters after a provider refresh") {
+            menu("Local files, Skill") != nil
+        }
+        model.filters.compatibility = .compatible
+        let longTitle = "Local files, Skill, Compatible"
+        try await view.wait(for: "full accessible title in compact menu") { menu(longTitle) != nil }
+        #expect(search.convert(search.bounds, to: view.host) == initial)
+        let frame = try #require(menu(longTitle)?.frame)
+        #expect(view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil)).contains(frame))
+        model.filters.compatibility = nil
+        view.window.setContentSize(CGSize(width: 820, height: 760))
+        #expect(model.pageItems.map(\.name) == names)
+        try await view.wait(for: "available local tools") { shows("Available", add: true) }
+        model.selectAll()
+        model.beginReview()
+        try await view.pressWidget("Add")
+        try await view.wait(for: "enabled tools without stale Add actions") { shows("Enabled", add: false) }
+        model.selectAll()
+        model.removingSelection = true
+        try await view.pressWidget("Remove")
+        try await view.wait(for: "available sources after removal") { shows("Available", add: true) }
+        #expect(await peer.kinds == ["library_scan", "library_list", "library_apply", "library_scan",
+                                     "library_remove", "library_remove", "library_scan"])
+    }
+
+    @Test func libraryMountedRowReflectsProviderRefreshWithoutLeavingBrowse() async throws {
+        let sibling = nativeLibraryRow("draft-tool")
+        let peer = ExtensionSettingsPeer([
+            try libraryScan([nativeLibraryRow("lookup", authenticated: false), sibling]),
+            try libraryScan([nativeLibraryRow("lookup"), sibling])
+        ])
+        let host = await peer.connect()
+        let domain = "LibraryRefresh." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
+            width: 820, height: 760)
+        defer { view.close() }
+
+        func shows(_ status: String, retry: Bool) -> Bool {
+            let elements = view.widgetElements()
+            return view.showsLibraryStatus(status, for: "lookup", in: elements)
+                && elements.contains { $0.id == "library-recheck-lookup" } == retry
+        }
+        try await view.wait(for: "authorization required") { shows("Needs sign-in", retry: true) }
+        model.selectCompatible()
+        let draft = model.selected
+        try #require(draft.count == 1 && draft["codexdraft-tool"] != nil)
+        await model.refreshNative(host: host)
+        try await view.wait(for: "authorized tool without retry") { shows("Available natively", retry: false) }
+        #expect(model.selected == draft && model.held.isEmpty)
+        #expect(await peer.kinds == ["library_scan", "library_list"])
     }
 }

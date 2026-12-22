@@ -196,6 +196,13 @@ fn cancelled_orphan_requires_proof_and_never_creates_a_successor() {
     let lost = seed_with_cancellation(&tmp, true, Some(gone()), false, true, true);
     let cid = &lost.conversation_id;
     let mut host = open(&tmp);
+    let snapshot = host.snapshot();
+    let worker = snapshot
+        .agents
+        .iter()
+        .find(|a| a.target == host.store.state().chats[cid].agent.target)
+        .unwrap();
+    assert_eq!(worker.turn_verification, Some(TurnVerification::OwnerLost));
     let previous = &host.store.state().chats[cid];
     let target = previous.agent.target.clone();
     let drafts = previous.queue.items();
@@ -518,4 +525,224 @@ fn only_an_acknowledged_answer_survives_restart_as_settled_history() {
     let state = host.store.state();
     state.idle(&current.target).unwrap();
     state.tree.quiescent(&current.target).unwrap();
+}
+
+// Only the guarded exit is confirmed. There is no terminal provider event.
+fn stopped_fixture(host: &Host, interrupt: bool) -> (State, Target) {
+    let mut state = host.store.state().clone();
+    let mut target = state.chats[MAIN].agent.target.clone();
+    assert!(state.tree.admit(&target, now()).unwrap());
+    let chat = state.chat(&target).unwrap();
+    for id in ["submitted", "draft"] {
+        chat.queue
+            .apply(
+                id,
+                QueueCommand::Send {
+                    message: queue::Message {
+                        id: id.into(),
+                        text: id.into(),
+                        attachments: vec![],
+                    },
+                    mode: BusyMode::Queue,
+                    expected_turn: None,
+                },
+            )
+            .unwrap();
+    }
+    let Some(QueueEffect::Start { turn_id, message }) = chat.queue.release().unwrap() else {
+        panic!()
+    };
+    let item_id = chat.queue.items().remove(0).id;
+    chat.queue
+        .apply("hold", QueueCommand::Hold { item_id })
+        .unwrap();
+    target.execution_id = format!("run-{:x}", Sha256::digest(turn_id.as_bytes()));
+    target.session_id = Some("session".into());
+    target.turn_id = Some("turn".into());
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Started {
+                provider_turn_id: "turn".into(),
+            },
+        )
+        .unwrap();
+    if interrupt {
+        assert!(matches!(
+            chat.queue.apply(
+                "stop",
+                QueueCommand::Stop {
+                    turn_id: target.turn_id.clone()
+                }
+            ),
+            Ok(Some(QueueEffect::Interrupt { .. }))
+        ));
+        assert!(
+            chat.queue
+                .apply(
+                    "second-stop",
+                    QueueCommand::Stop {
+                        turn_id: target.turn_id.clone()
+                    }
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+    let process = gone();
+    chat.agent.target = target.clone();
+    let row = chat.submission_row(&message, "sent", None);
+    chat.agent.messages.push(row);
+    chat.execution = Some(provider::Dispatch {
+        proof: Some(process.clone()),
+        submitted: true,
+        failure: Some("lost connection".into()),
+        ..Default::default()
+    });
+    chat.exits.insert(
+        target.execution_id.clone(),
+        crate::owner::ExitProof {
+            process,
+            output_closed: true,
+            code: Some(1),
+            signal: None,
+            escalated: false,
+        },
+    );
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Uncertain {
+                reason: "lost connection".into(),
+            },
+        )
+        .unwrap();
+    state.tree.update_target(&target).unwrap();
+    (state, target)
+}
+
+#[test]
+fn explicit_interrupt_recovery_keeps_edits_and_never_replays() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = open(&tmp);
+    let (state, target) = stopped_fixture(&host, true);
+    let pending = state.chats[MAIN].queue.items();
+    assert!(pending[0].held);
+    host.store.commit(state).unwrap();
+    let ready = host.snapshot();
+    assert_eq!(
+        ready.agents[0].turn_verification,
+        Some(TurnVerification::ExitedUnconfirmed)
+    );
+    let command = req(
+        "recover",
+        Command::Reconcile {
+            target: target.clone(),
+        },
+    );
+    host.handle(&command).unwrap_or_else(|e| panic!("{}", e.1));
+    let cursor = host.store.cursor();
+    assert!(host.handle(&command).is_ok());
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(
+        host.handle(&req(
+            "stale",
+            Command::Reconcile {
+                target: target.clone()
+            }
+        ))
+        .is_err()
+    );
+    let chat = &host.store.state().chats[MAIN];
+    assert_eq!(chat.agent.target.owner_id, target.owner_id);
+    assert_ne!(chat.agent.target.attempt_id, target.attempt_id);
+    assert!(chat.agent.target.session_id.is_none() && chat.agent.target.turn_id.is_none());
+    assert_eq!(chat.queue.items(), pending);
+    assert!(chat.queue.paused() && !chat.queue.ready());
+    assert_eq!(chat.recovery.len(), 1);
+    assert!(chat.recovery[0].dispatch.lost.is_none());
+    assert_eq!(chat.agent.messages[0].status, "uncertain");
+    assert!(chat.execution.is_none() && host.runs.is_empty());
+}
+
+#[test]
+fn interrupt_recovery_rechecks_exit_absence_and_open_effects() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = open(&tmp);
+    let (state, target) = stopped_fixture(&host, true);
+    let command = req(
+        "recover",
+        Command::Reconcile {
+            target: target.clone(),
+        },
+    );
+    let changes: &[fn(&mut Chat)] = &[
+        |chat| chat.exits.clear(),
+        |chat| chat.execution.as_mut().unwrap().proof = None,
+        |chat| {
+            chat.exits
+                .values_mut()
+                .next()
+                .unwrap()
+                .process
+                .launch_id
+                .push('x')
+        },
+        |chat| chat.exits.values_mut().next().unwrap().output_closed = false,
+        |chat| chat.exits.values_mut().next().unwrap().signal = Some(9),
+        |chat| chat.exits.values_mut().next().unwrap().code = None,
+        |chat| {
+            chat.execution.as_mut().unwrap().tools.insert("open".into());
+        },
+        |chat| {
+            chat.routed.insert("draft".into());
+        },
+        |chat| chat.agent.messages[0].status = "pending".into(),
+        |chat| {
+            let mut prior = chat.agent.messages[0].clone();
+            prior.id = "prior".into();
+            prior.status = "uncertain".into();
+            chat.agent.messages.insert(0, prior);
+        },
+        |chat| {
+            chat.permissions.push(Question {
+                id: "permission".into(),
+                target: chat.agent.target.clone(),
+                kind: "permission".into(),
+                choices: vec![],
+                text: "Approve?".into(),
+                status: "pending".into(),
+            })
+        },
+    ];
+    for change in changes {
+        let mut invalid = state.clone();
+        change(invalid.chat(&target).unwrap());
+        assert!(host.recovery_path(&invalid, &target).is_err());
+        assert!(host.reconcile(&mut invalid, &command).is_err());
+        assert!(invalid.chats[MAIN].queue.active().is_some());
+    }
+    let (unstopped, other) = stopped_fixture(&host, false);
+    assert!(host.recovery_path(&unstopped, &other).is_err());
+    let mut waiting = state.clone();
+    waiting.tree.wait(&target, "wait", "trigger", None).unwrap();
+    assert!(host.recovery_path(&waiting, &target).is_err());
+    let mut quitting = state.clone();
+    quitting.pending_quits.insert("pending".into());
+    assert!(host.recovery_path(&quitting, &target).is_err());
+    host.readers.insert("active-read".into(), target.clone());
+    assert!(host.recovery_path(&state, &target).is_err());
+    host.readers.clear();
+    let mut live = state;
+    let chat = live.chat(&target).unwrap();
+    let exit = chat.exits.get_mut(&target.execution_id).unwrap();
+    exit.process.child_pid = std::process::id();
+    exit.process.group = exit.process.child_pid;
+    chat.execution.as_mut().unwrap().proof = Some(exit.process.clone());
+    assert!(host.recovery_path(&live, &target).is_ok());
+    assert!(matches!(
+        host.reconcile(&mut live, &command),
+        Err(Fault("blocked", _))
+    ));
+    assert!(live.chats[MAIN].queue.active().is_some());
 }

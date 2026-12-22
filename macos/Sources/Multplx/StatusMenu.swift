@@ -54,6 +54,16 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         Task { await workspace.host.revalidateAfterWake() }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !workspace.demo else { return }
+        Task { await workspace.host.becameActive() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ChatDrafts.flushPendingWrites()
+        TaskDraftWriter.flushPendingWrites()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if MacAppUpdateLaunch.handingOff { return .terminateNow }
         if MacAppUpdateLaunch.installing { return .terminateCancel }
@@ -104,7 +114,10 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     private func finishQuit(_ sender: NSApplication,
                             stopHost: (@MainActor () async throws -> Void)? = nil) -> NSApplication.TerminateReply {
-        if stopHost == nil && !workspace.widgets.awake.needsCleanup { return .terminateNow }
+        if stopHost == nil && !workspace.widgets.awake.needsCleanup {
+            workspace.host.finishSession()
+            return .terminateNow
+        }
         Task {
             if workspace.widgets.awake.needsCleanup, !(await workspace.widgets.awake.prepareToQuit()) {
                 let warning = NSAlert()
@@ -121,6 +134,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             }
             do {
                 try await stopHost?()
+                workspace.host.finishSession()
                 sender.reply(toApplicationShouldTerminate: true)
             } catch {
                 workspace.widgets.handoff.cancelQuit()
@@ -295,14 +309,19 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     private func updateAttention() {
         let count = withObservationTracking {
-            workspace.application.menuBarAttention ? workspace.attentionCount + workspace.application.pendingCount : 0
+            workspace.application.menuBarAttention ? workspace.attentionCount : 0
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateAttention() }
         }
+        guard let button = statusItem?.button else { return }
+        let image = count > 0 ? AppBrand.attentionMark : AppBrand.statusMark
+        if button.image !== image { button.image = image }
         let detail = count > 0 ? "\(count) need attention" : "Workspace overview"
-        statusItem?.button?.image = count > 0 ? AppBrand.attentionMark : AppBrand.statusMark
-        statusItem?.button?.toolTip = "Multplx · \(detail)"
-        statusItem?.button?.setAccessibilityValue(detail)
+        let hint = "Multplx · \(detail)"
+        if button.toolTip != hint {
+            button.toolTip = hint
+            button.setAccessibilityValue(detail)
+        }
     }
 
     @objc private func toggleStatusPopup(_ button: NSStatusBarButton) {

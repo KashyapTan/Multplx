@@ -2,11 +2,15 @@ import CryptoKit
 import Foundation
 import Security
 
-enum BridgeFailure: LocalizedError {
-    case signature, location, identity, unavailable, interrupted, invalid, busy, permission, shutdown
+public enum BridgeFailure: LocalizedError, Sendable {
+    case signature, location, identity, unavailable, interrupted, invalid, busy, permission, shutdown, timeout
 
-    var errorDescription: String? {
+    case exited(Int32, Bool)
+
+    public var errorDescription: String? {
         switch self {
+        case .exited: "The background workspace stopped. Check delivery before trying again."
+        case .timeout: "This operation took too long. Check activity before trying again."
         case .signature: "Background work needs a verified, team-signed Multplx installation."
         case .location: "To enable background work, install Multplx in Applications and reopen it."
         case .identity: "The background service does not match this installation or user session."

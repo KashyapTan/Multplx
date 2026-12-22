@@ -495,8 +495,28 @@ impl Guard {
         }
         self.connection.close();
         let until = Instant::now() + SHUTDOWN;
+        // A provider can push its entire directory *after* the last reply.
+        // Waiting on stderr alone leaves the guard's stdout relay blocked
+        // and prevents it from attesting EOF. Drain at most one catalog's
+        // worth of trailing bytes within the original shutdown deadline.
+        let mut remaining = 96 * MAX;
         loop {
-            match self.connection.receipt(until)? {
+            let now = Instant::now();
+            let receipt = if remaining != 0 && now < until {
+                match self.connection.receipt(now) {
+                    Err(e) if e.kind() == ErrorKind::TimedOut => {
+                        let slice = until.min(now + Duration::from_millis(10));
+                        self.connection
+                            .output
+                            .discard_until(slice, &mut remaining)?;
+                        continue;
+                    }
+                    other => other?,
+                }
+            } else {
+                self.connection.receipt(until)?
+            };
+            match receipt {
                 Receipt::Exited(proof) => return self.record(proof),
                 // A previous write may have timed out before its ack arrived.
                 Receipt::Accepted | Receipt::Changed => continue,
@@ -592,6 +612,20 @@ mod tests {
         assert_eq!(lines.next(end).unwrap().unwrap(), b"two");
         assert_eq!(lines.next(end).unwrap_err().kind(), ErrorKind::FileTooLarge);
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_discard_counts_buffered_bytes_and_stops_at_the_budget() {
+        let (input, mut output) = io::pipe().unwrap();
+        let mut lines = Lines::new(input, 32).unwrap();
+        output.write_all(b"done\nold").unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        assert_eq!(lines.next(end).unwrap().unwrap(), b"done");
+        output.write_all(b"moreleft\n").unwrap();
+        let mut remaining = 7;
+        lines.discard_until(end, &mut remaining).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(lines.next(end).unwrap().unwrap(), b"left");
     }
 
     #[test]

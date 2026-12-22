@@ -29,6 +29,14 @@ import Observation
             && node.native?.attemptID == current.native?.attemptID
     }
 
+    @MainActor
+    func matches(_ current: GraphNode?, afterRecoveryIn host: NativeHostStore) -> Bool {
+        if matches(current) { return true }
+        guard let current, current.id == node.id, let original = node.hostAgent,
+              let actual = current.hostAgent, actual.sameRecipient(as: original) else { return false }
+        return host.recoveredTarget(for: original.target) == actual.target
+    }
+
     static func size(in available: CGSize) -> CGSize {
         func dimension(_ length: CGFloat, minimum: CGFloat) -> CGFloat {
             min(max(0, length - min(28, length * 0.05)), max(minimum, floor(length * 0.7)))

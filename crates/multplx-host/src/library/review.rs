@@ -11,6 +11,27 @@ struct Source<'a> {
     prior: Option<&'a Record>,
 }
 
+/// Reuse the reviewed assignment checks without scanning unrelated skills
+/// or materializing the full desktop review for every saved project.
+pub(super) fn saved_servers(
+    root: &Path,
+    catalog: &Catalog,
+    scope: Option<&Scope>,
+) -> LibraryResult<Vec<LibraryItem>> {
+    let action = SettingsAction::LibraryList {
+        project_id: scope.map(|s| s.id.clone()),
+    };
+    let (sources, _) = Source::collect(root, scope, catalog, &action)?;
+    sources
+        .into_iter()
+        .map(|source| {
+            source
+                .choice(root, scope, catalog, false)
+                .map(|choice| choice.row)
+        })
+        .collect()
+}
+
 struct Choice {
     row: LibraryItem,
     candidate: Candidate,
@@ -294,7 +315,11 @@ impl<'a> Source<'a> {
             env_file: candidate.env_file.as_ref().map(|file| file.path.clone()),
             env_file_external: candidate.env_file.as_ref().map(|file| file.external),
             source_values: candidate.server().is_some_and(Server::automatic),
-            local_stdio: matches!(candidate.server(), Some(Server::Stdio { .. })),
+            local_stdio: matches!(candidate.server(), Some(Server::Stdio { .. }))
+                || prior.is_some_and(|r| {
+                    r.copy.source == local::SOURCE
+                        && matches!(r.copy.server(), Some(Server::Stdio { .. }))
+                }),
             autostart,
             startup_status: (autostart && !mutation)
                 .then(|| mcp::startup_status(root, &id, &revision)),
@@ -372,6 +397,34 @@ impl Candidate {
     }
 }
 
+/// The library list can carry a newer review token if an installed script
+/// changed. Accept that exact token, but never a stale assignment or another
+/// origin. Reconstruct only the workspace command, never a provider source.
+fn editable_local<'a>(
+    root: &Path,
+    catalog: &'a Catalog,
+    id: &str,
+    revision: &str,
+) -> LibraryResult<(&'a Record, crate::protocol::LocalServer)> {
+    let record = catalog
+        .saved
+        .get(id)
+        .filter(|r| r.project.is_none())
+        .ok_or(STALE)?;
+    let definition = local::definition(&record.copy).ok_or(STALE)?;
+    if record.revision != revision {
+        let original = Source {
+            id: id.into(),
+            candidate: local::candidate(&definition)?,
+            prior: Some(record),
+        };
+        if original.choice(root, None, catalog, true)?.row.revision != revision {
+            return Err(STALE.into());
+        }
+    }
+    Ok((record, definition))
+}
+
 impl Review {
     fn build(
         root: &Path,
@@ -379,6 +432,46 @@ impl Review {
         catalog: &Catalog,
         action: &SettingsAction,
     ) -> LibraryResult<Self> {
+        use SettingsAction::*;
+        if let LibraryPreviewEditLocal {
+            id,
+            revision,
+            server,
+        }
+        | LibraryEditLocal {
+            id,
+            revision,
+            server,
+            ..
+        } = action
+        {
+            let (record, original) = editable_local(root, catalog, id, revision)?;
+            if scope.is_some() || server.name != original.name {
+                return Err(STALE.into());
+            }
+            let candidate = local::candidate(server)?;
+            if catalog.id(&candidate, None)? != *id {
+                return Err(STALE.into());
+            }
+            // Never inherit previous approval, automatic startup or inputs.
+            // Bind the new executable pin to this exact grant and preview.
+            let mut choice = Source {
+                id: id.clone(),
+                candidate,
+                prior: None,
+            }
+            .choice(root, None, catalog, true)?;
+            choice.row.revision = digest(&(
+                "edit-local",
+                &record.revision,
+                revision,
+                &choice.row.revision,
+            ))?;
+            return Ok(Self {
+                choices: vec![choice],
+                warnings: vec![],
+            });
+        }
         let (rows, mut warnings) = Source::collect(root, scope, catalog, action)?;
         let mut seen = BTreeMap::<String, usize>::new();
         let mut choices = Vec::<Choice>::new();

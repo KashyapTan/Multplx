@@ -2,13 +2,14 @@ import SwiftUI
 
 struct MCPSettings: View {
     let workspace: Workspace
+    var navigate: ((SetupSection) -> Void)?
 
     var body: some View {
         if !workspace.demo, workspace.home == workspace.host.home {
-            MCPSettingsPane(model: MCPSettingsModel(), host: workspace.host).id(workspace.host.home)
+            MCPSettingsPane(model: MCPSettingsModel(), host: workspace.host, navigate: navigate).id(workspace.host.home)
         } else {
             VStack(alignment: .leading, spacing: 16) {
-                Text("MCP tools").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("MCPs & integrations").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Text("Connect a workspace to manage MCP servers.").foregroundStyle(AstraStyle.muted)
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -17,40 +18,68 @@ struct MCPSettings: View {
 
 struct MCPSettingsPane: View {
     @State var model: MCPSettingsModel
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    private var active: Bool { enabled && phase == .active }
     let host: NativeHostStore
+    var navigate: ((SetupSection) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if case .list = model.screen {
                 HStack(spacing: 10) {
-                    title("MCP tools")
+                    title("MCPs & integrations").lineLimit(2)
                     Spacer(minLength: 0)
-                    if model.busy { ProgressView().controlSize(.small) }
+                    AstraRefreshIndicator(refreshing: model.busy || (model.loading && model.index == nil),
+                                          label: "Updating servers and tools")
                     AstraIconButton("Refresh servers and tools", icon: "refresh") {
                         Task {
                             if !host.isReady { await host.refresh() }
-                            await model.refresh(host: host)
+                            await model.refresh(host: host, explicit: true)
                         }
-                    }.accessibilityIdentifier("mcp-refresh")
+                    }.disabled(model.loading).accessibilityIdentifier("mcp-refresh")
                     Button { model.show(.add) } label: {
                         AstraLabel(model.draft.name.isEmpty ? "Add server" : "Resume draft", icon: "plus")
                     }
                         .buttonStyle(AstraButtonStyle(primary: true))
-                        .disabled(model.target == nil || model.target != ExtensionSettings.current(host))
+                        .fixedSize().disabled(!model.editable(host))
                         .accessibilityIdentifier("mcp-add")
                 }.disabled(model.busy)
-                AstraScrollView { inventory.frame(maxWidth: .infinity, alignment: .leading) }
+                AstraScrollView(gutter: .reserved) {
+                    inventory.frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
                 edit
             }
         }
-        .task(id: host.snapshot?.main?.target) {
-            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
-            guard !Task.isCancelled else { return }
-            if case .list = model.screen {
-                await model.refresh(host: host)
-            } else if model.target != ExtensionSettings.current(host) {
-                await model.refresh(host: host)
+        .onAppear { model.active = active }
+        .onDisappear { model.active = false }
+        .onChange(of: active) { _, value in
+            model.active = value
+            if value { Task { await model.checkFiles(host: host) } }
+        }
+        .onChange(of: MCPScope(host), initial: true) { _, _ in
+            Task {
+                if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
+                await model.synchronize(host: host)
+            }
+        }
+        .onChange(of: model.browsing) { _, browsing in
+            if browsing { Task { await model.synchronize(host: host) } }
+        }
+        .task(id: active && model.browsing) {
+            // Local edits and changes at the provider can be silent. Check files
+            // cheaply and renew at most one stale installed source per tick.
+            while active && model.browsing {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                await Task { await model.checkFiles(host: host) }.value
+            }
+        }
+        .task(id: active && model.trackingProgress) {
+            while active && model.trackingProgress {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                // Let an exchange already on the shared pipe finish after dismissal.
+                await Task { await model.checkProgress(host: host) }.value
             }
         }
     }
@@ -73,61 +102,81 @@ struct MCPSettingsPane: View {
 
     private var inventory: some View {
         @Bindable var model = model
-        let rows = model.inventory?.rows ?? []
-        let visible = rows.indices.filter { rows[$0].matches(model.search) }
+        let rows = model.index?.rows ?? []
+        let query = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = query.isEmpty ? rows : rows.filter { $0.matches(query) }
+        let editable = model.editable(host)
         return VStack(alignment: .leading, spacing: 14) {
             error
             if let result = model.result {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
-            if model.inventory != nil {
-                note("Workspace settings apply to new sessions. See Tool library for provider-managed servers.")
+            if let index = model.index, !rows.isEmpty {
+                note(model.inventory == nil ? "Last known integrations · Refresh to verify access" : index.counts)
             }
-            ForEach(model.inventory?.warnings ?? [], id: \.self) { warning in
-                AstraLabel(warning, icon: "triangle-alert").font(.system(size: 13))
+            if !model.discoveryStatus.isEmpty {
+                note(model.discoveryStatus).accessibilityIdentifier("mcp-discovery")
+            }
+            ForEach(AstraStringItem.rows(model.inventory?.warnings ?? [])) { warning in
+                AstraLabel(warning.text, icon: "triangle-alert").font(.system(size: 13))
             }
             if !rows.isEmpty {
                 HStack {
                     AstraIcon("search").foregroundStyle(AstraStyle.muted)
-                    TextField("Search servers or tools", text: $model.search)
+                    TextField("Search integrations, providers or tools", text: $model.search)
                         .accessibilityIdentifier("mcp-search")
                     if !model.search.isEmpty {
                         AstraIconButton("Clear search", icon: "circle-x") { model.search = "" }
                     }
                 }.textFieldStyle(.plain).padding(.horizontal, 10).frame(height: 36).astraCard(radius: 9)
-                if visible.isEmpty { note("No matching servers or tools.") }
+                if visible.isEmpty { note("No matching integrations or tools.") }
                 LazyVStack(spacing: 0) {
-                    ForEach(visible, id: \.self) { index in
-                        let row = rows[index]
-                        MCPServerCard(row: row, expanded: model.expanded == index, busy: model.busy) {
-                            model.expanded = model.expanded == index ? nil : index
-                        } changeCodex: { server in
-                            Task { await model.reviewCodex(server, host: host) }
-                        } remove: { server in model.show(.remove(server)) }
-                        if index != visible.last { Divider().padding(.horizontal, 14) }
+                    ForEach(visible) { row in
+                        MCPServerCard(row: row, expanded: model.expandedID == row.id, busy: !editable,
+                                      toggle: { model.expandedID = model.expandedID == row.id ? nil : row.id },
+                                      changeCodex: { server in Task { await model.reviewCodex(server, host: host) } },
+                                      remove: { model.show(.remove($0)) },
+                                      agents: host.snapshot?.agents ?? [], search: query, stale: model.inventory == nil,
+                                      openLibrary: { id, project in
+                                          host.toolDiscovery.focus(id: id, projectID: project)
+                                          navigate?(.library)
+                                      }, openProviders: { navigate?(.models) },
+                                      edit: { Task { await model.edit(row.server, host: host) } },
+                                      retry: retryAction(for: row.server),
+                                      retrying: model.discovering.contains(row.server.discoveryProvider ?? ""))
+                        if row.id != visible.last?.id { Divider().padding(.horizontal, 14) }
                     }
                 }.astraCard()
-            } else if model.inventory != nil {
+            } else if model.inventory != nil && !model.trackingProgress {
                 VStack(spacing: 8) {
                     AstraIcon("server", size: 28)
-                    Text("No workspace servers found").fontWeight(.semibold)
-                    note("Open Tool library to manage local commands, credentials and startup.")
+                    Text("No integrations found").fontWeight(.semibold)
+                    note("Connect a provider in Models & accounts or add an MCP server.")
                 }.frame(maxWidth: .infinity).padding(24).astraCard()
             }
         }
+    }
+
+    private func retryAction(for server: MCPInventory.Server) -> (() -> Void)? {
+        guard let provider = server.discoveryProvider,
+              host.snapshot?.providers.contains(where: {
+                  $0.id == provider && $0.state == "connected" && $0.account?.isEmpty == false
+              }) == true else { return nil }
+        return { model.retryDiscovery(server, host: host) }
     }
 
     @ViewBuilder private var edit: some View {
         switch model.screen {
         case .list: EmptyView()
         case .add:
-            title("Add MCP server")
+            title(model.draft.editing == nil ? "Add MCP server" : "Edit MCP server")
             AstraScrollView { MCPServerForm(draft: $model.draft).disabled(model.busy) }
             controls("Review", reviewing: true)
         case .confirmLocal(let review):
             title("Review server")
             AstraScrollView { libraryReview(review) }
-            controls("Add server", back: true, disabled: review.item.requiresApproval && !model.approveEnvironment)
+            controls(review.editing == nil ? "Add server" : "Save changes", back: true,
+                     disabled: review.requiresApproval && !model.approveEnvironment)
         case .confirmAdd(let draft):
             // SwiftUI may still render disclosure rows after the editable draft has been cleared.
             // Render and submit the same immutable snapshot, including repeated argument values.
@@ -162,8 +211,16 @@ struct MCPSettingsPane: View {
                         }
                     }
                     let names = draft.providers.map(\.displayName).formatted()
-                    Text("Add to \(names) for this workspace?").fontWeight(.medium)
-                    if draft.targets.contains(.codex) {
+                    if let previous = draft.editing {
+                        Text("Previous providers · \(previous.harnesses.map(\.name).formatted())")
+                        Text("Save the new configuration for \(names)?").fontWeight(.medium)
+                        if previous.codexEnabled == true || draft.targets.contains(.codex) {
+                            Text("This server will be off in new Codex sessions until you enable it again.")
+                        }
+                    } else {
+                        Text("Add to \(names) for this workspace?").fontWeight(.medium)
+                    }
+                    if draft.editing == nil && draft.targets.contains(.codex) {
                         Text(draft.enableCodex
                              ? "Codex can start this server in new sessions."
                              : "The server will remain off in Codex.")
@@ -176,7 +233,7 @@ struct MCPSettingsPane: View {
                                icon: "shield-check")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            controls("Add server", back: true)
+            controls(draft.editing == nil ? "Add server" : "Save changes", back: true)
         case .changeCodex(let server, let review):
             let disabling = server.codexEnabled == true
             title(disabling ? "Disable in Codex" : "Enable in Codex")
@@ -225,10 +282,21 @@ struct MCPSettingsPane: View {
             Text(LibraryAudience.names(review.choice.providers)).fontWeight(.medium)
             Text(LibraryAudience.names(review.choice.roles)).foregroundStyle(AstraStyle.muted)
             LibraryDetails(item: review.item)
-            Text(review.choice.autostart ? "Start now and when Multplx opens" : "Start on demand")
-                .fontWeight(.medium)
-            Text("This command runs with your Mac account’s access. Agents need Full Access and each tool call needs approval.")
-            if review.item.requiresApproval {
+            if review.editing != nil {
+                Text("Saving stops the previous command and clears its credential bindings.")
+            }
+            if let chat = review.choice.conversationID {
+                let name = host.snapshot?.agents.first { $0.id == chat }?.name
+                Text("Only this chat · \(name ?? "No longer listed")")
+            }
+            if review.choice.enabled {
+                Text(review.choice.autostart ? "Start now and when Multplx opens" : "Start on demand")
+                    .fontWeight(.medium)
+            } else {
+                Text("Save disabled · Enable later in Tool library").fontWeight(.medium)
+            }
+            Text("This command runs with your Mac account’s access. Agents need Full Access. Provider and organization rules still apply.")
+            if review.requiresApproval {
                 Toggle(review.item.approvalLabel, isOn: $model.approveEnvironment)
                     .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("mcp-allow-environment")

@@ -194,6 +194,25 @@ struct OrbitCatalogTests {
         #expect(!selection.hasDraft)
     }
 
+    @Test func readOnlyAvatarRejectsReplacementWithoutALiveWorkspace() throws {
+        let snapshot = try AgentFixture.portfolio()
+        let model = GraphModel(snapshot)
+        let key = PortfolioTask.key(for: AgentFixture.target("leaf"))
+        let selected = try #require(model.byID[key])
+        let replacement = try #require(GraphModel(try AgentFixture.portfolio(generation: 2)).byID[key])
+        let selection = GraphAgentSelection(node: selected)
+        // No host, chat controller, or environment is installed for this read.
+        func avatar(_ current: GraphNode) -> Int {
+            AgentModal(selection: selection, current: current, model: model, snapshot: snapshot,
+                       readOnly: true, stale: true, submissions: GraphAnswerSubmissions(),
+                       send: { _, _, _ in Issue.record("Unexpected message") },
+                       answer: { _, _ in Issue.record("Unexpected answer") },
+                       focus: { Issue.record("Unexpected navigation") }, openTask: nil).avatarIndex
+        }
+        #expect(avatar(selected) == model.orbitIndex(for: key))
+        #expect(avatar(replacement) == -1)
+    }
+
     @Test func galleryMountsTheModelAndTheChooser() throws {
         let graph = GraphModel(.preview)
         for (index, showsGrid) in [(0, false), (1, false), (1, true)] {

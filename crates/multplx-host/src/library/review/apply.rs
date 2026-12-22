@@ -114,14 +114,55 @@ pub(crate) fn execute(
 ) -> LibraryResult<Value> {
     use SettingsAction::*;
     let mut catalog = disk::load(root)?;
+    if let LibraryReadLocal { id, revision } = action {
+        if scope.is_some() {
+            return Err(INVALID.into());
+        }
+        let (record, definition) = editable_local(root, &catalog, id, revision)?;
+        // Older records may predate today's filters. Check presentation
+        // safety without opening a missing executable or reading any inputs.
+        if std::iter::once(&definition.command)
+            .chain(&definition.args)
+            .chain(&definition.cwd)
+            .any(|text| discovery::sensitive_server_argument(text))
+            || definition.env_vars.iter().any(|key| {
+                !multplx_core::mcp::visible(key)
+                    || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            return Err("Remove and recreate this command without inline credentials.".into());
+        }
+        let mut body = json!(definition);
+        body["revision"] = json!(revision);
+        body["providers"] = json!(record.providers);
+        body["roles"] = json!(record.roles);
+        body["conversation_id"] = json!(record.conversation_id);
+        body["enabled"] = json!(record.enabled);
+        body["autostart"] = json!(record.autostart);
+        return Ok(body);
+    }
     let review = Review::build(root, scope.as_ref(), &catalog, action)?;
     let changed = match action {
-        LibraryScan { .. } | LibraryList { .. } | LibraryPreviewLocal { .. } => {
+        LibraryScan { .. }
+        | LibraryList { .. }
+        | LibraryPreviewLocal { .. }
+        | LibraryPreviewEditLocal { .. } => {
             return review.view();
         }
-        LibraryAddLocal { choice, .. } => {
-            // Adding a definition cannot replace or revoke an existing grant.
-            if !choice.enabled {
+        LibraryAddLocal { choice, .. } | LibraryEditLocal { choice, .. } => {
+            if let LibraryEditLocal { id, .. } = action {
+                // Chat-specific grants keep their original conversation.
+                // Reassigning a chat belongs to the separate assignment UI.
+                if *id != choice.id
+                    || catalog.saved.get(id).ok_or(STALE)?.conversation_id != choice.conversation_id
+                {
+                    return Err(STALE.into());
+                }
+                // Replace even when saving disabled. Only this in-memory copy
+                // changes until every choice and the new pin are validated.
+                catalog.saved.remove(id).ok_or(STALE)?;
+            } else if !choice.enabled {
+                // Adding a definition cannot revoke an existing grant.
                 return Err(INVALID.into());
             }
             let choices = std::slice::from_ref(choice);

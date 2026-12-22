@@ -79,6 +79,12 @@ impl Inbox {
         })
     }
 
+    pub(super) fn has_wait(&self, target: &Target) -> bool {
+        self.waits
+            .values()
+            .any(|w| same_assignment(target, &w.target) && (!w.resolved || w.notify))
+    }
+
     pub(super) fn digest(&self, target: &Target) -> String {
         let pending: Vec<_> = self
             .questions
@@ -388,6 +394,7 @@ impl Tree {
             _ if !live => "superseded",
             Some(a) if a.submitted => "sent",
             Some(_) => "saved",
+            None if self.check_reporting_route(&node.target, |_| false).is_err() => "unavailable",
             None => "pending",
         };
         Question {
@@ -447,6 +454,7 @@ impl Tree {
         if decision.answer.is_some() {
             return Ok(result);
         }
+        self.check_reporting_route(target, |_| false)?;
         let node = self.edit(target);
         if let Some(a) = &mut node.assignment {
             a.task

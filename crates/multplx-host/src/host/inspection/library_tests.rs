@@ -235,3 +235,95 @@ fn opt_in_history_wire_requires_bounded_queries_absolute_paths_and_current_diges
         &json!({"kind":"library_scan","path":"/fixture/session.jsonl"})
     ));
 }
+
+#[test]
+fn managed_mcp_edit_routes_to_private_profiles_and_invalidates_the_live_inventory() {
+    let (_temp, mut host, target) = fixture();
+    let request = |id, action: Value| decode(&target, id, &action).unwrap();
+    let inspect = |host: &Host, action: Value| {
+        let req = request("inspect-definition", action);
+        assert!(background(&req.command, true));
+        assert!(matches!(ReadClass::of(&req.command), ReadClass::Mcp));
+        let Command::Settings { action, .. } = req.command else {
+            unreachable!()
+        };
+        Settings::for_read(host, &action).execute(&action, "inspect-definition")
+    };
+    let inventory = |host: &Host| inspect(host, json!({"kind":"mcp"})).unwrap();
+    let apply = |host: &mut Host, id, action| {
+        let result = host.handle(&request(id, action));
+        assert!(matches!(result, Ok(Reply::Receipt { status, .. }) if status=="saved"));
+    };
+    let original = json!({"name":"catalog","transport":"http","url":"https://example.invalid/store",
+        "targets":["codex","claude"], "enable_codex":true});
+    apply(
+        &mut host,
+        "add-server",
+        json!({"kind":"add_mcp","server":original}),
+    );
+    let before = inventory(&host);
+    let row = &before["servers"][0];
+    let revision = &row["revision"];
+    assert_eq!(row["codexEnabled"], true);
+    let read = json!({"kind":"read_mcp","name":"catalog","revision":revision});
+    assert_eq!(
+        inspect(&host, read.clone()).unwrap()["url"],
+        original["url"]
+    );
+    let token = inspect(
+        &host,
+        json!({"kind":"review_mcp","name":"catalog","revision":revision}),
+    )
+    .unwrap();
+    let changed = json!({"name":"catalog","transport":"stdio","command":"/private/missing/program",
+        "args":["--mode","fixture"],"targets":["codex","cursor"]});
+    let edit = json!({"kind":"edit_mcp","name":"catalog","revision":revision,"server":changed});
+    for unsafe_args in [
+        json!(["--password", "private"]),
+        json!(["--client-secret", "private"]),
+    ] {
+        let mut invalid = edit.clone();
+        invalid["server"]["args"] = unsafe_args;
+        let action: SettingsAction = serde_json::from_value(invalid).unwrap();
+        let error = Settings::capture(&host)
+            .execute(&action, "invalid")
+            .unwrap_err();
+        assert!(!error.contains("private"));
+    }
+    assert_eq!(inventory(&host)["servers"], before["servers"]);
+    apply(&mut host, "edit-server", edit);
+    let after = inventory(&host);
+    let saved = &after["servers"][0];
+    assert_ne!(after["native_revision"], before["native_revision"]);
+    assert_ne!(saved["revision"], *revision);
+    assert_eq!(saved["codexEnabled"], false);
+    assert_eq!(saved["providers"], json!(["codex", "cursor"]));
+    assert!(!after.to_string().contains("/private/missing"));
+    assert!(inspect(&host, read).is_err());
+    let current = inspect(
+        &host,
+        json!({"kind":"read_mcp","name":"catalog","revision":saved["revision"]}),
+    )
+    .unwrap();
+    assert_eq!(current["args"], changed["args"]);
+    assert_eq!(current["command"], changed["command"]);
+    assert!(
+        Settings::capture(&host)
+            .execute(
+                &SettingsAction::SetMcpEnabled {
+                    name: "catalog".into(),
+                    revision: token["revision"].as_str().unwrap().into(),
+                    enabled: true
+                },
+                "stale-activation"
+            )
+            .is_err()
+    );
+    assert!(settings::codex_servers(&host.home).unwrap().is_empty());
+    apply(
+        &mut host,
+        "remove-server",
+        json!({"kind":"remove_mcp","name":"catalog","revision":saved["revision"]}),
+    );
+    assert_eq!(inventory(&host)["servers"], json!([]));
+}

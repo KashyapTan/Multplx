@@ -78,7 +78,8 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
         return pending.compactMap { question in
             guard counts[question.chatIdentity] == 1,
                   let index = positions[question.target.conversationID],
-                  agents[index].target == question.target, agents[index].allowsConversation else { return nil }
+                  agents[index].target == question.target, agents[index].allowsConversation,
+                  question.answerBlocker(for: agents[index]) == nil else { return nil }
             let agent = agents[index]
             return Self(question, agent: agent, in: snapshot,
                         project: agent.projectID.map { projects[$0] ?? WorkspaceLocation.label($0) }, label: labels[agent.provider])

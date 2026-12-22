@@ -6,8 +6,9 @@ import SwiftUI
     func bind(_ workspace: Workspace) {
         guard !workspace.demo else { return }
         workspace.host.addObserver { [weak workspace] snapshot in
-            guard let workspace, !workspace.reviewGroups.isEnabled, workspace.host.isReady,
-                  let counts = snapshot.inboxCounts else { return }
+            guard let workspace, workspace.host.isReady else { return }
+            workspace.notices.updateModels(snapshot.modelRequests.map(WorkspaceNotice.model))
+            guard !workspace.reviewGroups.isEnabled, let counts = snapshot.inboxCounts else { return }
             workspace.notices.updateResults(home: snapshot.homeID, unread: counts.results)
         }
     }
@@ -21,10 +22,20 @@ import SwiftUI
         return true
     }
 
+    func pendingCount(for target: NativeTarget, in workspace: Workspace) -> Int {
+        guard let snapshot = workspace.host.snapshot else { return 0 }
+        let prompts = snapshot.questions.filter { $0.target == target && snapshot.actionable($0) }.count
+        let requests = snapshot.modelRequests.filter { $0.target == target }.count
+        return prompts + requests + workspace.application.pendingCount(for: target)
+    }
+
     func destination(in workspace: Workspace) -> NativeEvent? {
         guard let routeKey else { return nil }
         let feed = workspace.host.events
         return feed.rows.first { row in
+            if let action = row.applicationAction, row.status == "pending", let home = workspace.host.snapshot?.homeID {
+                return WorkspaceNotice.application(home: home, id: action.id).inboxRoute == routeKey
+            }
             guard let question = feed.question(for: row) else { return false }
             let home = question.kind == "permission" ? workspace.host.home : nil
             return WorkspaceNotice.prompt(question, home: home).inboxRoute == routeKey
@@ -73,6 +84,38 @@ enum InboxCategory: String, CaseIterable, Identifiable {
     }
 }
 
+/// Derive focus from the same filtered order as the rendered rows. A
+/// resolved model request can disappear, as can a row matching "pending".
+struct InboxListProjection {
+    let requests: [NativeModelRequest]
+    let groups: [(category: InboxCategory, rows: [NativeEvent])]
+
+    init(category: InboxCategory, search: String, rows: [NativeEvent],
+         requests: [NativeModelRequest], snapshot: NativeHostSnapshot?) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.requests = (category == .all || category == .question) ? requests.filter { request in
+            query.isEmpty || request.title.localizedCaseInsensitiveContains(query)
+                || request.items.contains { $0.name.localizedCaseInsensitiveContains(query) }
+        } : []
+        let filtered = query.isEmpty ? rows : rows.filter { $0.matches(query, in: snapshot) }
+        groups = category.groups(in: filtered, snapshot: snapshot)
+    }
+
+    private var order: [String] {
+        requests.map { "model-" + $0.id } + groups.flatMap { $0.rows.map(\.id) }
+    }
+
+    func focus(after last: String?, previous: Self) -> String? {
+        let now = order
+        let old = previous.order
+        guard let last, let index = old.firstIndex(of: last) else { return now.first }
+        let available = Set(now)
+        if available.contains(last) { return last }
+        return old.dropFirst(index + 1).first(where: available.contains)
+            ?? old[..<index].last(where: available.contains) ?? now.first
+    }
+}
+
 extension NativeEvent {
     /// Ordinary execution failures go to the recorded parent and remain in
     /// agent Activity. Keep orphaned or stalled reports visible for inspection.
@@ -93,13 +136,41 @@ extension NativeEvent {
         }
     }
 
+    func matches(_ query: String, in snapshot: NativeHostSnapshot?) -> Bool {
+        let names = [applicationAction?.actor, applicationAction?.targetName, source(in: snapshot)?.name]
+        return ([text, inboxStatus, detailTitle] + names.compactMap { $0 }).contains {
+            $0.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var detailTitle: String {
+        switch category {
+        case "question": "Question"
+        case "permission": applicationAction == nil ? "Permission request" : "Proposed change"
+        case "result": "Result"
+        case "update": "Update"
+        default: "Activity"
+        }
+    }
+
+    var acceptanceLabel: String {
+        guard delivered else { return "No acceptance recorded" }
+        return acceptedByUser == true ? "Accepted by you" : "Accepted by parent"
+    }
+
     var inboxStatus: String {
-        switch (category, status) {
+        if kind == "permission", let audit = permissionAudit {
+            if let choice = audit.decision {
+                return status == "uncertain" ? choice + " · Delivery unconfirmed" : choice
+            }
+            if audit.closedAtMs != nil || status == "resolved" { return "Closed · No decision recorded" }
+        }
+        return switch (category, status) {
         case ("question", "saved"): "Answer saved"
         case ("question", "sent"): "Sent · Awaiting reply"
         case ("question", "answered"): "Answer acknowledged"
         case (_, "uncertain"): "Delivery unconfirmed"
-        case ("result", "delivered") where verified && delivered: "Verified · Accepted by parent"
+        case ("result", "delivered") where verified && delivered: "Verified · " + acceptanceLabel
         case ("update", _) where acknowledged: "Acknowledged"
         case ("update", _): kind.capitalized
         default: status.capitalized
@@ -151,7 +222,8 @@ extension NativeEvent {
 }
 
 /// Hold the reviewed operation stable as snapshots and page boundaries move.
-struct InboxSelection {
+struct InboxSelection: Identifiable {
+    let id = UUID()
     let event: NativeEvent
     let question: NativeQuestion?
 
@@ -167,11 +239,41 @@ struct InboxSelection {
         return row
     }
 
+    /// Application approvals address the workspace. The main conversation
+    /// can finish a turn while the immutable proposal is under review.
+    /// Provider grants still require the original turn without exception.
+    func acceptsTarget(_ row: NativeEvent) -> Bool {
+        guard matches(row) else { return false }
+        if row.target == event.target { return true }
+        guard row.kind == "application", row.applicationAction != nil,
+              let original = event.target, let current = row.target,
+              original.taskID == "main", current.belongsToAssignment(original) else { return false }
+        return current.ownerID == original.ownerID && current.epoch == original.epoch
+            && current.executionID == original.executionID && current.sessionID == original.sessionID
+    }
+
+    private func matchesText(_ row: NativeEvent) -> Bool {
+        if row.text == event.text { return true }
+        // The host appends the reporting remedy to the original question.
+        // A changed body never authorizes a response.
+        return row.kind == "question" && row.status == "unavailable" && row.target == nil
+            && row.text.hasPrefix(event.text + "\n\n")
+    }
+
     func matches(_ row: NativeEvent) -> Bool {
         row.id == event.id && row.origin == event.origin && row.kind == event.kind
             && row.category == event.category && row.questionID == event.questionID
-            && row.text == event.text && row.evidenceID == event.evidenceID
+            && matchesText(row) && row.evidenceID == event.evidenceID
             && row.correlationID == event.correlationID
+            && row.applicationAction?.id == event.applicationAction?.id
+            && row.applicationAction?.operation == event.applicationAction?.operation
+            && row.applicationAction?.targetName == event.applicationAction?.targetName
+            && row.applicationAction?.summary == event.applicationAction?.summary
+            && row.applicationAction?.reason == event.applicationAction?.reason
+            && row.applicationAction?.createdAtMs == event.applicationAction?.createdAtMs
+            && row.applicationAction?.actor == event.applicationAction?.actor
+            && row.applicationAction?.requesterID == event.applicationAction?.requesterID
+            && row.applicationAction?.conversationID == event.applicationAction?.conversationID
     }
 }
 

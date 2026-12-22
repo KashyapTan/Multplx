@@ -2,6 +2,7 @@
 //! of project or privilege and replacement executions require a new launch.
 use super::*;
 use crate::library::{self, Approved, Payload, Server};
+use crate::providers::policy::{McpPolicy, SourceApprovals};
 
 #[derive(Clone, PartialEq)]
 pub(in crate::host) struct Scope {
@@ -28,6 +29,7 @@ struct Entry {
     id: String,
     name: String,
     endpoint: Option<String>,
+    approvals: SourceApprovals,
 }
 
 fn root(projects: &Projects, id: Option<&str>) -> Result<Option<PathBuf>, String> {
@@ -80,8 +82,8 @@ impl Scope {
         !item.manual
             && match &item.payload {
                 Payload::Skill(_) => true,
-                Payload::Mcp(Server::Stdio { .. }) => self.permission == FileAccess::FullAccess,
-                Payload::Mcp(Server::Http { .. }) => self.permission != FileAccess::ReadOnly,
+                Payload::Mcp(server) => McpPolicy::new(self.permission)
+                    .shared_allowed(matches!(server, Server::Stdio { .. })),
             }
     }
 
@@ -118,6 +120,12 @@ impl Scope {
                 continue;
             }
             let id = self.handle(&item);
+            let approvals = match &item.payload {
+                Payload::Mcp(Server::Stdio { options, .. } | Server::Http { options, .. }) => {
+                    options.approvals.clone()
+                }
+                Payload::Skill(_) => SourceApprovals::default(),
+            };
             let endpoint = match &item.payload {
                 Payload::Mcp(Server::Stdio {
                     command, args, cwd, ..
@@ -145,6 +153,7 @@ impl Scope {
                         id: item.id,
                         name: item.name,
                         endpoint,
+                        approvals,
                     },
                 )
                 .is_some()
@@ -179,11 +188,26 @@ impl Access {
         let id = match action {
             LibraryAction::Inventory => return Ok(None),
             LibraryAction::Read { id, .. }
-            | LibraryAction::List { id }
+            | LibraryAction::List { id, .. }
             | LibraryAction::Call { id, .. } => id,
         };
         let entry = self.entries.get(id).ok_or(CHANGED)?;
         Ok(Some(&entry.id))
+    }
+
+    pub(super) fn integration(
+        &self,
+        action: &LibraryAction,
+    ) -> Option<crate::providers::common::Integration> {
+        let LibraryAction::Call { id, tool, .. } = action else {
+            return None;
+        };
+        let entry = self.entries.get(id)?;
+        crate::providers::common::Integration::new(
+            &entry.name,
+            tool,
+            tools::digest(&(&entry.id, &entry.revision)),
+        )
     }
 
     pub(super) fn review(
@@ -192,7 +216,7 @@ impl Access {
         id: &str,
         tool: &str,
         args: &Value,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         let entry = self.entries.get(id).ok_or(CHANGED)?;
         let endpoint = entry.endpoint.as_deref().ok_or(CHANGED)?;
         if library::skills::sensitive_arguments(args) {
@@ -201,6 +225,8 @@ impl Access {
                     .into(),
             );
         }
+        let policy = McpPolicy::new(self.scope.permission);
+        let reason = policy.shared_review(&entry.approvals, tool)?;
         let prompt = format!(
             "{} ({} via {}) requested a tool call.\n{endpoint}\nCall {} on {} once with these arguments?\n{args}",
             json!(agent),
@@ -209,11 +235,15 @@ impl Access {
             json!(tool),
             json!(entry.name)
         );
+        let prompt = match reason {
+            Some(reason) => format!("{} · {reason}\n{prompt}", policy.label()),
+            None => prompt,
+        };
         let misleading = |c| matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
         if prompt.len() > 8192 || prompt.chars().any(misleading) {
             return Err("Cannot display this MCP request safely.".into());
         }
-        Ok(prompt)
+        Ok(reason.map(|_| prompt))
     }
 
     fn inventory(&self, items: &BTreeMap<String, Approved>) -> Value {
@@ -232,15 +262,16 @@ impl Access {
                 Payload::Mcp(_) => servers.push(json!({"id":id,"name":item.name})),
             }
         }
-        let mut inventory = json!({"skills":skills,"servers":servers});
+        let mut inventory = json!({"skills":skills,"servers":servers,"permission":McpPolicy::new(self.scope.permission).label()});
         match self.scope.permission {
             FileAccess::ReadOnly => {
-                inventory["restriction"] =
-                    json!("MCP is unavailable in Read Only. Only the user can change permissions.")
+                inventory["restriction"] = json!(
+                    "Shared MCP calls are unavailable in Read Only because the bridge cannot verify that a service prevents changes."
+                )
             }
             FileAccess::WorkspaceEdit => {
                 inventory["restriction"] = json!(
-                    "Local MCP programs need Full Access. Only the user can change permissions."
+                    "Local MCP programs need Full Access. Web services can act outside the checkout and require one-time approval."
                 )
             }
             FileAccess::FullAccess => {}
@@ -305,20 +336,29 @@ impl Access {
                     reference.as_deref(),
                 );
             }
-            LibraryAction::List { id } => (id, None),
+            LibraryAction::List { id, query, cursor } => (
+                id,
+                library::mcp::Request::List {
+                    query: query.as_deref(),
+                    cursor: cursor.as_deref(),
+                },
+            ),
             LibraryAction::Call {
                 id,
                 tool,
                 arguments,
                 schema_digest,
-            } => (id, Some((tool.as_str(), arguments, schema_digest.as_str()))),
+            } => (
+                id,
+                library::mcp::Request::Call(tool, arguments, schema_digest),
+            ),
         };
         let item = items.get(id).ok_or(CHANGED)?;
         let Payload::Mcp(server) = &item.payload else {
             return Err(CHANGED.into());
         };
         // A slow handshake may race a source opt-out or checkout policy
-        // change. The client calls this once immediately before tools/call.
+        // change. Recheck before releasing a page or sending tools/call.
         let revalidate = || {
             if resolve()?.contains_key(id) {
                 Ok(())
@@ -359,6 +399,7 @@ mod tests {
                 "handle".into(),
                 Entry {
                     revision: "fixture".into(),
+                    approvals: SourceApprovals::default(),
                     id: "server-id".into(),
                     name: "directory".into(),
                     endpoint: Some("Connect to https://example.invalid/mcp".into()),
@@ -368,10 +409,36 @@ mod tests {
     }
     #[test]
     fn exact_review_blocks_secret_and_misleading_arguments() {
-        let access = access();
+        let mut access = access();
+        assert_eq!(
+            access.review("Reader", "handle", "lookup", &json!({})),
+            Ok(None)
+        );
+        assert!(
+            access
+                .review(
+                    "Reader",
+                    "handle",
+                    "lookup",
+                    &json!({"query":"Bearer sample"})
+                )
+                .is_err()
+        );
+        assert!(
+            access
+                .review(
+                    "Reader",
+                    "handle",
+                    "lookup",
+                    &json!({"query":"misleading\u{202e}text"})
+                )
+                .is_err()
+        );
+        access.scope.permission = FileAccess::WorkspaceEdit;
         let review = |args: &Value| access.review("Reader", "handle", "lookup", args);
         let arguments = json!({"employee":"Pat","active":true});
-        let text = review(&arguments).unwrap();
+        let text = review(&arguments).unwrap().unwrap();
+        assert!(text.contains("Workspace Edit") && text.contains("outside"));
         for expected in [
             "Reader",
             "researcher",
@@ -390,6 +457,32 @@ mod tests {
             access
                 .review("Reader", "other", "lookup", &arguments)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn observations_use_the_reviewed_bridge_entry_and_never_arguments() {
+        let mut access = access();
+        let call = |value| LibraryAction::Call {
+            id: "handle".into(),
+            tool: "lookup".into(),
+            arguments: json!({"query":value}),
+            schema_digest: "PRIVATE".into(),
+        };
+        let first = access.integration(&call("PRIVATE")).unwrap();
+        assert_eq!(first.server, "directory");
+        assert_eq!(first.tool, "lookup");
+        assert_eq!(Some(first.clone()), access.integration(&call("other")));
+        access.entries.get_mut("handle").unwrap().revision = "other".into();
+        assert_ne!(Some(first), access.integration(&call("PRIVATE")));
+        assert!(
+            access
+                .integration(&LibraryAction::List {
+                    id: "handle".into(),
+                    query: None,
+                    cursor: None
+                })
+                .is_none()
         );
     }
 

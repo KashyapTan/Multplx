@@ -84,6 +84,21 @@ impl Account {
             Observation::Failure(Error::InvalidAuth)
                 | Observation::Event(Event::Blocked(Error::InvalidAuth))
         );
+        self.verification_reason = match event {
+            Observation::Event(Event::Account(_) | Event::Blocked(Error::AccountChanged))
+            | Observation::Failure(Error::AccountChanged) => Some("account_changed"),
+            Observation::Failure(
+                Error::Policy
+                | Error::CodexManagedProfile
+                | Error::CodexLoginPolicy
+                | Error::ClaudePolicy
+                | Error::CodexHooks
+                | Error::CodexHooksDirectory
+                | Error::CodexMcpIsolation
+                | Error::CodexSkillIsolation,
+            ) => Some("provider_policy"),
+            _ => None,
+        };
         self.verification_required = true;
         self.usage = None;
     }
@@ -100,9 +115,10 @@ impl Account {
         let invalid = match event {
             // A turn blocked for unknown allowance (including an unavailable
             // quota RPC) is not evidence that the account changed.
-            Observation::Failure(Error::Auth | Error::InvalidAuth)
+            Observation::Failure(Error::Auth | Error::InvalidAuth | Error::AccountChanged)
             | Observation::Event(
-                Event::Blocked(Error::Auth | Error::InvalidAuth) | Event::SignedOut,
+                Event::Blocked(Error::Auth | Error::InvalidAuth | Error::AccountChanged)
+                | Event::SignedOut,
             ) => true,
             Observation::Event(Event::Account(id)) => id != &self.identity,
             _ => false,

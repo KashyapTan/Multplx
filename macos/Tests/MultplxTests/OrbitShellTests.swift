@@ -67,7 +67,12 @@ private func withOrbitWorkspace(_ run: (Workspace, OrbitShellPeer) async throws 
     defer { try? FileManager.default.removeItem(at: root) }
     let peer = OrbitShellPeer()
     let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
-    let workspace = Workspace(demo: false, host: host)
+    // Zoom persists on every change. A recenter test must never set the next
+    // workspace's starting scale, including on repeated test runs.
+    let domain = "OrbitShell.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
     await workspace.reconcile()
     try #require(workspace.store.snapshot != nil)
     try await run(workspace, peer)
@@ -158,12 +163,14 @@ extension NativeSessionTests {
             #expect(sample.sheet == nil)
             workspace.centerAgent("worker")
             #expect(workspace.graphFocus == GraphFocusRequest(nodeID: "worker", sequence: 1))
+            #expect(workspace.zoom.percent == 100)
             workspace.zoom.increase()
             workspace.recenter()
             workspace.recenter()
             #expect(workspace.graphFocus == nil)
             #expect(workspace.resetSequence == 2)
             #expect(workspace.zoom.percent == 110)
+            #expect(workspace.widgetDefaults.integer(forKey: MacPreference.workspaceZoom.rawValue) == 110)
             #expect(sample.resetSequence == 0)
             workspace.showTool(.browser)
             #expect(workspace.companionTools.selection == .browser && workspace.companionTools.visible)
@@ -181,13 +188,10 @@ extension NativeSessionTests {
 
     @Test @MainActor func orbitShellHomeMountsAndRecoversWithoutActivatingAgents() async throws {
         try await withOrbitWorkspace { workspace, peer in
-            let domain = "OrbitShell.\(UUID())"
-            let defaults = try #require(UserDefaults(suiteName: domain))
-            defer { defaults.removePersistentDomain(forName: domain) }
             var registered = false
             let view = HostedView(WorkspaceView(workspace: workspace, registerWindow: { _ in registered = true },
                                                 restoreStatusItem: { "" })
-                .defaultAppStorage(defaults))
+                .defaultAppStorage(workspace.widgetDefaults))
             defer { view.close() }
             try await view.wait(for: "shared home and draft") {
                 registered && view.views(NSTextView.self).contains(where: \.isEditable)
@@ -196,9 +200,12 @@ extension NativeSessionTests {
             draft.draft.text = "Retain while reconnecting"
             await peer.setOffline(true)
             await workspace.reconcile()
+            #expect(workspace.host.connectionState == .recovering && workspace.displayedStartupError == nil)
             try await view.wait(for: "connection warning") {
                 view.displayedText(matching: { $0.contains("Read-only history") }) != nil
             }
+            #expect(workspace.host.connectionState == .unavailable)
+            #expect(await peer.operations == ["hello", "snapshot", "hello", "hello"])
             await peer.setOffline(false)
             await workspace.reconcile()
             try await view.wait(for: "restored projection") {
@@ -206,7 +213,7 @@ extension NativeSessionTests {
             }
             #expect(draft.draft.text == "Retain while reconnecting")
             #expect(workspace.sheet == nil)
-            #expect(await peer.operations == ["hello", "snapshot", "hello"])
+            #expect(await peer.operations == ["hello", "snapshot", "hello", "hello", "hello"])
         }
     }
 
@@ -297,6 +304,8 @@ extension NativeSessionTests {
             workspace.showPrimaryChat()
             #expect(workspace.sheet == nil)
             await workspace.reconcile()
+            #expect(workspace.displayedStartupError == nil)
+            #expect(host.connectionState == .recovering)
             try await home.wait(for: "unavailable workspace") {
                 home.displayedText(NativeHostError.disconnected.message) != nil
             }
@@ -318,8 +327,9 @@ extension NativeSessionTests {
         await workspace.reconcile()
         try await view.wait(for: "reconnected tasks") { view.displayedText("Details") != nil }
         #expect(workspace.sheet?.id == WorkspaceSheet.tasks.id)
-        for _ in 0..<100 where await peer.operations.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(await peer.operations == ["hello", "hello", "read_events"])
+        for _ in 0..<100 where await peer.operations.count < 5 { try await Task.sleep(for: .milliseconds(5)) }
+        // Initial attempt, two automatic retries, then one verified manual recovery.
+        #expect(await peer.operations == ["hello", "hello", "hello", "hello", "read_events"])
     }
 
     @Test @MainActor func orbitShellPreservesWorkerWhenItsDraftGoesMissing() async throws {
@@ -334,8 +344,8 @@ extension NativeSessionTests {
             try #require(workspace.showAgent(target))
             workspace.sheet = nil
             let directory = workspace.host.home.deletingLastPathComponent().appending(path: "Drafts")
-            let archive = try #require(FileManager.default.contentsOfDirectory(at: directory,
-                includingPropertiesForKeys: nil).first)
+            ChatDrafts.flushPendingWrites()
+            let archive = try ChatDraftKey(target).file(in: directory)
             let backup = directory.appending(path: "saved")
             try FileManager.default.moveItem(at: archive, to: backup)
             workspace.showAgent(other)

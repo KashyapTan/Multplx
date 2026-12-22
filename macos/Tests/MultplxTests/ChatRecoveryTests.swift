@@ -13,6 +13,67 @@ import Testing
         return NativeQuestion(id: "permission", target: target, kind: "permission", text: "Review file change", status: status)
     }
 
+    @Test func pendingExitKeepsWorkingPresentationWithoutAnyTurnAction() async throws {
+        var main = ChatFixture.agent(state: "uncertain")
+        main.turnVerification = "awaiting_exit"
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main]))
+        let current = try #require(chat.main)
+        #expect(current.portfolioLabel == "Working")
+        #expect(!current.needsReconciliation)
+        #expect(current.verificationWarning == nil)
+        #expect(!current.offersRecovery)
+        #expect(!chat.canReconcile(current.target))
+        #expect(!chat.canSend(current))
+        #expect(!chat.canDisplayStop(current.target))
+        #expect(!chat.canReplaceSession(current.target))
+        #expect(!chat.canManageQueue(current.target))
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(main.target) }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func offlineCacheCannotExtendALiveExitObservation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = NativeHostCache(home: directory.appending(path: "Workspace"))
+        var main = ChatFixture.agent(state: "uncertain")
+        main.turnVerification = "awaiting_exit"
+        await cache.save(ChatFixture.projection([main]))
+        let saved = await cache.load()
+        let cached = try #require(saved?.main)
+        #expect(cached.needsReconciliation)
+        #expect(!cached.offersRecovery)
+    }
+
+    @Test func verificationWarningAndRecoveryFollowHostEvidenceImmediately() async throws {
+        for detail: String? in ["unverified", "owner_lost", "unknown", nil] {
+            var agent = ChatFixture.agent(state: "uncertain")
+            agent.turnVerification = detail
+            agent.reason = "Execution exit could not be verified."
+            let (chat, _) = try await ChatFixture.open(ChatFixture.projection([agent]))
+            let current = try #require(chat.main)
+            #expect(current.needsReconciliation)
+            #expect(current.portfolioLabel == "Needs verification")
+            #expect(current.verificationWarning?.contains("could not be verified") == true)
+            #expect(chat.canReconcile(current.target) == (detail == "owner_lost" || detail == nil))
+            #expect(!chat.canManageQueue(current.target))
+        }
+    }
+
+    @Test func interruptedExitOffersVerificationWithoutUnlockingSendOrStop() async throws {
+        var interrupted = ChatFixture.agent(state: "uncertain")
+        interrupted.turnVerification = "exited_unconfirmed"
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([interrupted]))
+        let agent = try #require(chat.main)
+        #expect(agent.verificationWarning?.contains("without confirming Stop") == true)
+        #expect(chat.canReconcile(agent.target))
+        #expect(!chat.canSend(agent))
+        #expect(!chat.canDisplayStop(agent.target))
+        #expect(!chat.canManageQueue(agent.target))
+        #expect(!agent.canResumeQueue)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func unresolvedRequestsAreScopedHistoryAndNeverAuthorize() async throws {
         let main = ChatFixture.agent()
         let worker = ChatFixture.agent("worker", state: "uncertain")
@@ -34,9 +95,10 @@ import Testing
         #expect(await peer.writes.isEmpty)
     }
 
-    @Test(arguments: [true, false])
-    func recoveryOnlyClosesTheCurrentExecutionAndKeepsDraftAndEdit(submitted: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func recoveryOnlyClosesTheCurrentExecutionAndKeepsDraftAndEdit(submitted: Bool, overtaken: Bool) async throws {
         var interrupted = ChatFixture.agent(state: "uncertain")
+        interrupted.turnVerification = submitted ? "exited_unconfirmed" : "owner_lost"
         let held = NativeQueueItem(id: "slot@2", text: "Original", held: true)
         interrupted.queue = [held, .init(id: "later@0", text: "Later", held: false)]
         let original = previous(interrupted)
@@ -49,6 +111,11 @@ import Testing
         await chat.refresh()
         let drafts = chat.drafts.drafts(for: interrupted.target)
         drafts.draft.text = "Unsent"
+        let source = folder.appending(path: "local.txt")
+        try Data("private draft".utf8).write(to: source)
+        let store = ChatAttachmentStore(home: folder.appending(path: "Workspace"))
+        let attachment = try store.importAttachment(.file(source))
+        drafts.draft.attachments = [attachment]
         drafts.beginEditing(held)
         drafts.current.text = "Edited locally"
 
@@ -56,12 +123,33 @@ import Testing
             taskID: "main", attemptID: submitted ? "successor" : "a", generation: submitted ? 4 : 3,
             revision: 2, executionID: "recovered-1",
             sessionID: nil, turnID: nil)
-        var recovered = NativeAgent(target: next, name: "Main", role: "orchestrator", provider: "codex", state: "interrupted")
+        var recovered = NativeAgent(target: next, name: "Main", role: interrupted.role, provider: "codex", state: "interrupted")
         recovered.paused = true
         recovered.queue = interrupted.queue
         recovered.messages = [.init(id: "prior", role: "system", text: original.text, status: "uncertain")]
         await peer.afterWrite(ChatFixture.projection([recovered, worker]))
-        try await chat.reconcile(interrupted.target)
+        if overtaken {
+            // The receipt and its paused successor are at cursor 2. Only the
+            // independent worker can advance the expected cursor to 3.
+            let later = ChatFixture.projection([recovered, ChatFixture.agent("independent", state: "idle", turn: nil)],
+                                               cursor: 3)
+            let gate = await peer.overtakeNextProjection(with: later)
+            defer { gate.finish() }
+            let action = Task { try await chat.reconcile(interrupted.target) }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while chat.isReady {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            gate.finish()
+            try await action.value
+            #expect(chat.hasLiveSnapshot && !chat.isReady)
+            #expect(chat.snapshot?.cursor == 2)
+            #expect(!chat.canManageQueue(next))
+            #expect(!chat.canSend(recovered))
+        } else {
+            try await chat.reconcile(interrupted.target)
+        }
         #expect(chat.main?.queue == interrupted.queue)
         #expect(chat.main?.canResumeQueue == true)
         #expect(!chat.canSend(recovered))
@@ -73,6 +161,15 @@ import Testing
         reopened.bind(home: folder.appending(path: "Workspace"))
         #expect(reopened.drafts(for: next).draft.text == "Unsent")
         #expect(reopened.drafts(for: next).edit?.text == "Edited locally")
+        #expect(reopened.drafts(for: next).heldID == held.id)
+        #expect(reopened.drafts(for: next).draft.attachments == [attachment])
+        #expect(store.validated(attachment))
+        if overtaken {
+            await chat.refresh()
+            #expect(chat.isReady && chat.snapshot?.cursor == 3)
+            #expect(chat.canManageQueue(next))
+            #expect(!chat.canSend(recovered))
+        }
         let row = try #require(chat.messages.first)
         #expect(row.role == .recovery)
         #expect(row.text == original.text)
@@ -82,6 +179,31 @@ import Testing
         #expect(writes.map(\.op) == ["reconcile"])
         #expect(writes.first?.target == interrupted.target)
         #expect(writes.first?.allow == nil && writes.first?.text == nil && writes.first?.questionID == nil)
+    }
+
+    @Test(arguments: ["readOnly", "archived", "owner", "role", "provider", "project", "parent", "generation", "unpaused"])
+    func savedRecoveryNeverMovesDraftToAnUnverifiedSuccessor(_ change: String) async throws {
+        var prior = ChatFixture.agent("worker", state: "uncertain")
+        prior.turnVerification = "exited_unconfirmed"
+        let main = ChatFixture.agent()
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main, prior]))
+        let drafts = chat.drafts.drafts(for: prior.target)
+        drafts.draft.text = "Keep private"
+        let target = NativeTarget(homeID: "worker", ownerID: change == "owner" ? "other" : "owner", epoch: 1,
+            conversationID: "worker", taskID: "task", attemptID: "new", generation: change == "generation" ? 5 : 4,
+            revision: 2, executionID: "recovered-1", sessionID: nil, turnID: nil)
+        var next = NativeAgent(target: target, name: "Worker", role: change == "role" ? "writer" : prior.role,
+                               provider: change == "provider" ? "claude" : prior.provider, state: "interrupted")
+        next.paused = change != "unpaused"
+        next.archived = change == "archived"
+        if change == "project" { next.projectID = "changed" }
+        if change == "parent" { next.parentID = "changed" }
+        await peer.afterWrite(ChatFixture.projection([main, next], readOnly: change == "readOnly"))
+        await #expect(throws: ChatFailure.self) { try await chat.reconcile(prior.target) }
+        #expect(chat.drafts.drafts(for: prior.target).draft.text == "Keep private")
+        #expect(!chat.drafts.hasInput(for: target))
+        #expect(chat.displayedAgent(for: prior.target) == nil)
+        #expect(await peer.writes.map(\.op) == ["reconcile"])
     }
 
     @Test func readOnlyAndArchivedRecoveryAreUnavailable() async throws {

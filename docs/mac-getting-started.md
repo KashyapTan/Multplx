@@ -21,14 +21,16 @@ You can try it without adding a project.
    For Cursor, choose **Use my Cursor plan** only if you accept possible charges.
    If prompted, choose a model for **Current chat**.
 4. If offered, choose **Skip** to start chatting or **Browse** to [review skills and MCP servers](mac-app.md#skills-and-mcp).
-   You can do this later in **Workspace settings → Tool library** or [add a local server](mac-app.md#adding-a-local-server) yourself.
+   Use **Workspace settings → MCP** to [check existing integrations](mac-app.md#find-and-manage-integrations) before adding a server.
+   You can review assignments later in **Workspace settings → Tool library**.
    Sign-in leaves your old CLI chats where they are.
    [Import read-only copies](mac-app.md#imported-chats) separately if you want them.
 
 To explore first, choose **Set up later** and return through **Workspace settings → Models & accounts**.
 
 New sessions request **Full access** by default.
-Agents can run commands, edit files outside a project and use the network without asking first, subject to provider and macOS restrictions.
+Agents can run commands, edit files outside a project, use the network and call [authorized tools](mac-app.md#approving-server-access) without asking first.
+Provider, organization, tool and macOS restrictions still apply.
 To choose a narrower [permission](mac-app.md#session-permissions), open **Workspace settings → Chat → Permissions for new sessions** and select **Save default**.
 
 ## Send a first message
@@ -48,7 +50,8 @@ Press **⌘1** there for the full conversation.
 | --- | --- |
 | Check progress | Open **Tasks** with **⌘3** from Home. |
 | Answer a question | Open **Inbox** at the top, select **Questions**, check the sender and reply with **Answer**. |
-| Grant or deny permission | In **Inbox → Approvals**, review the action and choose **Allow** or **Decline**. |
+| Choose models for workers | Name the provider, model and optional effort in chat. If prompted, [review the choices](mac-app.md#choose-models-for-new-tasks) in **Inbox → Questions**. |
+| Review tool requests and proposed changes | In **Inbox → Approvals**, check the requester, action and scope before deciding. |
 | Talk to one agent | Click the agent on the graph or use **Find Agent** (**⌘F**). |
 | Review the outcome | Check **Inbox → Results** and open the agent's **Results** or **Files** for details. |
 
@@ -63,7 +66,7 @@ Name the project in your next Home message.
 
 > In Notes, find where we save a note and show me the relevant files without changing anything.
 
-When you ask for a change, Multplx automatically gives the agent making it a separate checkout.
+For an implementation task in a registered project, Multplx prepares a separate checkout for the agent.
 Open that agent's **Files → Review work** when available to preview the changes.
 
 ## Follow up or pause
@@ -72,10 +75,10 @@ In **Agent settings → Chat → When busy**, **Queue** saves follow-ups for lat
 **Steer** asks this agent to stop its current turn before starting your new request.
 **Stop turn** pauses this chat's queue and leaves other agents running.
 
-If a message seems missing, open the conversation and look under **Queued** before sending again.
-Use **Check delivery** when offered.
+If a message shows **Delivery unconfirmed**, use **Check delivery** once connected.
+Open the conversation and [check the message status](mac-app.md#queue-steer-and-stop) before retrying.
 Review saved messages before choosing **Resume queue**.
-If a worker can't receive replies, ask the orchestrator about the existing task.
+If a worker can't receive replies, [check the assignment and its coordinator](mac-app.md#finish-or-keep-an-assignment).
 
 ## Before you leave
 

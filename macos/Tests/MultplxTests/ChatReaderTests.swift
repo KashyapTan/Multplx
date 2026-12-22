@@ -1,0 +1,262 @@
+import ScrollChrome
+import SwiftUI
+import Testing
+@testable import Multplx
+
+private extension ChatPeer {
+    func publishReaderSnapshot(_ agent: NativeAgent) {
+        var next = NativeHostSnapshot(ownerID: snapshot.ownerID, homeID: snapshot.homeID, cursor: snapshot.cursor + 1,
+                                      service: snapshot.service, readOnly: snapshot.readOnly, observedAtMs: snapshot.observedAtMs)
+        next.providers = snapshot.providers
+        next.agents = [agent]
+        snapshot = next
+    }
+}
+
+@Suite(.serialized) @MainActor
+struct ChatReaderTests {
+    @MainActor private final class LayoutPass { var finished = false }
+
+    // Keep the same native reader mounted as the controller publishes each reply.
+    private struct Reader: View {
+        @ObservedObject var controller: ChatController
+
+        var body: some View {
+            NativeChatConversation(controller: controller, agent: controller.main, writable: false)
+        }
+    }
+
+    private func afterLayout<Content: View>(_ view: HostedView<Content>) async throws {
+        let pass = LayoutPass()
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated { pass.finished = true }
+        }
+        try await view.wait(for: "pending scroll requests") { pass.finished }
+        view.host.layoutSubtreeIfNeeded()
+    }
+
+    private func history(_ count: Int) -> NativeAgent {
+        var agent = ChatFixture.agent(state: "idle", turn: nil)
+        for index in 1...count {
+            agent.messages.append(NativeMessage(id: "p\(index)", role: "user", text: "Read part \(index)", status: "sent"))
+            agent.messages.append(NativeMessage(id: "r\(index)", role: "assistant", text: "Received part \(index)", status: "completed"))
+        }
+        return agent
+    }
+
+    @Test(arguments: [CGFloat(785), 1_120])
+    func followFastRepliesAndStreamingGrowthUnlessReadingHistory(width: CGFloat) async throws {
+        var agent = history(5)
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
+        let drafts = chat.drafts.drafts(for: agent.target)
+        func publish() async throws {
+            await peer.publishReaderSnapshot(agent)
+            await chat.refresh()
+            try #require(chat.main == agent)
+        }
+        let view = HostedView(Reader(controller: chat), width: width, height: 542)
+        defer { view.close() }
+        var scroll = try #require(view.views(NSScrollView.self).first)
+        var clip = scroll.contentView
+        var document = try #require(scroll.documentView)
+        func area(_ id: String) -> CGRect? {
+            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: {
+                $0.messageID == id && $0.enclosingScrollView === scroll && $0.window === view.window
+            }) else { return nil }
+            return row.convert(row.bounds, to: document)
+        }
+        func checkTail(_ id: String, after step: String) async throws {
+            do {
+                try await view.wait(for: "visible end of \(id) at \(width) after \(step)") {
+                    guard let rect = area(id), scroll.verticalScroller is AstraScroller else { return false }
+                    return rect.maxY <= clip.bounds.maxY - 29 && abs(document.frame.height - clip.bounds.maxY) < 1
+                }
+            } catch {
+                print("Reader after \(step): row=\(String(describing: area(id))) clip=\(clip.bounds)",
+                      "document=\(document.frame) astra=\(scroll.verticalScroller is AstraScroller)")
+                throw error
+            }
+            let rect = try #require(area(id))
+            #expect(rect.maxX <= clip.bounds.maxX && rect.minX >= clip.bounds.minX)
+            #expect(rect.minY >= clip.bounds.minY)
+        }
+        func submit(_ index: Int) throws {
+            let item = ChatDelivery(id: "p\(index)", text: "Read part \(index)", attachments: [], timestamp: .now)
+            try drafts.stage(item, from: nil, replacing: nil)
+        }
+        try await checkTail("r5", after: "opening")
+        try submit(6)
+        try await checkTail("p6", after: "submission")
+        // The Stop controls take space from the viewport just before a fast reply.
+        let initialHeight = clip.frame.height
+        view.window.setContentSize(CGSize(width: width, height: 502))
+        try await view.wait(for: "smaller viewport") {
+            view.host.layoutSubtreeIfNeeded()
+            return clip.frame.height < initialHeight && clip.frame.height <= 494
+        }
+        agent = history(6)
+        try await publish()
+        try await checkTail("r6", after: "fast reply")
+        let before = document.frame.height
+        func stream(_ lines: Int) async throws {
+            agent.messages[11] = NativeMessage(id: "r6", role: "assistant",
+                                               text: String(repeating: "Next line\n\n", count: lines), status: "streaming")
+            try await publish()
+        }
+        try await stream(5)
+        try await view.wait(for: "growing reply") {
+            view.host.layoutSubtreeIfNeeded()
+            return document.frame.height > before
+        }
+        try await checkTail("r6", after: "streaming growth")
+        view.window.setContentSize(CGSize(width: 620, height: 450))
+        try await view.wait(for: "narrow resize") {
+            view.host.layoutSubtreeIfNeeded()
+            return clip.frame.width <= 620 && clip.frame.height < 450
+        }
+        try await checkTail("r6", after: "narrow resize")
+        try await afterLayout(view)
+        // Use the scroll view currently displaying the reply after the resize.
+        let tail = view.views(ChatMessageHitArea.Area.self).first {
+            $0.messageID == "r6" && $0.window === view.window && !$0.visibleRect.isEmpty
+        }
+        scroll = try #require(tail?.enclosingScrollView)
+        clip = scroll.contentView
+        document = try #require(scroll.documentView)
+        try await checkTail("r6", after: "resize settled")
+
+        // Direct clip movement in this inactive window has no wheel gesture.
+        // Report the live scroll only after AppKit actually moved to the top.
+        try #require(clip.bounds.minY > 0)
+        let center = NotificationCenter.default
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        clip.scroll(to: .zero)
+        scroll.reflectScrolledClipView(clip)
+        try #require(clip.bounds.minY == 0)
+        center.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        do {
+            try await view.wait(for: "history at top after resize from \(width)") {
+                guard let first = area("p1") else { return false }
+                return clip.bounds.contains(first) && clip.bounds.minY == 0
+            }
+        } catch {
+            print("History: p1=\(String(describing: area("p1"))) clip=\(clip.bounds) document=\(document.frame)")
+            throw error
+        }
+        // AppKit scrolls synchronously. Let SwiftUI observe the reader's
+        // move away from the end before the next change in document height.
+        try await afterLayout(view)
+        try #require(clip.bounds.minY == 0)
+        let top = try #require(area("p1"))
+        try #require(clip.bounds.contains(top))
+        let previous = document.frame.height
+        try await stream(9)
+        try await view.wait(for: "growth below history") {
+            view.host.layoutSubtreeIfNeeded()
+            return document.frame.height > previous
+        }
+        try await afterLayout(view)
+        #expect(clip.bounds.minY == 0)
+        let first = try #require(area("p1"))
+        #expect(clip.bounds.contains(first))
+        try submit(7)
+        try await checkTail("p7", after: "submission from history")
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test(arguments: ResizeMove.allCases)
+    func nativeResizeFinishesOnlyWhileFollowing(move: ResizeMove) async throws {
+        let view = HostedView(Color.clear, width: 480, height: 320)
+        defer { view.close() }
+        let scroll = NSScrollView(frame: view.host.bounds)
+        view.host.addSubview(scroll)
+        let document = ReaderDocument(frame: scroll.bounds)
+        document.setFrameSize(CGSize(width: scroll.bounds.width, height: scroll.bounds.height * 2))
+        scroll.documentView = document
+        let end = NSView()
+        document.addSubview(end)
+        let position = ChatReaderPosition()
+        position.end = end
+        let clip = scroll.contentView
+        let origin = document.frame.height - clip.bounds.height
+        clip.scroll(to: CGPoint(x: 0, y: origin))
+        func layout(atEnd: Bool) -> ChatReaderLayout {
+            ChatReaderLayout(document: document.frame.height, viewport: clip.bounds.size, atEnd: atEnd)
+        }
+        #expect(!position.shouldFollow(layout(atEnd: true)))
+        let shrink = clip.bounds.height / 4
+        func resize(_ delta: CGFloat) {
+            scroll.setFrameSize(CGSize(width: scroll.frame.width, height: scroll.frame.height + delta))
+            scroll.tile()
+        }
+        resize(move == .growth ? shrink : -shrink)
+        // The viewport changed before AppKit finished moving the origin.
+        // Reproduce that split even on systems that normally finish in one pass.
+        #expect(!position.shouldFollow(layout(atEnd: true)))
+        let offset: CGFloat
+        switch move {
+        case .growth:
+            offset = document.frame.height - clip.bounds.height
+            document.setFrameSize(CGSize(width: document.frame.width, height: document.frame.height + 2 * shrink))
+        case .rearmed:
+            // An old callback for this same marker must not apply its earlier origin.
+            position.cancelResize()
+            resize(-shrink)
+            #expect(!position.shouldFollow(layout(atEnd: true)))
+            offset = origin + shrink / 2
+        case .history:
+            offset = origin / 2
+        case .liveScroll:
+            offset = document.frame.height - clip.bounds.height - 1
+        case .partial, .destination:
+            offset = origin + shrink / 2
+        }
+        clip.scroll(to: CGPoint(x: 0, y: offset))
+        scroll.reflectScrolledClipView(clip)
+        #expect(!position.shouldFollow(layout(atEnd: false)))
+        if move == .destination { position.following = false }
+        if move == .liveScroll {
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        }
+        try await afterLayout(view)
+        let follows = move == .partial || move == .growth
+        let expected = follows ? document.frame.height - clip.bounds.height : offset
+        #expect(clip.bounds.minY == expected)
+        #expect(position.following == follows)
+    }
+
+    private final class ReaderDocument: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    enum ResizeMove: CaseIterable, Sendable {
+        case partial, history, destination, liveScroll, rearmed, growth
+    }
+
+    @Test func explicitDestinationWinsOverFollowing() async throws {
+        let agent = history(12)
+        let (chat, _) = try await ChatFixture.open(ChatFixture.projection([agent]))
+        let visit = ResumePointsVisit(id: "reader", message: "p4")
+        let view = HostedView(NativeChatConversation(controller: chat, agent: agent, writable: false, resumeVisit: visit),
+                              width: 785, height: 382)
+        defer { view.close() }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let document = try #require(scroll.documentView)
+        func targetVisible() -> Bool {
+            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: { $0.messageID == "p4" }) else { return false }
+            let rect = row.convert(row.bounds, to: document)
+            return visit.destination == nil && scroll.contentView.bounds.minY > 0
+                && scroll.contentView.bounds.contains(rect)
+        }
+        try await view.wait(for: "resumed fourth prompt", until: targetVisible)
+        let before = document.frame.height
+        view.host.rootView = NativeChatConversation(controller: chat, agent: history(13), writable: false, resumeVisit: visit)
+        try await view.wait(for: "new reply while reading restored history") {
+            view.host.layoutSubtreeIfNeeded()
+            return document.frame.height > before
+        }
+        try await afterLayout(view)
+        #expect(targetVisible(), "Restored prompt no longer visible in \(scroll.contentView.bounds)")
+    }
+}

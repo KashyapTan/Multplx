@@ -131,7 +131,10 @@ struct AgentWorkspaceMarker: View {
     @State private var failure: String?
 
     var body: some View {
-        Button(event.category == "result" ? "Mark read" : "Acknowledge update") {
+        let reading = event.category == "result"
+        let action = reading ? "Mark read" : "Acknowledge update"
+        let pending = reading ? "Marking read…" : "Acknowledging…"
+        Button(marking ? pending : action) {
             guard !marking else { return }
             marking = true
             failure = nil
@@ -141,7 +144,9 @@ struct AgentWorkspaceMarker: View {
                     if event.category == "result" { try await feed.markRead(event) }
                     else { try await feed.acknowledge(event) }
                 } catch {
-                    failure = error.localizedDescription
+                    failure = MutationOutcome.afterDispatch(error) == .uncertain
+                        ? "Change unconfirmed. Check the latest event in Inbox before trying again."
+                        : error.localizedDescription
                 }
             }
         }

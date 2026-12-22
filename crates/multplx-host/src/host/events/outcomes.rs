@@ -73,11 +73,14 @@ impl State {
             };
             let closed = prompt.resolved_ms.is_some();
             let (stamp, event) = match prompt.choice {
-                Some((true, at)) => (
+                Some((
+                    PermissionChoice::Approved | PermissionChoice::Once | PermissionChoice::Session,
+                    at,
+                )) => (
                     at,
                     Observation::ApprovalChosenExecutionUnverified { closed },
                 ),
-                Some((false, at)) => (at, Observation::DeclineChosen { closed }),
+                Some((PermissionChoice::Denied, at)) => (at, Observation::DeclineChosen { closed }),
                 None => {
                     // Legacy prompts with no observation time have no place
                     // in an ordered history. Closed includes expiry.

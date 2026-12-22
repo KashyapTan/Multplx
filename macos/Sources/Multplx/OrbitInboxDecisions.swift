@@ -2,6 +2,7 @@ import SwiftUI
 
 extension NativeQuestion {
     var isCodexInput: Bool { kind == "permission" && id.hasPrefix("codex-input.") }
+    var isCodexMCPScope: Bool { isCodexInput && id.hasPrefix("codex-input.mcp-scope.") }
 }
 
 /// Only Inbox decisions have a pinned event. A Chat reply uses the exact
@@ -9,6 +10,7 @@ extension NativeQuestion {
 @MainActor struct InboxReview {
     let selection: InboxSelection
     let feed: NativeEventFeed
+    var submitted: (() -> Void)?
 
     func accepts(_ question: NativeQuestion) -> Bool {
         guard selection.question == question, let row = selection.current(in: feed),
@@ -20,10 +22,13 @@ extension NativeQuestion {
 /// A delivery check belongs to the exact question across Chat, Inbox and
 /// agent sheets. Closing one surface must not expose a second send button.
 @MainActor @Observable final class InboxDecisionState {
+    enum MCPScope: String { case once, session }
+
     enum Intent {
         case answer(String)
         case permission(Bool)
         case prompt(String)
+        case mcpScope(MCPScope)
     }
 
     enum Phase: Equatable {
@@ -45,11 +50,8 @@ extension NativeQuestion {
         case .sending, .check: return false
         case .failed, nil: break
         }
-        guard question.status == "pending", !question.id.isEmpty,
-              controller.canDisplayQueue(question.target),
-              controller.snapshot?.questions.filter({
-                  $0.id == question.id && $0.target == question.target
-              }) == [question] else { return false }
+        guard controller.canDisplayQueue(question.target),
+              controller.snapshot?.actionable(question) == true else { return false }
         switch question.kind {
         case "permission": return controller.pendingPrompts.contains(question)
         case "question": return true
@@ -81,7 +83,10 @@ extension NativeQuestion {
             case (.answer(let text), "question") where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 phases[key] = .sending
                 try await controller.answer(question, text: text)
-            case (.prompt(let text), "permission") where question.isCodexInput:
+            case (.mcpScope(let scope), "permission") where question.isCodexMCPScope:
+                phases[key] = .sending
+                try await controller.answerPrompt(question, text: scope.rawValue)
+            case (.prompt(let text), "permission") where question.isCodexInput && !question.isCodexMCPScope:
                 phases[key] = .sending
                 try await controller.answerPrompt(question, text: text)
             case (.permission(let allow), "permission"):
@@ -92,6 +97,7 @@ extension NativeQuestion {
             // Permission responses can be submitted before provider settlement.
             phases[key] = controller.snapshot?.questions.contains(question) == true
                 ? .check("Response submitted. Waiting for the workspace to confirm.") : nil
+            review?.submitted?()
             return true
         } catch {
             phases[key] = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
@@ -138,11 +144,15 @@ struct OrbitInboxPermission: View {
                 InboxResponseStatus(question: question, controller: controller)
                 HStack {
                     Button("Decline") { respond(false) }.accessibilityIdentifier("chat-decline")
-                    if question.isCodexInput {
+                    if question.isCodexMCPScope {
+                        Button("Allow once") { grant(.once) }.accessibilityIdentifier("chat-allow")
+                        Button("Allow for session") { grant(.session) }.accessibilityIdentifier("chat-allow-session")
+                    } else if question.isCodexInput {
                         CodexInputEditor(question: question, controller: controller, review: review)
                             .id(question.chatIdentity)
                     } else {
-                        Button("Allow") { respond(true) }.accessibilityIdentifier("chat-allow")
+                        Button("Allow") { respond(true) }
+                            .accessibilityIdentifier("chat-allow")
                     }
                 }
                 .buttonStyle(AstraButtonStyle())
@@ -151,6 +161,10 @@ struct OrbitInboxPermission: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-inbox-permission")
         }
+    }
+
+    private func grant(_ scope: InboxDecisionState.MCPScope) {
+        controller.inboxDecisions.respond(.mcpScope(scope), for: question, via: controller, review: review)
     }
 
     private func respond(_ allow: Bool) {
@@ -202,8 +216,8 @@ struct OrbitInboxReply: View {
             VStack(alignment: .leading, spacing: 10) {
                 InboxResponseStatus(question: question, controller: controller)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(question.choices.indices, id: \.self) { index in
-                        let choice = question.choices[index]
+                    ForEach(Array(AstraStringItem.rows(question.choices).enumerated()), id: \.element) { index, item in
+                        let choice = item.text
                         Button { setDraft(choice) } label: {
                             HStack {
                                 AstraIcon(draft == choice ? "circle-dot" : "circle", size: 15)

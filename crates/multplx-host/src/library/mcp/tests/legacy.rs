@@ -96,7 +96,7 @@ fn peer(listener: &TcpListener, call: Option<&str>) {
                     &stream,
                     "data: {\"jsonrpc\":\"2.0\",\ndata: \"method\":\"notifications/progress\"}\n\n",
                 );
-                json!({"tools":[{"name":"read","inputSchema":{"type":"object"}},{"name":"hidden","inputSchema":{"type":"object"}}]})
+                json!({"tools":[{"name":"read","inputSchema":{"type":"object"}},{"name":"hidden","description":"x".repeat(FRAME),"inputSchema":{"type":"object"}}]})
             }
             "tools/call" => {
                 assert_eq!(msg["params"]["name"], "read");
@@ -208,7 +208,10 @@ fn cancellation_closes_idle_stream_during_handshake_and_after_post() {
             tmp.path(),
             ("id", "rev", None),
             &server,
-            None,
+            Request::List {
+                query: None,
+                cursor: None,
+            },
             &|| rx.try_recv().is_ok(),
             &|| Ok(()),
         )

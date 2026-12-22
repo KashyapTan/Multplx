@@ -6,6 +6,8 @@ use crate::{
 };
 use std::thread;
 
+pub(super) mod model_labels;
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Account {
     pub identity: String,
@@ -35,6 +37,9 @@ pub(super) struct Account {
     /// Display advice only for the current, confirmed credential rejection.
     #[serde(skip)]
     pub(super) login_rejected: bool,
+    // Only retain the typed reason for this live verification fence.
+    #[serde(skip)]
+    pub(super) verification_reason: Option<&'static str>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +50,12 @@ pub(super) struct Account {
     pub usage: Option<AccountUsage>,
     pub digest: String,
     pub models: Vec<String>,
+    /// Same discovery and lifetime as models. Missing on older snapshots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_labels: BTreeMap<String, String>,
+    /// A verified catalog may legitimately provide no labels.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_labels_checked: bool,
     pub efforts: BTreeMap<String, Vec<String>>,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -59,6 +70,12 @@ pub(super) struct Operation {
     // must reconcile outstanding probes before accepting more work.
     #[serde(skip)]
     discovery: bool,
+    #[serde(skip)]
+    usage: bool,
+    #[serde(skip)]
+    labels_only: bool,
+    #[serde(skip)]
+    inventory_change: bool,
     pub(super) completed: bool,
     pub(super) failed: Option<String>,
 }
@@ -78,13 +95,58 @@ pub(super) struct Probe {
     previous_cli: Option<String>,
     reviewed: bool,
     discovery: bool,
-    installed_only: bool,
-    inventory: Option<Vec<NativeCapability>>,
+    pub(super) catalog: Option<Arc<native::Discovery>>,
+    catalog_error: Option<crate::providers::Error>,
     usage_only: bool,
+    pub(super) labels_only: bool,
     verify: bool,
 }
 
 impl Probe {
+    pub(super) fn visible_discovery(&self, state: &State) -> Option<&native::Discovery> {
+        let operation = state.operations.get(&self.id)?;
+        if operation.completed
+            || operation.failed.is_some()
+            || !operation.discovery
+            || self.cancel_id.is_some()
+        {
+            return None;
+        }
+        self.catalog.as_deref()
+    }
+
+    pub(super) fn failure(&self, error: &crate::providers::Error) -> diagnostics::Failure {
+        diagnostics::Failure::probe(error, self.usage_only, self.discovery)
+    }
+
+    // Called only when a discovery attempt failed without a provider
+    // error. Never classify by inspecting the returned text or CLI output.
+    fn discovery_exit_error(
+        &self,
+        process_matches: bool,
+        output_closed: bool,
+        installation_changed: bool,
+    ) -> (crate::providers::Error, &'static str) {
+        use crate::providers::Error;
+        if !process_matches {
+            (Error::Protocol, "process_identity")
+        } else if !output_closed {
+            (Error::Transport, "output_drain")
+        } else if !self.completed {
+            (Error::Protocol, "probe_completion")
+        } else if installation_changed {
+            (Error::Stale, "installation")
+        } else if !self.catalog.as_ref().is_some_and(|c| c.has_result()) {
+            (Error::Protocol, "catalog_result")
+        } else {
+            (Error::AccountChanged, "account_binding")
+        }
+    }
+
+    fn can_publish(&self, verified: bool, quitting: bool) -> bool {
+        verified && self.completed && self.cancel_id.is_none() && !quitting
+    }
+
     pub(super) fn migration(&self, provider: &str) -> bool {
         self.preview || self.migrate_from.is_some() || self.verify && provider == "claude"
     }
@@ -97,6 +159,9 @@ impl Probe {
         provider: &str,
         previews: &mut BTreeMap<String, Account>,
     ) -> Result<(), String> {
+        if self.labels_only {
+            return self.publish_model_labels(state, provider);
+        }
         let candidate = &mut self.account;
         // The adapter derives this alias only when the authenticated Claude
         // user ID, prior email, organization and original profile agree.
@@ -114,6 +179,7 @@ impl Probe {
             return Err(accounts::VERIFY.into());
         }
         candidate.verified_at_ms = Some(now());
+        candidate.model_labels_checked = !self.usage_only && !candidate.models.is_empty();
         if self.preview {
             previews.insert(provider.into(), candidate.clone());
             return Ok(());
@@ -147,11 +213,12 @@ impl Probe {
                         && (self.verify || !a.verification_required && a.digest == candidate.digest)
                 })
                 .ok_or(accounts::VERIFY)?;
-            if self.discovery && self.inventory.is_none() {
-                return Err(
-                    "The CLI did not return its integration catalog. Refresh tools to retry."
-                        .into(),
-                );
+            if self.discovery {
+                self.catalog.as_ref().ok_or(accounts::VERIFY)?.publish(
+                    &mut state.native,
+                    provider,
+                    active,
+                )?;
             }
             if let Some(sample) = usage::current(candidate.usage.as_ref()) {
                 usage::merge(&mut active.usage, sample);
@@ -161,15 +228,6 @@ impl Probe {
                 active.usage = None;
             }
             if self.usage_only {
-                if let Some(entries) = self.inventory.take().filter(|_| self.discovery) {
-                    super::native::record_probe(
-                        &mut state.native,
-                        provider,
-                        active,
-                        entries,
-                        self.installed_only,
-                    );
-                }
                 return Ok(());
             }
             candidate.verified_from =
@@ -209,14 +267,14 @@ impl Probe {
 impl Run {
     fn pending_connect(&self, provider: &str, id: &str) -> bool {
         self.provider == provider
-            && self
-                .probe
-                .as_ref()
-                .is_some_and(|p| !p.usage_only && p.id == id && p.cancel_id.is_none())
+            && self.probe.as_ref().is_some_and(|p| {
+                !p.usage_only && !p.labels_only && p.id == id && p.cancel_id.is_none()
+            })
     }
 }
 
 pub(super) struct Finished {
+    failure: Option<diagnostics::Failure>,
     id: String,
     result: Result<(), String>,
 }
@@ -249,9 +307,35 @@ impl State {
     }
 
     pub(super) fn setup_pending(&self, provider: &str, for_turn: bool) -> bool {
-        self.operations
-            .values()
-            .any(|op| op.provider == provider && !op.completed && !(for_turn && op.discovery))
+        self.operations.values().any(|op| {
+            op.provider == provider
+                && !op.completed
+                && !(for_turn && (op.discovery || op.labels_only))
+        })
+    }
+
+    // Exactly one live read of each kind per provider. A restart
+    // drops both exemptions and restores exclusive reconciliation.
+    fn conflicts_with_read(&self, provider: &str, discovery: bool) -> bool {
+        self.operations.values().any(|op| {
+            op.provider == provider
+                && !op.completed
+                && (op.failed.is_some()
+                    || !op.labels_only && !(if discovery { op.usage } else { op.discovery }))
+        })
+    }
+
+    fn session_needs_original_login(&self, provider: &str) -> bool {
+        self.providers.get(provider).is_some_and(|account| {
+            account.source() == AuthSource::Cli && account.verification_required
+        }) && self.chats.values().any(|chat| {
+            chat.agent.provider == provider
+                && chat.agent.target.session_id.is_some()
+                && chat
+                    .account
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("cli:"))
+        })
     }
 
     fn provider_unused(&self, provider: &str) -> bool {
@@ -323,6 +407,8 @@ fn sign_in_error(provider: &str, error: crate::providers::Error) -> String {
     }.into()
 }
 
+const RESTORE_SESSION: &str = "Saved sessions need the original CLI and login. Restore the original installation and account, restart Multplx and recheck. If you cannot restore them, choose New session in each affected chat where available. Local history and queued messages stay in place.";
+
 const MIGRATION: &str = "The CLI account or organization could not be matched to your previous sign-in. Check the original account and try again. Your saved conversations have not changed.";
 
 impl Account {
@@ -355,8 +441,9 @@ impl Host {
                 .runs
                 .values()
                 .filter(|r| r.provider == p.id)
-                .find_map(|r| r.probe.as_ref().filter(|p| !p.usage_only))
+                .find_map(|r| r.probe.as_ref().filter(|p| !p.usage_only && !p.labels_only))
             {
+                p.execution_block_reason = Some("connecting".into());
                 p.state = "connecting".into();
                 p.connect_id = Some(probe.id.clone());
                 p.auth_source = Some(AuthSource::Cli);
@@ -372,6 +459,21 @@ impl Host {
             }
             let error = self.diagnostics.get(&p.id);
             if p.state != "installed" {
+                if matches!(p.state.as_str(), "missing" | "changed")
+                    && state.session_needs_original_login(&p.id)
+                {
+                    p.execution_block_reason = Some("restore_session".into());
+                    p.reason = Some(RESTORE_SESSION.into());
+                    continue;
+                }
+                p.execution_block_reason = Some(
+                    match p.state.as_str() {
+                        "changed" => "installation_unverified",
+                        "missing" => "installation_missing",
+                        _ => "provider_unavailable",
+                    }
+                    .into(),
+                );
                 if let Some(error) = error {
                     p.reason = Some(error.clone());
                 }
@@ -384,6 +486,7 @@ impl Host {
                 .filter(|a| digest.as_ref() == Some(&a.digest))
                 .map(|a| a.preview(saved));
             if self.signed_out.contains(&p.id) {
+                p.execution_block_reason = Some("signed_out".into());
                 p.state = "signed_out".into();
                 p.reason =
                     Some("Sign in through the installed CLI, then verify the account.".into());
@@ -394,6 +497,18 @@ impl Host {
                     || digest.as_ref() != Some(&a.digest)
             }) {
                 p.state = "verification_required".into();
+                p.execution_block_reason = Some(
+                    if account.source() == AuthSource::Private {
+                        "profile_migration"
+                    } else if account.login_advice().is_some() {
+                        "authentication_expired"
+                    } else {
+                        account
+                            .verification_reason
+                            .unwrap_or("account_verification")
+                    }
+                    .into(),
+                );
                 p.reason = Some(error.cloned().unwrap_or_else(|| {
                     if account.source() == AuthSource::Private {
                         if p.preview.as_ref().is_some_and(|v| v.matches_legacy == Some(false)) {
@@ -418,20 +533,53 @@ impl Host {
                 p.efforts = account.efforts.clone();
                 p.controls = account.controls.clone();
                 p.usage = usage::current(account.usage.as_ref());
-                p.reason = state.upgrades.blocked(&p.id).or_else(|| {
-                    state
-                        .require_plan(&p.id)
-                        .and_then(|_| account.check_usage())
-                        .err()
-                        .map(str::to_owned)
-                });
+                p.reason = if let Err(reason) = state.require_plan(&p.id) {
+                    p.execution_block_reason = Some("plan_consent".into());
+                    Some(reason.to_owned())
+                } else if let Err(reason) = account.check_usage() {
+                    p.execution_block_reason = Some("usage_limit".into());
+                    Some(reason.to_owned())
+                } else {
+                    None
+                };
                 p.execution_blocked = p.reason.is_some();
                 p.reason = p.reason.take().or_else(|| error.cloned());
             } else if let Some(error) = error {
                 p.state = "failed".into();
+                p.execution_block_reason = Some("verification_failed".into());
                 p.reason = Some(error.clone());
-            } else if p.preview.is_some() {
-                p.reason = None;
+            } else {
+                p.execution_block_reason = Some("connection_required".into());
+                if p.preview.is_some() {
+                    p.reason = None;
+                }
+            }
+            // During a compatible private-profile migration the original
+            // account must be matched before the host can check saved sessions.
+            let migration = state.upgrades.provider_change(&p.id)
+                && (saved.is_some_and(|a| {
+                    a.source() == AuthSource::Private || p.id == "claude" && a.verification_required
+                }) || saved.is_none()
+                    && state.chats.values().any(|chat| {
+                        chat.agent.provider == p.id
+                            && chat
+                                .account
+                                .as_deref()
+                                .is_some_and(|id| !id.is_empty() && !id.starts_with("cli:"))
+                    }));
+            if !migration && let Some((code, token)) = state.upgrades.installation_hold(&p.id) {
+                p.execution_blocked = true;
+                if (code == "installation_unverified"
+                    || code == "installation_changed" && state.upgrades.requires_resume(&p.id))
+                    && state.session_needs_original_login(&p.id)
+                {
+                    p.execution_block_reason = Some("restore_session".into());
+                    p.reason = Some(RESTORE_SESSION.into());
+                } else {
+                    p.execution_block_reason = Some(code.into());
+                    p.recovery_expected = token;
+                    p.reason = state.upgrades.blocked(&p.id);
+                }
             }
         }
         info
@@ -450,6 +598,7 @@ impl Host {
                     status: "pending".into(),
                     message: "Verification pending".into(),
                     attachment_id: None,
+                    submission_state: None,
                 });
             }
         }
@@ -607,7 +756,16 @@ impl Host {
                         ..
                     }
                 );
-                self.require_idle(state, provider, refresh)?;
+                operation.usage = refresh && !operation.discovery;
+                if !refresh {
+                    self.require_idle(state, provider, false)?;
+                } else if state.conflicts_with_read(provider, operation.discovery) {
+                    return Err(Fault(
+                        "busy",
+                        "A provider check is already running. Wait for it to finish and retry."
+                            .into(),
+                    ));
+                }
                 if !state.providers.get(provider).is_some_and(|a| {
                     a.identity == *account
                         && a.source() == AuthSource::Cli
@@ -633,6 +791,7 @@ impl Host {
                     && saved.verification_required
                 {
                     saved.login_rejected = false;
+                    saved.verification_reason = None;
                     Self::hold_queues(state, provider);
                 }
                 operation.provider = provider.clone();
@@ -701,6 +860,9 @@ impl Host {
             }
             Command::AdoptProvider { provider, .. } => {
                 self.require_idle(state, provider, false)?;
+                if state.session_needs_original_login(provider) {
+                    return Err(Fault("blocked", RESTORE_SESSION.into()));
+                }
                 state.upgrades.can_adopt(provider, &state.inventory())?;
                 self.can_upgrade(state, provider)?;
                 // Keep the old binding, including its original digest, until
@@ -730,7 +892,9 @@ impl Host {
             }
             Command::Settings {
                 action:
-                    SettingsAction::SetMcpEnabled { name, .. } | SettingsAction::RemoveMcp { name, .. },
+                    SettingsAction::SetMcpEnabled { name, .. }
+                    | SettingsAction::EditMcp { name, .. }
+                    | SettingsAction::RemoveMcp { name, .. },
                 ..
             } => state.check_mcp_change(name)?,
             Command::Settings {
@@ -749,6 +913,24 @@ impl Host {
             Command::Settings { .. } => {}
             _ => return Err("Unknown setup action.".to_owned().into()),
         }
+        // Settings and approved application changes share this path.
+        // Invalidate presentation only after a successful write.
+        operation.inventory_change = matches!(
+            &req.command,
+            Command::Settings {
+                action: SettingsAction::LibraryAddLocal { .. }
+                    | SettingsAction::LibraryApply { .. }
+                    | SettingsAction::LibraryRemove { .. }
+                    | SettingsAction::AddMcp { .. }
+                    | SettingsAction::EditMcp { .. }
+                    | SettingsAction::LibraryEditLocal { .. }
+                    | SettingsAction::RemoveMcp { .. }
+                    | SettingsAction::SetMcpEnabled { .. }
+                    | SettingsAction::ImportLegacy { .. }
+                    | SettingsAction::RollbackLegacy { .. },
+                ..
+            }
+        );
         state.operations.insert(req.id.clone(), operation);
         Ok(())
     }
@@ -780,6 +962,7 @@ impl Host {
                 let registry = self.registry.clone();
                 let tx = self.updates.clone();
                 thread::spawn(move || {
+                    let started = Instant::now();
                     let result = if install {
                         registry.install_with_homebrew(
                             &provider,
@@ -794,9 +977,17 @@ impl Host {
                             allow_replacement,
                             allow_downgrade,
                         )
-                    }
-                    .map_err(|e| adoption_error(&provider, expected.as_deref(), e));
-                    let _ = tx.send(Update::Setup(Finished { id, result }));
+                    };
+                    let failure = result.as_ref().err().map(|error| {
+                        diagnostics::Failure::installation(error).measured("package", started)
+                    });
+                    let result =
+                        result.map_err(|e| adoption_error(&provider, expected.as_deref(), e));
+                    let _ = tx.send(Update::Setup(Finished {
+                        id,
+                        result,
+                        failure,
+                    }));
                 });
                 return Ok(());
             }
@@ -864,6 +1055,7 @@ impl Host {
                         Ok(value) => value,
                         Err(error) => {
                             return self.setup_done(Finished {
+                                failure: None,
                                 id,
                                 result: Err(error),
                             });
@@ -879,7 +1071,9 @@ impl Host {
                 };
                 if matches!(
                     action,
-                    SettingsAction::LibraryApply { .. } | SettingsAction::LibraryRemove { .. }
+                    SettingsAction::LibraryApply { .. }
+                        | SettingsAction::LibraryEditLocal { .. }
+                        | SettingsAction::LibraryRemove { .. }
                 ) {
                     self.interrupt_library_io(action);
                 }
@@ -892,7 +1086,11 @@ impl Host {
                     let updates = self.updates.clone();
                     thread::spawn(move || {
                         let result = prepared.execute(&action, &id).map(|_| ());
-                        let _ = updates.send(Update::Setup(Finished { id, result }));
+                        let _ = updates.send(Update::Setup(Finished {
+                            id,
+                            result,
+                            failure: None,
+                        }));
                     });
                     return Ok(());
                 }
@@ -929,7 +1127,11 @@ impl Host {
         {
             return Ok(());
         }
-        self.setup_done(Finished { id, result })
+        self.setup_done(Finished {
+            id,
+            result,
+            failure: None,
+        })
     }
 
     pub(super) fn bind_cli(
@@ -938,13 +1140,17 @@ impl Host {
         profile: &str,
     ) -> Result<(), String> {
         use crate::providers::Error;
+        let started = Instant::now();
         if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
             let failure = if config.probe {
                 diagnostics::Failure::probe(&error, config.usage_only, config.discovery)
             } else {
                 diagnostics::Failure::execution(&error)
             };
-            self.last_failure.insert(config.provider.clone(), failure);
+            self.last_failure.insert(
+                config.provider.clone(),
+                failure.measured("profile", started),
+            );
             if matches!(
                 error,
                 Error::Auth
@@ -982,6 +1188,7 @@ impl Host {
     }
 
     fn start_probe(&mut self, target: Target, provider: &str, req: &Request) -> Result<(), String> {
+        let started = Instant::now();
         let cwd = self.scratch(&target)?;
         let usage_only = matches!(req.command, Command::RefreshUsage { .. });
         let discovery = matches!(
@@ -997,7 +1204,8 @@ impl Host {
             .map_err(|error| {
                 self.last_failure.insert(
                     provider.into(),
-                    diagnostics::Failure::probe(&error, usage_only, discovery),
+                    diagnostics::Failure::probe(&error, usage_only, discovery)
+                        .measured("prepare", started),
                 );
                 error.to_string()
             })?;
@@ -1053,7 +1261,8 @@ impl Host {
             if let Err(e) = self.registry.use_cli_profile(&mut config, expected_pin) {
                 self.last_failure.insert(
                     provider.into(),
-                    diagnostics::Failure::probe(&e, usage_only, discovery),
+                    diagnostics::Failure::probe(&e, usage_only, discovery)
+                        .measured("profile", started),
                 );
                 if preview && e == crate::providers::Error::Auth {
                     self.signed_out.insert(provider.into());
@@ -1079,7 +1288,9 @@ impl Host {
             migrate_from: migration,
             usage_only: config.usage_only,
             discovery: config.discovery,
-            installed_only: config.installed_only,
+            catalog: config.discovery.then(|| {
+                native::Discovery::new(self.store.state(), provider, config.installed_only)
+            }),
             verify,
             id: req.id.clone(),
             account: Account {
@@ -1111,7 +1322,19 @@ impl Host {
             .ok_or("Unknown setup request".to_owned())?;
         op.failed = done.result.err();
         op.completed = true;
+        if op.inventory_change && op.failed.is_none() {
+            next.native.changed();
+        }
+        if op.discovery
+            && op.failed.is_some()
+            && let Some(account) = next.providers.get(&op.provider)
+        {
+            next.native.failed(&op.provider, account, None);
+        }
         if !op.provider.is_empty() {
+            if let Some(failure) = done.failure {
+                self.last_failure.insert(op.provider.clone(), failure);
+            }
             self.diagnostics.remove(&op.provider);
             if let Some(message) = op.failed.clone() {
                 self.diagnostics.insert(op.provider.clone(), message);
@@ -1209,9 +1432,6 @@ impl Host {
                     control = Some(Control::Shutdown);
                 }
             }
-            Observation::Event(Event::NativeInventory(entries)) if probe.discovery => {
-                super::native::accumulate(&mut probe.inventory, entries);
-            }
             Observation::Event(sample @ Event::AccountUsage { .. }) => {
                 if let Ok(sample) = usage::sample(&probe.account.identity, &sample) {
                     usage::merge(&mut probe.account.usage, sample);
@@ -1226,9 +1446,17 @@ impl Host {
             Observation::Event(Event::Controls { model, controls }) => {
                 probe.account.controls.insert(model, controls);
             }
-            Observation::Event(Event::Models(models)) => probe.account.models = models,
+            Observation::Event(Event::Models(models)) => {
+                probe.account.models = models;
+                probe.account.model_labels.clear();
+            }
+            Observation::Event(Event::ModelLabels(labels)) => probe.account.model_labels = labels,
             Observation::Event(Event::Efforts { model, efforts }) => {
                 probe.account.efforts.insert(model, efforts);
+            }
+            Observation::Event(Event::SignedOut) if probe.labels_only => {
+                op.failed = Some(accounts::VERIFY.into());
+                control = Some(Control::Shutdown);
             }
             Observation::Event(Event::SignedOut) if probe.cancel_id.is_some() || self.quitting => {
                 control = Some(Control::Shutdown);
@@ -1243,6 +1471,13 @@ impl Host {
                 if probe.preview {
                     self.signed_out.insert(provider.clone());
                 }
+                self.last_failure.insert(
+                    provider.clone(),
+                    probe
+                        .failure(&crate::providers::Error::Auth)
+                        .measured("provider", run.started),
+                );
+                probe.catalog_error = Some(crate::providers::Error::Auth);
                 op.failed = Some(sign_in_error(&provider, crate::providers::Error::Auth));
                 control = Some(Control::Shutdown);
             }
@@ -1259,11 +1494,14 @@ impl Host {
             }
             Observation::Event(Event::Probed) => probe.completed = true,
             Observation::Event(Event::Blocked(e)) | Observation::Failure(e) => {
+                probe.catalog_error = Some(e);
                 uncertain = e == crate::providers::Error::Uncertain;
-                self.last_failure.insert(
-                    provider.clone(),
-                    diagnostics::Failure::probe(&e, probe.usage_only, probe.discovery),
-                );
+                if !probe.labels_only {
+                    self.last_failure.insert(
+                        provider.clone(),
+                        probe.failure(&e).measured("provider", run.started),
+                    );
+                }
                 if probe.preview
                     && matches!(
                         e,
@@ -1276,14 +1514,19 @@ impl Host {
                 remove = op.proof.is_none();
             }
             Observation::Exited(exit) => {
-                let verified = op.failed.is_none()
-                    && op.proof.as_ref() == Some(&exit.process)
-                    && exit.output_closed;
+                let process_matches = op.proof.as_ref() == Some(&exit.process);
+                let process_verified = process_matches && exit.output_closed;
+                let verified = op.failed.is_none() && process_verified;
+                if !process_verified {
+                    probe.catalog = None;
+                }
                 cancel_verified = verified && (!probe.login_requested || probe.cancel_confirmed);
-                if verified && probe.completed && probe.cancel_id.is_none() && !self.quitting {
-                    op.failed = if self.registry.digest(&provider).ok().as_ref()
-                        != Some(&probe.account.digest)
-                    {
+                let active = probe.cancel_id.is_none() && !self.quitting;
+                let publishable = probe.can_publish(verified, self.quitting);
+                let installation_changed = publishable
+                    && self.registry.digest(&provider).ok().as_ref() != Some(&probe.account.digest);
+                if publishable {
+                    op.failed = if installation_changed {
                         Some("The CLI changed during verification. Review the installation and retry.".into())
                     } else {
                         probe
@@ -1292,8 +1535,25 @@ impl Host {
                     };
                 } else {
                     op.failed.get_or_insert_with(|| {
-                        "Provider setup was cancelled or could not be verified.".into()
+                        if active && probe.discovery && process_matches && !exit.output_closed {
+                            "The CLI output did not close cleanly. Refresh tools to retry.".into()
+                        } else {
+                            "Provider setup was cancelled or could not be verified.".into()
+                        }
                     });
+                }
+                if active && probe.discovery && op.failed.is_some() && probe.catalog_error.is_none()
+                {
+                    let (error, stage) = probe.discovery_exit_error(
+                        process_matches,
+                        exit.output_closed,
+                        installation_changed,
+                    );
+                    probe.catalog_error = Some(error);
+                    self.last_failure.insert(
+                        provider.clone(),
+                        probe.failure(&error).measured(stage, run.started),
+                    );
                 }
                 remove = true;
             }
@@ -1301,14 +1561,37 @@ impl Host {
         }
         if remove {
             op.completed = true;
+            if probe.discovery
+                && op.failed.is_some()
+                && let Some(account) = next.providers.get(&provider)
+                && probe.expected.as_ref() == Some(&account.identity)
+                && probe.account.connection_id == account.connection_id
+                && probe.account.digest == account.digest
+                && probe.account.cli_profile == account.cli_profile
+            {
+                let feed = probe.catalog.as_deref().filter(|_| {
+                    op.proof.is_some()
+                        && !self.quitting
+                        && probe.account.identity == account.identity
+                        && self.registry.digest(&provider).ok().as_ref() == Some(&account.digest)
+                });
+                next.native
+                    .failed_probe(&provider, account, probe.catalog_error.as_ref(), feed);
+            }
             if let Some(error) = &op.failed
                 && !probe.usage_only
+                && !probe.labels_only
                 && probe.cancel_id.is_none()
             {
                 self.diagnostics.insert(provider.clone(), error.clone());
             }
         }
-        next.operations.insert(probe.id.clone(), op);
+        // Internal metadata reads have no client receipt. Keep a pending
+        // process proof durable until it has actually been reconciled.
+        let background = probe.labels_only;
+        if !background || !remove {
+            next.operations.insert(probe.id.clone(), op);
+        }
         if let Some(id) = &probe.cancel_id
             && (remove || uncertain)
         {
@@ -1334,7 +1617,9 @@ impl Host {
         }
         if remove {
             self.runs.remove(key);
-            self.schedule = true;
+            if !background {
+                self.schedule = true;
+            }
         }
         Ok(())
     }
@@ -1378,6 +1663,27 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn session_restore_requires_both_a_native_session_and_an_unverified_login() {
+        let mut state = legacy_state();
+        let mut original = native_probe().account;
+        let chat = state.chats.get_mut(MAIN).unwrap();
+        chat.agent.provider = "codex".into();
+        chat.agent.target.session_id = Some("saved".into());
+        chat.account = Some(original.identity.clone());
+        state.providers.insert("codex".into(), original.clone());
+        assert!(!state.session_needs_original_login("codex"));
+        original.hold_login(&Observation::Failure(
+            crate::providers::Error::AccountChanged,
+        ));
+        state.providers.insert("codex".into(), original);
+        assert!(state.session_needs_original_login("codex"));
+        assert!(!state.session_needs_original_login("claude"));
+        state.chats.get_mut(MAIN).unwrap().agent.target.session_id = None;
+        assert!(!state.session_needs_original_login("codex"));
+        assert!(state.verified_account("codex").is_none());
     }
 
     #[test]
@@ -1477,6 +1783,31 @@ mod tests {
     }
 
     #[test]
+    fn discovery_and_usage_are_independent_but_each_read_is_single_flight() {
+        let mut state = legacy_state();
+        for (id, discovery) in [("catalog", true), ("usage", false)] {
+            assert!(!state.conflicts_with_read("codex", discovery));
+            state.operations.insert(
+                id.into(),
+                Operation {
+                    provider: "codex".into(),
+                    discovery,
+                    usage: !discovery,
+                    ..Default::default()
+                },
+            );
+            assert!(state.conflicts_with_read("codex", discovery));
+            assert!(!state.conflicts_with_read("claude", discovery));
+        }
+        state.operations.get_mut("catalog").unwrap().completed = true;
+        assert!(!state.conflicts_with_read("codex", true));
+        let restored: State =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert!(restored.conflicts_with_read("codex", true));
+        assert!(restored.conflicts_with_read("codex", false));
+    }
+
+    #[test]
     fn only_live_catalog_discovery_can_overlap_a_turn() {
         let mut state = legacy_state();
         state.operations.insert(
@@ -1570,6 +1901,72 @@ mod tests {
     }
 
     #[test]
+    fn model_labels_follow_the_verified_catalog_across_refresh_and_snapshot() {
+        let mut state = legacy_state();
+        state.providers.clear();
+        let mut previews = BTreeMap::new();
+        let mut probe = native_probe();
+        let old = serde_json::to_value(&probe.account).unwrap();
+        assert!(old.get("model_labels").is_none());
+        assert!(old.get("model_labels_checked").is_none());
+        assert!(
+            serde_json::from_value::<Account>(old)
+                .unwrap()
+                .model_labels
+                .is_empty()
+        );
+
+        probe
+            .account
+            .model_labels
+            .insert("native".into(), "Astra".into());
+        probe.publish(&mut state, "codex", &mut previews).unwrap();
+        let snapshot = serde_json::to_value(state.verified_account("codex").unwrap()).unwrap();
+        let stored: Account = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(stored.model_labels["native"], "Astra");
+        assert!(stored.model_labels_checked);
+
+        let mut refresh = native_probe();
+        refresh.usage_only = true;
+        refresh.publish(&mut state, "codex", &mut previews).unwrap();
+        assert_eq!(
+            state.verified_account("codex").unwrap().model_labels,
+            stored.model_labels
+        );
+        refresh.usage_only = false;
+        refresh.verify = true;
+        refresh.account.identity = "cli:different".into();
+        assert!(refresh.publish(&mut state, "codex", &mut previews).is_err());
+        assert_eq!(
+            state.verified_account("codex").unwrap().model_labels,
+            stored.model_labels
+        );
+        state
+            .providers
+            .get_mut("codex")
+            .unwrap()
+            .hold_login(&Observation::Failure(
+                crate::providers::Error::AccountChanged,
+            ));
+        assert!(state.verified_account("codex").is_none());
+        refresh.account.identity = stored.identity;
+        refresh.publish(&mut state, "codex", &mut previews).unwrap();
+        assert!(
+            state
+                .verified_account("codex")
+                .unwrap()
+                .model_labels_checked
+        );
+        assert!(
+            state
+                .verified_account("codex")
+                .unwrap()
+                .model_labels
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn unavailable_telemetry_does_not_break_login_or_clear_a_denial() {
         let mut state = legacy_state();
         state.providers.clear();
@@ -1615,6 +2012,50 @@ mod tests {
     }
 
     #[test]
+    fn discovery_exit_distinguishes_unclosed_output_from_unverified_results() {
+        use crate::providers::Error;
+        let mut probe = native_probe();
+        probe.discovery = true;
+        probe.usage_only = true;
+        assert_eq!(
+            probe.discovery_exit_error(false, false, false),
+            (Error::Protocol, "process_identity")
+        );
+        assert_eq!(
+            probe.discovery_exit_error(true, true, false),
+            (Error::Protocol, "probe_completion")
+        );
+        probe.completed = true;
+        assert_eq!(
+            probe.discovery_exit_error(true, true, true),
+            (Error::Stale, "installation")
+        );
+        assert_eq!(
+            probe.discovery_exit_error(true, true, false),
+            (Error::Protocol, "catalog_result")
+        );
+        let state = legacy_state();
+        let catalog = native::Discovery::new(&state, "codex", false);
+        let _ = catalog.observe(Observation::Event(Event::NativeInventory(Vec::new())));
+        let _ = catalog.observe(Observation::Event(Event::Probed));
+        probe.catalog = Some(catalog);
+        assert_eq!(
+            probe.discovery_exit_error(true, true, false),
+            (Error::AccountChanged, "account_binding")
+        );
+        let (error, stage) = probe.discovery_exit_error(true, false, false);
+        assert_eq!((error, stage), (Error::Transport, "output_drain"));
+        let diagnostic =
+            serde_json::to_value(probe.failure(&error).measured(stage, Instant::now())).unwrap();
+        assert_eq!(diagnostic["operation"], "discovery");
+        assert_eq!(diagnostic["stage"], "output_drain");
+        assert_eq!(diagnostic["category"], "transport");
+        assert_eq!(diagnostic["retryable"], true);
+        assert!(diagnostic["elapsed_ms"].is_number());
+        assert!(!diagnostic.to_string().contains(&probe.account.identity));
+    }
+
+    #[test]
     fn late_inventory_cannot_move_to_a_different_billing_account() {
         let mut state = legacy_state();
         let mut previews = BTreeMap::new();
@@ -1631,15 +2072,20 @@ mod tests {
                 .is_ok()
         );
         let before = state.native.stamp();
-        probe.installed_only = true;
-        probe.inventory = Some(Vec::new());
+        let catalog = native::Discovery::new(&state, "claude", true);
+        assert!(
+            catalog
+                .observe(Observation::Event(Event::NativeInventory(Vec::new())))
+                .is_none()
+        );
+        assert!(catalog.observe(Observation::Event(Event::Probed)).is_some());
+        probe.catalog = Some(catalog);
         state.providers.get_mut("claude").unwrap().connection_id = Some("new".into());
         assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
         assert_eq!(state.native.stamp(), before);
         state.providers.get_mut("claude").unwrap().connection_id =
             probe.account.connection_id.clone();
         state.providers.get_mut("claude").unwrap().identity = "cli:other".into();
-        probe.inventory = Some(Vec::new());
         assert!(probe.publish(&mut state, "claude", &mut previews).is_err());
         assert_eq!(state.native.stamp(), before);
         assert_eq!(

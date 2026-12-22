@@ -5,6 +5,10 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
     let id, revision, name, source, kind: String
     let projectID, conversationID, sourcePath, plugin: String?
     let native: LibraryNative?
+    let effective: [String: [String]]?
+    let origin, nativeHint: String?
+    let savedOnly: Bool?
+    let liveChats: [String]?
     let alternateSources, alternatePlugins: [String]?
     let summary, detail: String
     let warnings: [String]
@@ -30,6 +34,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
         case sourceValues = "source_values", localStdio = "local_stdio", autostart, startupStatus = "startup_status"
         case envFile = "env_file", envFileExternal = "env_file_external"
         case alternateSources = "alternate_sources", alternatePlugins = "alternate_plugins"
+        case origin, effective, nativeHint = "native_hint", liveChats = "live_chats", savedOnly = "saved_only"
         case native, plugin, sourcePath = "source_path", conversationID = "conversation_id"
         case skillExecutableIndices = "skill_executable_indices"
     }
@@ -61,13 +66,23 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
     }
     var status: String {
         if let native {
+            if native.preview == true { return "Discovering…" }
             if blocked != nil && native.canAssign { return "Needs verification" }
             if native.hasExclusions { return native.status }
             if exclusionRequested { return "Exclusion requested" }
-            if native.selectable && native.available && !assigned { return "Needs assignment" }
+            if effective?["ambiguous"]?.isEmpty == false { return "Ambiguous provider name" }
+            if let effective, effective.count == 1, effective["unknown"]?.isEmpty == false {
+                return "Access unverified"
+            }
+            if native.selectable && native.available && !assigned {
+                if effective?["limited"]?.isEmpty == false { return "Selected tools only" }
+                if effective?["assigned"]?.isEmpty == false { return "Assigned through provider" }
+                return "Needs assignment"
+            }
             return native.status
         }
         if disabled { return "Disabled at source" }
+        if providerPluginOnly { return "Provider plugin" }
         if blockedDestinations || configurationIssue { return "Needs changes" }
         if changed { return "Review changes" }
         if authentication != nil || serviceAuth == "required" { return "Needs sign-in" }
@@ -144,7 +159,17 @@ struct LibraryContext: Equatable {
         })
     }
 
-    func sameAccounts(as other: Self) -> Bool { accounts == other.accounts }
+    func verified(_ provider: String) -> Bool {
+        accounts[provider]?.state == "connected" && accounts[provider]?.account?.isEmpty == false
+    }
+
+    func waitingForAccount(_ provider: String, from previous: Self) -> Bool {
+        previous.verified(provider) && !verified(provider)
+    }
+
+    func accountChanged(_ provider: String, from previous: Self) -> Bool {
+        accounts[provider]?.account != previous.accounts[provider]?.account
+    }
 }
 
 /// Share one outstanding request per account and discovery mode. A pending
@@ -158,6 +183,14 @@ struct LibraryContext: Equatable {
     }
 
     private var requests: [String: Request] = [:]
+    // One in-memory draft per host, including while visiting another settings pane.
+    lazy var library = LibraryModel()
+    var mcpFocus: String?
+    var mcpRenewals = MCPDiscoverySchedule()
+    private(set) var focusRequest: (id: String, projectID: String?)?
+
+    func focus(id: String, projectID: String?) { focusRequest = (id, projectID) }
+    func clearFocus() { focusRequest = nil }
 
     func refresh(host: NativeHostStore, target: NativeTarget, provider: String, account: String,
                  full: Bool = false) async throws -> NativeReceipt {
@@ -167,8 +200,17 @@ struct LibraryContext: Equatable {
         if same, let running = previous?.task { return try await running.value }
         let id = (same ? previous?.id : nil) ?? UUID().uuidString
         let task = Task {
-            try await host.refreshUsage(target: target, provider: provider, account: account,
-                                        discovery: true, installedOnly: !full, id: id)
+            let deadline = ContinuousClock.now + .seconds(60)
+            while true {
+                guard ExtensionSettings.current(host) == target,
+                      host.snapshot?.providers.contains(where: {
+                          $0.id == provider && $0.account == account && $0.state == "connected"
+                      }) == true else { throw NativeHostError.stale }
+                let receipt = try await host.refreshUsage(target: target, provider: provider, account: account,
+                                                          discovery: true, installedOnly: !full, id: id)
+                if receipt.status != "pending" || ContinuousClock.now >= deadline { return receipt }
+                try await Task.sleep(for: .seconds(1))
+            }
         }
         requests[key] = Request(target: target, account: account, id: id, task: task)
         do {
@@ -192,10 +234,16 @@ struct LibraryCatalog: Decodable, Sendable {
     let nativeCursor: String?
     let nativeFullCatalog: [String: Bool]?
     let nativeCatalogObservedAt: [String: UInt64]?
+    var nativeDiscovery: [String: String]?
+    var nativeRevision: String?
+    var fileWarningCount: Int?
+    private(set) var observedVersion: LibraryVersion?
     private var observedContext: LibraryContext?
     private var observedProjectID: String?
 
     enum CodingKeys: String, CodingKey {
+        case nativeDiscovery = "native_discovery", nativeRevision = "native_revision"
+        case fileWarningCount = "file_warning_count"
         case items, warnings, nativeObservedAt = "native_observed_at", nativeCursor = "native_cursor"
         case nativeFullCatalog = "native_full_catalog", nativeCatalogObservedAt = "native_catalog_observed_at"
     }
@@ -203,29 +251,66 @@ struct LibraryCatalog: Decodable, Sendable {
     @MainActor static func read(host: NativeHostStore, target: NativeTarget, projectID: String?,
                                 scan: Bool = false) async throws -> LibraryCatalog {
         let context = LibraryContext(host)
+        for attempt in 0...2 {
+            do {
+                return try await readPages(host: host, target: target, projectID: projectID, scan: scan, context: context)
+            } catch let error as NativeHostError {
+                guard attempt < 2, error.code == "stale_target", !Task.isCancelled,
+                      context == LibraryContext(host), target == ExtensionSettings.current(host) else { throw error }
+            }
+        }
+        throw NativeHostError.stale
+    }
+
+    @MainActor private static func readPages(host: NativeHostStore, target: NativeTarget, projectID: String?,
+                                             scan: Bool, context: LibraryContext) async throws -> LibraryCatalog {
+        let version = LibraryVersion(host)
+        var fileWarningCount: Int?
         var items: [LibraryItem] = []
         var warnings: [String] = []
+        var progress: [String: String]?
+        var revision: String?
         var observed: [String: UInt64]?
         var fullCatalog: [String: Bool]?
         var catalogObserved: [String: UInt64]?
         var cursor: String?
         var ids = Set<String>()
         var cursors = Set<String>()
+        var waitedForProjection = false
         for _ in 0..<256 {
             guard ExtensionSettings.current(host) == target, context == LibraryContext(host) else {
                 throw NativeHostError.stale
             }
             let action = LibraryRequest.Action(kind: cursor == nil ? (scan ? .scan : .list) : .page,
                                                projectID: projectID, cursor: cursor)
-            let reply: LibraryRequest.Reply = try await host.request(
-                "settings", LibraryRequest(target: target, action: action), decodeInBackground: true
-            )
-            guard ExtensionSettings.current(host) == target, context == LibraryContext(host) else {
+            let reply: LibraryRequest.Reply
+            do {
+                reply = try await host.request(
+                    "settings", LibraryRequest(target: target, action: action), decodeInBackground: true
+                )
+            } catch let error as NativeHostError where cursor != nil && error.code == "invalid_state" {
+                // A cursor is bound to a single inventory. Never combine
+                // pages from two snapshots after a concurrent refresh.
+                throw NativeHostError.stale
+            }
+            // A streaming turn can advance the host cursor while a valid page
+            // decodes. Join one pending snapshot per attempt, then enforce all
+            // the usual fences. Never wait indefinitely for a quiet stream.
+            if !waitedForProjection, host.hasLiveSnapshot, !host.isReady,
+               !Task.isCancelled, context == LibraryContext(host) {
+                waitedForProjection = true
+                await host.refresh()
+            }
+            if cursor == nil { fileWarningCount = reply.value.fileWarningCount }
+            guard !Task.isCancelled, ExtensionSettings.current(host) == target, context == LibraryContext(host),
+                  version == LibraryVersion(host) else {
                 throw NativeHostError.stale
             }
             guard reply.value.items.allSatisfy({ ids.insert($0.id).inserted }) else { throw NativeHostError.invalidFrame }
             items += reply.value.items
             warnings += reply.value.warnings
+            if progress == nil { progress = reply.value.nativeDiscovery }
+            if revision == nil { revision = reply.value.nativeRevision }
             if observed == nil { observed = reply.value.nativeObservedAt }
             if fullCatalog == nil { fullCatalog = reply.value.nativeFullCatalog }
             if catalogObserved == nil { catalogObserved = reply.value.nativeCatalogObservedAt }
@@ -235,6 +320,8 @@ struct LibraryCatalog: Decodable, Sendable {
                 return LibraryCatalog(items: items, warnings: warnings, nativeObservedAt: observed,
                                       nativeCursor: nil, nativeFullCatalog: fullCatalog,
                                       nativeCatalogObservedAt: catalogObserved,
+                                      nativeDiscovery: progress, nativeRevision: revision,
+                                      fileWarningCount: fileWarningCount, observedVersion: version,
                                       observedContext: context, observedProjectID: projectID)
             }
         }
@@ -242,20 +329,26 @@ struct LibraryCatalog: Decodable, Sendable {
     }
 
     /// A provider refresh must never run local discovery a second time.
-    /// Keep only local results from the original scan, replacing all native
-    /// rows (including revoked entries) with the freshly verified snapshot.
-    func updatingNative(from replacement: LibraryCatalog?) async -> Self {
-        let files = items.filter { $0.native == nil }
-        let native = replacement?.items.filter { $0.native != nil } ?? []
-        let notices = warnings + (replacement?.warnings ?? []).filter { !warnings.contains($0) }
-        return Self(items: files + native, warnings: notices,
-                    nativeObservedAt: replacement?.nativeObservedAt, nativeCursor: nil,
-                    nativeFullCatalog: replacement?.nativeFullCatalog,
-                    nativeCatalogObservedAt: replacement?.nativeCatalogObservedAt,
+    /// Saved entries are authoritative, including edits, additions and
+    /// removals. Only unsaved candidates require the original file scan.
+    func updatingNative(from replacement: LibraryCatalog) async -> Self {
+        let saved = replacement.items.filter { $0.native == nil }
+        let ids = Set(replacement.items.map(\.id))
+        let candidates = items.filter { $0.native == nil && !$0.imported && !ids.contains($0.id) }
+        let native = replacement.items.filter { $0.native != nil }
+        let files = Array(warnings.prefix(max(0, fileWarningCount ?? 0)))
+        let notices = files + replacement.warnings.filter { !files.contains($0) }
+        return Self(items: saved + candidates + native, warnings: notices,
+                    nativeObservedAt: replacement.nativeObservedAt, nativeCursor: nil,
+                    nativeFullCatalog: replacement.nativeFullCatalog,
+                    nativeCatalogObservedAt: replacement.nativeCatalogObservedAt,
+                    nativeDiscovery: replacement.nativeDiscovery, nativeRevision: replacement.nativeRevision,
+                    fileWarningCount: files.count, observedVersion: replacement.observedVersion,
                     observedContext: observedContext, observedProjectID: observedProjectID)
     }
 
     func directoryStatus(provider: String) -> String {
+        if nativeDiscovery?[provider] == "partial" { return "Partial directory · Retry to check missing tools" }
         if let observed = nativeCatalogObservedAt?[provider] {
             let date = Date(timeIntervalSince1970: Double(observed) / 1000)
             let label = nativeFullCatalog?[provider] == true ? "Full directory" : "Cached directory"
@@ -354,9 +447,62 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     private(set) var error: String?
     private(set) var result: String?
     private(set) var discoveryNotice: String?
-    private(set) var refreshing = false
+    private(set) var scanning = false
+    private(set) var loadingProviders = Set<String>()
+    private(set) var statuses: [String: String] = [:]
     private(set) var refreshingDirectory = false
+    var refreshing: Bool { !loadingProviders.isEmpty }
+    var discoverySummary: String? {
+        let lines = statuses.keys.sorted().compactMap { key -> String? in
+            guard let status = statuses[key], !["connected", "available"].contains(status),
+                  loadingProviders.contains(key) || ["slow", "failed", "partial", "needs_authentication"].contains(status)
+            else { return nil }
+            return LibraryAudience.label(key) + " · " + LibraryProgress.label(status)
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "   ")
+    }
     private var scanID = UUID()
+    private var readID = UUID()
+    private var progressTask: Task<Void, Never>?
+    private(set) var held: [String: LibraryHeldSelection] = [:]
+    private(set) var expanded = Set<String>()
+    var accessExpanded = Set<String>()
+    var reviewExpanded = Set<String>()
+    var anchor: String?
+    var reviewAnchor: String?
+    var pendingFocus: String?
+    private var version: LibraryVersion?
+    private var staleScan = false
+    @ObservationIgnored private var drafts: [String?: LibraryDraft] = [:]
+    @ObservationIgnored private var restoredItems: [String: LibraryItem] = [:]
+
+    func reveal(_ item: LibraryItem) {
+        expanded.insert(item.id)
+        source = ""
+        query = item.name
+        filters = LibraryFilters(provider: item.native?.provider ?? "", type: item.typeLabel, origin: .native)
+        Task {
+            await waitForResults()
+            guard query == item.name, let row = index.positions[item.id],
+                  let position = matches.rows.firstIndex(of: row) else { return }
+            page = position / LibraryResults.pageSize
+            anchor = item.id
+        }
+    }
+
+    func toggleDetails(_ item: LibraryItem) {
+        if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
+    }
+
+    func current(_ host: NativeHostStore) -> Bool {
+        !scanning && target != nil && target == ExtensionSettings.current(host)
+            && context == LibraryContext(host) && version == LibraryVersion(host)
+    }
+
+    func item(id: String) -> LibraryItem? {
+        guard let row = index.positions[id] else { return nil }
+        return catalog?.items[row]
+    }
     var query = "" { didSet { updateResults() } }
     var source = "" { didSet { updateResults() } }
     var filters = LibraryFilters() { didSet { updateResults() } }
@@ -365,6 +511,11 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     private(set) var searching = false
     private var searchTask: Task<Void, Never>?
     var page = 0
+    func movePage(_ offset: Int) {
+        guard (0..<matches.pages).contains(page + offset) else { return }
+        page += offset
+        anchor = pageItems.first?.id
+    }
     var audience = LibraryAudience()
     private(set) var selected: [String: LibraryAudience] = [:]
     private(set) var reviewing = false
@@ -395,8 +546,9 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         searchTask?.cancel()
         searchTask = nil
         page = 0
-        matches = LibraryResults()
+        anchor = nil
         searching = false
+        if catalog == nil { matches = LibraryResults() }
         guard let items = catalog?.items else { return }
         if items.count <= 256 {
             matches = LibraryResults.search(items, source: source, query: query, filters: filters)
@@ -417,16 +569,19 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     /// credentials remain independent even when the two names coincide.
     func nativeMatch(for local: LibraryItem) -> LibraryItem? {
         guard local.native == nil else { return nil }
-        return catalog?.items.first {
-            $0.native.map { local.sources.contains($0.provider) } == true && $0.kind == local.kind && $0.name == local.name
-        }
+        // An unimported file only appears in the initial scan. When native
+        // discovery finishes later, its counterpart can be on any page.
+        let key = LibraryIndex.Name(provider: local.source, kind: local.kind, name: local.name)
+        guard let rows = index.nativeNames[key], rows.count == 1,
+              let match = catalog?.items[rows[0]], local.nativeHint == nil || local.nativeHint == match.id else { return nil }
+        return match
     }
 
     var review: [(item: LibraryItem, choice: LibraryChoice)] {
         guard let items = catalog?.items, !selected.isEmpty else { return [] }
         return selected.keys.compactMap { index.positions[$0] }.sorted().compactMap { row in
             let item = items[row]
-            guard let audience = selected[item.id] else { return nil }
+            guard held[item.id] == nil, let audience = selected[item.id] else { return nil }
             let excluding = item.native?.excludable == true && exclusions.contains(item.id)
             var choice = audience.choice(for: item, enable: !excluding)
             choice.approveEnvironment = choice.enabled && item.requiresApproval && approvals.contains(item.id)
@@ -448,12 +603,12 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     var serverPermissions: String? {
         let servers = review.filter { $0.item.native == nil && $0.item.kind == "mcp" && $0.choice.enabled }
         guard !servers.isEmpty else { return nil }
-        var notice = "Each tool call needs approval."
+        var notice = "Full access allows shared tool calls after validation. Read only blocks them. Provider and organization rules still apply."
         if servers.contains(where: { $0.item.isLocal }) {
             notice += " Local commands need Full access."
         }
         if servers.contains(where: { !$0.item.isLocal }) {
-            notice += " HTTP servers need Workspace edit or Full access."
+            notice += " Workspace edit requires approval for each HTTP call."
         }
         return notice
     }
@@ -493,14 +648,47 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     }
 
     var canApply: Bool {
-        reviewing && !busy && !selected.isEmpty && issue == nil && pendingApproval == nil
+        reviewing && !busy && !scanning && target != nil && !review.isEmpty && issue == nil && pendingApproval == nil
     }
 
     func select(_ item: LibraryItem, _ value: Bool) {
-        guard !reviewing, !busy, item.imported || !item.compatible.isEmpty else { return }
-        selected[item.id] = value ? initialAudience(for: item) : nil
+        guard !reviewing, !busy, !value || item.imported || !item.compatible.isEmpty else { return }
+        if value {
+            guard self.item(id: item.id)?.change(from: item) == nil, index.positions[item.id] != nil else { return }
+            selected[item.id] = initialAudience(for: item)
+        } else {
+            discard(item.id)
+        }
         error = nil
         result = nil
+    }
+
+    func discard(_ id: String) {
+        selected[id] = nil
+        held[id] = nil
+        clearConsent(id)
+    }
+
+    private func clearConsent(_ id: String) {
+        approvals.remove(id)
+        fileApprovals.remove(id)
+        startup.remove(id)
+        exclusions.remove(id)
+    }
+
+    func canReviewHeld(_ id: String) -> Bool {
+        guard !busy, let context, let pending = held[id], let item = item(id: id), !item.compatible.isEmpty,
+              let intended = selected[id], !pending.excluding || item.native?.excludable == true else { return false }
+        let providers = pending.original.native.map { [$0.provider] } ?? intended.choice(for: pending.original).providers
+        return !providers.contains { context.waitingForAccount($0, from: pending.binding) }
+    }
+
+    func includeForReview(_ id: String) {
+        guard canReviewHeld(id), let pending = held[id] else { return }
+        held[id] = nil
+        if held.isEmpty { discoveryNotice = nil }
+        if pending.excluding { exclusions.insert(id) }
+        if reviewing { reviewAnchor = id }
     }
 
     private func initialAudience(for item: LibraryItem) -> LibraryAudience {
@@ -521,7 +709,13 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         var nativeCount = review.filter { $0.item.native != nil }.count
         for row in matches.selectable {
             let item = items[row]
-            guard selected[item.id] == nil else { continue }
+            guard selected[item.id] == nil else {
+                if held[item.id] != nil && target != nil && !scanning &&
+                    (!compatibleOnly || !audience.destinations.isDisjoint(with: item.compatible)) {
+                    includeForReview(item.id)
+                }
+                continue
+            }
             if compatibleOnly && (item.imported || audience.destinations.isDisjoint(with: item.compatible)) { continue }
             if item.native != nil { nativeCount += 1 }
             guard nativeCount <= 2048 else {
@@ -567,11 +761,11 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             guard selected.isEmpty, !item.compatible.isEmpty else { return }
             select(item, true)
         }
-        guard !selected.isEmpty, issue == nil || item != nil else { return }
+        guard !review.isEmpty, issue == nil || item != nil else { return }
         directReview = item != nil
         approvals = []
         fileApprovals = []
-        exclusions = Set(review.map(\.item).filter(\.exclusionRequested).map(\.id))
+        exclusions.formUnion(review.map(\.item).filter(\.exclusionRequested).map(\.id))
         startup = Set(review.compactMap { item, choice in
             choice.enabled && item.enabled && !item.changed && item.allowsAutostart && item.autostart == true
                 ? item.id : nil
@@ -596,163 +790,344 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         fileApprovals = []
         startup = []
         exclusions = []
-        if clear || directReview { selected = [:] }
+        if clear || directReview {
+            selected = [:]
+            held = [:]
+            discoveryNotice = nil
+        }
+        reviewAnchor = nil
+        reviewExpanded.removeAll()
         directReview = false
         reviewing = false
         removing = nil
         removingSelection = false
     }
 
+    /// A scan replaces the rendered catalog only once its index and filtered
+    /// results are ready. Nothing snapshots the user's edits across an await.
     func scan(host: NativeHostStore, project: String? = nil, saved: String? = nil,
-              serviceNotice: String? = nil, approved: [String] = []) async {
+              serviceNotice: String? = nil, approved: [String: String] = [:]) async {
+        guard !busy || saved != nil else { return }
         let id = UUID()
         let previous = target
         let previousContext = context
-        let pending = saved == nil && project == projectID ? review : []
         scanID = id
-        busy = true
+        readID = id
+        progressTask?.cancel()
+        loadingProviders.removeAll()
+        refreshingDirectory = false
+        scanning = true
         error = nil
         result = serviceNotice ?? saved
-        back(clear: true)
-        catalog = nil
-        index = LibraryIndex()
-        updateResults()
-        target = nil
-        context = nil
-        if project != projectID { source = ""; query = ""; filters = LibraryFilters() }
-        projectID = project
-        if !host.isReady { await host.refresh() }
-        guard scanID == id else { return }
-        defer { if scanID == id { busy = false } }
-        guard let expected = ExtensionSettings.current(host) else {
-            error = "Connect the workspace and rescan to manage tools."
-            return
-        }
-        let scope = LibraryContext(host)
-        if let previousContext, !previousContext.sameAccounts(as: scope) {
-            discoveryNotice = nil
-            result = nil
-            query = ""
+        staleScan = false
+        if project != projectID { switchProject(to: project) }
+        if pendingFocus != nil && !reviewing && removals.isEmpty {
             source = ""
+            query = ""
             filters = LibraryFilters()
         }
+        defer { if scanID == id { scanning = false } }
+        guard let expected = ExtensionSettings.current(host) else {
+            invalidateConnection()
+            return
+        }
+        if let owner = context?.target, owner.homeID != expected.homeID {
+            drafts.removeAll()
+            resetScope()
+        }
+        let scope = LibraryContext(host)
         do {
             var snapshot = try await LibraryCatalog.read(host: host, target: expected, projectID: project, scan: true)
             guard scanID == id else { return }
-            guard ExtensionSettings.current(host) == expected else { throw NativeHostError.stale }
-            // Only a successful approval can bind named inputs. Discovery by
-            // itself must never send credentials or start an imported tool.
+            // A saved choice authorizes the exact source and revision only.
+            // Never forward consent to another service seen on the rescan.
             if !approved.isEmpty, previous == expected, previousContext == scope {
+                let ids = snapshot.items.filter { approved[$0.id] == $0.revision && $0.native == nil }.map(\.id)
                 let update = await LibraryBindings.changed(host: host, target: expected, projectID: project,
-                                                           ids: approved, items: snapshot.items)
+                                                           ids: ids, items: snapshot.items)
                 guard scanID == id else { return }
-                guard ExtensionSettings.current(host) == expected else { throw NativeHostError.stale }
                 if let notice = update.notice { result = [result, notice].compactMap { $0 }.joined(separator: " ") }
                 if update.needsRefresh {
                     snapshot = try await LibraryCatalog.read(host: host, target: expected, projectID: project, scan: true)
-                    guard scanID == id else { return }
-                    guard ExtensionSettings.current(host) == expected else { throw NativeHostError.stale }
                 }
             }
-            let currentIndex = await LibraryIndex.build(snapshot.items)
-            guard scanID == id, scope == LibraryContext(host) else { throw NativeHostError.stale }
-            target = expected
-            context = scope
-            index = currentIndex
-            if !index.sources.contains(source) { source = "" }
-            catalog = snapshot
-            updateResults()
-            // Reuse selections only within the same host and scope, never
-            // approval of a changed revision or access to environment values.
-            if !pending.isEmpty, previousContext?.sameAccounts(as: scope) == true,
-               previous?.homeID == expected.homeID, previous?.ownerID == expected.ownerID {
-                for (item, choice) in pending {
-                    guard let row = index.positions[item.id] else { continue }
-                    let fresh = snapshot.items[row]
-                    guard fresh.revision == item.revision, fresh.compatible == item.compatible else { continue }
-                    selected[item.id] = LibraryAudience(destinations: Set(choice.providers), recipients: Set(choice.roles), conversationID: choice.conversationID)
-                }
-                if selected.count != pending.count && serviceNotice == nil {
-                    result = "Some tools changed. Select them again to review the new versions."
-                }
-            }
+            guard scanID == id else { return }
+            try await install(snapshot, host: host, scope: scope, read: id)
         } catch {
             guard scanID == id else { return }
+            invalidateConnection()
+            staleScan = (error as? NativeHostError)?.code == "stale_target"
             self.error = error as? NativeHostError == .tooLarge
                 ? "The tool inventory exceeded the transfer limit. Refresh discovery to try again."
-                : "Couldn’t read your tools. Check the workspace and rescan."
+                : "Couldn’t verify the latest tools. Rescan before applying changes."
         }
     }
 
-    /// Refresh only the accounts bound to the current workspace. Never let a
-    /// slow provider replace an open review or delay browsing local files.
+    private func switchProject(to project: String?) {
+        if let context {
+            var originals = restoredItems
+            for id in selected.keys {
+                if let item = item(id: id) { originals[id] = item }
+            }
+            drafts[projectID] = LibraryDraft(
+                context: context, originals: originals, selected: selected, held: held,
+                audience: audience, query: query, source: source, filters: filters,
+                expanded: expanded, accessExpanded: accessExpanded, reviewExpanded: reviewExpanded,
+                exclusions: exclusions, anchor: anchor, reviewAnchor: reviewAnchor, page: page,
+                reviewing: reviewing, directReview: directReview
+            )
+        }
+        resetScope()
+        projectID = project
+        guard let draft = drafts.removeValue(forKey: project) else { return }
+        context = draft.context
+        restoredItems = draft.originals
+        selected = draft.selected
+        held = draft.held
+        audience = draft.audience
+        query = draft.query
+        source = draft.source
+        filters = draft.filters
+        expanded = draft.expanded
+        accessExpanded = draft.accessExpanded
+        reviewExpanded = draft.reviewExpanded
+        exclusions = draft.exclusions
+        anchor = draft.anchor
+        reviewAnchor = draft.reviewAnchor
+        page = draft.page
+        reviewing = draft.reviewing
+        directReview = draft.directReview
+    }
+
+    private func resetScope() {
+        restoredItems.removeAll()
+        back(clear: true)
+        invalidateConnection()
+        context = nil
+        catalog = nil
+        index = LibraryIndex()
+        statuses.removeAll()
+        expanded.removeAll()
+        accessExpanded.removeAll()
+        discoveryNotice = nil
+        source = ""
+        query = ""
+        filters = LibraryFilters()
+        audience = LibraryAudience()
+    }
+
+    private func invalidateConnection() {
+        // Keep intentions, never permissions to send secrets or start a service.
+        target = nil
+        approvals.removeAll()
+        fileApprovals.removeAll()
+        startup.removeAll()
+    }
+
+    private func install(_ snapshot: LibraryCatalog, host: NativeHostStore, scope: LibraryContext, read: UUID) async throws {
+        let currentIndex = await LibraryIndex.build(snapshot.items)
+        var results: LibraryResults
+        while true {
+            let search = query
+            let activeFilters = filters
+            let selectedSource = source
+            results = await LibraryResults.backgroundSearch(snapshot.items, source: selectedSource,
+                                                           query: search, filters: activeFilters)
+            guard readID == read, !Task.isCancelled, scope == LibraryContext(host),
+                  let expected = scope.target, expected == ExtensionSettings.current(host) else {
+                throw NativeHostError.stale
+            }
+            if query == search && activeFilters == filters && source == selectedSource { break }
+        }
+        searchTask?.cancel()
+        searching = false
+        let top = anchor
+        if let old = context {
+            reconcile(snapshot, currentIndex, previous: old, scope: scope)
+        }
+        context = scope
+        target = scope.target
+        version = snapshot.observedVersion
+        restoredItems.removeAll()
+        index = currentIndex
+        catalog = snapshot
+        matches = results
+        if let progress = snapshot.nativeDiscovery { statuses = progress }
+        if held.isEmpty && !selected.isEmpty { discoveryNotice = nil }
+        if let id = pendingFocus, let row = index.positions[id], !reviewing, removals.isEmpty {
+            pendingFocus = nil
+            expanded.insert(id)
+            if let position = results.rows.firstIndex(of: row) {
+                page = position / LibraryResults.pageSize
+                anchor = id
+                return
+            }
+        }
+        if let top, let row = index.positions[top], let position = results.rows.firstIndex(of: row) {
+            page = position / LibraryResults.pageSize
+        } else {
+            page = min(page, max(0, results.pages - 1))
+            anchor = nil
+        }
+    }
+
+    private func reconcile(_ snapshot: LibraryCatalog, _ fresh: LibraryIndex,
+                           previous: LibraryContext, scope: LibraryContext) {
+        if target != scope.target {
+            approvals.removeAll()
+            fileApprovals.removeAll()
+            startup.removeAll()
+        }
+        func replacement(_ id: String) -> LibraryItem? { fresh.positions[id].map { snapshot.items[$0] } }
+        if let removing, replacement(removing.id)?.change(from: removing) != nil || replacement(removing.id) == nil {
+            self.removing = nil
+            error = "The assignment changed. Review it again before removal."
+        }
+        for (id, intended) in selected {
+            guard let original = held[id]?.original ?? restoredItems[id] ?? item(id: id) else { continue }
+            let binding = held[id]?.binding ?? previous
+            let affected = original.native.map { [$0.provider] } ?? intended.choice(for: original).providers
+            let waiting = affected.contains { scope.waitingForAccount($0, from: binding) }
+            let accountChanged = affected.contains { scope.accountChanged($0, from: binding) }
+            if accountChanged, let provider = original.native?.provider, scope.verified(provider) {
+                discard(id)
+                discoveryNotice = "The provider account changed. Select its tools again for this account."
+                continue
+            }
+            // A saved rule can precede provider discovery after a restart.
+            // Keep the last verified row and binding through every placeholder.
+            let current = replacement(id)
+            let verifying = current?.native != nil && (current?.savedOnly == true || current?.native?.preview == true)
+            if let pending = held[id] {
+                if pending.interrupted && !waiting && accountChanged {
+                    held[id] = LibraryHeldSelection(item: original, binding: binding,
+                                                    reason: "A destination account changed.", excluding: pending.excluding)
+                    continue
+                }
+                guard pending.interrupted, !waiting, !accountChanged, !verifying, let new = current else { continue }
+                if let reason = new.change(from: original) {
+                    held[id] = LibraryHeldSelection(item: original, binding: binding, reason: reason, excluding: pending.excluding)
+                } else {
+                    held[id] = nil
+                    if pending.excluding { exclusions.insert(id) }
+                }
+                continue
+            }
+            let reason: String?
+            if waiting { reason = "Waiting for account verification." }
+            else if accountChanged { reason = "A destination account changed." }
+            else if verifying { reason = "Waiting for provider verification." }
+            else if let current { reason = current.change(from: original) }
+            else { reason = "Not in the latest inventory. Retry this source." }
+            if let reason {
+                let unavailable = current == nil || verifying
+                held[id] = LibraryHeldSelection(item: original, binding: binding, reason: reason,
+                                               excluding: exclusions.contains(id) || (!reviewing && original.exclusionRequested),
+                                               interrupted: waiting || (!accountChanged && unavailable))
+                clearConsent(id)
+                discoveryNotice = "Tool access changed. Check the items set aside for review."
+            }
+        }
+        if selected.isEmpty && reviewing { back() }
+        if removingSelection && removals.isEmpty { removingSelection = false }
+    }
+
+    /// Provider tasks publish independently. A lightweight progress probe lets
+    /// provisional rows appear while a slow provider is still enumerating.
     func discover(host: NativeHostStore, force: Bool, provider: String? = nil, full: Bool = false) async {
-        guard !refreshing, !busy, let expected = target, expected == ExtensionSettings.current(host),
+        guard !busy, !scanning, let expected = target, expected == ExtensionSettings.current(host),
               context == LibraryContext(host) else { return }
-        let providers = host.snapshot?.providers ?? []
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let id = scanID
-        refreshing = true
-        refreshingDirectory = full
-        discoveryNotice = nil
-        defer { refreshing = false; refreshingDirectory = false }
-        var notices: [String] = []
-        var changed = false
-        for info in providers where info.state == "connected" && (provider == nil || info.id == provider) {
-            guard let account = info.account, !account.isEmpty else { continue }
+        var jobs = [Task<Void, Never>]()
+        for info in host.snapshot?.providers ?? [] where provider == nil || info.id == provider {
+            guard info.state == "connected", let account = info.account, !account.isEmpty else {
+                statuses[info.id] = ["needs_authentication", "signed_out"].contains(info.state)
+                    ? "needs_authentication" : "temporarily_unavailable"
+                continue
+            }
             if !force, let observed = catalog?.nativeObservedAt?[info.id],
                observed <= now && now - observed < 300_000 { continue }
-            guard id == scanID, !busy, ExtensionSettings.current(host) == expected,
-                  context == LibraryContext(host) else { return }
-            let name = LibraryAudience.label(info.id)
-            do {
-                let receipt = try await host.toolDiscovery.refresh(host: host, target: expected, provider: info.id,
-                                                                   account: account, full: full)
-                if receipt.status == "pending" {
-                    notices.append(full ? "\(name) directory pending. Choose the full directory again to check." :
-                                       "\(name) discovery is pending. Refresh to check again.")
-                } else {
-                    guard receipt.status == "saved" else { throw NativeHostError.invalidFrame }
-                    changed = true
+            guard loadingProviders.insert(info.id).inserted else { continue }
+            statuses[info.id] = "discovering"
+            if full { refreshingDirectory = true }
+            jobs.append(Task {
+                let receipt = try? await host.toolDiscovery.refresh(host: host, target: expected, provider: info.id,
+                                                                    account: account, full: full)
+                guard scanID == id else { return }
+                defer {
+                    loadingProviders.remove(info.id)
+                    if full { refreshingDirectory = false }
+                    if !refreshing { progressTask?.cancel(); progressTask = nil }
                 }
-            } catch {
-                notices.append("\(name) discovery failed. Check Models & accounts and retry verification.")
+                if receipt?.status == "saved" {
+                    statuses[info.id] = "available"
+                    await refreshNative(host: host)
+                } else {
+                    statuses[info.id] = receipt?.status == "pending" ? "slow" : "failed"
+                    if catalog?.nativeRevision != nil { await refreshNative(host: host) }
+                }
+            })
+        }
+        guard !jobs.isEmpty else { return }
+        if progressTask == nil || progressTask?.isCancelled == true {
+            progressTask = Task {
+                while !Task.isCancelled && scanID == id && refreshing {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    guard let progress = try? await LibraryProgress.read(host: host, target: expected),
+                          !Task.isCancelled, scanID == id, refreshing else { continue }
+                    if statuses != progress.nativeDiscovery { statuses = progress.nativeDiscovery }
+                    if catalog?.nativeRevision != progress.nativeRevision { await refreshNative(host: host) }
+                }
             }
         }
-        guard id == scanID, expected == ExtensionSettings.current(host), context == LibraryContext(host) else { return }
-        if let provider, !providers.contains(where: {
-            $0.id == provider && $0.state == "connected" && $0.account?.isEmpty == false
-        }) {
-            notices.append("Connect this provider in Models & accounts, then retry verification.")
+        for job in jobs { await job.value }
+    }
+
+    /// While visible, refresh expiring provider inventories and lightweight
+    /// runtime evidence not accompanied by a workspace projection change.
+    func checkForChanges(host: NativeHostStore) async {
+        guard !busy, !scanning, !refreshing, let expected = ExtensionSettings.current(host) else { return }
+        if staleScan {
+            await scan(host: host, project: projectID)
+            return
         }
-        if changed, let current = catalog {
-            let replacement = try? await LibraryCatalog.read(host: host, target: expected, projectID: projectID)
+        guard target == expected, context == LibraryContext(host) else { return }
+        let id = scanID
+        if !current(host) {
+            await refreshNative(host: host)
+        } else if let revision = catalog?.nativeRevision,
+                  let progress = try? await LibraryProgress.read(host: host, target: expected),
+                  id == scanID, progress.nativeRevision != revision {
+            await refreshNative(host: host)
+        }
+        guard !Task.isCancelled, id == scanID, !refreshing else { return }
+        await discover(host: host, force: false)
+    }
+
+    func refreshNative(host: NativeHostStore) async {
+        guard !busy, !scanning, let expected = target, expected == ExtensionSettings.current(host),
+              let context, context == LibraryContext(host), let current = catalog else { return }
+        if version?.application != host.snapshot?.applicationRevision {
+            await scan(host: host, project: projectID)
+            return
+        }
+        let id = UUID()
+        readID = id
+        do {
+            let replacement = try await LibraryCatalog.read(host: host, target: expected, projectID: projectID)
+            guard readID == id, !busy else { return }
             let updated = await current.updatingNative(from: replacement)
-            let currentIndex = await LibraryIndex.build(updated.items)
-            guard id == scanID, expected == ExtensionSettings.current(host), context == LibraryContext(host),
-                  !busy else { return }
-            if replacement == nil { notices.append("Provider tools changed. Refresh to check access again.") }
-            let previous = review.map(\.item) + removals
-            let invalid = previous.filter { item in
-                guard item.native != nil else { return false }
-                guard let row = currentIndex.positions[item.id] else { return true }
-                return updated.items[row].revision != item.revision
-            }
-            if !invalid.isEmpty {
-                back()
-                for item in invalid { selected[item.id] = nil }
-                notices.append("Tool access changed. Select the updated items to review them again.")
-            }
-            index = currentIndex
-            catalog = updated
-            if !index.sources.contains(source) { source = "" } else { updateResults() }
+            try await install(updated, host: host, scope: context, read: id)
+        } catch {
+            guard readID == id, !Task.isCancelled else { return }
+            discoveryNotice = "Couldn’t update provider tools. Refresh to check access again."
         }
-        discoveryNotice = notices.isEmpty ? nil : notices.joined(separator: " ")
     }
 
     func apply(host: NativeHostStore) async {
         guard canApply else { return }
-        let count = selected.count
+        let count = review.count
         await save(review, host: host, message: count == 1 ? "Saved 1 item." : "Saved \(count) items.")
     }
 
@@ -782,9 +1157,13 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
 
     private func save(_ entries: [(item: LibraryItem, choice: LibraryChoice)], host: NativeHostStore,
                       remove: Bool = false, message: String) async {
-        guard !busy, let target, ExtensionSettings.current(host) == target, context == LibraryContext(host) else { return }
+        guard !busy, let target, let binding = context, current(host), !entries.isEmpty,
+              entries.allSatisfy({ item(id: $0.item.id)?.revision == $0.choice.revision && held[$0.item.id] == nil })
+        else { return }
         let id = scanID
+        readID = UUID()
         busy = true
+        defer { busy = false }
         var confirmed = 0
         var notices = [message]
         do {
@@ -815,26 +1194,32 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                 if let notice = await LibraryBindings.invalidate(home: target.homeID, ids: ids) { notices.append(notice) }
             }
             guard scanID == id else { return }
-            let approved = local.filter(\.approveEnvironment).map(\.id)
+            let approved = Dictionary(uniqueKeysWithValues: local.filter(\.approveEnvironment).map { ($0.id, $0.revision) })
+            for entry in entries { discard(entry.item.id) }
+            back()
             await scan(host: host, project: projectID, saved: notices.joined(separator: " "), approved: approved)
         } catch {
             guard scanID == id else { return }
             busy = false
             if confirmed == 0, error as? NativeHostError == .tooLarge {
-                back(clear: true)
+                back()
                 self.error = "The change exceeds the 1 MB request limit. Review fewer tools at once."
                 return
             }
-            back(clear: true)
-            self.target = nil
-            context = nil
-            catalog = nil
+            for (item, _) in entries where selected[item.id] != nil {
+                held[item.id] = LibraryHeldSelection(item: item, binding: binding,
+                                                     reason: "Save unconfirmed. Check the latest assignment.",
+                                                     excluding: exclusions.contains(item.id))
+            }
+            directReview = false
+            back()
+            invalidateConnection()
             result = nil
             let progress = confirmed == 0 ? "" : "\(confirmed) of \(entries.count) changes confirmed. "
             if error as? NativeHostError == .tooLarge {
                 self.error = progress + "The change exceeds the 1 MB request limit. Rescan and review fewer tools at once."
             } else if let hostError = error as? NativeHostError, hostError.code == "invalid_state" {
-                self.error = progress + hostError.message + " Rescan before trying again."
+                self.error = progress + "The source or assignment changed. Rescan before trying again."
             } else {
                 self.error = progress + "Change unconfirmed. Rescan to check what was saved."
             }

@@ -9,7 +9,8 @@ struct ProviderDiagnosticsView: View {
         AstraDisclosure("Provider diagnostics") {
             DiagnosticsPanel(connections: connections, provider: provider)
                 .id([provider.rawValue, connections.host?.snapshot?.ownerID, connections.diagnosticsAccount(provider),
-                     connections.info(provider)?.version, connections.info(provider)?.authSource])
+                     connections.info(provider)?.version, connections.info(provider)?.authSource,
+                     connections.info(provider)?.executionHold?.installationHold == true ? "held" : nil])
         }
     }
 }
@@ -34,7 +35,6 @@ private struct DiagnosticsPanel: View {
     @State private var inventory: ProviderInventory?
     @State private var working = false
     @State private var notice: String?
-    @State private var pendingTools: (NativeTarget, String)?
     @State private var copied = false
 
     private var info: NativeProviderInfo? { connections.info(provider) }
@@ -88,7 +88,7 @@ private struct DiagnosticsPanel: View {
                     }
                     inventoryView(health)
                     HStack {
-                        Button(copied ? "Report copied" : "Copy sanitized report") {
+                        Button(copied ? "Report copied" : "Copy diagnostics") {
                             NSPasteboard.general.clearContents()
                             copied = NSPasteboard.general.setString(health.sanitizedReport, forType: .string)
                             if !copied { notice = "Couldn’t copy the report. Try again." }
@@ -164,10 +164,17 @@ private struct DiagnosticsPanel: View {
             Text(verbatim: "\(failure.safeOperation.capitalized) · \(failure.capability) · " +
                  failure.safeCategory.replacingOccurrences(of: "_", with: " "))
             Text(verbatim: failure.recommendation).textSelection(.enabled)
-            Text(failure.retryable ? "You can retry this check." : "Resolve the issue before retrying.")
-                .font(.caption).foregroundStyle(AstraStyle.muted)
+            if failure.safeOperation == "execution" || failure.safeOperation == "recovery" {
+                Text("Review pending work before retrying.").font(.caption).foregroundStyle(AstraStyle.muted)
+            } else {
+                Text(failure.retryable ? "You can retry this check." : "Resolve the issue before retrying.")
+                    .font(.caption).foregroundStyle(AstraStyle.muted)
+            }
+            AstraDisclosure("Technical details") {
+                Text(verbatim: failure.technicalDetails.joined(separator: "\n"))
+                    .font(.caption.monospaced()).textSelection(.enabled)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func network(_ report: ProviderDiagnostics) -> some View {
@@ -201,6 +208,7 @@ private struct DiagnosticsPanel: View {
     }
 
     private func canRun(_ check: Check) -> Bool {
+        guard connections.recovering != provider, info?.executionHold?.installationHold != true else { return false }
         switch check {
         case .recovery: return true
         case .usage: return connections.canRefreshUsage(provider)
@@ -224,15 +232,14 @@ private struct DiagnosticsPanel: View {
                 notice = connections.usageMessage(provider)
             case .tools:
                 guard let account = original.account else { return }
-                let id = pendingTools?.0 == target ? pendingTools?.1 ?? UUID().uuidString : UUID().uuidString
                 do {
-                    let receipt = try await host.refreshUsage(target: target, provider: provider.rawValue,
-                                                              account: account, discovery: true, id: id)
-                    pendingTools = receipt.status == "pending" ? (target, id) : nil
-                    if pendingTools != nil { notice = "Discovery is pending. Run the check again to read its result." }
+                    let receipt = try await host.toolDiscovery.refresh(host: host, target: target,
+                                                                       provider: provider.rawValue,
+                                                                       account: account, full: true)
+                    if receipt.status == "pending" { notice = "Discovery is pending. Run the check again to read its result." }
                     else if receipt.status != "saved" { notice = "Couldn’t confirm discovery. Check the CLI and retry." }
                 } catch {
-                    notice = "Tool discovery failed. Verify account access and retry."
+                    notice = (error as? NativeHostError)?.message ?? "Tool discovery failed. Check the latest provider diagnostic."
                 }
             default:
                 if let review = connections.reviewAccount(provider) {
@@ -260,7 +267,7 @@ private struct DiagnosticsPanel: View {
             guard !Task.isCancelled, original.account == info?.account else { return }
             inventory = catalog.flatMap { ProviderInventory($0, provider: provider) }
         } catch {
-            notice = "Couldn’t read diagnostics. Reconnect to the workspace and refresh."
+            notice = (error as? NativeHostError)?.message ?? "Couldn’t read provider diagnostics. Refresh to try again."
         }
     }
 

@@ -40,9 +40,10 @@ struct GraphComposeSheet: View {
         switch request.recipient {
         case .orchestrator: return controller.main
         case .managedTask(let task):
-            guard let target = task.nativeTarget, let current = controller.agent(for: target),
-                  target.belongsToAssignment(current.target), target.ownerID == current.target.ownerID,
-                  target.epoch == current.target.epoch, task.provider == current.provider else { return nil }
+            guard let original = task.nativeAgent else { return nil }
+            let target = host.recoveredTarget(for: original.target) ?? original.target
+            guard let current = controller.agent(for: target), current.sameRecipient(as: original),
+                  target.ownerID == current.target.ownerID, target.epoch == current.target.epoch else { return nil }
             return current
         }
     }

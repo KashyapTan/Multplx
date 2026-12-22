@@ -5,8 +5,8 @@ struct LibraryFilterMenu: View {
 
     var body: some View {
         let types = model.index.types
-        let active = model.filters != LibraryFilters()
-        Menu(active ? "Filtered" : "Filters") {
+        let title = filterLabel
+        Menu {
             Menu("Provider") {
                 Picker("Provider", selection: $model.filters.provider) {
                     Text("All providers").tag("")
@@ -18,6 +18,9 @@ struct LibraryFilterMenu: View {
                 Picker("Type", selection: $model.filters.type) {
                     Text("All types").tag("")
                     ForEach(types, id: \.self) { Text($0).tag($0) }
+                    if !model.filters.type.isEmpty && !types.contains(model.filters.type) {
+                        Text(model.filters.type).tag(model.filters.type)
+                    }
                 }.pickerStyle(.inline)
             }
             options("Activation", selection: $model.filters.activation)
@@ -25,9 +28,30 @@ struct LibraryFilterMenu: View {
             options("Compatibility", selection: $model.filters.compatibility)
             Divider()
             Button("Reset filters") { model.filters = LibraryFilters(); model.source = "" }
+        } label: {
+            Text(verbatim: title)
+                .lineLimit(1)
+                .accessibilityIdentifier("library-filters")
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        // Reserve the same space as the selection changes. The native button
+        // exposes its full title to VoiceOver even when the label truncates.
+        .menuStyle(.borderlessButton).lineLimit(1)
+        .padding(.horizontal, 2) // Keep the native menu bezel inside the reserved space.
+        .frame(minWidth: 72, maxWidth: 124).layoutPriority(1)
         .accessibilityIdentifier("library-filters")
+        .help(Text(verbatim: title))
+    }
+
+    private var filterLabel: String {
+        let filters = model.filters
+        var names = [String]()
+        if !filters.provider.isEmpty { names.append(LibraryAudience.label(filters.provider)) }
+        if let origin = filters.origin { names.append(origin.rawValue) }
+        if !filters.type.isEmpty { names.append(filters.type) }
+        if let activation = filters.activation { names.append(activation.rawValue) }
+        if let authentication = filters.authentication { names.append(authentication.rawValue) }
+        if let compatibility = filters.compatibility { names.append(compatibility.rawValue) }
+        return names.isEmpty ? "Filters" : names.joined(separator: ", ")
     }
 
     private func options<Value: CaseIterable & Hashable & RawRepresentable>(

@@ -18,6 +18,33 @@ use std::time::{Duration, Instant};
 
 const ERROR: &str = "Unable to pair. Start a fresh command and connect in Multplx Settings.";
 const ACK: &[u8] = b"mx.app.v1";
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Let the app's HostOperation deadline fire and return a sealed error before
+// abandoning the stream. An external operation name alone never selects this.
+fn reply_budget(body: &[u8]) -> Duration {
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return IO_TIMEOUT;
+    };
+    if input["action"] != "inspect" {
+        return IO_TIMEOUT;
+    }
+    let seconds = match input["operation"].as_str() {
+        Some("detect_provider") => 120,
+        Some(
+            "mcp"
+            | "mcp_page"
+            | "library_scan"
+            | "library_list"
+            | "native_page"
+            | "library_preview_local"
+            | "library_preview_edit_local",
+        ) => 90,
+        Some("models" | "skills") => 20, // ordinary background viewer
+        _ => return IO_TIMEOUT,
+    };
+    Duration::from_secs(seconds) + IO_TIMEOUT
+}
 
 struct Endpoint(PathBuf);
 
@@ -77,16 +104,49 @@ fn accept(
     let (_cleanup, listener) = Endpoint::bind(&code).map_err(|_| ERROR)?;
     announce(&code);
     let end = Instant::now() + Duration::from_secs(90);
+    let stream = wait_for_peer(cancelled, end, || {
+        listener.accept().map(|(stream, _)| stream)
+    })?;
+    Ok((stream, code))
+}
+
+fn wait_for_peer(
+    cancelled: &AtomicBool,
+    end: Instant,
+    mut accept: impl FnMut() -> io::Result<UnixStream>,
+) -> Result<UnixStream, &'static str> {
     while Instant::now() < end && !cancelled.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => return Ok((stream, code)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50))
+        match accept() {
+            Ok(stream) => return Ok(stream),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                let remaining = end.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
             }
             _ => return Err(ERROR),
         }
     }
     Err("Pairing cancelled or expired.")
+}
+
+// Never wait for socket data or spin until the session ends. Only an
+// actual WouldBlock proves the peer is idle and another send is safe.
+fn idle_peer(end: Instant, mut read: impl FnMut() -> io::Result<usize>) -> bool {
+    for _ in 0..3 {
+        if Instant::now() >= end {
+            return false;
+        }
+        match read() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return e.kind() == io::ErrorKind::WouldBlock,
+            Ok(_) => return false,
+        }
+    }
+    false
 }
 
 pub(super) struct Channel {
@@ -110,17 +170,13 @@ impl Channel {
         };
         channel
             .stream
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .map_err(|_| ERROR)?;
-        channel
-            .stream
-            .set_write_timeout(Some(Duration::from_secs(15)))
+            .set_write_timeout(Some(IO_TIMEOUT))
             .map_err(|_| ERROR)?;
         channel
             .stream
             .write_all(&channel.binding)
             .map_err(|_| ERROR)?;
-        let challenge = channel.receive(16)?;
+        let challenge = channel.receive_before(16, Instant::now() + IO_TIMEOUT)?;
         if challenge.len() != 16 {
             return Err(ERROR);
         }
@@ -151,19 +207,55 @@ impl Channel {
             .map_err(|_| ERROR)
     }
 
-    fn receive(&mut self, max: usize) -> Result<Vec<u8>, &'static str> {
+    fn read_once(&mut self, bytes: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if timeout.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match self.stream.set_read_timeout(Some(timeout)) {
+            Ok(()) => self.stream.read(bytes),
+            // Darwin rejects SO_RCVTIMEO after the peer closes, even with
+            // unread bytes. Read once without blocking to distinguish a
+            // buffered frame from EOF. Never assume the error means EOF.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                self.stream.set_nonblocking(true)?;
+                let result = self.stream.read(bytes);
+                // A failed restore after consuming bytes must not trigger
+                // an EINTR retry of that same read.
+                self.stream
+                    .set_nonblocking(false)
+                    .map_err(|_| io::Error::other("failed to restore blocking mode"))?;
+                result
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    // A socket timeout alone restarts on each partial read. Bound the entire
+    // frame, including its length and nonce, by the same absolute deadline.
+    fn read_before(&mut self, mut bytes: &mut [u8], end: Instant) -> Result<(), &'static str> {
+        while !bytes.is_empty() {
+            let remaining = end.checked_duration_since(Instant::now()).ok_or(ERROR)?;
+            match self.read_once(bytes, remaining) {
+                Ok(0) => return Err(ERROR),
+                Ok(n) => bytes = &mut bytes[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ERROR),
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_before(&mut self, max: usize, end: Instant) -> Result<Vec<u8>, &'static str> {
         let mut len = [0u8; 4];
-        self.stream.read_exact(&mut len).map_err(|_| ERROR)?;
+        self.read_before(&mut len, end)?;
         let size = u32::from_be_bytes(len) as usize;
         if !(28..=max + 28).contains(&size) {
             return Err(ERROR);
         }
         let mut nonce = [0u8; 12];
         let mut body = vec![0u8; size - 12];
-        self.stream
-            .read_exact(&mut nonce)
-            .and_then(|_| self.stream.read_exact(&mut body))
-            .map_err(|_| ERROR)?;
+        self.read_before(&mut nonce, end)?;
+        self.read_before(&mut body, end)?;
         let aad = self.aad();
         let plain = self
             .key
@@ -172,18 +264,32 @@ impl Channel {
         Ok(plain.to_vec())
     }
 
-    pub(super) fn exchange(&mut self, body: &[u8]) -> Result<serde_json::Value, &'static str> {
+    pub(super) fn exchange(
+        &mut self,
+        body: &[u8],
+        end: Instant,
+    ) -> Result<serde_json::Value, &'static str> {
+        let remaining = end.checked_duration_since(Instant::now()).ok_or(ERROR)?;
+        self.stream
+            .set_write_timeout(Some(remaining.min(IO_TIMEOUT)))
+            .map_err(|_| ERROR)?;
         self.send(body)?;
+        let deadline = end.min(Instant::now() + reply_budget(body));
+        // Only a whole authenticated reply (including an error object) allows
+        // another turn. The caller drops this channel on any framing failure.
         let value: serde_json::Value =
-            serde_json::from_slice(&self.receive(1_048_576)?).map_err(|_| ERROR)?;
+            serde_json::from_slice(&self.receive_before(1_048_576, deadline)?)
+                .map_err(|_| ERROR)?;
         value.is_object().then_some(value).ok_or(ERROR)
     }
 
-    pub(super) fn closed(&mut self) -> bool {
+    pub(super) fn closed(&mut self, end: Instant) -> bool {
         // A reply without an outstanding request is a protocol error too.
-        self.stream.set_nonblocking(true).is_err()
-            || !matches!(self.stream.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
-            || self.stream.set_nonblocking(false).is_err()
+        if self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let idle = idle_peer(end, || self.stream.read(&mut [0]));
+        self.stream.set_nonblocking(false).is_err() || !idle
     }
 }
 

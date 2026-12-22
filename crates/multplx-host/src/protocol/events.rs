@@ -69,6 +69,47 @@ pub struct InboxEvent {
     pub delivered: bool,
     pub read: bool,
     pub acknowledged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_by_user: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_audit: Option<PermissionAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_action: Option<ApplicationAction>,
+}
+
+/// A human decision and closure of its request are separate observations.
+/// Neither establishes that the provider executed the operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionAudit {
+    pub choice: Option<PermissionChoice>,
+    pub decided_at_ms: Option<u64>,
+    pub closed_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionChoice {
+    Approved,
+    Denied,
+    Once,
+    Session,
+}
+
+/// The private review reads arguments from the original proposal by ID.
+/// Events carry only labels and the current decision state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplicationAction {
+    pub id: String,
+    pub actor: String,
+    pub requester_id: Option<String>,
+    pub conversation_id: String,
+    pub operation: String,
+    pub summary: String,
+    pub reason: String,
+    pub target_name: Option<String>,
+    pub created_at_ms: Option<u64>,
+    pub decided_at_ms: Option<u64>,
+    pub validation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

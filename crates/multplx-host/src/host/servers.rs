@@ -26,7 +26,11 @@ pub(super) fn prepare(home: &Path, config: &mut Config, purpose: Purpose) -> Res
             && !config.usage_only
             && config.account.is_some()
         {
-            config.mcp_servers = settings::codex_servers(home)?;
+            let policy = crate::providers::policy::McpPolicy::for_config(config);
+            config.mcp_servers = settings::codex_servers(home)?
+                .into_iter()
+                .filter(|server| policy.shared_allowed(server.entry.get("command").is_some()))
+                .collect();
         }
     }
     Ok(())
@@ -37,8 +41,10 @@ type Observed = BTreeMap<String, (String, String, Vec<String>)>;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Servers {
     revisions: BTreeMap<String, String>,
+    // A large catalog is immutable for this turn. Avoid copying every
+    // tool name into each transient workspace snapshot during streaming.
     #[serde(skip)]
-    observed: Observed,
+    observed: std::sync::Arc<Observed>,
 }
 
 impl Servers {
@@ -58,22 +64,31 @@ impl Servers {
         Ok(servers)
     }
 
-    pub(super) fn ready(&self) -> bool {
+    pub(super) fn revision(&self, server: &str) -> Option<String> {
+        self.revisions.get(server).cloned()
+    }
+
+    // The adapter has accounted for every approved revision. Failed
+    // connections contribute no tools, but do not veto an unrelated prompt.
+    pub(super) fn permits_chat(&self) -> bool {
         self.observed.len() == self.revisions.len()
             && self
                 .observed
                 .values()
-                .all(|(_, status, _)| status == "active")
+                .all(|(_, status, _)| status != "changed")
     }
 
     pub(super) fn observe(&mut self, observations: Vec<McpStatus>) {
-        self.observed.clear();
+        let mut observed = Observed::new();
         for item in observations {
             if self.revisions.get(&item.name) != Some(&item.revision)
-                || self.observed.contains_key(&item.name)
-                || !matches!(item.status.as_str(), "active" | "unavailable" | "changed")
+                || observed.contains_key(&item.name)
+                || !matches!(
+                    item.status.as_str(),
+                    "active" | "unavailable" | "slow" | "incomplete" | "auth_required" | "changed"
+                )
             {
-                self.observed.clear();
+                self.observed = Default::default();
                 return;
             }
             let tools = if item.status == "active" {
@@ -81,9 +96,9 @@ impl Servers {
             } else {
                 vec![]
             };
-            self.observed
-                .insert(item.name, (item.revision, item.status, tools));
+            observed.insert(item.name, (item.revision, item.status, tools));
         }
+        self.observed = observed.into();
     }
 }
 
@@ -117,7 +132,7 @@ impl Host {
             {
                 continue;
             }
-            for (name, observation) in &execution.servers.observed {
+            for (name, observation) in execution.servers.observed.iter() {
                 result
                     .entry(name.clone())
                     .and_modify(|prior| {
@@ -172,27 +187,33 @@ fn only_current_server_revisions_can_be_live() {
         status: status.into(),
         tools: vec!["search".into()],
     };
-    assert!(Servers::approved(&[]).unwrap().ready());
+    assert!(Servers::approved(&[]).unwrap().permits_chat());
     let mut servers = Servers::approved(&[entry]).unwrap();
-    assert!(!servers.ready());
+    assert!(!servers.permits_chat());
     servers.observe(vec![observation("revision-1", "active")]);
-    assert!(!servers.ready());
+    assert!(!servers.permits_chat());
     assert!(servers.observed.is_empty());
-    servers.observe(vec![observation("revision-2", "unavailable")]);
-    assert!(!servers.ready());
-    assert!(servers.observed["library"].2.is_empty());
+    for status in ["changed", "unrecognized"] {
+        servers.observe(vec![observation("revision-2", status)]);
+        assert!(!servers.permits_chat());
+    }
+    for status in ["unavailable", "slow", "incomplete", "auth_required"] {
+        servers.observe(vec![observation("revision-2", status)]);
+        assert!(servers.permits_chat());
+        assert!(servers.observed["library"].2.is_empty());
+    }
     servers.observe(vec![observation("revision-2", "active")]);
-    assert!(servers.ready());
+    assert!(servers.permits_chat());
     assert_eq!(servers.observed["library"].2, ["search"]);
     let encoded = serde_json::to_string(&servers).unwrap();
     assert!(!encoded.contains("search"));
     let recovered: Servers = serde_json::from_str(&encoded).unwrap();
-    assert!(!recovered.ready());
+    assert!(!recovered.permits_chat());
     servers.observe(vec![
         observation("revision-2", "active"),
         observation("revision-2", "active"),
     ]);
-    assert!(!servers.ready());
+    assert!(!servers.permits_chat());
 }
 
 #[cfg(test)]
@@ -219,7 +240,12 @@ fn account_probes_and_saved_session_verification_exclude_even_enabled_servers() 
         ..Default::default()
     };
     prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
+    assert!(approved.mcp_servers.is_empty());
+    approved.writable = true;
+    prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
     assert_eq!(approved.mcp_servers.len(), 1);
+    approved.writable = false;
+    approved.full_access = true;
     approved.existing_codex = Some("native-profile".into());
     approved.mcp_servers.clear();
     prepare(&host.home, &mut approved, Purpose::Turn).unwrap();

@@ -6,6 +6,7 @@ struct ReviewedTool: Decodable, Identifiable {
     let id, revision, name, source, kind, effect: String
     let providers, roles: [String]
     let projectID, conversationID: String?
+    let priorRevision: String?
     let enabled, remove: Bool
     let native: LibraryNative?
     let fileSource, filePlugin, fileDetail: String?
@@ -16,6 +17,7 @@ struct ReviewedTool: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, revision, name, source, kind, effect, providers, roles, enabled, remove, native
         case projectID = "project_id", conversationID = "conversation_id"
+        case priorRevision = "prior_revision"
         case fileSource = "file_source", filePlugin = "file_plugin", fileDetail = "file_detail"
         case fileWarnings = "file_warnings", localStdio = "local_stdio", scriptCount = "script_count"
     }
@@ -36,7 +38,7 @@ struct ReviewedTool: Decodable, Identifiable {
         if ["library_remove", "remove_skill", "remove_mcp"].contains(operation) { return remove }
         if let expected = selection["enabled"], expected != .boolean(enabled) { return false }
         if operation == "set_mcp_enabled", enabled { return serverReview != nil }
-        guard ["library_apply", "library_add_local", "native_apply"].contains(operation) else { return true }
+        guard ["library_apply", "library_add_local", "library_edit_local", "native_apply"].contains(operation) else { return true }
         if operation == "library_add_local", kind != "mcp" || !enabled || localStdio != true { return false }
         if operation != "native_apply", kind == "mcp", enabled {
             guard let fileDetail, !fileDetail.isEmpty else { return false }
@@ -50,13 +52,38 @@ struct ReviewedTool: Decodable, Identifiable {
             && (operation == "native_apply") == (native != nil)
     }
 
+    private func matchesEdit(_ proposal: ApplicationState.Proposal) -> Bool {
+        let fields = proposal.arguments
+        guard kind == "mcp", !enabled, !remove, native == nil, projectID == nil,
+              case .object(let server) = fields["server"], server["name"] == .string(name),
+              case .string(let saved) = fields["revision"], !saved.isEmpty,
+              let fileDetail, !fileDetail.isEmpty else { return false }
+        if proposal.operation == "library_edit_local" {
+            // The resolved command may differ from the requested alias.
+            guard case .string(let requested) = server["command"], !requested.isEmpty,
+                  let resolved = ToolCommand(detail: fileDetail) else { return false }
+            return source == "multplx" && localStdio == true
+                && priorRevision == saved && fields["id"] == .string(id)
+                && (server["args"] ?? .list([])) == .list(resolved.arguments.map(ApplicationValue.string))
+        }
+        guard source == "Multplx", id == name, revision == saved, roles.isEmpty, conversationID == nil,
+              !providers.isEmpty, server["targets"] == .list(providers.map(ApplicationValue.string)) else { return false }
+        if server["transport"] == .string("http") {
+            return localStdio == false && server["url"] == .string(fileDetail)
+        }
+        guard localStdio == true, server["transport"] == .string("stdio"),
+              let command = ToolCommand(detail: fileDetail) else { return false }
+        return server["command"] == .string(command.executable)
+            && (server["args"] ?? .list([])) == .list(command.arguments.map(ApplicationValue.string))
+    }
+
     static func validated(_ proposal: ApplicationState.Proposal) -> [ReviewedTool]? {
         guard let value = proposal.arguments["reviewed_tools"],
               let data = try? JSONEncoder().encode(value),
               let rows = try? JSONDecoder().decode([Self].self, from: data),
               !rows.isEmpty, Set(rows.map(\.id)).count == rows.count else { return nil }
         let choices: [ApplicationValue]
-        if ["library_apply", "library_add_local", "native_apply"].contains(proposal.operation) {
+        if ["library_apply", "library_add_local", "library_edit_local", "native_apply"].contains(proposal.operation) {
             guard case .list(let selection) = proposal.arguments["choices"] else { return nil }
             choices = selection
         } else {
@@ -64,8 +91,17 @@ struct ReviewedTool: Decodable, Identifiable {
         }
         guard choices.count == rows.count else { return nil }
         if proposal.operation == "library_add_local", choices.count != 1 { return nil }
+        if ["edit_mcp", "library_edit_local"].contains(proposal.operation) {
+            guard rows.count == 1, rows[0].matchesEdit(proposal), !proposal.hasHiddenServerArguments else { return nil }
+        }
         for (choice, row) in zip(choices, rows) {
             guard case .object(let selection) = choice, row.matches(selection, operation: proposal.operation) else { return nil }
+            if proposal.operation == "library_edit_local" {
+                guard selection["revision"] == .string(row.revision), selection["enabled"] == .boolean(false),
+                      (selection["autostart"] ?? .boolean(false)) == .boolean(false),
+                      (selection["approve_environment"] ?? .boolean(false)) == .boolean(false),
+                      (selection["approve_env_file"] ?? .null) == .null else { return nil }
+            }
             if proposal.operation == "native_apply" {
                 let scope = row.projectID.map(ApplicationValue.string) ?? .null
                 guard (proposal.arguments["project_id"] ?? .null) == scope else { return nil }
@@ -85,7 +121,7 @@ extension ToolArgument {
 
 extension ApplicationState.Proposal {
     var hasHiddenServerArguments: Bool {
-        guard operation == "add_mcp" || operation == "library_add_local",
+        guard ["add_mcp", "edit_mcp", "library_add_local", "library_edit_local"].contains(operation),
               case .object(let server) = arguments["server"], let value = server["args"] else { return false }
         guard case .list(let items) = value else { return true }
         return items.indices.contains { ToolArgument.requested(items, at: $0) == .hidden }
@@ -93,7 +129,7 @@ extension ApplicationState.Proposal {
 
     var needsToolReview: Bool {
         ["library_apply", "library_add_local", "native_apply", "library_remove", "set_skill", "edit_skill", "remove_skill",
-         "set_mcp_enabled", "remove_mcp"].contains(operation)
+         "set_mcp_enabled", "remove_mcp", "edit_mcp", "library_edit_local"].contains(operation)
     }
 }
 
@@ -178,10 +214,10 @@ struct ApplicationToolReview: View {
             if let command = item.fileDetail.flatMap({ ToolCommand(detail: $0) }) {
                 ToolCommandSummary(command: command.executable, arguments: command.arguments)
             }
-            Text("Local commands need Full access. Each tool call needs approval.")
+            Text("Local commands need Full Access. Provider and organization rules still apply.")
         } else if let address = item.fileDetail, !address.isEmpty {
             ToolEndpoint(address: address)
-            Text("HTTP servers need Workspace edit or Full access. Each tool call needs approval.")
+            Text("Workspace Edit asks before each shared HTTP call. Full Access follows provider and organization rules. Read Only blocks shared calls.")
         }
     }
 }

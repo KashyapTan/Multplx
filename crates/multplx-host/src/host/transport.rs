@@ -1,22 +1,79 @@
 use super::*;
 use std::{
-    io::{self, BufRead, Read, Write},
+    collections::VecDeque,
+    io::{self, BufRead, Read},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
+        mpsc::{self, SyncSender, TrySendError},
     },
     thread,
     time::Duration,
 };
 
+// Stable machine-readable process statuses for both foreground and service
+// clients. Neither stderr nor exit metadata includes paths or request data.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HostFailure {
+    #[error("Another writer owns this workspace. Reconnect to it.")]
+    Busy,
+    #[error("The host requires a separate, private workspace directory.")]
+    Unsafe,
+    #[error("The workspace format is incompatible with this host.")]
+    Incompatible,
+    #[error("Incomplete or damaged workspace. Preserve the original for recovery.")]
+    Corrupt,
+    #[error("The workspace could not be restored. Preserve it for recovery.")]
+    Recovery,
+    #[error("The private host connection received an invalid frame.")]
+    Framing,
+    #[error("The private host could not read or write the workspace or connection.")]
+    Io,
+}
+
+impl HostFailure {
+    pub fn exit_status(&self) -> u8 {
+        match self {
+            Self::Corrupt => 65,
+            Self::Recovery => 70,
+            Self::Io => 74,
+            Self::Busy => 75,
+            Self::Framing => 76,
+            Self::Unsafe => 77,
+            Self::Incompatible => 78,
+        }
+    }
+}
+
+impl From<StoreError> for HostFailure {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Busy => Self::Busy,
+            StoreError::Unsafe => Self::Unsafe,
+            StoreError::Incompatible => Self::Incompatible,
+            StoreError::Corrupt => Self::Corrupt,
+            _ => Self::Io,
+        }
+    }
+}
+
+impl From<Fault> for HostFailure {
+    fn from(Fault(code, _): Fault) -> Self {
+        if code == "storage" {
+            Self::Io
+        } else {
+            Self::Recovery
+        }
+    }
+}
+
 /// Open exactly one owner, serving bounded NDJSON over inherited private pipes.
 /// A prospective owner cannot substitute a second writer on lock refusal.
-pub fn serve(home: &Path) -> Result<(), String> {
+pub fn serve(home: &Path) -> Result<(), HostFailure> {
     use rustix::fs::{FileType, fstat};
     for mode in [fstat(io::stdin()), fstat(io::stdout())] {
         if !mode.is_ok_and(|m| FileType::from_raw_mode(m.st_mode) == FileType::Fifo) {
-            return Err("The private host requires inherited application pipes.".into());
+            return Err(HostFailure::Framing);
         }
     }
     let mut host = Host::open(home)?;
@@ -26,7 +83,7 @@ pub fn serve(home: &Path) -> Result<(), String> {
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGHUP,
     ] {
-        signal_hook::flag::register(signal, stop.clone()).map_err(|e| e.to_string())?;
+        signal_hook::flag::register(signal, stop.clone()).map_err(|_| HostFailure::Io)?;
     }
     let (tx, rx) = mpsc::sync_channel(16);
     thread::spawn(move || read_requests(io::stdin().lock(), tx));
@@ -34,53 +91,61 @@ pub fn serve(home: &Path) -> Result<(), String> {
     let (done, wait) = mpsc::channel();
     let disconnected = stop.clone();
     thread::spawn(move || {
-        let mut stream = io::stdout().lock();
-        for bytes in output {
-            if stream
-                .write_all(&bytes)
-                .and_then(|_| stream.flush())
-                .is_err()
-            {
-                disconnected.store(true, Ordering::Release);
-                break;
-            }
+        let written = output.into_iter().try_for_each(|bytes| write_frame(&bytes));
+        if written.is_err() {
+            disconnected.store(true, Ordering::Release);
         }
-        let _ = done.send(());
+        let _ = done.send(written);
     });
     let mut cursor = host.store.cursor();
+    let mut label_reads = setup::model_labels::Pending::default();
     let mut quit = None;
+    let mut pending = Outbox::default();
+    let mut outcome = Ok(());
     while !host.quitting && !stop.load(Ordering::Acquire) {
-        match rx.recv_timeout(Duration::from_millis(
-            if host.runs.is_empty()
+        // Backpressure applies only to admission. While a full pipe drains,
+        // keep consuming provider updates and settling existing requests.
+        if let Err(error) = pending.flush(&out) {
+            outcome = Err(error);
+            break;
+        }
+        if !pending.frames.is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        } else {
+            let idle = host.runs.is_empty()
                 && host.readers.is_empty()
                 && host.deferred.is_empty()
-                && !host.schedule
-            {
-                100
-            } else {
-                10
-            },
-        )) {
-            Ok(bytes) => {
-                let reply = process(&mut host, &bytes);
-                if host.quitting {
-                    quit = Some(reply);
+                && !host.schedule;
+            match rx.recv_timeout(Duration::from_millis(if idle { 100 } else { 10 })) {
+                Ok(Ok(bytes)) => {
+                    if let Some(reply) = process(&mut host, &bytes) {
+                        if host.quitting {
+                            quit = Some(reply);
+                            break;
+                        }
+                        pending.push(reply)?;
+                        // Return health, local results and committed receipts
+                        // before scheduling any follow-up provider work.
+                        if let Err(error) = pending.flush(&out) {
+                            outcome = Err(error);
+                            break;
+                        }
+                    }
+                }
+                Ok(Err(error)) => {
+                    outcome = Err(error);
                     break;
                 }
-                let pending = matches!(&reply,Reply::Receipt{id,status,..} if status=="pending" && (host.deferred.contains_key(id)||host.readers.contains_key(id)));
-                if !pending && !send(&out, reply) {
-                    break;
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if idle && host.connected => {
+                    label_reads.refresh_one(&mut host)?;
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        host.pump().map_err(|e| e.1)?;
+        host.pump()?;
         for reply in host.results.drain(..) {
-            if !send(&out, reply) {
-                stop.store(true, Ordering::Release);
-                break;
-            }
+            pending.push(reply)?;
         }
         let settled: Vec<_> = host
             .deferred
@@ -104,24 +169,26 @@ pub fn serve(home: &Path) -> Result<(), String> {
                     message,
                     retryable: false,
                 });
-            if !send(&out, reply) {
-                stop.store(true, Ordering::Release);
-                break;
-            }
+            pending.push(reply)?;
         }
-        if host.connected && !host.quitting && cursor != host.store.cursor() {
+        // Changed is a cursor invalidation, never an operation receipt.
+        // Coalesce it while blocked so the pending bound is one admission
+        // plus already admitted readers, setups and one invalidation.
+        if host.connected
+            && !host.quitting
+            && cursor != host.store.cursor()
+            && pending.blocked_since.is_none()
+        {
             cursor = host.store.cursor();
             let event = Reply::Event {
                 cursor,
                 owner_id: host.store.lease().owner_id.clone(),
                 kind: "changed".into(),
             };
-            if !send(&out, event) {
-                break;
-            }
+            pending.push(event)?;
         }
     }
-    host.drain().map_err(|e| e.1)?;
+    host.drain()?;
     drop(host.local_servers.take());
     if let Some(mut reply) = quit {
         if let Reply::Receipt {
@@ -130,43 +197,81 @@ pub fn serve(home: &Path) -> Result<(), String> {
             message,
             ..
         } = &mut reply
-            && host.settle_quit(id).map_err(|e| e.1)?
+            && host.settle_quit(id)?
         {
             *status = "saved".into();
             *message = "Stopped".into();
         }
-        send(&out, reply);
+        pending.push(reply)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !pending.frames.is_empty() && Instant::now() < deadline {
+        pending.flush(&out)?;
+        if !pending.frames.is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if !pending.frames.is_empty() {
+        return Err(HostFailure::Io);
     }
     drop(out);
-    let _ = wait.recv_timeout(Duration::from_secs(1));
+    wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| HostFailure::Io)??;
+    outcome
+}
+
+// Do not hold Rust's global stdout lock during a blocking pipe write. A
+// terminated viewer must not prevent the process exiting after a drain.
+fn write_frame(mut bytes: &[u8]) -> Result<(), HostFailure> {
+    while !bytes.is_empty() {
+        match rustix::io::write(io::stdout(), bytes) {
+            Ok(0) => return Err(HostFailure::Io),
+            Ok(n) => bytes = &bytes[n..],
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return Err(HostFailure::Io),
+        }
+    }
     Ok(())
 }
 
-fn read_requests(mut stream: impl BufRead, tx: SyncSender<Vec<u8>>) {
+fn read_requests(mut stream: impl BufRead, tx: SyncSender<Result<Vec<u8>, HostFailure>>) {
     loop {
         let mut line = Vec::new();
         let mut bounded = stream.by_ref().take(MAX_FRAME_BYTES as u64 + 2);
-        if bounded.read_until(b'\n', &mut line).is_err() {
-            break;
+        match bounded.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Err(_) => {
+                let _ = tx.send(Err(HostFailure::Io));
+                break;
+            }
+            Ok(_) if line.pop() != Some(b'\n') || line.len() > MAX_FRAME_BYTES => {
+                let _ = tx.send(Err(HostFailure::Framing));
+                break;
+            }
+            Ok(_) => {}
         }
-        if line.pop() != Some(b'\n') {
-            break;
-        }
-        if tx.send(line).is_err() {
+        if tx.send(Ok(line)).is_err() {
             break;
         }
     }
 }
 
-fn process(host: &mut Host, bytes: &[u8]) -> Reply {
-    match Request::decode(bytes) {
+fn process(host: &mut Host, bytes: &[u8]) -> Option<Reply> {
+    // A single correlation has one terminal reply. Never let an in-flight
+    // ID authorize a second action or overtake its original response.
+    let waiting = |id: &str| {
+        host.deferred.contains_key(id)
+            || (host.readers.contains_key(id) && host.change_deadlines.get(id) != Some(&None))
+    };
+    let reply = match Request::decode(bytes) {
+        Ok(req) if waiting(&req.id) => return None,
         Ok(req) => host
             .handle(&req)
             .unwrap_or_else(|Fault(code, message)| Reply::Error {
                 id: req.id,
                 code: code.into(),
                 message,
-                retryable: code == "storage",
+                retryable: matches!(code, "storage" | "busy" | "stale_target"),
             }),
         Err(message) => {
             let id = serde_json::from_slice::<serde_json::Value>(bytes)
@@ -178,6 +283,9 @@ fn process(host: &mut Host, bytes: &[u8]) -> Reply {
                         .map(str::to_owned)
                 })
                 .unwrap_or_default();
+            if waiting(&id) {
+                return None;
+            }
             Reply::Error {
                 id,
                 code: "invalid_request".into(),
@@ -185,39 +293,78 @@ fn process(host: &mut Host, bytes: &[u8]) -> Reply {
                 retryable: false,
             }
         }
+    };
+    match &reply {
+        Reply::Receipt { id, status, .. }
+            if status == "pending"
+                && (host.deferred.contains_key(id) || host.readers.contains_key(id)) =>
+        {
+            None
+        }
+        _ => Some(reply),
     }
 }
 
-fn send(out: &SyncSender<Vec<u8>>, reply: Reply) -> bool {
-    let frame = Frame::new(reply);
-    let mut bytes = match frame.encode() {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            let id = match frame.body {
-                Reply::Performance { id, .. }
-                | Reply::Settings { id, .. }
-                | Reply::Dependencies { id, .. }
-                | Reply::Decisions { id, .. }
-                | Reply::Events { id, .. }
-                | Reply::Snapshot { id, .. }
-                | Reply::Artifact { id, .. }
-                | Reply::Changes { id, .. }
-                | Reply::Receipt { id, .. }
-                | Reply::Error { id, .. } => id,
-                _ => return false,
-            };
-            let Ok(bytes) = Frame::new(Reply::Error {
-                id,
-                code: "frame_limit".into(),
-                message,
-                retryable: false,
-            })
-            .encode() else {
-                return false;
-            };
-            bytes
-        }
-    };
-    bytes.push(b'\n');
-    out.try_send(bytes).is_ok()
+#[derive(Default)]
+struct Outbox {
+    frames: VecDeque<Vec<u8>>,
+    blocked_since: Option<Instant>,
 }
+
+impl Outbox {
+    fn flush(&mut self, out: &SyncSender<Vec<u8>>) -> Result<(), HostFailure> {
+        while let Some(frame) = self.frames.pop_front() {
+            match out.try_send(frame) {
+                Ok(()) => self.blocked_since = None,
+                Err(TrySendError::Disconnected(_)) => return Err(HostFailure::Io),
+                Err(TrySendError::Full(frame)) => {
+                    self.frames.push_front(frame);
+                    let start = self.blocked_since.get_or_insert_with(Instant::now);
+                    if start.elapsed() >= Duration::from_secs(30) {
+                        return Err(HostFailure::Io);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, reply: Reply) -> Result<(), HostFailure> {
+        let frame = Frame::new(reply);
+        let mut bytes = match frame.encode() {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                let id = match frame.body {
+                    Reply::Performance { id, .. }
+                    | Reply::Settings { id, .. }
+                    | Reply::Dependencies { id, .. }
+                    | Reply::Decisions { id, .. }
+                    | Reply::Events { id, .. }
+                    | Reply::Snapshot { id, .. }
+                    | Reply::Artifact { id, .. }
+                    | Reply::Changes { id, .. }
+                    | Reply::Receipt { id, .. }
+                    | Reply::Error { id, .. } => id,
+                    Reply::Event { .. } => return Err(HostFailure::Framing),
+                };
+                let Ok(bytes) = Frame::new(Reply::Error {
+                    id,
+                    code: "frame_limit".into(),
+                    message,
+                    retryable: false,
+                })
+                .encode() else {
+                    return Err(HostFailure::Framing);
+                };
+                bytes
+            }
+        };
+        bytes.push(b'\n');
+        self.frames.push_back(bytes);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

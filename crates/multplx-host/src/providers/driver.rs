@@ -12,6 +12,22 @@ const MAX_MODELS: usize = 4096;
 pub(super) const MAX_BATCH: usize = 128;
 
 fn adapter(config: &Config) -> Result<Box<dyn AdapterProtocol>, Error> {
+    if config.model_labels_only
+        && (!config.probe
+            || config.account.is_none()
+            || config.native_login
+            || config.private_login
+            || config.retry_private_login
+            || config.logout
+            || config.usage_only
+            || config.discovery
+            || config.resume.is_some()
+            || config.writable
+            || config.full_access
+            || config.existing_codex.is_none() && config.existing_native.is_none())
+    {
+        return Err(Error::Policy);
+    }
     if config.discovery && !(config.probe && config.usage_only && config.account.is_some()) {
         return Err(Error::Policy);
     }
@@ -37,6 +53,12 @@ pub(super) fn command(config: &Config, adapter: &dyn AdapterProtocol) -> Result<
 fn command_base(config: &Config, adapter: &dyn AdapterProtocol) -> Result<Command, Error> {
     for path in [&config.executable, &config.home, &config.cwd] {
         if !path.is_absolute() || path.canonicalize().as_ref().ok() != Some(path) {
+            if path == &config.executable
+                && config.provider == "cursor"
+                && config.installation_pin.is_some()
+            {
+                return Err(Error::CursorPackage);
+            }
             return Err(Error::InvalidConfig);
         }
     }
@@ -203,6 +225,7 @@ struct Session {
     session: Option<String>,
     turn: Option<String>,
     models: Option<Vec<String>>,
+    model_labels_seen: bool,
     permissions: HashSet<String>,
     calls: HashSet<String>,
     tools: HashSet<String>,
@@ -218,6 +241,7 @@ impl Session {
             session: None,
             turn: None,
             models: None,
+            model_labels_seen: false,
             permissions: HashSet::new(),
             calls: HashSet::new(),
             tools: HashSet::new(),
@@ -421,7 +445,7 @@ impl Session {
             }
             Event::LegacyAccount(binding)
                 if opening && self.config.probe && self.account.is_some() && id(binding) => {}
-            Event::NativeInventory(_)
+            Event::NativePreview(_) | Event::NativeInventory(_)
                 if opening
                     && self.config.probe
                     && self.config.discovery
@@ -441,6 +465,27 @@ impl Session {
                     return Err(Error::Model);
                 }
                 self.models = Some(models.clone());
+                self.model_labels_seen = false;
+            }
+            Event::ModelLabels(labels)
+                if opening
+                    && self.config.probe
+                    && !self.config.usage_only
+                    && !self.config.logout
+                    && self.account.is_some()
+                    && !self.model_labels_seen =>
+            {
+                let models = self.models.as_ref().ok_or(Error::Model)?;
+                let ids: HashSet<_> = models.iter().collect();
+                if labels.is_empty()
+                    || labels.len() > ids.len()
+                    || labels
+                        .iter()
+                        .any(|(id, label)| !ids.contains(id) || !ModelLabels::valid(label))
+                {
+                    return Err(Error::Model);
+                }
+                self.model_labels_seen = true;
             }
             Event::Probed
                 if opening
@@ -627,7 +672,17 @@ impl Driver {
         if matches!(self.state.phase, Phase::New | Phase::Terminal) {
             return Err(Error::Stale);
         }
-        let result = self.read_frame(timeout);
+        let result = self.read_frame(timeout).and_then(|mut events| {
+            if self.state.phase == Phase::Opening
+                && (self.state.config.discovery || !self.state.config.mcp_servers.is_empty())
+            {
+                let outputs = self.adapter.discovery_tick(std::time::Instant::now());
+                if !outputs.is_empty() {
+                    events.extend(self.apply_outputs(outputs)?);
+                }
+            }
+            Ok(events)
+        });
         if result.is_err() {
             self.state.phase = Phase::Terminal;
         }
@@ -683,7 +738,6 @@ impl Driver {
     }
 
     fn exchange(&mut self, input: Input) -> Result<Vec<Event>, Error> {
-        let mut events = Vec::new();
         if let Some(bridge) = &mut self.bridge
             && let Input::Decide { id, allow } = &input
         {
@@ -694,9 +748,14 @@ impl Driver {
             && id.starts_with("mcp.")
         {
             bridge.result(id, result.clone(), *error)?;
-            return Ok(events);
+            return Ok(vec![]);
         }
         let outputs = self.adapter.handle(input)?;
+        self.apply_outputs(outputs)
+    }
+
+    fn apply_outputs(&mut self, outputs: Vec<Output>) -> Result<Vec<Event>, Error> {
+        let mut events = Vec::new();
         self.state.check_batch(&outputs)?;
         if self.adapter.recheck_status() {
             let c = &self.state.config;
@@ -865,14 +924,43 @@ mod tests {
         probe
             .observe(&Event::LegacyAccount("prior".into()))
             .unwrap();
+        let preview = Event::NativePreview(vec![]);
+        assert_eq!(probe.observe(&preview), Err(Error::Protocol));
         let inventory = Event::NativeInventory(vec![]);
         assert_eq!(probe.observe(&inventory), Err(Error::Protocol));
         probe.config.usage_only = true;
         probe.config.discovery = true;
+        probe.observe(&preview).unwrap();
         probe.observe(&inventory).unwrap();
         probe.observe(&Event::Models(vec![])).unwrap();
         probe.observe(&Event::Probed).unwrap();
         assert_eq!(probe.phase, Phase::Terminal);
+    }
+
+    #[test]
+    fn model_labels_require_a_verified_probe_and_known_catalog_ids() {
+        let labels = |id: &str, label: &str| Event::ModelLabels([(id.into(), label.into())].into());
+        let valid = labels("m", "Astra");
+        let mut probe = opening();
+        probe.config.probe = true;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.observe(&Event::Account("a".into())).unwrap();
+        assert_eq!(probe.observe(&valid), Err(Error::Model));
+        probe.observe(&Event::Models(vec!["m".into()])).unwrap();
+        probe.config.usage_only = true;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.config.usage_only = false;
+        probe.config.probe = false;
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.config.probe = true;
+        assert_eq!(
+            probe.observe(&labels("unknown", "Astra")),
+            Err(Error::Model)
+        );
+        assert_eq!(probe.observe(&labels("m", "bad\nname")), Err(Error::Model));
+        probe.observe(&valid).unwrap();
+        assert_eq!(probe.observe(&valid), Err(Error::Protocol));
+        probe.observe(&Event::Probed).unwrap();
     }
 
     fn catalog(count: usize, controls: bool) -> Vec<Output> {

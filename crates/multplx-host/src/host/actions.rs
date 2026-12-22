@@ -144,6 +144,18 @@ impl State {
         self.projects.cleanup(target)
     }
 
+    pub(super) fn acknowledge_actor(&mut self, actor: &Target) -> Result<(), String> {
+        if actor.conversation_id != MAIN {
+            self.tree.startup(
+                actor,
+                &format!("ack-{}", actor.execution_id),
+                "acknowledged",
+                "Authenticated action received",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_space(&self) -> Result<(), String> {
         let mut used = serde_json::to_vec(&self.model_requests())
             .map_err(|e| e.to_string())?
@@ -180,6 +192,7 @@ impl State {
         origin: BatchSource<'_>,
     ) -> Result<Vec<Target>, String> {
         use model_routes::Decision;
+        self.check_reporting_route(parent)?;
         let delegated = matches!(origin, BatchSource::Agent(_));
         let routes = match origin {
             BatchSource::Agent(schedule) => self.decide_routes(parent, id, items, schedule)?,
@@ -336,10 +349,20 @@ impl State {
                 preferences: None,
                 usage: None,
                 parent_delivered: None,
+                follow_up_message_id: None,
                 paused: false,
                 archived: false,
+                graph_hidden: false,
+                can_archive: false,
+                archive_blocker: None,
+                reporting_blocker: None,
+                accepted_by_user: false,
+                retirement_blocker: None,
+                completion_blocker: None,
+                cancellation_blocker: None,
                 history_truncated: false,
                 has_pending_effects: None,
+                turn_verification: None,
                 question_account_matches: None,
             };
             if self.chats.contains_key(cid) {
@@ -349,6 +372,7 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    follow_up: None,
                     assigned_permission: Some(permission),
                     initial_preference_revision: None,
                     legacy_model_only: false,
@@ -386,8 +410,9 @@ impl State {
             return Err("This assignment is closed. Retain the outcome for review.".into());
         }
         let id = format!("routed:{}", message.id);
-        self.chat(target)?.routed.insert(message.id.clone());
-        self.chat(target)?.queue.apply(
+        let chat = self.chat(target)?;
+        chat.routed.insert(message.id.clone());
+        chat.queue.apply(
             &id,
             QueueCommand::Send {
                 message,
@@ -395,6 +420,12 @@ impl State {
                 expected_turn: target.turn_id.clone(),
             },
         )?;
+        // A workspace from an older version can still have an archived
+        // coordinator with live descendants. Keep later reports until the
+        // user explicitly restores the conversation and resumes its queue.
+        if chat.agent.archived {
+            chat.queue.hold_for_archive();
+        }
         Ok(())
     }
 
@@ -406,34 +437,24 @@ impl State {
         target: &Target,
         id: &str,
     ) -> Result<Option<QueueEffect>, String> {
-        let chat = self.chat(target)?;
-        if !chat.permissions.is_empty() {
-            return Err("Resolve the live permission before cancelling.".into());
-        }
-        let interruptible = chat.queue.state() == "busy"
-            && target.turn_id.is_some()
-            && chat
-                .execution
-                .as_ref()
-                .is_some_and(|run| run.submitted && run.lost.is_none() && run.failure.is_none());
-        if !interruptible && !chat.no_execution_effects() {
-            return Err("Stop the turn and verify its exit or reconcile the previous execution before cancelling.".into());
-        }
-        chat.retain_cancelled_routes();
-        if !chat.queue.items().is_empty() {
-            return Err("Send or delete queued drafts before cancelling this assignment.".into());
-        }
+        self.check_cancel(target)?;
+        self.chat(target)?.retain_cancelled_routes();
         self.tree.cancel(target)?;
         self.chat(target)?.awaiting_model = None;
         self.timing.cancel(target);
-        self.chat(target)?
-            .apply(
-                id,
-                &Command::Stop {
-                    target: target.clone(),
-                },
-            )
-            .map_err(|e| e.1)
+        // A verified non-submission already paused the queue. A synthetic
+        // Stop would erase the failure reason from its retained history.
+        let chat = self.chat(target)?;
+        if chat.queue.active().is_none() && chat.queue.paused() {
+            return Ok(None);
+        }
+        chat.apply(
+            id,
+            &Command::Stop {
+                target: target.clone(),
+            },
+        )
+        .map_err(|e| e.1)
     }
 
     fn relay(&mut self, actor: &Target, message: Option<queue::Message>) -> Result<(), String> {
@@ -473,6 +494,7 @@ impl State {
                 .chats
                 .get(&target.conversation_id)
                 .ok_or("Assignment changed")?;
+            self.check_reporting_route(target)?;
             if chat.awaiting_model.is_some() {
                 return Err("The user is choosing a model for this assignment in Inbox.".into());
             }
@@ -717,10 +739,22 @@ impl Host {
                 .into());
         }
         if name == "mx_application" {
-            self.authorize_application(actor)?;
+            self.authorize_application(actor, &args)?;
         }
         let id = tools::request_id(actor, call);
         let key = format!("tool:{id}");
+        // A provider call ID is unique in its session. Never let an unrelated
+        // mutation claim the receipt while its inspection is still running.
+        let reader = application::reader_id(&key);
+        if let Some(owner) = self.readers.get(&reader) {
+            if owner == actor && self.application_reads.contains_key(&reader) {
+                return Ok(None);
+            }
+            return Err(Fault(
+                "busy",
+                "The previous inspection is still closing.".into(),
+            ));
+        }
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
             if saved.status == "library" {
@@ -788,19 +822,17 @@ impl Host {
         ) {
             self.refresh_plan()?;
         }
+        if let Action::Application(request) = &invocation.action
+            && self.start_agent_read(actor, &key, call, &args, request)?
+        {
+            return Ok(None);
+        }
         let mut state = self.store.state().clone();
         let cancel = match &invocation.action {
             Action::Cancel { target } if target.turn_id.is_some() => Some(target.clone()),
             _ => None,
         };
-        if actor.conversation_id != MAIN {
-            state.tree.startup(
-                actor,
-                &format!("ack-{}", actor.execution_id),
-                "acknowledged",
-                "Authenticated action received",
-            )?;
-        }
+        state.acknowledge_actor(actor)?;
         if let Action::Library(action) = invocation.action {
             self.request_library(state, actor, call, &intent, action)?;
             return Ok(None);

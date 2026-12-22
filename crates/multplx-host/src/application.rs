@@ -114,12 +114,17 @@ enum Scope {
 
 pub(crate) const CLI: &str = "application.cli_access";
 pub(crate) const WORKERS: &str = "application.worker_access";
+pub(crate) const WORKER_MCP: &str = "application.worker_mcp_proposals";
 
 pub(crate) fn controls() -> Schema {
     [
         (
             WORKERS,
             "Allow workers to configure ordinary workspace preferences.",
+        ),
+        (
+            WORKER_MCP,
+            "Allow workers to propose new MCP servers. Each addition requires your review in Inbox.",
         ),
         (
             CLI,

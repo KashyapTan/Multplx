@@ -1,4 +1,6 @@
 use super::*;
+#[path = "mcp/managed.rs"]
+mod managed;
 use sha2::{Digest, Sha256};
 
 fn approved() -> Config {
@@ -179,15 +181,18 @@ fn per_thread_per_server_inventory_precedes_ready() {
     c.mcp_servers.push(second);
     let mut p = checked(c);
     p.until("mcpServerStatus/list");
-    for name in ["example", "second"] {
+    let parallel = p.sent[p.sent.len() - 2..].to_vec();
+    for (name, request) in ["example", "second"].into_iter().zip(parallel) {
+        assert_eq!(request["method"], "mcpServerStatus/list");
         assert_eq!(
-            p.current()["params"],
+            request["params"],
             json!({"threadId":"thread","serverName":name,"detail":"toolsAndAuthOnly"})
         );
         assert!(p.events.iter().all(|e| !matches!(e, Event::Ready { .. })));
         let mut result = status();
         result["data"][0]["name"] = json!(name);
-        p.result(result).unwrap();
+        p.apply(Input::Frame(json!({"id":request["id"],"result":result})))
+            .unwrap();
     }
     let [.., Event::McpStatus(rows), Event::Ready { .. }] = p.events.as_slice() else {
         panic!()
@@ -199,15 +204,15 @@ fn per_thread_per_server_inventory_precedes_ready() {
 }
 
 #[test]
-fn unverified_inventory_never_publishes_tool_data_or_permits_a_turn() {
+fn changed_transport_blocks_submission_and_unavailable_inventory_never_authorizes_tools() {
     for (field, value, reason) in [
         ("runtimeStatus", json!("failed"), "unavailable"),
         ("toolsError", json!("private error"), "unavailable"),
-        ("authStatus", json!("notLoggedIn"), "unavailable"),
+        ("authStatus", json!("notLoggedIn"), "auth_required"),
         (
             "tools",
             json!({"sk-secret":{"name":"sk-secret"}}),
-            "unavailable",
+            "incomplete",
         ),
         ("name", json!("different"), "changed"),
         ("pluginId", json!("other"), "changed"),
@@ -220,8 +225,12 @@ fn unverified_inventory_never_publishes_tool_data_or_permits_a_turn() {
         let mut v = status();
         v["data"][0][field] = value;
         p.result(v).unwrap();
-        blocked(&p, reason);
-        assert_eq!(p.apply(start()), Err(Error::Busy));
+        if reason == "changed" {
+            blocked(&p, reason);
+            assert_eq!(p.apply(start()), Err(Error::Busy));
+        } else {
+            managed::assert_isolated(p, reason);
+        }
     }
     let mut p = checked(approved());
     p.until("mcpServerStatus/list");
@@ -229,7 +238,7 @@ fn unverified_inventory_never_publishes_tool_data_or_permits_a_turn() {
         json!({"id":p.current()["id"],"error":{"code":-32000,"message":"failure"}}),
     ))
     .unwrap();
-    blocked(&p, "unavailable");
+    managed::assert_isolated(p, "unavailable");
 }
 
 #[test]

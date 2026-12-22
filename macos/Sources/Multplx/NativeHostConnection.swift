@@ -33,14 +33,28 @@ actor NativeHostConnection: NativeHostTransport {
         }
         let useBackground = status.allowsConnection
         #endif
-        if operation == "hello" { backgroundRoute = useBackground }
-        guard backgroundRoute == useBackground else { throw NativeHostError.disconnected }
+        if operation == "hello", backgroundRoute == nil { backgroundRoute = useBackground }
+        guard backgroundRoute == useBackground else {
+            throw NativeHostError(code: "background_unavailable",
+                message: "Background settings changed. Verify the active session in Settings before reconnecting.")
+        }
         let response: Data
         if useBackground {
             background.onCursor { owner, cursor in observe(.changed(owner: owner, cursor: cursor)) }
             background.onDisconnect { observe(.disconnected(.disconnected)) }
             do { response = try await background.exchange(request) }
-            catch { throw NativeHostError(code: "background_interrupted", message: error.localizedDescription) }
+            catch is CancellationError { throw CancellationError() }
+            catch let error as BridgeFailure {
+                switch error {
+                case .timeout: throw NativeHostError.timedOut
+                case .busy: throw NativeHostError.overloaded
+                case .invalid: throw NativeHostError.invalidFrame
+                case .exited(let status, let signal): throw NativeHostError.exited(status, signalled: signal)
+                case .identity, .signature, .permission, .location, .unavailable:
+                    throw NativeHostError(code: "background_unavailable", message: error.localizedDescription)
+                case .interrupted, .shutdown: throw NativeHostError.disconnected
+                }
+            }
         } else {
             response = try await pipe.exchange(request, id: id, observe: observe)
         }
@@ -52,6 +66,10 @@ actor NativeHostConnection: NativeHostTransport {
             }
         }
         return response
+    }
+
+    func backgroundDisabled() {
+        if backgroundRoute == true { backgroundRoute = nil }
     }
 
     func waitForShutdown() async throws {
