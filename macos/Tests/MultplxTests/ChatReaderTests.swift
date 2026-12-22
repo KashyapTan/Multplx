@@ -140,6 +140,75 @@ struct ChatReaderTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test(arguments: ResizeMove.allCases)
+    func nativeResizeFinishesOnlyWhileFollowing(move: ResizeMove) async throws {
+        let view = HostedView(Color.clear, width: 480, height: 320)
+        defer { view.close() }
+        let scroll = NSScrollView(frame: view.host.bounds)
+        view.host.addSubview(scroll)
+        let document = ReaderDocument(frame: scroll.bounds)
+        document.setFrameSize(CGSize(width: scroll.bounds.width, height: scroll.bounds.height * 2))
+        scroll.documentView = document
+        let end = NSView()
+        document.addSubview(end)
+        let position = ChatReaderPosition()
+        position.end = end
+        let clip = scroll.contentView
+        let origin = document.frame.height - clip.bounds.height
+        clip.scroll(to: CGPoint(x: 0, y: origin))
+        func layout(atEnd: Bool) -> ChatReaderLayout {
+            ChatReaderLayout(document: document.frame.height, viewport: clip.bounds.size, atEnd: atEnd)
+        }
+        #expect(!position.shouldFollow(layout(atEnd: true)))
+        let shrink = clip.bounds.height / 4
+        func resize(_ delta: CGFloat) {
+            scroll.setFrameSize(CGSize(width: scroll.frame.width, height: scroll.frame.height + delta))
+            scroll.tile()
+        }
+        resize(move == .growth ? shrink : -shrink)
+        // The viewport changed before AppKit finished moving the origin.
+        // Reproduce that split even on systems that normally finish in one pass.
+        #expect(!position.shouldFollow(layout(atEnd: true)))
+        let offset: CGFloat
+        switch move {
+        case .growth:
+            offset = document.frame.height - clip.bounds.height
+            document.setFrameSize(CGSize(width: document.frame.width, height: document.frame.height + 2 * shrink))
+        case .rearmed:
+            // An old callback for this same marker must not apply its earlier origin.
+            position.cancelResize()
+            resize(-shrink)
+            #expect(!position.shouldFollow(layout(atEnd: true)))
+            offset = origin + shrink / 2
+        case .history:
+            offset = origin / 2
+        case .liveScroll:
+            offset = document.frame.height - clip.bounds.height - 1
+        case .partial, .destination:
+            offset = origin + shrink / 2
+        }
+        clip.scroll(to: CGPoint(x: 0, y: offset))
+        scroll.reflectScrolledClipView(clip)
+        #expect(!position.shouldFollow(layout(atEnd: false)))
+        if move == .destination { position.following = false }
+        if move == .liveScroll {
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        }
+        try await afterLayout(view)
+        let follows = move == .partial || move == .growth
+        let expected = follows ? document.frame.height - clip.bounds.height : offset
+        #expect(clip.bounds.minY == expected)
+        #expect(position.following == follows)
+    }
+
+    private final class ReaderDocument: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    enum ResizeMove: CaseIterable, Sendable {
+        case partial, history, destination, liveScroll, rearmed, growth
+    }
+
     @Test func explicitDestinationWinsOverFollowing() async throws {
         let agent = history(12)
         let (chat, _) = try await ChatFixture.open(ChatFixture.projection([agent]))

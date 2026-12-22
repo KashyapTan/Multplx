@@ -168,16 +168,19 @@ extension View {
 /// Track whether the reader was at the end before the transcript or viewport
 /// changed. Scrolling away from it pauses following until the reader returns
 /// or deliberately submits another message.
-private struct ChatReaderLayout: Equatable {
+struct ChatReaderLayout: Equatable {
     let document: CGFloat
-    let viewport: CGFloat
+    let viewport: CGSize
     let atEnd: Bool
+    var endOrigin: CGFloat { max(0, document - viewport.height) }
+}
 
+private extension ChatReaderLayout {
     init?(_ geometry: GeometryProxy) {
         guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
         document = geometry.size.height
-        viewport = bounds.height
-        atEnd = document <= bounds.maxY + 1
+        viewport = bounds.size
+        atEnd = document < bounds.maxY + 1
     }
 }
 
@@ -186,21 +189,91 @@ enum ChatReaderTarget: Hashable {
     case message(String)
 }
 
-@MainActor private final class ChatReaderPosition {
-    var following = true
+private struct ChatReaderEnd: NSViewRepresentable {
+    let position: ChatReaderPosition
+
+    func makeNSView(context: Context) -> NSView {
+        let end = NSView()
+        end.setAccessibilityElement(false)
+        return end
+    }
+
+    func updateNSView(_ end: NSView, context: Context) {
+        position.end = end
+    }
+}
+
+@MainActor final class ChatReaderPosition: NSObject {
+    @MainActor private final class Resize {
+        var minimumOrigin: CGFloat
+        init(from origin: CGFloat) { minimumOrigin = origin }
+    }
+
+    weak var end: NSView?
+    private var resizing: Resize?
+    var following = true {
+        didSet { if !following { cancelResize() } }
+    }
     private var previous: ChatReaderLayout?
 
     func shouldFollow(_ layout: ChatReaderLayout) -> Bool {
         defer { previous = layout }
         guard let previous else { return false }
+        if following, resizing == nil, previous.viewport != layout.viewport, let end {
+            settleResize(end, from: previous.endOrigin)
+        }
+        if let resizing {
+            // A larger viewport can clamp the origin upward before a reply grows.
+            resizing.minimumOrigin = min(resizing.minimumOrigin, layout.endOrigin)
+        }
         if layout.atEnd {
             following = true
             return false
         }
+        // During a resize AppKit can update the origin separately from the
+        // viewport. A partial move toward the new end is not a history scroll.
+        guard resizing == nil else { return false }
         if previous.document == layout.document && previous.viewport == layout.viewport {
             following = false
         }
         return following
+    }
+
+    func cancelResize() {
+        guard resizing != nil else { return }
+        resizing = nil
+        NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
+    }
+
+    @objc private func readerScrolled(_ notification: Notification) {
+        guard let scroll = notification.object as? NSScrollView, let document = scroll.documentView else { return }
+        if document.frame.maxY - scroll.contentView.bounds.maxY >= 1 { following = false }
+    }
+
+    private func settleResize(_ end: NSView, from origin: CGFloat) {
+        guard let scroll = end.enclosingScrollView else { return }
+        let request = Resize(from: origin)
+        resizing = request
+        // An intentional small scroll can land between the old and new ends.
+        NotificationCenter.default.addObserver(self, selector: #selector(readerScrolled(_:)),
+            name: NSScrollView.didLiveScrollNotification, object: scroll)
+        // On macOS 26 the proxy can still address the previous layout here.
+        // Read the native document and clip together after the resize commits.
+        DispatchQueue.main.async { [weak self, weak end] in
+            guard let self, self.resizing === request else { return }
+            cancelResize()
+            guard let end, following, self.end === end, end.window != nil,
+                  let scroll = end.enclosingScrollView, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            guard document.frame.maxY - clip.bounds.maxY >= 1 else { return }
+            // Respect a reader who moved up while this correction was pending.
+            guard clip.bounds.minY >= request.minimumOrigin else {
+                following = false
+                return
+            }
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: document.frame.maxY - clip.bounds.height))
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }
 
@@ -218,7 +291,9 @@ struct ChatTranscriptReader<Document: View>: View {
             AstraScrollView(gutter: gutter) {
                 content()
                     .overlay(alignment: .bottom) {
-                        Color.clear.frame(height: 1).allowsHitTesting(false).id(ChatReaderTarget.document)
+                        ChatReaderEnd(position: position)
+                            .frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
+                            .id(ChatReaderTarget.document)
                     }
                     .onGeometryChange(for: ChatReaderLayout?.self, of: { ChatReaderLayout($0) }) { layout in
                         if let layout, position.shouldFollow(layout) {
@@ -227,7 +302,10 @@ struct ChatTranscriptReader<Document: View>: View {
                     }
             }
             .defaultScrollAnchor(visit?.restoredMessage == nil ? .bottom : .top)
-            .onDisappear { visit?.prepareReturn() }
+            .onDisappear {
+                position.cancelResize()
+                visit?.prepareReturn()
+            }
             .onChange(of: latest) { previous, next in
                 if next.destination(after: previous, in: messages) != nil {
                     position.following = true
