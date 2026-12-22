@@ -60,6 +60,16 @@ struct AstraReservedGutterTests {
 
     private func checkReader(width: CGFloat, compact: Bool, initiallyTall: Bool,
                              style: NSScroller.Style? = nil) async throws {
+        // Use the same local tracking loop and event route as the other
+        // chat fixtures. An inactive window can consume the first mouse
+        // down for activation when events go directly to NSWindow.
+        try await PromptTrackingLoop().run {
+            try await mountedReader(width: width, compact: compact, initiallyTall: initiallyTall, style: style)
+        }
+    }
+
+    private func mountedReader(width: CGFloat, compact: Bool, initiallyTall: Bool,
+                               style: NSScroller.Style?) async throws {
         let probe = Probe()
         probe.overflow = initiallyTall
         let margin = compact ? 13 : ChatLayout.columnInset
@@ -183,11 +193,13 @@ struct AstraReservedGutterTests {
             let clip = scroll.contentView
             try #require(clip.convert(clip.bounds, to: view.host).contains(button))
             let x = expanded ? button.maxX - 2 : button.minX + 2
-            try view.click(CGPoint(x: x, y: button.midY))
-            try await view.wait(for: "native " + title) {
+            let point = CGPoint(x: x, y: button.midY)
+            try view.clickMessage(point)
+            try await view.wait(for: "native \(title) at \(point) in \(button), collapsed height \(collapsed)") {
                 view.host.layoutSubtreeIfNeeded()
                 return expanded ? prompt.bounds.height > collapsed : prompt.bounds.height == collapsed
             }
+            #expect(prompt.window === view.window)
             try #require(disclosure()).press()
             try await reference.wait(for: title) { disclosure()?.label == title }
             try checkControls()
