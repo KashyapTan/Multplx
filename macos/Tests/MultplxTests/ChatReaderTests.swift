@@ -3,11 +3,30 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+private extension ChatPeer {
+    func publishReaderSnapshot(_ agent: NativeAgent) {
+        var next = NativeHostSnapshot(ownerID: snapshot.ownerID, homeID: snapshot.homeID, cursor: snapshot.cursor + 1,
+                                      service: snapshot.service, readOnly: snapshot.readOnly, observedAtMs: snapshot.observedAtMs)
+        next.providers = snapshot.providers
+        next.agents = [agent]
+        snapshot = next
+    }
+}
+
 @Suite(.serialized) @MainActor
 struct ChatReaderTests {
     @MainActor private final class LayoutPass { var finished = false }
 
-    private func afterLayout(_ view: HostedView<NativeChatConversation>) async throws {
+    // Keep the same native reader mounted as the controller publishes each reply.
+    private struct Reader: View {
+        @ObservedObject var controller: ChatController
+
+        var body: some View {
+            NativeChatConversation(controller: controller, agent: controller.main, writable: false)
+        }
+    }
+
+    private func afterLayout<Content: View>(_ view: HostedView<Content>) async throws {
         let pass = LayoutPass()
         RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated { pass.finished = true }
@@ -30,10 +49,12 @@ struct ChatReaderTests {
         var agent = history(5)
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
         let drafts = chat.drafts.drafts(for: agent.target)
-        func reader() -> NativeChatConversation {
-            NativeChatConversation(controller: chat, agent: agent, writable: false)
+        func publish() async throws {
+            await peer.publishReaderSnapshot(agent)
+            await chat.refresh()
+            try #require(chat.main == agent)
         }
-        let view = HostedView(reader(), width: width, height: 542)
+        let view = HostedView(Reader(controller: chat), width: width, height: 542)
         defer { view.close() }
         let scroll = try #require(view.views(NSScrollView.self).first)
         let clip = scroll.contentView
@@ -42,10 +63,16 @@ struct ChatReaderTests {
             guard let row = view.views(ChatMessageHitArea.Area.self).first(where: { $0.messageID == id }) else { return nil }
             return row.convert(row.bounds, to: document)
         }
-        func checkTail(_ id: String) async throws {
-            try await view.wait(for: "visible end of \(id) at \(width)") {
-                guard let rect = area(id), scroll.verticalScroller is AstraScroller else { return false }
-                return rect.maxY <= clip.bounds.maxY - 29 && abs(document.frame.height - clip.bounds.maxY) < 1
+        func checkTail(_ id: String, after step: String) async throws {
+            do {
+                try await view.wait(for: "visible end of \(id) at \(width) after \(step)") {
+                    guard let rect = area(id), scroll.verticalScroller is AstraScroller else { return false }
+                    return rect.maxY <= clip.bounds.maxY - 29 && abs(document.frame.height - clip.bounds.maxY) < 1
+                }
+            } catch {
+                print("Reader after \(step): row=\(String(describing: area(id))) clip=\(clip.bounds)",
+                      "document=\(document.frame) astra=\(scroll.verticalScroller is AstraScroller)")
+                throw error
             }
             let rect = try #require(area(id))
             #expect(rect.maxX <= clip.bounds.maxX && rect.minX >= clip.bounds.minX)
@@ -55,36 +82,51 @@ struct ChatReaderTests {
             let item = ChatDelivery(id: "p\(index)", text: "Read part \(index)", attachments: [], timestamp: .now)
             try drafts.stage(item, from: nil, replacing: nil)
         }
-        try await checkTail("r5")
+        try await checkTail("r5", after: "opening")
         try submit(6)
-        try await checkTail("p6")
+        try await checkTail("p6", after: "submission")
         // The Stop controls take space from the viewport just before a fast reply.
+        let initialHeight = clip.frame.height
         view.window.setContentSize(CGSize(width: width, height: 502))
-        try await view.wait(for: "smaller viewport") { clip.frame.height <= 494 }
+        try await view.wait(for: "smaller viewport") {
+            view.host.layoutSubtreeIfNeeded()
+            return clip.frame.height < initialHeight && clip.frame.height <= 494
+        }
         agent = history(6)
-        view.host.rootView = reader()
-        try await checkTail("r6")
+        try await publish()
+        try await checkTail("r6", after: "fast reply")
         let before = document.frame.height
-        func stream(_ lines: Int) {
+        func stream(_ lines: Int) async throws {
             agent.messages[11] = NativeMessage(id: "r6", role: "assistant",
                                                text: String(repeating: "Next line\n\n", count: lines), status: "streaming")
-            view.host.rootView = reader()
+            try await publish()
         }
-        stream(5)
+        try await stream(5)
         try await view.wait(for: "growing reply") {
             view.host.layoutSubtreeIfNeeded()
             return document.frame.height > before
         }
-        try await checkTail("r6")
+        try await checkTail("r6", after: "streaming growth")
         view.window.setContentSize(CGSize(width: 620, height: 450))
-        try await view.wait(for: "narrow resize") { clip.frame.width <= 620 && clip.frame.height < 450 }
-        try await checkTail("r6")
+        try await view.wait(for: "narrow resize") {
+            view.host.layoutSubtreeIfNeeded()
+            return clip.frame.width <= 620 && clip.frame.height < 450
+        }
+        try await checkTail("r6", after: "narrow resize")
+        try await afterLayout(view)
+        try await checkTail("r6", after: "resize settled")
 
         clip.scroll(to: .zero)
         scroll.reflectScrolledClipView(clip)
         try await view.wait(for: "history at top") { area("p1").map(clip.bounds.contains) == true }
+        // AppKit scrolls synchronously. Let SwiftUI observe the reader's
+        // move away from the end before the next change in document height.
+        try await afterLayout(view)
+        try #require(clip.bounds.minY == 0)
+        let top = try #require(area("p1"))
+        try #require(clip.bounds.contains(top))
         let previous = document.frame.height
-        stream(9)
+        try await stream(9)
         try await view.wait(for: "growth below history") {
             view.host.layoutSubtreeIfNeeded()
             return document.frame.height > previous
@@ -94,7 +136,7 @@ struct ChatReaderTests {
         let first = try #require(area("p1"))
         #expect(clip.bounds.contains(first))
         try submit(7)
-        try await checkTail("p7")
+        try await checkTail("p7", after: "submission from history")
         #expect(await peer.writes.isEmpty)
     }
 
