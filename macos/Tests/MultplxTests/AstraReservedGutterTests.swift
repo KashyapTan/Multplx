@@ -60,16 +60,6 @@ struct AstraReservedGutterTests {
 
     private func checkReader(width: CGFloat, compact: Bool, initiallyTall: Bool,
                              style: NSScroller.Style? = nil) async throws {
-        // Use the same local tracking loop and event route as the other
-        // chat fixtures. An inactive window can consume the first mouse
-        // down for activation when events go directly to NSWindow.
-        try await PromptTrackingLoop().run {
-            try await mountedReader(width: width, compact: compact, initiallyTall: initiallyTall, style: style)
-        }
-    }
-
-    private func mountedReader(width: CGFloat, compact: Bool, initiallyTall: Bool,
-                               style: NSScroller.Style?) async throws {
         let probe = Probe()
         probe.overflow = initiallyTall
         let margin = compact ? 13 : ChatLayout.columnInset
@@ -78,8 +68,8 @@ struct AstraReservedGutterTests {
 
         // SwiftUI may omit an icon-only button from an NSScrollView's
         // accessibility children. Measure its real AX frame on the identical
-        // row at the same column width, then prove the scrolled hit target
-        // with native pointer events at both edges.
+        // row at the same column width. Exercise its real accessibility action
+        // here. ChatPresentationUITests taps both edges in each foreground reader.
         let reference = HostedView(reader.row(ChatMessageGroup(first: reader.prompt))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.accessibilityEnabled, true), width: expected, height: 180)
@@ -103,16 +93,25 @@ struct AstraReservedGutterTests {
         let scroll = try #require(view.views(NSScrollView.self).first)
         let prompt = try #require(initial.first(where: { $0.messageID == "ask" }))
         let reply = try #require(initial.first(where: { $0.messageID == "reply" }))
-        @discardableResult func checkControls() throws -> CGRect {
+        @discardableResult func checkControls(expanded: Bool = false) throws -> CGRect {
             let clip = scroll.contentView
             let visible = clip.convert(clip.bounds, to: view.host)
             let expand = try #require(disclosure()?.frame)
             let button = reference.host.convert(reference.window.convertFromScreen(expand), from: nil)
             let source = referencePrompt.convert(referencePrompt.bounds, to: reference.host)
             let actual = prompt.convert(prompt.bounds, to: view.host)
-            #expect(source.size == actual.size)
             #expect(!button.isEmpty && button.minX >= source.maxX)
-            let control = button.offsetBy(dx: actual.minX - source.minX, dy: actual.minY - source.minY)
+            // The prompt is trailing-aligned and the reader anchors at the bottom.
+            // Map the measured expanded row to the same trailing and lower edges.
+            let dx = actual.maxX - source.maxX
+            let dy = actual.maxY - source.maxY
+            let control = button.offsetBy(dx: dx, dy: dy)
+            if expanded {
+                #expect(source.height > actual.height)
+                #expect(visible.contains(source.offsetBy(dx: dx, dy: dy)))
+            } else {
+                #expect(source.size == actual.size)
+            }
             for area in initial {
                 let text = area.convert(area.bounds, to: view.host)
                 #expect(text.minX >= visible.minX && text.maxX <= visible.maxX,
@@ -187,22 +186,18 @@ struct AstraReservedGutterTests {
             }
         }
 
-        let collapsed = prompt.bounds.height
+        let collapsed = referencePrompt.bounds.height
         for (expanded, title) in [(true, "Collapse prompt"), (false, "Expand prompt")] {
-            let button = try checkControls()
+            try #require(disclosure()).press()
+            try await reference.wait(for: title) {
+                guard disclosure()?.label == title else { return false }
+                return expanded ? referencePrompt.bounds.height > collapsed : referencePrompt.bounds.height == collapsed
+            }
+            #expect(referencePrompt.window === reference.window)
+            #expect(prompt.window === view.window)
+            let button = try checkControls(expanded: expanded)
             let clip = scroll.contentView
             try #require(clip.convert(clip.bounds, to: view.host).contains(button))
-            let x = expanded ? button.maxX - 2 : button.minX + 2
-            let point = CGPoint(x: x, y: button.midY)
-            try view.clickMessage(point)
-            try await view.wait(for: "native \(title) at \(point) in \(button), collapsed height \(collapsed)") {
-                view.host.layoutSubtreeIfNeeded()
-                return expanded ? prompt.bounds.height > collapsed : prompt.bounds.height == collapsed
-            }
-            #expect(prompt.window === view.window)
-            try #require(disclosure()).press()
-            try await reference.wait(for: title) { disclosure()?.label == title }
-            try checkControls()
             #expect(bar.isHidden)
         }
         // Include the first frame, hover, both threshold crossings and disclosure.

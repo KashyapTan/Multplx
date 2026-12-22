@@ -56,11 +56,13 @@ struct ChatReaderTests {
         }
         let view = HostedView(Reader(controller: chat), width: width, height: 542)
         defer { view.close() }
-        let scroll = try #require(view.views(NSScrollView.self).first)
-        let clip = scroll.contentView
-        let document = try #require(scroll.documentView)
+        var scroll = try #require(view.views(NSScrollView.self).first)
+        var clip = scroll.contentView
+        var document = try #require(scroll.documentView)
         func area(_ id: String) -> CGRect? {
-            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: { $0.messageID == id }) else { return nil }
+            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: {
+                $0.messageID == id && $0.enclosingScrollView === scroll && $0.window === view.window
+            }) else { return nil }
             return row.convert(row.bounds, to: document)
         }
         func checkTail(_ id: String, after step: String) async throws {
@@ -114,11 +116,34 @@ struct ChatReaderTests {
         }
         try await checkTail("r6", after: "narrow resize")
         try await afterLayout(view)
+        // Use the scroll view currently displaying the reply after the resize.
+        let tail = view.views(ChatMessageHitArea.Area.self).first {
+            $0.messageID == "r6" && $0.window === view.window && !$0.visibleRect.isEmpty
+        }
+        scroll = try #require(tail?.enclosingScrollView)
+        clip = scroll.contentView
+        document = try #require(scroll.documentView)
         try await checkTail("r6", after: "resize settled")
 
+        // Direct clip movement in this inactive window has no wheel gesture.
+        // Report the live scroll only after AppKit actually moved to the top.
+        try #require(clip.bounds.minY > 0)
+        let center = NotificationCenter.default
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         clip.scroll(to: .zero)
         scroll.reflectScrolledClipView(clip)
-        try await view.wait(for: "history at top") { area("p1").map(clip.bounds.contains) == true }
+        try #require(clip.bounds.minY == 0)
+        center.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        do {
+            try await view.wait(for: "history at top after resize from \(width)") {
+                guard let first = area("p1") else { return false }
+                return clip.bounds.contains(first) && clip.bounds.minY == 0
+            }
+        } catch {
+            print("History: p1=\(String(describing: area("p1"))) clip=\(clip.bounds) document=\(document.frame)")
+            throw error
+        }
         // AppKit scrolls synchronously. Let SwiftUI observe the reader's
         // move away from the end before the next change in document height.
         try await afterLayout(view)

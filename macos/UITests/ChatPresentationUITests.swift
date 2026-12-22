@@ -110,12 +110,24 @@ final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
     func testDarkChatKeepsUserAndAssistantRowsDistinct() async throws {
         let app = try await launch(connectedChat: true, dark: true)
-        send("Previous request", in: app)
+        let text = "Review changes\nInclude tests"
+        let editor = element("chat-composer", app)
+        draft("Review changes", in: app)
+        try requireSetup(ownsForeground(app), "Test app lost focus before the second line")
+        editor.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: .shift)
+        editor.typeText("Include tests")
+        try requireSetup(editor.value as? String == text, "Multiline prompt differs")
+        let send = button("chat-composer-send", app)
+        expect(send, NSPredicate(format: "enabled == true AND label == %@", "Send"))
+        try requireSetup(ownsForeground(app), "Test app lost focus before sending")
+        send.click()
+        expect(editor, NSPredicate(format: "value == %@", ""))
         let window = app.windows["Multplx"]
-        let response = message("Received: Previous request", in: app)
+        let response = message("Received: " + text, in: app)
         try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
+        try await waitForEvent("terminal")
         XCTAssertTrue(window.buttons["workspace-setup"].isHittable)
-        let request = message("Previous request", in: app)
+        let request = message(text, in: app)
         let expand = button("chat-message-expand", app)
         let composer = element("chat-composer-container", app)
         XCTAssertLessThanOrEqual(composer.frame.width, 396)
@@ -124,6 +136,7 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertGreaterThan(expand.frame.midX, request.frame.maxX)
         XCTAssertEqual(response.frame.minX, composer.frame.minX + 13, accuracy: 2)
         XCTAssertEqual(expand.frame.maxX, composer.frame.maxX - 17, accuracy: 2)
+        XCTAssertEqual(response.frame.maxX, expand.frame.maxX, accuracy: 1)
         XCTAssertFalse(element("chat-message-tray", app).exists)
         let shot = window.screenshot()
         captureChat(shot, name: "Orbit · compact user and assistant rows")
@@ -136,10 +149,7 @@ final class ChatUITests: WorkspaceUITestCase {
             return try XCTUnwrap(bitmap.colorAt(x: x, y: row)?.usingColorSpace(.sRGB)).redComponent
         }
         XCTAssertGreaterThan(try brightness(request.frame.midY), try brightness(response.frame.midY) + 0.01)
-        expand.click()
-        XCTAssertTrue(element("chat-message-full", app).existsOrWait(timeout: 5))
-        XCTAssertFalse(element("chat-message-tray", app).exists)
-        expand.click()
+        try checkDisclosureEdges(in: app, text: text, compact: true)
         let open = try clickMessage(request, in: app, source: .compact) {
             try requireSetup(element("chat-message-tray", app).existsOrWait(timeout: 5),
                              "Compact prompt did not expose its actions")
@@ -154,7 +164,46 @@ final class ChatUITests: WorkspaceUITestCase {
         transcript(app, recipient: "Orchestrator")
         XCTAssertTrue(response.exists)
         XCTAssertFalse(element("chat-message-tray", app).exists)
-        try await observed(["Previous request"])
+        try checkDisclosureEdges(in: app, text: text, compact: false)
+        try await observed([text])
+    }
+
+    // Use the foreground application's live button frame. Expanding a prompt
+    // can move the Home strip, so measure the collapse target again.
+    @MainActor private func checkDisclosureEdges(in app: XCUIApplication, text: String, compact: Bool) throws {
+        let prompt = message(text, in: app)
+        let disclosure = button("chat-message-expand", app)
+        let full = element("chat-message-full", app)
+        let viewport = compact ? element("orbit-recent", app)
+            : app.scrollViews.containing(.any, identifier: "chat-message-details").firstMatch
+        try requireSetup(prompt.existsOrWait(timeout: 5) && viewport.existsOrWait(timeout: 5), "Missing prompt or viewport")
+        let collapsedHeight = prompt.frame.height
+        let size: CGFloat = compact ? 22 : 26
+        for expanding in [true, false] {
+            let label = expanding ? "Expand prompt" : "Collapse prompt"
+            let value = expanding ? "Collapsed" : "Expanded"
+            try requireSetup(disclosure.label == label && disclosure.value as? String == value
+                             && disclosure.isEnabled && disclosure.isHittable, "Unavailable \(label)")
+            let frame = disclosure.frame
+            XCTAssertEqual(frame.size, CGSize(width: size, height: size))
+            try requireSetup(viewport.frame.contains(frame), "Disclosure \(frame) outside reader \(viewport.frame)")
+            let offset = CGVector(dx: expanding ? frame.width - 2 : 2, dy: frame.height / 2)
+            try requireSetup(ownsForeground(app), "Test app lost focus before \(label)")
+            disclosure.coordinate(withNormalizedOffset: .zero).withOffset(offset).click()
+            let nextLabel = expanding ? "Collapse prompt" : "Expand prompt"
+            let nextValue = expanding ? "Expanded" : "Collapsed"
+            expect(disclosure, NSPredicate(format: "label == %@ AND value == %@", nextLabel, nextValue))
+            if expanding {
+                XCTAssertTrue(full.existsOrWait(timeout: 5))
+                XCTAssertGreaterThan(prompt.frame.height, collapsedHeight)
+            } else {
+                XCTAssertTrue(full.waitForNonExistence(timeout: 5))
+                XCTAssertEqual(prompt.frame.height, collapsedHeight)
+            }
+            XCTAssertTrue(viewport.frame.contains(prompt.frame))
+            XCTAssertTrue(viewport.frame.contains(disclosure.frame))
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+        }
     }
 
     @MainActor @objc
