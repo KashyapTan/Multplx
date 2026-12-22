@@ -20,9 +20,11 @@ struct ChatReaderTests {
     // Keep the same native reader mounted as the controller publishes each reply.
     private struct Reader: View {
         @ObservedObject var controller: ChatController
+        var visit: ResumePointsVisit?
 
         var body: some View {
-            NativeChatConversation(controller: controller, agent: controller.main, writable: false)
+            NativeChatConversation(controller: controller, agent: controller.main, writable: false, resumeVisit: visit)
+                .id(visit?.id)
         }
     }
 
@@ -123,36 +125,34 @@ struct ChatReaderTests {
         scroll = try #require(tail?.enclosingScrollView)
         clip = scroll.contentView
         document = try #require(scroll.documentView)
-        // Drain any correction already queued by the resize before the gesture.
+        // Drain any correction already queued by the resize before reopening history.
         view.window.layoutIfNeeded()
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
         try await checkTail("r6", after: "resize settled")
 
-        // Drive the mounted SwiftUI scroll view through AppKit. Moving only
-        // its clip bypasses the reader's input path and can be undone on layout.
-        try #require(clip.bounds.minY > 0)
-        let distance = Int32(clip.bounds.minY.rounded(.up))
-        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                         wheel1: distance, wheel2: 0, wheel3: 0))
-        let event = try #require(NSEvent(cgEvent: wheel))
-        try #require(event.scrollingDeltaY > 0)
-        scroll.scrollWheel(with: event)
-        do {
-            try await view.wait(for: "history at top after resize from \(width)") {
-                guard let first = area("p1") else { return false }
-                return clip.bounds.contains(first) && clip.bounds.minY == 0
-            }
-        } catch {
-            print("History: p1=\(String(describing: area("p1"))) clip=\(clip.bounds) document=\(document.frame)")
-            throw error
+        // Reopen the first prompt through the same resume path as the agent
+        // workspace. This inactive window has no foreground wheel gesture.
+        let visit = ResumePointsVisit(id: "history", message: "p1")
+        view.host.rootView = Reader(controller: chat, visit: visit)
+        try await view.wait(for: "first prompt restored after resize") {
+            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: {
+                $0.messageID == "p1" && $0.window === view.window && !$0.visibleRect.isEmpty
+            }), let reader = row.enclosingScrollView, let content = reader.documentView else { return false }
+            return visit.destination == nil && reader.contentView.bounds.contains(row.convert(row.bounds, to: content))
         }
-        // Confirm the first prompt remains visible after SwiftUI commits the scroll.
         try await afterLayout(view)
-        try #require(clip.bounds.minY == 0)
+        let prompt = view.views(ChatMessageHitArea.Area.self).first {
+            $0.messageID == "p1" && $0.window === view.window && !$0.visibleRect.isEmpty
+        }
+        scroll = try #require(prompt?.enclosingScrollView)
+        clip = scroll.contentView
+        document = try #require(scroll.documentView)
+        let origin = clip.bounds.minY
         let top = try #require(area("p1"))
         try #require(clip.bounds.contains(top))
+        try #require(clip.bounds.maxY < document.frame.height)
         let previous = document.frame.height
         try await stream(9)
         try await view.wait(for: "growth below history") {
@@ -160,9 +160,10 @@ struct ChatReaderTests {
             return document.frame.height > previous
         }
         try await afterLayout(view)
-        #expect(clip.bounds.minY == 0)
+        #expect(clip.bounds.minY == origin)
         let first = try #require(area("p1"))
         #expect(clip.bounds.contains(first))
+        #expect(first.minY == top.minY)
         try submit(7)
         try await checkTail("p7", after: "submission from history")
         #expect(await peer.writes.isEmpty)
@@ -210,6 +211,8 @@ struct ChatReaderTests {
             offset = origin + shrink / 2
         case .history:
             offset = origin / 2
+        case .top:
+            offset = 0
         case .liveScroll:
             offset = document.frame.height - clip.bounds.height - 1
         case .partial, .destination:
@@ -219,7 +222,7 @@ struct ChatReaderTests {
         scroll.reflectScrolledClipView(clip)
         #expect(!position.shouldFollow(layout(atEnd: false)))
         if move == .destination { position.following = false }
-        if move == .liveScroll {
+        if move == .liveScroll || move == .top {
             NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
         }
         try await afterLayout(view)
@@ -227,6 +230,17 @@ struct ChatReaderTests {
         let expected = follows ? document.frame.height - clip.bounds.height : offset
         #expect(clip.bounds.minY == expected)
         #expect(position.following == follows)
+        if move == .top {
+            // Verify manual intent independently of the restored destination.
+            try #require(clip.bounds.minY == 0)
+            let before = document.frame.height
+            document.setFrameSize(CGSize(width: document.frame.width, height: before + shrink))
+            try #require(document.frame.height > before)
+            #expect(!position.shouldFollow(layout(atEnd: false)))
+            try await afterLayout(view)
+            #expect(clip.bounds.minY == 0)
+            #expect(!position.following)
+        }
     }
 
     private final class ReaderDocument: NSView {
@@ -234,7 +248,7 @@ struct ChatReaderTests {
     }
 
     enum ResizeMove: CaseIterable, Sendable {
-        case partial, history, destination, liveScroll, rearmed, growth
+        case partial, history, destination, liveScroll, rearmed, growth, top
     }
 
     @Test func explicitDestinationWinsOverFollowing() async throws {
