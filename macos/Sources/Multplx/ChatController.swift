@@ -251,9 +251,18 @@ struct ChatActionScope: Hashable {
     /// operation has no message, answer, permission or resume payload.
     func reconcile(_ target: NativeTarget) async throws {
         try await perform(target, recovery: true) { host in
+            guard let previous = host.snapshot?.agents.first(where: { $0.target == target }) else {
+                throw NativeHostError.stale
+            }
             let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
-            guard receipt.status == "saved", host.isReady,
-                  let current = self.snapshot?.agents.first(where: { $0.id == target.conversationID }),
+            // An unrelated worker may already have advanced the write fence.
+            // This receipt can carry a draft to its verified paused successor.
+            // Resume and Send still require readiness and their own account checks.
+            guard receipt.status == "saved", host.hasLiveSnapshot, let snapshot = host.snapshot,
+                  snapshot.cursor >= receipt.cursor, snapshot.ownerID == target.ownerID,
+                  let current = snapshot.agents.first(where: { $0.id == target.conversationID }),
+                  current.provider == previous.provider, current.parentID == previous.parentID,
+                  current.projectID == previous.projectID, current.role == previous.role,
                   current.paused, !current.archived, current.target.isRecovery(of: target),
                   current.state == "interrupted" || (current.state == "cancelled" && target.taskID != "main"
                       && current.target.belongsToAssignment(target)) else {

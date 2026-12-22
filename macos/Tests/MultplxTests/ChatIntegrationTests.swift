@@ -22,6 +22,13 @@ actor ChatPeer: NativeHostTransport {
     private var next: NativeHostSnapshot?
     private var drop = false
     private var disconnectOnce = false
+    private var overtake: (NativeHostSnapshot, AsyncStream<Void>)?
+
+    func overtakeNextProjection(with later: NativeHostSnapshot) -> AsyncStream<Void>.Continuation {
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        overtake = (later, stream)
+        return release
+    }
 
     init(_ snapshot: NativeHostSnapshot) { self.snapshot = snapshot }
     func afterWrite(_ next: NativeHostSnapshot) { self.next = next }
@@ -47,7 +54,14 @@ actor ChatPeer: NativeHostTransport {
                 let id: String
                 let snapshot: NativeHostSnapshot
             }
-            return try JSONEncoder().encode(Response(id: id, snapshot: snapshot))
+            let reply = try JSONEncoder().encode(Response(id: id, snapshot: snapshot))
+            if let (later, stream) = overtake {
+                overtake = nil
+                snapshot = later
+                observe(.changed(owner: later.ownerID, cursor: later.cursor))
+                for await _ in stream { break }
+            }
+            return reply
         default:
             let write = try decoder.decode(Write.self, from: request)
             writes.append(write)
@@ -73,8 +87,8 @@ enum ChatFixture {
     }
 
     static func projection(_ agents: [NativeAgent], questions: [NativeQuestion] = [],
-                           readOnly: Bool = false) -> NativeHostSnapshot {
-        var snapshot = NativeHostSnapshot(ownerID: "owner", homeID: "main", cursor: 2,
+                           readOnly: Bool = false, cursor: UInt64 = 2) -> NativeHostSnapshot {
+        var snapshot = NativeHostSnapshot(ownerID: "owner", homeID: "main", cursor: cursor,
                                           service: "foreground", readOnly: readOnly, observedAtMs: 23)
         snapshot.agents = agents
         snapshot.questions = questions
