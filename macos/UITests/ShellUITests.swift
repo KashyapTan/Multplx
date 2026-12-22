@@ -952,6 +952,7 @@ extension MultplxUITests {
     @MainActor @objc
     func testNoAckRestartExposesUnconfirmedDeliveryAndNeverResubmits() async throws {
         let app = try await launch(connectedChat: true)
+        mode("queue", in: app)
         send("no-ack", in: app)
         try await waitForEvent("input")
         send("keep me", in: app, as: "Queue")
