@@ -210,6 +210,7 @@ final class ApplicationPreferences {
     private(set) var issue: String?
     private(set) var busy = false
     private(set) var unconfirmed: String?
+    private var staleReadTarget: NativeTarget?
     private(set) var menuBarAttention = true
 
     var host: NativeHostStore? { workspace?.host }
@@ -270,6 +271,24 @@ final class ApplicationPreferences {
     func refresh() {
         forceRead = true
         schedule()
+    }
+
+    // Only a rejected application read can offer automatic recovery. The
+    // pending event identifies the proposal, never the private arguments.
+    func canRecoverReview(_ event: NativeEvent) -> Bool {
+        guard !busy, unconfirmed == nil, let staleReadTarget, let host,
+              let target = ExtensionSettings.current(host), target == event.target,
+              Self.sameSource(target, staleReadTarget), let snapshot = host.snapshot,
+              snapshot.applicationRevision != nil, catalog?.matches(snapshot) == true,
+              event.kind == "application", event.status == "pending",
+              let action = event.applicationAction, action.id == event.correlationID else { return false }
+        return proposal(for: event) == nil
+    }
+
+    func recoverReview(_ event: NativeEvent) {
+        guard canRecoverReview(event), let target = event.target else { return }
+        busy = true
+        Task { await synchronize(review: target) }
     }
 
     private func schedule() {
@@ -393,18 +412,27 @@ final class ApplicationPreferences {
 
     /// Serialize both directions. Preserve edits made while a read or write is
     /// in flight and publish only the changed keys against the reviewed revision.
-    private func synchronize(confirming source: NativeTarget? = nil) async {
+    private func synchronize(confirming source: NativeTarget? = nil, review: NativeTarget? = nil) async {
         defer { busy = false }
         guard let workspace else { return }
         let host = workspace.host
         let defaults = workspace.widgetDefaults
         issue = nil
         var reconciled = false
+        staleReadTarget = nil
+        var reviewRead = review != nil
         // One registration, one catch-up, one audit read and one pass for
         // local edits. A newer cursor or invalidated read consumes a pass
         // too. Never hold the decision callback until all workers go idle.
         var confirmationPasses = 4
-        while queued, let snapshot = host.snapshot, let revision = snapshot.applicationRevision {
+        while queued || reviewRead, let snapshot = host.snapshot, let revision = snapshot.applicationRevision {
+            if let review {
+                // Exactly one read. Never register, write defaults back to
+                // the host, or retry a decision from a mounted review.
+                guard reviewRead, ExtensionSettings.current(host) == review,
+                      catalog?.matches(snapshot) == true else { return }
+                reviewRead = false
+            }
             if source != nil {
                 guard confirmationPasses > 0 else {
                     // Leave the dirty state for the next host projection. If
@@ -424,7 +452,8 @@ final class ApplicationPreferences {
                 continue
             }
             guard let target = ExtensionSettings.current(host) else { return }
-            queued = false
+            if review == nil { queued = false }
+            var reading = false
             do {
                 if catalog?.matches(snapshot) != true {
                     let next = MacPreferenceCatalog(snapshot)
@@ -439,13 +468,14 @@ final class ApplicationPreferences {
                     continue
                 }
                 guard let catalog else { return }
-                if state?.revision != revision || forceRead {
+                if review != nil || state?.revision != revision || forceRead {
+                    reading = true
                     forceRead = false
                     let payload = Payload(target: target, action: Action(request: .init(action: "read")))
                     let reply: Reply = try await host.request("settings", payload)
                     guard ExtensionSettings.current(host) == target, let latest = host.snapshot,
                           catalog.matches(latest), reply.value.revision == latest.applicationRevision else {
-                        if host.snapshot != snapshot || (source != nil && host.hasLiveSnapshot && !host.isReady) {
+                        if review == nil && (host.snapshot != snapshot || (source != nil && host.hasLiveSnapshot && !host.isReady)) {
                             queued = true
                             if source != nil { forceRead = true }
                             continue
@@ -465,6 +495,13 @@ final class ApplicationPreferences {
                     catalog.remember(remote, defaults: defaults)
                     if changes[MacPreference.alertsEnabled.definition.key] != nil,
                        let message = workspace.notices.issue { issue = message }
+                    if review != nil {
+                        // Preserve independent edits made during the read.
+                        if queued || catalog.values(defaults) != baseline {
+                            Task { [weak self] in self?.schedule() }
+                        }
+                        return
+                    }
                     queued = true
                     continue
                 }
@@ -479,13 +516,16 @@ final class ApplicationPreferences {
             } catch {
                 // Only retry a known rejection. A lost reply must first be
                 // reconciled against the new host projection on reconnect.
-                if !reconciled, let failure = error as? NativeHostError,
+                if review == nil, !reconciled, let failure = error as? NativeHostError,
                    ["stale_target", "conflict"].contains(failure.code) {
                     reconciled = true
                     queued = true
                     forceRead = true
                     await host.refresh()
                     continue
+                }
+                if reading, source == nil, (error as? NativeHostError)?.code == "stale_target" {
+                    staleReadTarget = target
                 }
                 if !host.isReady { queued = true; forceRead = true }
                 issue = ExtensionSettings.message(error, writing: false)

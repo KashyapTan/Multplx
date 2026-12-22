@@ -8,6 +8,7 @@ struct OrbitInboxDetail: View {
     var resolved: (ApplicationHandoff?) -> Void = { _ in }
 
     @State private var submitted = false
+    @State private var recoveredReview: UUID?
     @State private var decisionIssue: String?
     @State private var originalProposal: ApplicationState.Proposal?
 
@@ -101,10 +102,22 @@ struct OrbitInboxDetail: View {
             .padding(.horizontal, 8).padding(.vertical, 14)
             .frame(maxWidth: 790, alignment: .leading).frame(maxWidth: .infinity)
         }
+        .onChange(of: recoverableReview, initial: true) { _, event in
+            guard let event, event == recoverableReview else { return }
+            recoveredReview = selection.id
+            workspace.application.recoverReview(event)
+        }
         .onChange(of: responseConfirmed) { _, confirmed in
             if confirmed { resolved(nil) }
         }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
+    }
+
+    private var recoverableReview: NativeEvent? {
+        guard !workspace.demo, recoveredReview != selection.id, decisionIssue == nil,
+              let event = selection.current(in: feed), selection.acceptsTarget(event),
+              workspace.application.canRecoverReview(event) else { return nil }
+        return event
     }
 
     private var responseConfirmed: Bool {

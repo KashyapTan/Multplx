@@ -18,6 +18,9 @@ private actor ApplicationPeer: NativeHostTransport {
         self.validation = validation
         cursor += 1
     }
+    private var rejectedReads = 0
+    func rejectReads(_ count: Int) { rejectedReads = count }
+
     private var overtakeDecision = false
     private var continuousEvents = false
     private(set) var overtakenSnapshots = 0
@@ -131,6 +134,15 @@ private actor ApplicationPeer: NativeHostTransport {
             values["application.worker_mcp_proposals"] = false
             values["application.cli_access"] = false
         case "read":
+            if rejectedReads > 0 {
+                // A background turn invalidates the exact settings target.
+                // NativeHostStore projects that change before throwing, so
+                // the observer runs while the application read is still busy.
+                rejectedReads -= 1
+                advanceTurn("background-\(cursor)")
+                observe(.changed(owner: "owner", cursor: UInt64(cursor)))
+                return try reply("error", ["code": "stale_target", "message": "Workspace changed."])
+            }
             if holdRead { await withCheckedContinuation { resumeRead = $0 } }
             let pending: [[String: Any]] = proposal ? [
                 pendingRequest.merging(["id": "proposal", "actor": "Agent main", "conversation_id": "leaf", "requester_id": "main"]) { _, value in value }
@@ -596,6 +608,55 @@ extension NativeSessionTests {
 
 @MainActor
 struct InboxApplicationReviewTests {
+    @Test(arguments: [false, true])
+    func mountedReviewRecoversStaleApplicationRead(persistent: Bool) async throws {
+        let domain = "InboxReview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(17, forKey: "chatTextSize")
+        let peer = ApplicationPeer()
+        await peer.rejectReads(persistent ? 10 : 2)
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = workspace.application
+        await host.refresh()
+        try await waitForSettings { host.isReady && !model.busy && model.issue != nil }
+        try #require(await peer.actions == ["register", "read", "read"])
+        let initialCursor = try #require(host.snapshot?.cursor)
+        let notice = WorkspaceNotice.application(home: "home-main", id: "proposal")
+        try #require(workspace.inbox.route(notice.inboxRoute, in: workspace))
+        let view = HostedView(OrbitInbox(workspace: workspace).environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "pinned application review") {
+            view.inboxSheetShows("Review a proposed change") && host.events.detail?.correlationID == "proposal"
+        }
+        if persistent {
+            try await view.wait(for: "manual recovery remains available") {
+                host.events.isCurrent && (host.snapshot?.cursor ?? 0) > initialCursor && !model.busy
+                    && view.inboxSheetShows("The workspace changed. Refresh and review the latest settings.")
+            }
+            #expect(view.inboxSheetButton("orbit-inbox-deny-change") == nil)
+            #expect(view.inboxSheetButton("orbit-inbox-allow-change") == nil)
+            #expect(await peer.actions == ["register", "read", "read", "read"])
+            #expect(await peer.decisions.isEmpty)
+            #expect(workspace.activityCounts.approvals == 1)
+            return
+        }
+        try await view.wait(for: "current proposal after the stale reads") {
+            model.current && host.events.isCurrent && view.inboxSheetButton("orbit-inbox-deny-change") != nil
+        }
+        #expect(await peer.actions == ["register", "read", "read", "read"])
+        #expect(await peer.decisions.isEmpty)
+        let event = try #require(host.events.detail)
+        #expect(model.proposal(for: event)?.id == "proposal")
+        #expect(event.target == host.snapshot?.main?.target)
+        try await view.pressInboxButton("orbit-inbox-deny-change")
+        try await view.wait(for: "exact decline confirmed") {
+            view.window.attachedSheet == nil && host.events.rows.first?.status == "denied"
+        }
+        #expect(await peer.decisions == [false])
+    }
+
     @Test func continuousWorkerUpdatesCannotHoldDecisionConfirmationOrResend() async throws {
         let domain = "InboxReview." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
