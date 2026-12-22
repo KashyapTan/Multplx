@@ -109,6 +109,56 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
     }
 
+    @Test func librarySearchStaysInPlaceWhenARefreshFailsAndRecovers() async throws {
+        let scan = try libraryScan([libraryRow("draft-notes")])
+        let peer = ExtensionSettingsPeer([scan, .rejected, scan])
+        let host = await peer.connect()
+        let domain = "LibraryRefreshSearch." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        model.query = "notes"
+        let view = HostedView(LibrarySettings(workspace: workspace, model: model)
+            .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
+            .padding(16).astraPanel().defaultAppStorage(defaults), width: 840, height: 640)
+        defer { view.close() }
+        func field() -> NSTextField? { view.views(NSTextField.self).first(where: \.isEditable) }
+        try await view.wait(for: "loaded search") { model.current(host) && field()?.stringValue == "notes" }
+        let search = try #require(field())
+        try #require(view.window.makeFirstResponder(search))
+        let editor = try #require(search.currentEditor() as? NSTextView)
+        let range = NSRange(location: 3, length: 0)
+        editor.setSelectedRange(range)
+        let initial = search.convert(search.bounds, to: view.host)
+        func checkEditor() {
+            #expect(field() === search && view.window.firstResponder === editor)
+            #expect(search.convert(search.bounds, to: view.host) == initial)
+            #expect(editor.string == "notes" && editor.selectedRange() == range)
+        }
+
+        await model.scan(host: host)
+        try await view.wait(for: "actionable refresh failure") {
+            model.error != nil && view.widgetElements().contains {
+                $0.id == "library-scan" && $0.isEnabled && $0.label == "Rescan"
+            }
+        }
+        checkEditor()
+        await model.scan(host: host)
+        try await view.wait(for: "normal refresh action") {
+            model.current(host) && model.error == nil && view.widgetElements().contains {
+                $0.id == "library-scan" && $0.isEnabled && $0.label == "Refresh providers and local tools"
+            }
+        }
+        checkEditor()
+        editor.insertText("ic", replacementRange: editor.selectedRange())
+        try await view.wait(for: "typing at the original caret") { model.query == "notices" }
+        #expect(await peer.kinds == ["library_scan", "library_scan", "library_scan"])
+    }
+
     @Test func librarySearchKeepsItsEditorWhileTypingAndNarrowingTheWindow() async throws {
         let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("project-api")])])
         let host = await peer.connect()

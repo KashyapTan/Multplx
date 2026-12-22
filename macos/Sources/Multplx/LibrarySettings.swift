@@ -47,16 +47,11 @@ struct LibrarySettings: View {
         if ready {
             VStack(alignment: .leading, spacing: 12) {
                 header
-                if !host.hasLiveSnapshot && model.catalog != nil {
-                    Text("Showing saved results. You can edit your selection while reconnecting.")
-                        .font(.callout).accessibilityIdentifier("library-offline")
-                } else if let error = model.error {
-                    AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
-                        .accessibilityIdentifier("library-error")
-                }
                 if !model.removals.isEmpty {
+                    connectionNotice
                     removal(model.removals)
                 } else if model.reviewing {
+                    connectionNotice
                     review
                 } else {
                     GeometryReader { bounds in browse(width: bounds.size.width) }
@@ -150,16 +145,31 @@ struct LibrarySettings: View {
                 }.disabled(!host.isReady || model.busy || model.refreshing || model.scanning).fixedSize().accessibilityIdentifier("library-scan")
             }
         }
+        .frame(minHeight: 32) // The labeled Rescan button and refresh icon share one row height.
+    }
+
+    @ViewBuilder private var connectionNotice: some View {
+        if !host.hasLiveSnapshot && model.catalog != nil {
+            Text("Showing saved results. You can edit your selection while reconnecting.")
+                .font(.callout).accessibilityIdentifier("library-offline")
+        } else if let error = model.error {
+            AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
+                .accessibilityIdentifier("library-error")
+        }
     }
 
     private func browse(width: CGFloat) -> some View {
         let items = model.pageItems
         return VStack(alignment: .leading, spacing: 10) {
+            // Keep the search field under the pointer as refresh notices change.
+            if model.catalog != nil {
+                filters(narrow: width < (projects.isEmpty ? 380 : 620))
+            }
+            connectionNotice
             if let result = model.result, model.error == nil {
                 AstraLabel(result, icon: "circle-check").accessibilityIdentifier("library-result")
             }
             if let catalog = model.catalog {
-                filters(narrow: width < (projects.isEmpty ? 380 : 620))
                 if host.snapshot?.providers.contains(where: {
                     $0.id == "codex" && $0.state == "connected" && $0.account?.isEmpty == false
                 }) == true {
