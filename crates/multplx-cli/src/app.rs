@@ -111,8 +111,11 @@ fn session<R: BufRead>(
                 json!({"action": action}).to_string().into_bytes()
             }
             Some(lines) => loop {
+                if channel.closed(end) {
+                    return Err("Session ended.");
+                }
                 let remaining = end.saturating_duration_since(Instant::now());
-                if remaining.is_zero() || channel.closed() {
+                if remaining.is_zero() {
                     return Err("Session ended.");
                 }
                 use std::sync::mpsc::RecvTimeoutError::*;

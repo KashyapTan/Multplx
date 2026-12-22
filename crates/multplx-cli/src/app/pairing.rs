@@ -104,16 +104,49 @@ fn accept(
     let (_cleanup, listener) = Endpoint::bind(&code).map_err(|_| ERROR)?;
     announce(&code);
     let end = Instant::now() + Duration::from_secs(90);
+    let stream = wait_for_peer(cancelled, end, || {
+        listener.accept().map(|(stream, _)| stream)
+    })?;
+    Ok((stream, code))
+}
+
+fn wait_for_peer(
+    cancelled: &AtomicBool,
+    end: Instant,
+    mut accept: impl FnMut() -> io::Result<UnixStream>,
+) -> Result<UnixStream, &'static str> {
     while Instant::now() < end && !cancelled.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((stream, _)) => return Ok((stream, code)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50))
+        match accept() {
+            Ok(stream) => return Ok(stream),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                let remaining = end.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(Duration::from_millis(50)));
             }
             _ => return Err(ERROR),
         }
     }
     Err("Pairing cancelled or expired.")
+}
+
+// Never wait for socket data or spin until the session ends. Only an
+// actual WouldBlock proves the peer is idle and another send is safe.
+fn idle_peer(end: Instant, mut read: impl FnMut() -> io::Result<usize>) -> bool {
+    for _ in 0..3 {
+        if Instant::now() >= end {
+            return false;
+        }
+        match read() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return e.kind() == io::ErrorKind::WouldBlock,
+            Ok(_) => return false,
+        }
+    }
+    false
 }
 
 pub(super) struct Channel {
@@ -174,15 +207,35 @@ impl Channel {
             .map_err(|_| ERROR)
     }
 
+    fn read_once(&mut self, bytes: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if timeout.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match self.stream.set_read_timeout(Some(timeout)) {
+            Ok(()) => self.stream.read(bytes),
+            // Darwin rejects SO_RCVTIMEO after the peer closes, even with
+            // unread bytes. Read once without blocking to distinguish a
+            // buffered frame from EOF. Never assume the error means EOF.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                self.stream.set_nonblocking(true)?;
+                let result = self.stream.read(bytes);
+                // A failed restore after consuming bytes must not trigger
+                // an EINTR retry of that same read.
+                self.stream
+                    .set_nonblocking(false)
+                    .map_err(|_| io::Error::other("failed to restore blocking mode"))?;
+                result
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     // A socket timeout alone restarts on each partial read. Bound the entire
     // frame, including its length and nonce, by the same absolute deadline.
     fn read_before(&mut self, mut bytes: &mut [u8], end: Instant) -> Result<(), &'static str> {
         while !bytes.is_empty() {
             let remaining = end.checked_duration_since(Instant::now()).ok_or(ERROR)?;
-            self.stream
-                .set_read_timeout(Some(remaining))
-                .map_err(|_| ERROR)?;
-            match self.stream.read(bytes) {
+            match self.read_once(bytes, remaining) {
                 Ok(0) => return Err(ERROR),
                 Ok(n) => bytes = &mut bytes[n..],
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -230,11 +283,13 @@ impl Channel {
         value.is_object().then_some(value).ok_or(ERROR)
     }
 
-    pub(super) fn closed(&mut self) -> bool {
+    pub(super) fn closed(&mut self, end: Instant) -> bool {
         // A reply without an outstanding request is a protocol error too.
-        self.stream.set_nonblocking(true).is_err()
-            || !matches!(self.stream.read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
-            || self.stream.set_nonblocking(false).is_err()
+        if self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let idle = idle_peer(end, || self.stream.read(&mut [0]));
+        self.stream.set_nonblocking(false).is_err() || !idle
     }
 }
 
