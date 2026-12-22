@@ -493,20 +493,35 @@ extension MultplxUITests {
         let app = try await launch(connectedChat: true, profile: "library")
         try await peer("hold-catalog")
         try openLibrary(in: app)
+        let filterMenu = app.menuButtons["library-filters"]
+        func expectFilters(_ name: String) {
+            expect(filterMenu, NSPredicate(format: "label == %@ OR title == %@", name, name))
+        }
         func showLocalSkills() throws {
             for (category, value) in [("Source", "Local files"), ("Type", "Skill")] {
                 try libraryClick("library-filters", in: app)
                 // Each inline picker repeats its title inside the submenu.
                 // Hover the direct child, then choose from that submenu only.
-                let filters = app.menuButtons["library-filters"].children(matching: .menu).element
+                let filters = filterMenu.children(matching: .menu).element
                 let submenu = filters.children(matching: .menuItem)[category]
                 try requireSetup(submenu.existsOrWait(timeout: 5) && submenu.isHittable, "Missing library filter " + category)
                 submenu.hover()
                 let item = submenu.children(matching: .menu).element.children(matching: .menuItem)[value]
                 try requireSetup(item.wait(for: \.isHittable, toEqual: true, timeout: 5) && item.isEnabled,
                                  "Missing filter option " + value)
-                item.click()
+                // Activate the highlighted item directly. A nested menu click
+                // synthesizes a second pointer event after tracking the submenu.
+                item.hover()
+                try requireSetup(ownsForeground(app) && item.isHittable && (item.title == value || item.label == value),
+                                 "Lost filter option " + value)
+                app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+                if category == "Source" { expectFilters("Local files") }
             }
+        }
+        func verifyLocalSkills(_ section: String) throws {
+            expectFilters("Local files, Skill")
+            try requireSetup(app.staticTexts[section + " · 2"].existsOrWait(timeout: 5),
+                             "Expected two local skills under " + section)
         }
         try await waitForEvent("catalog-held")
         try librarySearch("annual-report", in: app)
@@ -537,7 +552,9 @@ extension MultplxUITests {
         query.click()
         query.typeKey("a", modifierFlags: .command)
         query.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        try requireSetup(query.exists && ((query.value as? String) ?? "").isEmpty, "Library search did not clear")
         try showLocalSkills()
+        try verifyLocalSkills("Found locally")
         try libraryStatus("annual-report", "Available", in: app)
         try libraryClick("library-select-visible", in: app)
         XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
@@ -582,7 +599,8 @@ extension MultplxUITests {
         try await observed([])
         closeSheet(app)
         try openLibrary(in: app)
-        try showLocalSkills()
+        // Reopening the pane must preserve the applied filters.
+        try verifyLocalSkills("In Multplx")
         try libraryClick("library-select-visible", in: app)
         XCTAssertTrue(app.staticTexts["2 selected"].existsOrWait(timeout: 5))
         try libraryClick("library-remove-selected", in: app)

@@ -1639,9 +1639,10 @@ extension ExtensionSettingsTests {
     @Test func libraryMountedRowsFollowAssignmentsAcrossSections() async throws {
         // Saving and removing assignments leave source IDs and revisions intact.
         let names = ["build-notes", "project-check"]
-        let local = try libraryScan(names.map { libraryRow($0) })
+        let local = try libraryScan([libraryRow("archive", kind: "mcp")] + names.map { libraryRow($0) })
         let managed = try libraryScan(names.map { libraryRow($0, imported: true, enabled: true) })
-        let peer = ExtensionSettingsPeer([local, .saved, managed, .saved, .saved, local])
+        let provider = try libraryScan([nativeLibraryRow("extra", kind: "skill")])
+        let peer = ExtensionSettingsPeer([local, provider, .saved, managed, .saved, .saved, local])
         let host = await peer.connect()
         let domain = "LibraryAssignments." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -1651,7 +1652,6 @@ extension ExtensionSettingsTests {
         }
         let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
         let model = LibraryModel()
-        model.filters = LibraryFilters(type: "Skill", origin: .files)
         let view = HostedView(LibrarySettings(workspace: workspace, model: model)
             .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
             width: 820, height: 760)
@@ -1664,6 +1664,32 @@ extension ExtensionSettingsTests {
                     && elements.contains { $0.id == "library-add-" + name } == add
             }
         }
+        try await view.wait(for: "initial catalog") { model.current(host) }
+        view.window.setContentSize(CGSize(width: 340, height: 760))
+        func menu(_ title: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "library-filters" && $0.menuName == title }
+        }
+        try await view.wait(for: "compact filter menu") { menu("Filters") != nil && view.host.bounds.width == 340 }
+        let field = view.views(NSTextField.self).first(where: \.isEditable)
+        let search = try #require(field)
+        let initial = search.convert(search.bounds, to: view.host)
+        model.filters.origin = .files
+        try await view.wait(for: "local files filter") { menu("Local files") != nil }
+        #expect(model.pageItems.count == 3)
+        model.filters.type = "Skill"
+        await model.refreshNative(host: host)
+        try await view.wait(for: "combined filters after a provider refresh") {
+            menu("Local files, Skill") != nil
+        }
+        model.filters.compatibility = .compatible
+        let longTitle = "Local files, Skill, Compatible"
+        try await view.wait(for: "full accessible title in compact menu") { menu(longTitle) != nil }
+        #expect(search.convert(search.bounds, to: view.host) == initial)
+        let frame = try #require(menu(longTitle)?.frame)
+        #expect(view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil)).contains(frame))
+        model.filters.compatibility = nil
+        view.window.setContentSize(CGSize(width: 820, height: 760))
+        #expect(model.pageItems.map(\.name) == names)
         try await view.wait(for: "available local tools") { shows("Available", add: true) }
         model.selectAll()
         model.beginReview()
@@ -1673,7 +1699,7 @@ extension ExtensionSettingsTests {
         model.removingSelection = true
         try await view.pressWidget("Remove")
         try await view.wait(for: "available sources after removal") { shows("Available", add: true) }
-        #expect(await peer.kinds == ["library_scan", "library_apply", "library_scan",
+        #expect(await peer.kinds == ["library_scan", "library_list", "library_apply", "library_scan",
                                      "library_remove", "library_remove", "library_scan"])
     }
 
