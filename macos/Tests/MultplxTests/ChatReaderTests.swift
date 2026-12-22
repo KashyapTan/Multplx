@@ -123,18 +123,22 @@ struct ChatReaderTests {
         scroll = try #require(tail?.enclosingScrollView)
         clip = scroll.contentView
         document = try #require(scroll.documentView)
+        // Drain any correction already queued by the resize before the gesture.
+        view.window.layoutIfNeeded()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
         try await checkTail("r6", after: "resize settled")
 
-        // Direct clip movement in this inactive window has no wheel gesture.
-        // Report the live scroll only after AppKit actually moved to the top.
+        // Drive the mounted SwiftUI scroll view through AppKit. Moving only
+        // its clip bypasses the reader's input path and can be undone on layout.
         try #require(clip.bounds.minY > 0)
-        let center = NotificationCenter.default
-        center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
-        clip.scroll(to: .zero)
-        scroll.reflectScrolledClipView(clip)
-        try #require(clip.bounds.minY == 0)
-        center.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
-        center.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        let distance = Int32(clip.bounds.minY.rounded(.up))
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                         wheel1: distance, wheel2: 0, wheel3: 0))
+        let event = try #require(NSEvent(cgEvent: wheel))
+        try #require(event.scrollingDeltaY > 0)
+        scroll.scrollWheel(with: event)
         do {
             try await view.wait(for: "history at top after resize from \(width)") {
                 guard let first = area("p1") else { return false }
@@ -144,8 +148,7 @@ struct ChatReaderTests {
             print("History: p1=\(String(describing: area("p1"))) clip=\(clip.bounds) document=\(document.frame)")
             throw error
         }
-        // AppKit scrolls synchronously. Let SwiftUI observe the reader's
-        // move away from the end before the next change in document height.
+        // Confirm the first prompt remains visible after SwiftUI commits the scroll.
         try await afterLayout(view)
         try #require(clip.bounds.minY == 0)
         let top = try #require(area("p1"))
