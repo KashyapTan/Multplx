@@ -261,6 +261,59 @@ class SwiftProgressTests(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "::error::SwiftPM status=8 xunit=malformed cases=0 "
                                  "runStarted=1 runEnded=0 testStarted=1 testEnded=0 issueRecorded=1\n")
 
+    def test_failure_locations_are_deduplicated_bounded_and_never_override_result(self):
+        for filename in ("events.jsonl", "swiftpm-test-output-a/event-stream-x.jsonl"):
+            with self.subTest(filename=filename), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                stream = root / filename
+                stream.parent.mkdir(exist_ok=True)
+                source = root / "Tests/MultplxTests/Reader.swift"
+                source.parent.mkdir(parents=True)
+                source.write_text("func check() {}\n" * 12)
+                xml = root / "swift.xml"
+                command = ["--xunit-output", str(xml)]
+                xml.write_text('<testsuite><testcase classname="A" name="b"><failure/></testcase></testsuite>')
+                stream.write_text("".join(json.dumps({"kind": "event", "payload": {
+                    "kind": "issueRecorded", "testID": "private", "messages": ["::warning::private"],
+                    "issue": {"isKnown": False, "sourceLocation": {
+                        "fileID": "MultplxTests/Reader.swift", "filePath": "/private", "line": line, "column": 6}}
+                }}) + "\n" for line in [1, *range(1, 13)]) + "{")
+                with patch.object(monitor, "__file__", str(root / "monitor.py")), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(monitor.result_status(command, 9, "private", root), 9)
+                self.assertEqual(output.getvalue().splitlines(), [
+                    "::error::SwiftPM status=9 xunit=failed cases=1 runStarted=0 runEnded=0 "
+                    "testStarted=0 testEnded=0 issueRecorded=13",
+                    *(f"::error file=macos/Tests/MultplxTests/Reader.swift,line={n},col=6::SwiftPM test issue"
+                      for n in range(1, 9))])
+                with redirect_stdout(io.StringIO()) as output, patch.object(
+                        monitor, "issue_annotation", side_effect=OSError()):
+                    self.assertEqual(monitor.result_status(command, 0, "Swift test", root), 1)
+                    self.assertIn("issueRecorded=13", output.getvalue())
+                xml.write_text('<testsuite><testcase classname="A" name="b"/></testsuite>')
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(monitor.result_status(command, 0, "private", root), 0)
+                    self.assertEqual(output.getvalue(), "")
+
+    def test_issue_location_requires_real_test_source_and_valid_coordinates(self):
+        with TemporaryDirectory() as tmp, patch.object(monitor, "__file__", str(Path(tmp) / "monitor.py")):
+            root = Path(tmp) / "Tests/HostBridgeTests"
+            root.mkdir(parents=True)
+            source = root / "Bridge.swift"
+            source.write_text("func test() {}\n")
+            (root / "Alias.swift").symlink_to(source)
+            location = dict(fileID="HostBridgeTests/Bridge.swift", line=1, column=4)
+            issue = dict(isKnown=False, isFailure=True, severity="error", sourceLocation=location)
+            self.assertEqual(monitor.issue_annotation(issue),
+                             "::error file=macos/Tests/HostBridgeTests/Bridge.swift,line=1,col=4::SwiftPM test issue")
+            for invalid in (None, [], {}, dict(issue, isKnown=True), dict(issue, isFailure=False),
+                            dict(issue, severity="warning"), dict(issue, sourceLocation=[])):
+                self.assertIsNone(monitor.issue_annotation(invalid))
+            for override in (dict(line=False), dict(line=0), dict(line=2), dict(column=99), dict(column="4"),
+                             dict(fileID="HostBridgeTests/Alias.swift"), dict(fileID="HostBridgeTests/Other.swift"),
+                             dict(fileID="../HostBridgeTests/Bridge.swift"), dict(fileID=str(source)),
+                             dict(fileID="HostBridgeTests/Bridge.swift\n::error::private")):
+                self.assertIsNone(monitor.issue_annotation(dict(issue, sourceLocation={**location, **override})))
+
     def test_only_direct_swiftpm_helpers_qualify_for_diagnostics(self):
         responses = [b"1 2 3", "42 /tools/swiftpm-testing-helper", "42 /tools/swiftc",
                      "77 /tools/swiftpm-testing-helper"]

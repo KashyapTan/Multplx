@@ -84,9 +84,40 @@ def diagnose(parent, directory):
             sample.unlink()
 
 
+def issue_annotation(issue):
+    # Older Swift Testing streams omit severity and isFailure.
+    if (not isinstance(issue, dict) or issue.get("isKnown") is not False
+            or issue.get("isFailure", True) is not True or issue.get("severity", "error") != "error"):
+        return None
+    location = issue.get("sourceLocation")
+    if not isinstance(location, dict):
+        return None
+    line, column = location.get("line"), location.get("column")
+    if type(line) is not int or type(column) is not int or min(line, column) < 1:
+        return None
+    # Match a compiler file ID to the checkout. Never open or print an event path.
+    tests = Path(__file__).parent / "Tests"
+    if tests.is_symlink():
+        return None
+    for target in ("MultplxTests", "HostBridgeTests", "PowerLeaseTests"):
+        folder = tests / target
+        if folder.is_symlink():
+            continue
+        for source in folder.glob("*.swift"):
+            if (location.get("fileID") != f"{target}/{source.name}"
+                    or not re.fullmatch(r"[A-Za-z0-9_]+\.swift", source.name)
+                    or source.is_symlink() or not source.is_file()):
+                continue
+            lines = source.read_bytes().splitlines()
+            if line <= len(lines) and column <= len(lines[line - 1]) + 1:
+                return f"::error file=macos/Tests/{target}/{source.name},line={line},col={column}::SwiftPM test issue"
+    return None
+
+
 def failure_summary(directory, status, report, cases):
     # Re-read the final stream on failure only. Never include event text,
-    # paths, test identifiers, error messages or any caller-supplied labels.
+    # runtime paths, test identifiers, error messages or caller-supplied labels.
+    annotations = set()
     counts = dict(runStarted=0, runEnded=0, testStarted=0, testEnded=0, issueRecorded=0)
     merged = directory / "events.jsonl"
     streams = [merged] if merged.is_file() else directory.glob("swiftpm-test-output-*/event-stream-*.jsonl")
@@ -94,13 +125,22 @@ def failure_summary(directory, status, report, cases):
         try:
             with path.open("rb") as stream:
                 for line in stream:
-                    kind = (event(line) or {}).get("kind")
+                    payload = event(line) or {}
+                    kind = payload.get("kind")
                     if isinstance(kind, str) and kind in counts:
                         counts[kind] += 1
+                    if kind == "issueRecorded" and len(annotations) < 8:
+                        try:
+                            if annotation := issue_annotation(payload.get("issue")):
+                                annotations.add(annotation)
+                        except Exception:
+                            continue  # Optional locations must never replace the failure summary.
         except OSError:
             continue  # SwiftPM can remove per-target streams as it exits.
     fields = " ".join(f"{key}={value}" for key, value in counts.items())
     print(f"::error::SwiftPM status={status} xunit={report} cases={cases} {fields}", flush=True)
+    for annotation in sorted(annotations):
+        print(annotation, flush=True)
 
 
 def xunit_cases(path):
