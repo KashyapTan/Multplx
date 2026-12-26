@@ -8,10 +8,11 @@ private enum AgentSample {
     static let update = "Checked the discount calculation."
     static let target = AgentFixture.target("leaf")
 
-    static func task(_ target: NativeTarget = AgentSample.target, text: String = brief) -> NativeEventTask {
+    static func task(_ target: NativeTarget = AgentSample.target, text: String = brief,
+                     delivered: Bool = false) -> NativeEventTask {
         NativeEventTask(target: target, parentID: "scope", role: "reviewer", name: "Details",
                         text: text, projectID: "shop", acceptedAtMs: 30_000, state: "blocked",
-                        evidenceID: "e1", verified: true, delivered: false,
+                        evidenceID: "e1", verified: true, delivered: delivered,
                         dependencies: [AgentFixture.target("other")])
     }
 
@@ -57,7 +58,9 @@ private actor AgentEventPeer: NativeHostTransport {
 
     private(set) var reads = [Operation]()
     private(set) var writes = [Operation]()
-    let state: NativeHostSnapshot
+    private var state: NativeHostSnapshot
+
+    func publish(_ next: NativeHostSnapshot) { state = next }
     private var interruptedReads = 0
     private var firstReadGate: AsyncStream<Void>?
 
@@ -514,6 +517,68 @@ struct AgentWorkspaceTests {
         let reads = await fixture.peer.reads
         #expect(reads.count == 3)
         #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func resultDispositionStaysWithinTheSelectedAssignmentAndSession() throws {
+        var state = AgentFixture.snapshot()
+        let scope = try AgentSample.scope(state)
+        let verified = AgentSample.task()
+        let delivered = AgentSample.task(delivered: true)
+        #expect(scope.resultStatus(for: verified, in: state) == "Verified")
+        #expect(scope.resultStatus(for: delivered, in: state) == "Delivered")
+        state.agents[2].parentDelivered = false
+        #expect(scope.resultStatus(for: delivered, in: state) == nil)
+        state.agents[2].parentDelivered = true
+        #expect(scope.resultStatus(for: verified, in: state) == "Delivered")
+        #expect(!scope.matches(state))
+        #expect(scope.resultStatus(for: AgentSample.task(AgentFixture.target("leaf", revision: 1)), in: state) == nil)
+        #expect(scope.resultStatus(for: delivered, in: AgentFixture.snapshot(generation: 2)) == nil)
+        state.workspaceSessionID = "another-session"
+        #expect(scope.resultStatus(for: delivered, in: state) == nil)
+    }
+
+    @Test func restoredTaskShowsDeliveryWhileTheEventPageStillSaysVerified() async throws {
+        var state = AgentFixture.snapshot()
+        state.questions = []
+        state.agents[2] = NativeAgent(target: AgentSample.target, name: "Details", role: "reviewer",
+                                      provider: "claude", state: "completed", parentID: "scope", parentDelivered: false)
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .task
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "verified report awaiting acceptance") {
+            feed.isCurrent && view.displayedText("Verified") != nil
+        }
+        await fixture.peer.interruptReads(4)
+        func project(_ worker: NativeAgent, cursor: UInt64) async throws {
+            var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: cursor,
+                                          service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+            next.agents = state.agents
+            next.agents[2] = worker
+            await fixture.peer.publish(next)
+            await host.refresh()
+            try #require(host.snapshot?.cursor == cursor)
+        }
+        var worker = state.agents[2]
+        worker.parentDelivered = true
+        for (index, archived) in [false, true, false].enumerated() {
+            worker.archived = archived
+            try await project(worker, cursor: UInt64(index + 2))
+            try await view.wait(for: "accepted result during archive and restore") {
+                view.displayedText("Delivered") != nil && view.displayedText("Verified") == nil
+            }
+            #expect(feed.task?.delivered == false)
+        }
+        let next = NativeAgent(target: AgentFixture.target("leaf", revision: 3), name: "Details",
+                               role: "reviewer", provider: "claude", state: "idle", parentID: "scope")
+        try await project(next, cursor: 5)
+        try await view.wait(for: "no result carried into a new assignment") {
+            view.displayedText("Delivered") == nil && view.displayedText("Verified") == nil
+        }
         #expect(await fixture.peer.writes.isEmpty)
     }
 

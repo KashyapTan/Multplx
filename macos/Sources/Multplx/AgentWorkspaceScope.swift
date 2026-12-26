@@ -12,11 +12,24 @@ struct AgentWorkspaceScope {
 
     var target: NativeTarget { agent.target }
 
-    func matches(_ state: NativeHostSnapshot?) -> Bool {
+    private func projectedAgent(in state: NativeHostSnapshot?) -> NativeAgent? {
         guard !changed, let state, target.ownerID == state.ownerID,
-              state.workspaceSessionID == nil || snapshot.primary?.nativeTarget?.conversationID == state.workspaceSessionID
-        else { return false }
-        return state.agents.first { $0.id == agent.id } == agent
+              state.workspaceSessionID == nil || snapshot.primary?.nativeTarget?.conversationID == state.workspaceSessionID,
+              let current = state.agents.first(where: { $0.id == agent.id }), current.target == target else { return nil }
+        return current
+    }
+
+    func matches(_ state: NativeHostSnapshot?) -> Bool {
+        projectedAgent(in: state) == agent
+    }
+
+    // The event page may still show verification after the host accepted
+    // this result. Use the latest disposition for the exact assignment.
+    // Older hosts only expose delivery on the scoped event page.
+    func resultStatus(for task: NativeEventTask?, in state: NativeHostSnapshot?) -> String? {
+        guard let task, task.target == target, let current = projectedAgent(in: state) else { return nil }
+        if current.parentDelivered ?? task.delivered { return "Delivered" }
+        return task.verified && !task.delivered ? "Verified" : nil
     }
 
     // The conversation contains explicit recovery and held-queue controls.

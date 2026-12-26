@@ -67,8 +67,8 @@ struct AgentWorkspaceTask: View {
                 fact("Requested model", requested)
             }
             fact("\(GraphModel.display(agent.provider)) · Actual model", agent.actualModel ?? "Unverified")
-            if let task, task.delivered || task.verified {
-                fact("Result", task.delivered ? "Delivered" : "Verified")
+            if let result = scope.resultStatus(for: task, in: workspace.host.snapshot) {
+                fact("Result", result)
             }
         }
         if let parent = scope.parent {
