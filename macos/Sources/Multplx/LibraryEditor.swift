@@ -24,6 +24,13 @@ import SwiftUI
 
 enum LibraryInspectionAnchor: Hashable { case credentials }
 
+struct LibraryCredentialActionsReady: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 extension LibrarySettings {
     var editorPresented: Binding<Bool> {
         Binding(get: { active && (inspecting != nil || model.reviewing || !model.removals.isEmpty) },
@@ -106,9 +113,10 @@ extension LibrarySettings {
                                }, expanded: true, protection: protection)
                         .disabled(stale || model.busy)
                 }
-                .onChange(of: protection.enteringSecrets) { _, entering in
-                    // Reveal once on entry. Editing and validation must leave the reader in control.
-                    guard entering else { return }
+                .onPreferenceChange(LibraryCredentialActionsReady.self) { ready in
+                    // The original button fits before the form expands. Wait for the new
+                    // action row to be laid out, then reveal once without following edits.
+                    guard ready, protection.enteringSecrets else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         reader.scrollTo(LibraryInspectionAnchor.credentials, anchor: .top)
                     }

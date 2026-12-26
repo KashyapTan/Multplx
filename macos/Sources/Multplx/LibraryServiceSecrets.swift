@@ -76,9 +76,12 @@ private struct ServiceEntry: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if protection.enteringSecrets {
-                ToolDetail(item: item)
-                Text("Only continue if you trust this server. It receives the values when it starts or connects.")
-                    .accessibilityIdentifier("library-credential-trust-" + item.name)
+                VStack(alignment: .leading, spacing: 8) {
+                    ToolDetail(item: item)
+                    Text("Only continue if you trust this server. It receives the values when it starts or connects.")
+                        .accessibilityIdentifier("library-credential-trust-" + item.name)
+                }
+                .id(LibraryInspectionAnchor.credentials)
                 ForEach(item.environment, id: \.self) { key in
                     LabeledContent {
                         if let file = files[key] {
@@ -99,7 +102,8 @@ private struct ServiceEntry: View {
                             SecureField(key, text: Binding(
                                 get: { values[key] ?? "" },
                                 set: { values[key] = $0 }
-                            )).labelsHidden().privacySensitive()
+                            ), prompt: Text("Enter value")).labelsHidden().privacySensitive()
+                            .accessibilityLabel(Text(verbatim: key))
                             .accessibilityIdentifier("library-credential-" + key)
                             Button("Choose file…") { chooseFile(for: key) }
                                 .accessibilityIdentifier("library-file-" + key)
@@ -122,6 +126,12 @@ private struct ServiceEntry: View {
                     }
                     Button("Cancel") { reset() }
                         .accessibilityIdentifier("library-credential-cancel-" + item.name)
+                }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: LibraryCredentialActionsReady.self,
+                                               value: geometry.size.width > 0 && geometry.size.height > 0)
+                    }
                 }
                 if !files.isEmpty {
                     Text("Multplx remembers the selected file paths for this server. If a file changes, choose it again.")

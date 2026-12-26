@@ -120,7 +120,6 @@ struct LibraryRow: View {
                 if item.native == nil && item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
                     LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model,
                                           protection: protection)
-                        .id(LibraryInspectionAnchor.credentials)
                         .disabled(!connected)
                 }
                 if item.native == nil && item.serviceAuth != nil {
