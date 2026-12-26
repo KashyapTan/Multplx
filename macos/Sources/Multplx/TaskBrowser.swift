@@ -108,7 +108,12 @@ struct TaskBrowser: View {
                     Button("Refresh") { Task { await store.refresh() } }.buttonStyle(AstraButtonStyle())
                 }.foregroundStyle(AstraStyle.muted).padding(.horizontal, 22).padding(.top, 10)
             }
-            if let loaded, loaded.query.filter == filter {
+            // An empty snapshot needs no search. Publish the final accessible
+            // content on the first layout instead of replacing a loading group
+            // while the native sheet is attaching.
+            if snapshot.tasks.isEmpty {
+                empty
+            } else if let loaded, loaded.query.filter == filter {
                 if loaded.board.lanes.isEmpty {
                     empty
                 } else {
@@ -126,6 +131,10 @@ struct TaskBrowser: View {
         .accessibilityElement(children: .contain)
         .onChange(of: filter) { limit = TaskBoard.pageSize }
         .task(id: query) {
+            guard !snapshot.tasks.isEmpty else {
+                if loaded != nil { loaded = nil }
+                return
+            }
             // Keep the old board during cursor churn. Never borrow rows from
             // another search, project or workspace session.
             let board = await PortfolioWork.run { [snapshot] in
