@@ -84,7 +84,7 @@ def diagnose(parent, directory):
             sample.unlink()
 
 
-def issue_annotation(issue):
+def issue_annotation(issue, locations=None):
     # Older Swift Testing streams omit severity and isFailure.
     if (not isinstance(issue, dict) or issue.get("isKnown") is not False
             or issue.get("isFailure", True) is not True or issue.get("severity", "error") != "error"):
@@ -92,7 +92,16 @@ def issue_annotation(issue):
     location = issue.get("sourceLocation")
     if not isinstance(location, dict):
         return None
-    line, column = location.get("line"), location.get("column")
+    position = source_position(location.get("fileID"), location.get("line"), location.get("column"))
+    if not position:
+        return None
+    if locations is not None:
+        locations.add(position)
+    file_id, line, column = position
+    return f"::error file=macos/Tests/{file_id},line={line},col={column}::SwiftPM test issue"
+
+
+def source_position(file_id, line, column):
     if type(line) is not int or type(column) is not int or min(line, column) < 1:
         return None
     # Match a compiler file ID to the checkout. Never open or print an event path.
@@ -104,20 +113,20 @@ def issue_annotation(issue):
         if folder.is_symlink():
             continue
         for source in folder.glob("*.swift"):
-            if (location.get("fileID") != f"{target}/{source.name}"
+            if (file_id != f"{target}/{source.name}"
                     or not re.fullmatch(r"[A-Za-z0-9_]+\.swift", source.name)
                     or source.is_symlink() or not source.is_file()):
                 continue
             lines = source.read_bytes().splitlines()
             if line <= len(lines) and column <= len(lines[line - 1]) + 1:
-                return f"::error file=macos/Tests/{target}/{source.name},line={line},col={column}::SwiftPM test issue"
+                return f"{target}/{source.name}", line, column
     return None
 
 
-def failure_summary(directory, status, report, cases):
+def failure_summary(directory, status, report, cases, command=()):
     # Re-read the final stream on failure only. Never include event text,
     # runtime paths, test identifiers, error messages or caller-supplied labels.
-    annotations = set()
+    annotations, locations = set(), set()
     counts = dict(runStarted=0, runEnded=0, testStarted=0, testEnded=0, issueRecorded=0)
     merged = directory / "events.jsonl"
     streams = [merged] if merged.is_file() else directory.glob("swiftpm-test-output-*/event-stream-*.jsonl")
@@ -131,7 +140,7 @@ def failure_summary(directory, status, report, cases):
                         counts[kind] += 1
                     if kind == "issueRecorded" and len(annotations) < 8:
                         try:
-                            if annotation := issue_annotation(payload.get("issue")):
+                            if annotation := issue_annotation(payload.get("issue"), locations):
                                 annotations.add(annotation)
                         except Exception:
                             continue  # Optional locations must never replace the failure summary.
@@ -141,6 +150,37 @@ def failure_summary(directory, status, report, cases):
     print(f"::error::SwiftPM status={status} xunit={report} cases={cases} {fields}", flush=True)
     for annotation in sorted(annotations):
         print(annotation, flush=True)
+    # The event streams disappear before the failure-only upload step.
+    # Leave only checked coordinates alongside the CI report.
+    runner = Path(os.environ.get("RUNNER_TEMP", ""))
+    if (locations and os.environ.get("GITHUB_ACTIONS") == "true" and runner.is_absolute()
+            and "--xunit-output" in command[:-1]
+            and Path(command[command.index("--xunit-output") + 1]) == runner / "swift.xml"):
+        try:
+            with (runner / "swiftpm-locations.json").open("x") as output:
+                json.dump(sorted(locations), output)
+        except OSError:
+            pass  # Optional diagnostics must not affect the test result.
+
+
+def failure_locations(directory):
+    # Treat the runner-local handoff as untrusted. Rebuild each ID from
+    # checkout sources again rather than forwarding any supplied string.
+    path = directory / "swiftpm-locations.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return []
+        with path.open("rb") as source:
+            data = source.read(4097)
+        if len(data) > 4096:
+            return []
+        rows = json.loads(data)
+        if not isinstance(rows, list) or len(rows) > 8:
+            return []
+        return sorted({position for row in rows if isinstance(row, list) and len(row) == 3
+                       if (position := source_position(*row))})
+    except (OSError, ValueError, RecursionError):
+        return []
 
 
 def xunit_cases(path):
@@ -164,8 +204,8 @@ def xunit_status(path):
 
 
 def failure_artifact(directory):
-    # This file leaves the runner before XCTest finishes. Only copy method
-    # names present in the checked-out test sources, never runtime labels.
+    # This file leaves the runner before XCTest finishes. Only include
+    # counts, source methods and checked positions, never runtime labels.
     report, cases = xunit_cases(directory / "swift.xml")
     failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
     methods = {}
@@ -188,6 +228,15 @@ def failure_artifact(directory):
     summary = {"xunit": report, "cases": len(cases), "failed": len(failed),
                "skipped": sum(case.find("skipped") is not None for case in cases),
                "failed_methods": sorted(labels)}
+    positions = []
+    for file_id, line, column in failure_locations(directory):
+        position = {"file": f"macos/Tests/{file_id}", "line": line, "column": column}
+        # Preserve the existing 2 KiB budget even with long source names.
+        if len(json.dumps(dict(summary, issue_locations=positions + [position]))) >= 2048:
+            break
+        positions.append(position)
+    if positions:
+        summary["issue_locations"] = positions
     with (directory / "swiftpm-failure.json").open("x") as output:
         json.dump(summary, output)
 
@@ -199,7 +248,7 @@ def result_status(command, status, current, directory):
         return status
     report, cases = xunit_status(command[command.index("--xunit-output") + 1])
     if status or report != "reported":
-        failure_summary(directory, status, report, cases)
+        failure_summary(directory, status, report, cases, command)
         if not status:
             print(f"SwiftPM exited without complete passing xUnit output. Last test event was {current}.", flush=True)
         return status or 1
@@ -240,7 +289,7 @@ def run(command, stall=120):
                     if next(helpers(process.pid), None):
                         deadline = time.monotonic() + stall
                 if deadline is not None and time.monotonic() >= deadline:
-                    failure_summary(directory, "stalled", "pending", 0)
+                    failure_summary(directory, "stalled", "pending", 0, command)
                     print(f"SwiftPM stalled during {current}", flush=True)
                     try:
                         diagnose(process.pid, directory)
