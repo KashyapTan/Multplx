@@ -776,6 +776,7 @@ extension MultplxUITests {
     @MainActor @objc
     func testQuestionSurvivesRelaunchAndAnswerTargetsOnlyOriginalConversation() async throws {
         let app = try await launch(connectedChat: true)
+        let started = Date()
         try createTask("progress-then-question", name: "Researcher", in: app)
         selectWorker("Researcher", in: app)
         XCTAssertTrue(element("chat-prompt", app).existsOrWait(timeout: 10))
@@ -896,12 +897,15 @@ extension MultplxUITests {
         try requireSetup(answer.isHittable, "Researcher answer is unavailable")
         // Preserve the exact prompt and localized event time. Ignore the
         // composer, including its Monday choice and its unsent draft.
+        func normalized(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
         func questionText(_ detail: XCUIElement) throws -> [(id: String, text: String)] {
             func collect(_ node: any XCUIElementSnapshot) -> [(id: String, text: String)] {
                 guard node.identifier != "orbit-inbox-answer", node.elementType != .button else { return [] }
                 if node.elementType != .staticText { return node.children.flatMap(collect) }
                 let text = node.value as? String ?? node.label
-                return [(node.identifier, text.split(whereSeparator: \.isWhitespace).joined(separator: " "))]
+                return [(node.identifier, normalized(text))]
             }
             return collect(try detail.snapshot())
         }
@@ -915,8 +919,25 @@ extension MultplxUITests {
         expect(row, NSPredicate(format: "identifier == %@ AND value == %@ AND label BEGINSWITH %@",
                                 questionID, "Expanded", "Researcher, " + question + ", Question · Answer acknowledged"))
         let history = try questionText(inboxDetail(app))
-        let expected = prompt + " Monday Answer acknowledged"
-        XCTAssertEqual(history.map(\.text).joined(separator: " "), expected)
+        let spoken = history.map(\.text).joined(separator: " ")
+        let response = " Monday Answer acknowledged"
+        var expected = prompt + response
+        // The question keeps its original time. At midnight InboxTime can
+        // add the date. Accept only the same minute in both renderings.
+        let midnight = Calendar.current.startOfDay(for: Date())
+        if spoken != expected, started < midnight {
+            let first = floor(started.timeIntervalSince1970 / 60) * 60
+            for second in stride(from: first, to: midnight.timeIntervalSince1970, by: 60) {
+                let date = Date(timeIntervalSince1970: second)
+                let time = normalized(date.formatted(date: .omitted, time: .shortened))
+                if prompt == question + " " + time {
+                    let full = normalized(date.formatted(date: .abbreviated, time: .shortened))
+                    expected = question + " " + full + response
+                    break
+                }
+            }
+        }
+        XCTAssertEqual(spoken, expected)
         // AppKit may coalesce consecutive static text into a single node,
         // dropping the answer ID. Only accept the complete joined response.
         let replies = history.filter { $0.id == "orbit-inbox-reply-history" }
