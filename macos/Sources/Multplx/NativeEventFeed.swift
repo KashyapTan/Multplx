@@ -88,7 +88,7 @@ private struct EventMark: Encodable, Sendable {
     private var loaded: [NativeEvent] = []
     private var next: String?
     private(set) var isLoading = false
-    private(set) var interruptedFirstPage: UUID?
+    private(set) var interruptedFirstPage: UInt64?
     private(set) var problem: NativeHostError?
 
     init(host: NativeHostStore, target: NativeTarget? = nil) {
@@ -320,6 +320,7 @@ private struct EventMark: Encodable, Sendable {
 
     private func read(before: String?, retrySelection: Bool = true) async {
         let token = UUID()
+        let requestedCursor = host?.snapshot?.cursor
         operation = token
         isLoading = true
         defer {
@@ -327,8 +328,9 @@ private struct EventMark: Encodable, Sendable {
                 isLoading = false
                 // A short read can begin and end in one SwiftUI update.
                 // Notify the mounted pane only for an unfulfilled first page.
-                if target != nil, before == nil, !hasPage, problem == nil, host?.isReady == true {
-                    interruptedFirstPage = token
+                if target != nil, before == nil, !hasPage, problem == nil, host?.isReady == true,
+                   let requestedCursor, requestedCursor == host?.snapshot?.cursor {
+                    interruptedFirstPage = requestedCursor
                 }
             }
         }
@@ -387,12 +389,21 @@ private struct EventMark: Encodable, Sendable {
                 }
                 headSessionID = current.workspaceSessionID
                 head = page
+                interruptedFirstPage = nil
                 visited.removeAll()
                 loaded = page.events
             }
             next = page.nextBefore
             problem = nil
         } catch is CancellationError {
+            // A quiet host may have no further invalidation after an interrupted
+            // refresh. Keep the old page visible. A newer cursor already has
+            // its own buffered invalidation and must not trigger an extra read.
+            if !Task.isCancelled, operation == token, following, target != nil, before == nil,
+               sameScope, let head, head.cursor < snapshot.cursor,
+               host.isReady, host.snapshot?.cursor == snapshot.cursor, problem == nil {
+                interruptedFirstPage = snapshot.cursor
+            }
             return
         } catch {
             if operation == token { problem = error as? NativeHostError ?? .invalidFrame }

@@ -60,7 +60,13 @@ private actor AgentEventPeer: NativeHostTransport {
     private(set) var writes = [Operation]()
     private var state: NativeHostSnapshot
 
-    func publish(_ next: NativeHostSnapshot) { state = next }
+    private var projectedPage: NativeEventPage?
+
+    func publish(_ next: NativeHostSnapshot, page: NativeEventPage? = nil) {
+        state = next
+        projectedPage = page
+    }
+
     private var interruptedReads = 0
     private var firstReadGate: AsyncStream<Void>?
 
@@ -91,7 +97,8 @@ private actor AgentEventPeer: NativeHostTransport {
                 }
                 throw CancellationError()
             }
-            let page = String(decoding: try JSONEncoder().encode(AgentSample.page(target)), as: UTF8.self)
+            let response = projectedPage ?? AgentSample.page(target)
+            let page = String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
             return Data(#"{"v":1,"type":"events","id":"\#(id)","page":\#(page)}"#.utf8)
         default:
             writes.append(op)
@@ -679,6 +686,110 @@ struct AgentWorkspaceTests {
         try await view.wait(for: "frozen model") { view.displayedText("observed") != nil }
         #expect(view.displayedText("Include tax?") == nil)
         #expect(await fixture.peer.reads.isEmpty)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func scopedRefreshPreservesTheLastPageAndRecoversOncePerVisit(interruptions: Int) async throws {
+        let state = AgentFixture.snapshot()
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "first verified result") {
+            feed.isCurrent && view.displayedText("Result verified") != nil
+        }
+        let old = try #require(feed.rows.first { $0.category == "result" })
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(interruptions, after: gate)
+        var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: 2,
+                                      service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+        next.agents = state.agents
+        next.questions = state.questions
+        var result = AgentSample.resultEvent(status: "delivered")
+        result.delivered = true
+        let page = NativeEventPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+            counts: NativeEventCounts(), events: [result], task: AgentSample.task(delivered: true))
+        await fixture.peer.publish(next, page: page)
+        await host.refresh()
+        try #require(host.snapshot?.cursor == next.cursor)
+        if interruptions > 0 {
+            try await view.wait(for: "refresh pending with previous result") {
+                feed.isLoading && feed.hasPage && view.displayedText("Result verified") != nil
+            }
+            #expect(feed.task?.delivered == false)
+            await #expect(throws: NativeHostError.stale) { try await feed.markRead(old) }
+            release.finish()
+        }
+        if interruptions == 2 {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while await fixture.peer.reads.count < 3 {
+                try #require(ContinuousClock.now < deadline, "Missing recovery for interrupted refresh")
+                await Task.yield()
+            }
+            try await view.wait(for: "last good result after second interruption") {
+                feed.following && !feed.isLoading && view.displayedText("Result verified") != nil
+            }
+            #expect(!feed.isCurrent && feed.task?.delivered == false)
+            await #expect(throws: NativeHostError.stale) { try await feed.acknowledge(old) }
+            fixture.selection.workspaceTab = .transcript
+            try await view.wait(for: "return to the same Chat") { view.displayedText("Include tax?") != nil }
+            #expect(await fixture.peer.reads.count == 3)
+            fixture.selection.workspaceTab = .timeline
+        }
+        try await view.wait(for: "delivered result at the same host cursor") {
+            feed.isCurrent && feed.task?.delivered == true && view.displayedText("Result delivered") != nil
+        }
+        #expect(view.displayedText("Result verified") == nil)
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2 + interruptions)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedRefreshDefersToNewerCursorOrReplacement(replaced: Bool) async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "opening Timeline") { feed.isCurrent }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(1, after: gate)
+        for cursor in 2...4 {
+            let state = AgentFixture.snapshot(generation: replaced && cursor == 4 ? 2 : 1)
+            var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: UInt64(cursor),
+                                          service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+            next.agents = state.agents
+            next.questions = state.questions
+            let page = NativeEventPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+                                       counts: NativeEventCounts(), events: [])
+            await fixture.peer.publish(next, page: page)
+            await host.refresh()
+            try #require(host.snapshot?.cursor == next.cursor)
+            if cursor == 2 {
+                try await view.wait(for: "refresh awaiting the worker page") { feed.isLoading }
+            }
+        }
+        release.finish()
+        if replaced {
+            try await view.wait(for: "old assignment unsubscribed") { !feed.following && !feed.isLoading }
+            #expect(!feed.hasPage && feed.rows.isEmpty && feed.task == nil)
+        } else {
+            try await view.wait(for: "single catch-up to the latest projection") { feed.isCurrent }
+            #expect(feed.rows.isEmpty)
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == (replaced ? 2 : 3))
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
         #expect(await fixture.peer.writes.isEmpty)
     }
 

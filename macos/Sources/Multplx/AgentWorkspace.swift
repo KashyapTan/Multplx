@@ -17,7 +17,12 @@ struct AgentWorkspace: View {
     @State private var gallery = false
     @State private var artifact: PortfolioArtifact?
     @State private var restartEvents = false
-    @State private var recoveredTarget: NativeTarget?
+    @State private var recoveredPage: Recovery?
+
+    private struct Recovery: Equatable {
+        let target: NativeTarget
+        let cursor: UInt64
+    }
 
     private struct EventSubscription: Equatable {
         let target: NativeTarget?
@@ -81,7 +86,7 @@ struct AgentWorkspace: View {
             await feed.follow()
         }
         .onChange(of: tab) { _, destination in
-            if destination != .timeline && destination != .task { recoveredTarget = nil }
+            if destination != .timeline && destination != .task { recoveredPage = nil }
             recoverEventsIfNeeded()
         }
         .onChange(of: feed.interruptedFirstPage) { _, interrupted in
@@ -97,12 +102,15 @@ struct AgentWorkspace: View {
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
     }
 
-    // A first read can be interrupted before or after entering a data pane.
-    // Recover once per visit, using the existing scoped subscription.
+    // Recover once per interrupted cursor and visit. A page still catching
+    // up through normal invalidations is not a reason to restart the feed.
     private func recoverEventsIfNeeded() {
-        guard tab == .timeline || tab == .task, recoveredTarget != scope.target,
-              current, host.isReady, !feed.hasPage, !feed.isLoading, feed.problem == nil else { return }
-        recoveredTarget = scope.target
+        guard tab == .timeline || tab == .task, current, host.isReady, let cursor = host.snapshot?.cursor,
+              !feed.isLoading, feed.problem == nil,
+              !feed.hasPage || feed.interruptedFirstPage == cursor else { return }
+        let page = Recovery(target: scope.target, cursor: cursor)
+        guard recoveredPage != page else { return }
+        recoveredPage = page
         restartEvents.toggle()
     }
 
