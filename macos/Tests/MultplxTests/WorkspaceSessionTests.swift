@@ -392,6 +392,149 @@ private actor SessionPeer: NativeHostTransport {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test func settledAnswerRemovesOnlyItsSubmittedArchiveAfterTurnClears() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "Workspace")
+        let directory = root.appending(path: "Drafts")
+        let question = SessionPeer.question
+        try #require(question.target.turnID != nil)
+        var before = SessionPeer.original()
+        let other = NativeQuestion(id: question.id, target: before.agents[2].target, kind: "question",
+                                   text: question.text, status: "pending")
+        before.questions.append(other)
+        let peer = ChatPeer(before)
+        let host = NativeHostStore(home: home, transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        chat.saveReplyDraft("Keep this", for: other)
+        ChatDrafts.flushPendingWrites()
+        let keep = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        let original = try Data(contentsOf: keep)
+        let answer = "  Submit this\nPlease  "
+        chat.saveReplyDraft(answer, for: question)
+        ChatDrafts.flushPendingWrites()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+
+        var after = SessionPeer.original(cursor: 2)
+        var settled = ChatFixture.agent("worker", state: "idle", turn: nil)
+        settled.parentID = after.main?.id
+        after.agents[1] = settled
+        after.questions = [NativeQuestion(id: question.id, target: settled.target, kind: "question",
+                                          text: question.text, status: "answered"), other]
+        await peer.afterWrite(after)
+        try await chat.answer(question, text: answer)
+        ChatDrafts.flushPendingWrites()
+        #expect(chat.snapshot == after)
+        #expect(await peer.writes.map(\.target) == [question.target])
+        let sent = try #require(await peer.writes.first?.text)
+        #expect(sent.utf8.elementsEqual(answer.utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [keep.lastPathComponent])
+        #expect(try Data(contentsOf: keep) == original)
+        let reopened = ChatDraftShelf()
+        reopened.bind(home: home)
+        reopened.reconcile(after)
+        #expect(reopened.answerDraft(for: other)?.text == "Keep this")
+        #expect(reopened.answerDraft(for: question) == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func answerReceiptCannotClearANewerEdit(terminalFirst: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "Workspace")
+        let question = SessionPeer.question
+        var snapshot = SessionPeer.original()
+        let shelf = ChatDraftShelf()
+        shelf.bind(home: home)
+        shelf.reconcile(snapshot)
+        let draft = try #require(shelf.answerDraft(for: question))
+        draft.text = "Blue"
+        #expect(shelf.answerConfirmation(for: question, text: "Other reply") == nil)
+        let confirm = try #require(shelf.answerConfirmation(for: question, text: "Blue"))
+        draft.text = "Red"
+        draft.text = "Blue" // Same bytes, distinct version.
+        if !terminalFirst { confirm() }
+        snapshot.questions = [NativeQuestion(id: question.id, target: question.target, kind: "question",
+                                             text: question.text, status: "answered")]
+        shelf.reconcile(snapshot)
+        if terminalFirst { confirm() }
+        ChatDrafts.flushPendingWrites()
+        #expect(draft.text == "Blue")
+        let reopened = ChatDraftShelf()
+        reopened.bind(home: home)
+        reopened.reconcile(SessionPeer.original())
+        #expect(reopened.answerDraft(for: question)?.text == "Blue")
+    }
+
+    @Test func unconfirmedAnswerRetainsThePrivateDraftAcrossRestartAndReadOnlyHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "Workspace")
+        let question = SessionPeer.question
+        let before = SessionPeer.original()
+        let peer = ChatPeer(before)
+        let host = NativeHostStore(home: home, transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        chat.saveReplyDraft("Check again", for: question)
+        await peer.loseReply()
+        await #expect(throws: ChatFailure.self) { try await chat.answer(question, text: "Check again") }
+        ChatDrafts.flushPendingWrites()
+        let directory = root.appending(path: "Drafts")
+        let file = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        #expect(ChatDrafts.isPrivate(directory, type: S_IFDIR))
+        #expect(ChatDrafts.isPrivate(file, type: S_IFREG))
+        let original = try Data(contentsOf: file)
+        let reopened = ChatDraftShelf()
+        reopened.bind(home: home)
+        reopened.reconcile(before)
+        #expect(reopened.answerDraft(for: question)?.text == "Check again")
+        var offline = ChatFixture.projection(before.agents, questions: before.questions, readOnly: true)
+        offline.workspaceSessionID = before.workspaceSessionID
+        reopened.reconcile(offline)
+        #expect(reopened.answerConfirmation(for: question, text: "Check again") == nil)
+        offline.questions = [NativeQuestion(id: question.id, target: question.target, kind: question.kind,
+                                            text: question.text, status: "answered")]
+        reopened.reconcile(offline)
+        var held = before
+        let unavailable = NativeQuestion(id: question.id, target: question.target, kind: question.kind,
+                                         text: question.text, status: "unavailable")
+        held.questions = [unavailable]
+        reopened.reconcile(held)
+        #expect(reopened.answerDraft(for: unavailable)?.text == "Check again")
+        #expect(reopened.answerConfirmation(for: unavailable, text: "Check again") == nil)
+        ChatDrafts.flushPendingWrites()
+        #expect(try Data(contentsOf: file) == original)
+        #expect(await peer.writes.map(\.target) == [question.target])
+    }
+
+    @Test func answerReceiptPreservesAnotherWindowsNewerDraft() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "Workspace")
+        let question = SessionPeer.question
+        func openShelf() -> ChatDraftShelf {
+            let shelf = ChatDraftShelf()
+            shelf.bind(home: home)
+            shelf.reconcile(SessionPeer.original())
+            return shelf
+        }
+        let first = openShelf()
+        first.answerDraft(for: question)?.text = "Blue"
+        ChatDrafts.flushPendingWrites()
+        let sending = openShelf()
+        #expect(sending.answerDraft(for: question)?.text == "Blue")
+        let confirm = try #require(sending.answerConfirmation(for: question, text: "Blue"))
+        first.answerDraft(for: question)?.text = "Newer edit"
+        ChatDrafts.flushPendingWrites()
+        confirm()
+        ChatDrafts.flushPendingWrites()
+        #expect(openShelf().answerDraft(for: question)?.text == "Newer edit")
+    }
+
     @Test func answerArchiveRequiresTheSamePromptAndExcludesPermissions() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

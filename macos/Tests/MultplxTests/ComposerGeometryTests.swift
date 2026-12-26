@@ -4,6 +4,35 @@ import Testing
 
 @MainActor
 struct ComposerGeometryTests {
+    @Test(arguments: ["chat-composer", "worker-composer"])
+    func promptKeepsTypedQuotesAndDashes(_ identifier: String) throws {
+        let draft = MessageDraft()
+        let view = HostedView(MessageComposer(placeholder: "Message", editorID: identifier,
+                                              retainedDraft: draft) { _, _ in
+            Issue.record("Typing punctuation submitted the prompt")
+        }, width: 424, height: 110)
+        defer { view.close() }
+        let editor = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == identifier })
+        try #require(view.window.makeFirstResponder(editor))
+        #expect(!editor.isAutomaticQuoteSubstitutionEnabled)
+        #expect(!editor.isAutomaticDashSubstitutionEnabled)
+
+        // Deliver individual key events, not a pasted or assigned string.
+        let keys: [(String, UInt16)] = [("'", 39), ("x", 7), ("'", 39), (" ", 49),
+                                        ("-", 27), ("-", 27), ("x", 7), (" ", 49)]
+        for (character, code) in keys {
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                context: nil, characters: character, charactersIgnoringModifiers: character,
+                isARepeat: false, keyCode: code))
+            editor.keyDown(with: key)
+        }
+        #expect(editor.string == "'x' --x ")
+        #expect(draft.text == editor.string)
+        editor.insertText("“quoted” — ‘verbatim’", replacementRange: editor.selectedRange())
+        #expect(draft.text == "'x' --x “quoted” — ‘verbatim’")
+    }
+
     @Test(arguments: [NSScroller.Style.overlay, .legacy])
     func editorTracksViewportOnFocusTypingAndResize(_ style: NSScroller.Style) async throws {
         _ = NSApplication.shared
