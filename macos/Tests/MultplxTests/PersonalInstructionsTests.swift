@@ -341,6 +341,44 @@ struct PersonalInstructionsTests {
         #expect(await peer.instructions.writes == 0)
     }
 
+    @Test func emptyEditorAndScrollViewReportEditabilityAcrossPaneChanges() async throws {
+        let peer = SettingsPeer("connected")
+        await peer.supportsCLI(true, source: "cli")
+        await peer.setInstructions(.init(approved: true))
+        let model = PersonalInstructions(host: await settingsHost(peer), demo: false)
+        func pane(active: Bool) -> some View {
+            PersonalInstructionsSettings(model: model, showAccounts: {})
+                .environment(\.accessibilityEnabled, true)
+                .environment(\.settingsPageActive, active)
+                .disabled(!active)
+        }
+        // Content area in a 1024 x 674 window.
+        let page = HostedView(pane(active: true), width: 747, height: 596)
+        defer { page.close() }
+        func editor() -> NSTextView? {
+            page.views(NSTextView.self).first { $0.accessibilityIdentifier() == "instructions-editor" }
+        }
+        try await page.wait(for: "empty personal instructions") { editor() != nil }
+        let field = try #require(editor())
+        let scroll = try #require(field.enclosingScrollView)
+        #expect(field.string.isEmpty && model.newFile)
+        #expect(field.isEditable && field.isAccessibilityEnabled() && scroll.isAccessibilityEnabled())
+        field.insertText("KeepResponsesConcise", replacementRange: NSRange(location: 0, length: 0))
+        #expect(model.draft == "KeepResponsesConcise" && model.canSave)
+        for active in [false, true] {
+            page.host.rootView = pane(active: active)
+            try await page.wait(for: "instructions editability") { editor()?.isEditable == active }
+            let current = try #require(editor())
+            #expect(current.isAccessibilityEnabled() == active)
+            #expect(current.enclosingScrollView?.isAccessibilityEnabled() == active)
+            #expect(current.string == "KeepResponsesConcise")
+        }
+        try await page.clickButton("Revert")
+        try await page.wait(for: "reverted empty instructions") { editor()?.string == "" }
+        #expect(await peer.instructions.reads == 1)
+        #expect(await peer.instructions.writes == 0)
+    }
+
     @Test func editorIsPlainTextAccessibleAndHiddenOnAccountChange() async throws {
         let peer = SettingsPeer("connected")
         await peer.supportsCLI(true, source: "cli")

@@ -18,9 +18,9 @@ extension LibrarySettings {
                 }.scrollPosition(id: Binding(get: { model.reviewAnchor }, set: { model.reviewAnchor = $0 }))
                 if !model.held.isEmpty { Text("\(model.held.count) set aside. Only reviewed tools will be saved.").font(.astra(.callout)) }
                 if let common {
-                    AstraDisclosure(common.accessSummary) {
+                    AstraDisclosure(common.accessSummary, toggleIdentifier: "library-common-access") {
                         accessDetails(common)
-                    }.accessibilityIdentifier("library-common-access")
+                    }
                 }
                 if !entries.isEmpty {
                     LibraryReviewAccess(model: model, entries: entries)
@@ -89,13 +89,13 @@ extension LibrarySettings {
                         if model.selected.count > 1 { menus }
                     }
                 }
-                AstraDisclosure("Details") {
+                AstraDisclosure("Details", toggleIdentifier: "library-review-details-" + identity.suffix) {
                     if shared {
                         LibraryRecipient(item: item, model: model, agents: host.snapshot?.agents ?? [])
                         menus
                     }
                     LibraryDetails(item: item)
-                }.accessibilityIdentifier("library-review-details-" + identity.suffix)
+                }
             }
             if choice.enabled && item.kind == "mcp" && item.native == nil {
                 serverOptions(item, identity: identity)

@@ -61,7 +61,14 @@ extension MultplxUITests {
         settings.buttons["usage-period-30"].click()
         expectTokens(72_000)
         let clear = settings.buttons["Clear import"]
-        revealSettingsControl(clear, in: settings, paneAnchor: "usage-period-7")
+        // Clear import stays in the Usage header while the chart scrolls below it.
+        let usage = element("pane-settings-usage", app)
+        let history = usage.scrollViews.containing(.button, identifier: "usage-period-7").firstMatch
+        try requireSetup(clear.existsOrWait(timeout: 5), "Missing Clear import")
+        try requireSetup(usage.exists && history.exists, "Missing Usage page or history")
+        try requireSetup(usage.frame.contains(clear.frame) && clear.frame.maxY <= history.frame.minY,
+                         "Clear import is outside the Usage header")
+        try requireSetup(clear.isEnabled && clear.isHittable, "Clear import is unavailable")
         clear.click()
         XCTAssertTrue(empty.existsOrWait(timeout: 5))
         XCTAssertFalse(clear.exists)

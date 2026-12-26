@@ -40,7 +40,7 @@ import Testing
     var presses = 0
     let view = HostedView(
         VStack {
-            AstraDisclosure("Project details") {
+            AstraDisclosure("Project details", toggleIdentifier: "project-details") {
                 AstraIconButton("Refresh project", icon: "refresh") { presses += 1 }
                     .accessibilityIdentifier("detail-refresh")
             }
@@ -51,6 +51,7 @@ import Testing
         view.widgetElements().first { $0.role == .button && $0.label == title }
     }
     try await view.wait(for: "collapsed disclosure") { button("Project details")?.value == "Collapsed" }
+    #expect(button("Project details")?.id == "project-details")
     #expect(button("Refresh project") == nil)
     #expect(button("About projects")?.isEnabled == true)
     #expect(!view.widgetElements().contains { $0.value == "Stored on this Mac" })
@@ -58,6 +59,7 @@ import Testing
     try await view.wait(for: "expanded details") {
         button("Project details")?.value == "Expanded" && button("Refresh project") != nil
     }
+    #expect(button("Project details")?.id == "project-details")
     let refresh = try #require(button("Refresh project"))
     #expect(refresh.help == "Refresh project")
     #expect(refresh.id == "detail-refresh")

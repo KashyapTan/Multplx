@@ -170,6 +170,10 @@ private struct PreferencesTextView: NSViewRepresentable {
         guard let editor = scroll.documentView as? NSTextView else { return }
         context.coordinator.text = $text
         if editor.isEditable != context.environment.isEnabled { editor.isEditable = context.environment.isEnabled }
+        // AppKit can report the plain text view and its scroll view as
+        // disabled even while the editor accepts keyboard input.
+        editor.setAccessibilityEnabled(editor.isEditable)
+        scroll.setAccessibilityEnabled(editor.isEditable)
         if !editor.hasMarkedText(), !editor.string.utf8.elementsEqual(text.utf8) {
             context.coordinator.history.removeAllActions()
             editor.string = text

@@ -121,14 +121,17 @@ struct AstraInfoButton<Content: View>: View {
 struct AstraDisclosure<Content: View>: View {
     let title: String
     private let expansion: Binding<Bool>?
+    private let toggleIdentifier: String?
     private let content: () -> Content
     @State private var localExpansion = false
     @Environment(\.layoutDirection) private var direction
     @Environment(\.isEnabled) private var enabled
 
-    init(_ title: String, isExpanded: Binding<Bool>? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, isExpanded: Binding<Bool>? = nil, toggleIdentifier: String? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.expansion = isExpanded
+        self.toggleIdentifier = toggleIdentifier
         self.content = content
     }
 
@@ -137,7 +140,7 @@ struct AstraDisclosure<Content: View>: View {
         let expanded = state.wrappedValue
         let forward = direction == .leftToRight ? "chevron-right" : "chevron-left"
         VStack(alignment: .leading, spacing: 6) {
-            Button { state.wrappedValue.toggle() } label: {
+            let toggle = Button { state.wrappedValue.toggle() } label: {
                 HStack(spacing: 6) {
                     AstraIcon(expanded ? "chevron-down" : forward, size: 13)
                         .foregroundStyle(AstraStyle.muted)
@@ -165,6 +168,13 @@ struct AstraDisclosure<Content: View>: View {
                 let open = (press.key == .rightArrow) == (direction == .leftToRight)
                 if open != expanded { state.wrappedValue = open }
                 return .handled
+            }
+            // An identifier on the stack would replace the identifiers of
+            // controls inside the expanded content on macOS.
+            if let toggleIdentifier {
+                toggle.accessibilityIdentifier(toggleIdentifier)
+            } else {
+                toggle
             }
             if expanded { content() }
         }
