@@ -720,9 +720,11 @@ test_viz_global_home_and_tui_url() {
   "$INSTALLER" --root "$root" --home "$home" --bin-dir "$case_dir/bin" \
     --config-dir "$case_dir/config" --data-dir "$case_dir/data" >/dev/null || fail 'Viz fixture install failed'
   [ -x "$case_dir/bin/mx" ] || fail 'installer omitted advertised mx entrypoint'
-  python3 - "$case_dir" "$root" "$home" <<'PY'
-import fcntl, json, os, pathlib, pty, select, socket, struct, subprocess, sys, termios, time
-case, root, home = map(pathlib.Path,sys.argv[1:])
+  python3 -B - "$ROOT/tests/helpers" "$case_dir" "$root" "$home" <<'PY'
+import fcntl, json, os, pathlib, pty, socket, struct, subprocess, sys, termios
+sys.path.insert(0, sys.argv[1])
+from pty_exchange import exchange
+case, root, home = map(pathlib.Path,sys.argv[2:])
 caller=case/'unrelated';caller.mkdir()
 other=case/'other-home'
 for part in ['state','data','config','projects']: (other/part).mkdir(parents=True,exist_ok=True)
@@ -776,32 +778,10 @@ try:
     if pid==0:
         fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH",40,140,0,0))
         os.chdir(caller);os.execve(str(multplx),[str(multplx)],env)
-    capture=b'';deadline=time.monotonic()+12
-    try:
-        while time.monotonic()<deadline:
-            if select.select([fd],[],[],.1)[0]:
-                try: capture+=os.read(fd,65536)
-                except OSError: break
-            if b'v Viz' in capture or b'v viz' in capture:
-                os.write(fd,b'v');break
-        else: raise AssertionError('TUI footer unavailable: '+repr(capture[-2000:]))
-        while time.monotonic()<deadline:
-            if select.select([fd],[],[],.1)[0]:
-                try: capture+=os.read(fd,65536)
-                except OSError: break
-            done,status=os.waitpid(pid,os.WNOHANG)
-            if done:
-                assert os.waitstatus_to_exitcode(status)==0,repr(capture[-2000:]);break
-        else: raise AssertionError('TUI Viz did not return')
-        assert correct.encode() in capture,repr(capture[-2000:])
-        assert wrong.encode() not in capture,repr(capture[-2000:])
-        assert opened.read_text().strip()==correct, 'TUI did not open exact returned URL'
-    finally:
-        try: os.kill(pid,9)
-        except ProcessLookupError: pass
-        try: os.waitpid(pid,0)
-        except ChildProcessError: pass
-        os.close(fd)
+    capture = exchange(pid, fd, (b'v Viz', b'v viz'), b'v', expected_exit=0, timeout=12)
+    assert correct.encode() in capture,repr(capture[-2000:])
+    assert wrong.encode() not in capture,repr(capture[-2000:])
+    assert opened.read_text().strip()==correct, 'TUI did not open exact returned URL'
     # Partial registrations are actionable errors, never a guessed cwd/default-port route.
     (case/'config/home').rename(case/'config/home.saved')
     failed=subprocess.run([str(mx),'viz'],cwd=caller,env=env,capture_output=True,text=True)
@@ -838,38 +818,17 @@ test_upgrade_stale_state_preview_decline_explicit_consent_and_failure() {
   assert_contains "$(cat "$case_dir/no-consent.log")" '3 stale PR artifacts' 'upgrade previews concrete cleanup'
   [ -f "$root/state/retired.check.sh" ] && [ ! -e "$root/state/.upgrade-cleanup" ] \
     || fail 'missing consent mutated private stale artifacts'
-  python3 - "$INSTALLER" "$root" "$case_dir" <<'PY'
-import os, pty, select, time, sys
-installer, root, case = sys.argv[1:]
+  python3 -B - "$ROOT/tests/helpers" "$INSTALLER" "$root" "$case_dir" <<'PY'
+import os, pty, sys
+sys.path.insert(0, sys.argv[1])
+from pty_exchange import exchange
+installer, root, case = sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(installer, [installer, '--upgrade', '--root', root, '--bin-dir', case+'/bin', '--config-dir', case+'/config', '--data-dir', case+'/data'])
-capture = b''
-try:
-    deadline = time.monotonic()+20
-    answered = False
-    while time.monotonic() < deadline:
-        if select.select([fd], [], [], .1)[0]:
-            try: chunk = os.read(fd, 65536)
-            except OSError: break
-            if not chunk: break
-            capture += chunk
-            if b'[y/N]' in capture and not answered:
-                os.write(fd, b'n\n'); answered = True
-        child, status = os.waitpid(pid, os.WNOHANG)
-        if child:
-            assert os.waitstatus_to_exitcode(status) == 2, capture
-            break
-    else:
-        raise AssertionError('upgrade decline did not exit within deadline')
-    assert answered and capture.count(b'[y/N]') == 1, capture
-    assert b'cancelled' in capture, capture
-finally:
-    try: os.kill(pid, 9)
-    except ProcessLookupError: pass
-    try: os.waitpid(pid, 0)
-    except ChildProcessError: pass
-    os.close(fd)
+capture = exchange(pid, fd, (b'[y/N]',), b'n\n', expected_exit=2, timeout=20)
+assert capture.count(b'[y/N]') == 1, capture
+assert b'cancelled' in capture, capture
 PY
   [ "$?" -eq 0 ] || fail 'interactive cleanup decline failed'
   [ -f "$root/state/retired.check.sh" ] && [ ! -e "$root/state/.upgrade-cleanup" ] \
