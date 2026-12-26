@@ -706,6 +706,8 @@ test_explicit_root_does_not_require_repository_cwd() {
 }
 test_explicit_root_does_not_require_repository_cwd
 
+python3 -B "$ROOT/tests/helpers/test_pty_exchange.py" || fail 'launcher PTY exchange contract failed'
+
 # Configured global command and actual TUI key path share one home and exact service URL.
 test_viz_global_home_and_tui_url() {
   local root="$TMP_ROOT/viz-runtime" case_dir="$TMP_ROOT/viz-global" home="$TMP_ROOT/viz-home"

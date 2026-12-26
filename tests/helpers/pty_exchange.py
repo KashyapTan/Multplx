@@ -1,5 +1,6 @@
 """Drive a launcher prompt and collect both the full terminal output and exit status."""
 
+from contextlib import suppress
 import errno
 import os
 import select
@@ -7,10 +8,11 @@ import sys
 import time
 
 
-def exchange(pid, fd, prompts, reply, expected_exit, timeout):
+def exchange(pid, fd, prompts=(), reply=None, *, expected_exit, timeout):
     deadline = time.monotonic() + timeout
     capture = b""
-    answered = eof = False
+    answered = not prompts
+    eof = False
     status = None
     try:
         # A child can exit while the PTY still has unread bytes. Conversely,
@@ -37,14 +39,24 @@ def exchange(pid, fd, prompts, reply, expected_exit, timeout):
                 if child:
                     status = result
 
-        assert os.waitstatus_to_exitcode(status) == expected_exit, capture[-2000:]
-        assert answered, capture[-2000:]
+        code = os.waitstatus_to_exitcode(status)
+        if code != expected_exit:
+            raise AssertionError(f"Expected exit {expected_exit}, got {code}: {capture[-2000:]!r}")
+        if not answered:
+            raise AssertionError(f"Missing prompt {prompts}: {capture[-2000:]!r}")
         return capture
     finally:
-        os.close(fd)
-        if status is None:
-            try:
-                os.kill(pid, 9)
-            except ProcessLookupError:
-                pass
-            os.waitpid(pid, 0)
+        failed = sys.exc_info()[0] is not None
+        try:
+            os.close(fd)
+        except OSError:
+            if not failed:
+                raise
+        finally:
+            # Only signal a child that is still ours and still running.
+            if status is None:
+                with suppress(ChildProcessError):
+                    if not os.waitpid(pid, os.WNOHANG)[0]:
+                        with suppress(ProcessLookupError):
+                            os.kill(pid, 9)
+                        os.waitpid(pid, 0)

@@ -290,6 +290,7 @@ PY
 "$PYTHON" - "$BINARY" "$RUNTIME" "$HOME_DIR" "$FAKE" "$TMP_ROOT/harness" <<'PY'
 import fcntl, os, pty, select, struct, sys, termios, time
 sys.path.insert(0,os.path.join(os.environ["MX_TEST_ROOT"],"tests"))
+from helpers.pty_exchange import exchange
 from helpers.pty_screen import screen_text
 binary, root, home, fake, record = sys.argv[1:]
 pid, fd = pty.fork()
@@ -327,17 +328,7 @@ os.write(fd,b"\x1b[B"); wait_for(b"Project  runtime")
 os.write(fd,b"t"); wait_for(b"New task:")
 os.write(fd,"PTY café 界 task".encode()); wait_for("New task: PTY café 界 task".encode())
 os.write(fd,b"\r")
-deadline=time.time()+30
-while time.time()<deadline:
-    ready,_,_=select.select([fd],[],[],.1)
-    if ready:
-        try: captured += os.read(fd,8192)
-        except OSError: pass
-    done,status=os.waitpid(pid,os.WNOHANG)
-    if done:
-        if os.waitstatus_to_exitcode(status): raise SystemExit("TUI task intake failed: "+captured.decode(errors="replace"))
-        break
-else: os.kill(pid,9); raise SystemExit("TUI task intake did not return")
+captured += exchange(pid, fd, expected_exit=0, timeout=30)
 if b"mx-operational-input" not in captured and b"request_id" not in captured:
     raise SystemExit("TUI task intake returned no durable receipt")
 PY
