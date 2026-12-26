@@ -15,11 +15,12 @@ extension MultplxUITests {
                               file: StaticString = #filePath, line: UInt = #line) throws {
         let control = button ?? element(id, app)
         try requireSetup(control.existsOrWait(timeout: 10), "Missing " + id, file: file, line: line)
-        try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+        try requireSetup(control.isEnabled || control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                          "Disabled " + id, file: file, line: line)
         let pane = app.windows["Multplx"].sheets.scrollViews.containing(control.elementType, identifier: id).firstMatch
         if pane.exists { try scrollIntoLibraryPane(control, id: id, pane: pane, file: file, line: line) }
-        try requireSetup(ownsForeground(app) && control.wait(for: \.isHittable, toEqual: true, timeout: 5),
+        let hittable = control.isHittable || control.wait(for: \.isHittable, toEqual: true, timeout: 5)
+        try requireSetup(hittable && ownsForeground(app),
                          "Cannot click " + id, file: file, line: line)
         control.click()
     }
@@ -509,12 +510,17 @@ extension MultplxUITests {
                 let item = submenu.children(matching: .menu).element.children(matching: .menuItem)[value]
                 try requireSetup(item.wait(for: \.isHittable, toEqual: true, timeout: 5) && item.isEnabled,
                                  "Missing filter option " + value)
-                // Activate the highlighted item directly. A nested menu click
-                // synthesizes a second pointer event after tracking the submenu.
                 item.hover()
                 try requireSetup(ownsForeground(app) && item.isHittable && (item.title == value || item.label == value),
                                  "Lost filter option " + value)
-                app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+                if category == "Source" {
+                    app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+                } else {
+                    // Hittability does not establish which item Return
+                    // will activate. Target the verified Type row directly.
+                    item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+                }
+                try requireSetup(filters.waitForNonExistence(timeout: 5), "Filter menu did not dismiss")
                 if category == "Source" { expectFilters("Local files") }
             }
         }

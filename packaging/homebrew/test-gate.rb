@@ -48,12 +48,19 @@ abort "Missing required Rust checks" unless debug.drop(5).map { |step| step["run
   "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
   "cargo test --locked --workspace"
 ] && debug.drop(5).none? { |step| step["if"] }
-abort "Missing Rust release checks" unless release.drop(5).size == 4 &&
+selection = "cargo build --release --workspace --locked --bin mx"
+abort "Missing Rust release checks" unless release.drop(5).size == 5 &&
   release.drop(5).none? { |step| step["if"] } &&
   release[5]["run"] == "cargo build --release --workspace --locked" &&
   release[6]["run"] == "packaging/verify-platform.sh" &&
   release[7]["run"].include?("cmp .pi/extensions/mx-native-chat.ts -") &&
-  release[8]["run"] == "target/release/mx test-run --family pure-contract-unit --jobs auto"
+  release[8]["run"] == "target/release/mx test-run --family pure-contract-unit --jobs auto" &&
+  release[9]["run"].lines.map(&:strip).reject { |line| line.start_with?("#") } == [
+    "set -euo pipefail",
+    "cargo clean --release --locked -p multplx-cli", "test ! -e target/release/mx",
+    selection, 'name="multplx-${{ runner.os }}-${{ runner.arch }}"',
+    'tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -'
+  ]
 host = jobs.fetch("host-e2e")
 abort "Missing private host proof" unless host.fetch("steps").any? { |step|
   !step["if"] && step["run"].to_s.include?("bash crates/multplx-host/tests/host_e2e.sh | tee") &&
@@ -150,7 +157,8 @@ abort "Expected a verified bottle before the only upload" unless steps.size == 5
   steps.take(4).none? { |step| step["if"] || step["continue-on-error"] }
 
 cli = jobs["publish-platform"].fetch("steps")
-abort "Each CLI archive must be verified before upload" unless cli[-2]["run"] == "packaging/verify-platform.sh" &&
+abort "Each CLI archive must be verified before upload" unless cli[1]["run"].lines.map(&:strip).last == selection &&
+  cli[-2]["run"] == "packaging/verify-platform.sh" &&
   cli[-2]["id"] == "verify_cli" && cli.last["if"] == "success() && !cancelled() && steps.verify_cli.outcome == 'success'" &&
   cli[0...-1].none? { |step| step["if"] || step["continue-on-error"] || step["uses"].to_s.start_with?("actions/upload-artifact@") }
 

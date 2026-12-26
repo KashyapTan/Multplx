@@ -169,9 +169,20 @@ pub(crate) fn reported(c: &Config, path: &Path) -> bool {
 pub(crate) struct Document {
     path: PathBuf,
     dir: File,
+    lock_owner: std::sync::OnceLock<u32>,
     old: Option<Entry>,
     pub(crate) revision: String,
     pub(crate) editable: bool,
+}
+
+// Keep exclusion through the entire write and approval transaction. Closing
+// alone can leave a concurrent fork holding the lock until its exec.
+impl Drop for Document {
+    fn drop(&mut self) {
+        if self.lock_owner.get() == Some(&std::process::id()) {
+            let _ = self.dir.unlock();
+        }
+    }
 }
 
 impl Document {
@@ -196,6 +207,7 @@ impl Document {
         Ok(Self {
             path: path.into(),
             dir,
+            lock_owner: Default::default(),
             old,
             revision: format!("{:x}", digest.finalize()),
             editable,
@@ -221,6 +233,7 @@ impl Document {
         }
         let dir = &self.dir;
         dir.try_lock().map_err(|_| Issue::Busy)?;
+        self.lock_owner.get_or_init(std::process::id);
         let same = match (&self.old, load(dir, true)?) {
             (None, None) => true,
             (Some(old), Some(now)) => old.same(&now) && changed(&old.meta) == changed(&now.meta),

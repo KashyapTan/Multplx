@@ -54,6 +54,10 @@ jobs:
           test ! -e macos/.build/release
       - name: Build signed application bundle
         id: mac_build
+        # Keep fixture binaries small for the launch-time trust checks.
+        env: &fixture_profiles
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
         if: ${{ github.event_name == 'push' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
@@ -195,8 +199,11 @@ jobs:
           command -v rg >/dev/null || brew install ripgrep
           command -v tmux >/dev/null || brew install tmux
           test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || brew install --cask google-chrome
-      - name: Build release workspace
-        run: cargo build --release --workspace --locked
+      # These lanes use only mx. Keep workspace feature resolution but
+      # leave host compilation to the full release and private host jobs.
+      - &build_cli
+        name: Build the release CLI
+        run: cargo build --release --workspace --locked --bin mx
       - name: Verify both Pi CLI versions with isolated fixtures
         run: |
           set -euo pipefail
@@ -306,6 +313,15 @@ jobs:
             | cmp .pi/extensions/mx-native-chat.ts -
       - name: Exercise production Rust command boundaries
         run: target/release/mx test-run --family pure-contract-unit --jobs auto
+      - name: Require CLI selection to match the verified full workspace package
+        run: |
+          set -euo pipefail
+          # Force a fresh CLI link while retaining dependency compilation.
+          cargo clean --release --locked -p multplx-cli
+          test ! -e target/release/mx
+          cargo build --release --workspace --locked --bin mx
+          name="multplx-${{ runner.os }}-${{ runner.arch }}"
+          tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -
 
   rust-advisories:
     name: Rust dependency advisories
@@ -450,8 +466,7 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - *build_cli
       - name: Run portable parallel shard 1
         run: |
           set -eu
@@ -480,8 +495,7 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - *build_cli
       - name: Run portable parallel shard 2
         run: |
           set -eu
@@ -515,8 +529,7 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - *build_cli
       - name: Require tmux for e2e tests
         run: |
           set -eu
@@ -553,6 +566,9 @@ jobs:
   host-e2e:
     needs: invariants
     name: Private host ownership and recovery (${{ matrix.os }})
+    # Every controlled launch hashes the entire debug host and its peers.
+    # Keep line tables, debug assertions, release tests and all trust pins.
+    env: *fixture_profiles
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 30 }}
     strategy:
@@ -634,9 +650,10 @@ jobs:
           persist-credentials: false
       - name: Require every test lane before uploading installable packages
         run: ruby packaging/homebrew/test-gate.rb
-      - name: Verify local preflight plans and UI selection
+      - name: Verify local preflight plans, Mac build scheduling and UI selection
         run: |
           python3 -B ci/test_preflight.py
+          bash ci/test-mac-build
           python3 -B macos/test_ui_harness.py SelectionTests
       - name: Symlinks must stay intact
         run: |
@@ -734,11 +751,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout_package
-      - name: Build release workspace from the tested commit
+      - name: Build the release CLI from the tested commit
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          cargo build --release --workspace --locked
+          cargo build --release --workspace --locked --bin mx
       - name: Build and verify platform release package
         id: verify_cli
         run: packaging/verify-platform.sh

@@ -38,10 +38,10 @@ def inventory(folder):
 
 
 def shards(suites):
-    # Workspace 1 also runs SwiftPM (~8 UI cases). In run 49639662213
-    # the first 16 of 39 cost 819s, leaving 1309s for workspace 2.
+    # Run 50979469654: SwiftPM plus 23 cases took 1904s versus 1457s
+    # for 31. Move the last three (190s) while leaving room for variance.
     ordered = sorted(suites["workspace"])
-    split = max(1, (len(ordered) - 8 + 1) // 2)
+    split = max(1, (len(ordered) - 14 + 1) // 2)
     parts = {"workspace-1": ordered[:split], "workspace-2": ordered[split:], "chat": suites["chat"]}
     if not all(parts.values()) or Counter(name for part in parts.values() for name in part) != Counter(
             suites["workspace"] + suites["chat"]):

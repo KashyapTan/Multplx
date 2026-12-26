@@ -49,10 +49,14 @@ fn write_task(home: &Path, record: &TaskRecord) {
     .expect("metadata");
 }
 
-// This target isolates a canonical handoff from unrelated concurrent parent
-// subprocess fixtures. Its production wrappers and one-second bound stay real.
+// The second case added another cold watcher process tree to this target.
+// Keep both one-second wall-clock checks isolated, including under llvm-cov.
+// They still launch the actual checkpoint and watcher in separate processes.
+static CHECKPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
+    let _checkpoint = CHECKPOINT.lock().unwrap_or_else(|error| error.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let mut task = canonical_task(&home, "worker");
@@ -172,6 +176,7 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
 #[test]
 fn canonical_wake_precedes_blocked_dispatch_maintenance() {
     use std::os::unix::fs::PermissionsExt;
+    let _checkpoint = CHECKPOINT.lock().unwrap_or_else(|error| error.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let mut task = canonical_task(&home, "worker");
