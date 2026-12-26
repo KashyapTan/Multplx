@@ -13,7 +13,7 @@ extension MultplxUITests {
 
         func click(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
             let button = sheet.buttons[name]
-            XCTAssertTrue(button.waitForExistence(timeout: 10), name, file: file, line: line)
+            XCTAssertTrue(button.existsOrWait(timeout: 10), name, file: file, line: line)
             if !button.isEnabled {
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
                 XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, name, file: file, line: line)
@@ -24,11 +24,11 @@ extension MultplxUITests {
         func openProjects() {
             app.typeKey(",", modifierFlags: .command)
             click("settings-folders")
-            XCTAssertTrue(sheet.textFields["projects-search"].waitForExistence(timeout: 10))
+            XCTAssertTrue(sheet.textFields["projects-search"].existsOrWait(timeout: 10))
         }
 
         func replaceInput(_ text: String) {
-            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            XCTAssertTrue(input.existsOrWait(timeout: 5))
             input.click()
             app.typeKey("a", modifierFlags: .command)
             input.typeText(text)
@@ -40,12 +40,12 @@ extension MultplxUITests {
         click("Add project")
         replaceInput("store-web")
         click("Register")
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.existsOrWait(timeout: 5))
         XCTAssertEqual(input.value as? String, "store-web")
         let path = root + "/store-web"
         replaceInput(path)
         click("Register")
-        XCTAssertTrue(sheet.staticTexts["1 registered"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.staticTexts["1 registered"].existsOrWait(timeout: 10))
         XCTAssertFalse(error.exists)
         // Dynamic fixture roots can exceed XCTest’s 128-character identifier limit.
         let exposed = sheet.staticTexts.matching(NSPredicate(
@@ -53,7 +53,7 @@ extension MultplxUITests {
         ))
         XCTAssertEqual(exposed.count, 0)
         let copy = sheet.buttons.matching(NSPredicate(format: "label == %@", "Copy store-web path")).firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertTrue(copy.existsOrWait(timeout: 5))
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
 
@@ -62,17 +62,17 @@ extension MultplxUITests {
         try chooseSettingsItem("store-api", in: root, app: app)
         XCTAssertEqual(input.value as? String, root + "/store-api")
         click("Register")
-        XCTAssertTrue(sheet.staticTexts["2 registered"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.staticTexts["2 registered"].existsOrWait(timeout: 10))
         let search = sheet.textFields["projects-search"]
         search.click()
         search.typeText("STORE-WEB")
         XCTAssertTrue(sheet.staticTexts["store-web"].exists)
         XCTAssertFalse(sheet.staticTexts["store-api"].exists)
         search.typeText("missing")
-        XCTAssertTrue(sheet.staticTexts["No matching projects."].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["No matching projects."].existsOrWait(timeout: 5))
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
-        XCTAssertTrue(sheet.staticTexts["store-api"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["store-api"].existsOrWait(timeout: 5))
 
         // The registry rejects invalid group names. Correct the draft without leaving the editor.
         XCTAssertFalse(sheet.buttons["New group"].exists)
@@ -80,20 +80,20 @@ extension MultplxUITests {
         click("New group")
         replaceInput("Bad/name")
         click("Create")
-        XCTAssertTrue(error.waitForExistence(timeout: 10))
+        XCTAssertTrue(error.existsOrWait(timeout: 10))
         XCTAssertEqual(input.value as? String, "Bad/name")
         replaceInput("Store")
         click("Create")
         click("Add store-web to Store")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Store"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.buttons["Remove store-web from Store"].existsOrWait(timeout: 10))
         click("Add store-api to Store")
-        XCTAssertTrue(sheet.buttons["Remove store-api from Store"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.buttons["Remove store-api from Store"].existsOrWait(timeout: 10))
         click("Rename")
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.existsOrWait(timeout: 5))
         XCTAssertEqual(input.value as? String, "Store")
         replaceInput("Checkout")
         click("Rename")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 10))
         click("Done")
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
 
@@ -103,7 +103,7 @@ extension MultplxUITests {
         click("projects-groups")
         XCTAssertFalse(sheet.buttons["projects-group-Store"].exists)
         click("projects-group-Checkout")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 5))
         XCTAssertTrue(sheet.buttons["Remove store-api from Checkout"].exists)
         let capture = XCTAttachment(screenshot: sheet.screenshot())
         capture.name = "Projects · Saved checkout memberships"
@@ -113,13 +113,13 @@ extension MultplxUITests {
         XCTAssertFalse(sheet.buttons["Rename"].exists)
         click("projects-group-Checkout")
         click("Remove store-api from Checkout")
-        XCTAssertTrue(sheet.staticTexts["Remove store-api from Checkout?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["Remove store-api from Checkout?"].existsOrWait(timeout: 5))
         click("Remove from group")
-        XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].existsOrWait(timeout: 10))
         click("Refresh projects")
         click("Delete")
         click("Cancel")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 5))
         XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].exists)
         click("Delete")
         click("Delete group")

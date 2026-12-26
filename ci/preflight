@@ -101,7 +101,7 @@ def stages(args, names, system, jobs):
 test "$(readlink .claude/skills)" = ../.agents/skills
 tracked=$(git ls-files -- data state config projects)
 test -z "$tracked" """.strip())
-    add("syntax", """for file in ci/rust-coverage ci/ubuntu-tools bin/*.sh bin/backends/*.sh macos/*.sh packaging/*.sh packaging/homebrew/*.sh tests/*.sh; do
+    add("syntax", """for file in ci/rust-coverage ci/ubuntu-tools ci/test-mac-build bin/*.sh bin/backends/*.sh macos/*.sh packaging/*.sh packaging/homebrew/*.sh tests/*.sh; do
   bash -n "$file"
 done
 python3 - <<'PYTHON'
@@ -112,8 +112,8 @@ PYTHON""")
     # The full behavior partition already runs this source-only guard.
     if not full and touched("ci/", ".github/workflows/"):
         add("naming", "bash tests/mx-naming.test.sh", ("invariants",))
-    if full or touched("ci/", ".github/", "packaging/"):
-        add("preflight-tests", "python3 -B ci/test_preflight.py")
+    if full or touched("ci/", ".github/", "packaging/", "macos/build.sh"):
+        add("preflight-tests", "python3 -B ci/test_preflight.py\nbash ci/test-mac-build")
     if full or touched("macos/", "ci/", ".github/"):
         add("ui-guards", "python3 -B macos/test_ui_harness.py")
         add("coverage-guards", "python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'")
@@ -215,7 +215,8 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
     add("swift-tests", f'./macos/test-bundle.sh --swift-tests {APP} --jobs {count} --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"\n'
         'python3 macos/swift_coverage.py unit "$RUNNER_TEMP"', ("mac-app",), reason)
     suites = jobs["mac-app"]["strategy"]["matrix"]["ui"]
-    if suites != ["workspace-1", "workspace-2", "chat"]:
+    suites = suites + jobs["mac-app-tail"]["strategy"]["matrix"]["ui"]
+    if suites != ["workspace-1", "chat", "workspace-2"]:
         raise ValueError("Review Mac UI suite configuration in ci.yml")
     for suite in suites:
         add("ui-" + suite, f'MULTPLX_COVERAGE_DIR="$RUNNER_TEMP" ./macos/test-ui.sh --suite {suite} {APP} "$RUNNER_TEMP/{suite}.xcresult"',

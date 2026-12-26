@@ -156,14 +156,22 @@ fn preserves_permissions_checks_locks_and_cleans_up_failed_saves() {
     let lock = directory(&root).unwrap();
     lock.try_lock().unwrap();
     assert_eq!(document(&root).save("two", || true), Err(Issue::Busy));
+    lock.unlock().unwrap();
     drop(lock);
+    // Hold a duplicate open just as a concurrently spawned child could.
+    // A conflict must release the writer lock even before that child execs.
+    let conflict = document(&root);
+    let inherited = conflict.dir.try_clone().unwrap();
     let fresh = Cell::new(true);
     assert_eq!(
-        document(&root).save("two", || fresh.replace(false)),
+        conflict.save("two", || fresh.replace(false)),
         Err(Issue::Conflict)
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+    assert_eq!(document(&root).save("two", || true), Err(Issue::Busy));
+    drop(conflict);
     document(&root).save("two", || true).unwrap();
+    drop(inherited);
     let current = document(&root);
     let revision = current.revision.clone();
     current.save("two", || true).unwrap();

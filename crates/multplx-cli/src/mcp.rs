@@ -1,5 +1,5 @@
 //! Compatibility adapter. Profile mutation and redaction live in the shared library.
-use multplx_core::mcp::{Action, Provider, manage};
+use multplx_core::mcp::{Provider, manage};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, io::Read, path::PathBuf};
 type Result<T> = std::result::Result<T, &'static str>;
@@ -71,7 +71,7 @@ fn execute(action: &str, input: impl Read) -> Result<Value> {
             user("PI_CODING_AGENT_DIR", ".pi/agent").join("mcp.json"),
         ),
     ]);
-    manage(Action::try_from(action)?, input, &receipt, &paths)
+    manage(action.parse()?, input, &receipt, &paths)
 }
 
 #[cfg(test)]

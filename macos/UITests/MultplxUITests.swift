@@ -87,37 +87,37 @@ final class MultplxUITests: WorkspaceUITestCase {
     func testOpenTaskDetailsFromGraph() async throws {
         let app = try await launch(demo: true)
         let checkout = checkoutNode(in: app)
-        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        XCTAssertTrue(checkout.existsOrWait(timeout: 5))
         assertCenteredNavigation(in: app)
         find(app, name: "invoice payment")
         button("orbit-open-/sample/Commerce#task:checkout", app).click()
 
         let details = app.buttons["agent-tab-details"]
-        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertTrue(details.existsOrWait(timeout: 5))
         details.click()
         for label in ["Copy project path", "Copy workspace path"] {
             let copy = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
-            XCTAssertTrue(copy.waitForExistence(timeout: 3))
+            XCTAssertTrue(copy.existsOrWait(timeout: 3))
         }
         XCTAssertFalse(app.staticTexts["/sample/Projects/Commerce"].exists)
         XCTAssertFalse(app.staticTexts["/sample/Multplx"].exists)
         let taskTab = app.buttons["agent-tab-tasks"]
-        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(taskTab.existsOrWait(timeout: 5))
         taskTab.click()
         let openDetails = app.buttons["Open task details"]
-        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
+        XCTAssertTrue(openDetails.existsOrWait(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
         app.buttons["Close details"].click()
         XCTAssertTrue(openDetails.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
         find(app, name: "invoice payment")
         button("orbit-open-/sample/Commerce#task:checkout", app).click()
-        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(taskTab.existsOrWait(timeout: 5))
         taskTab.click()
-        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
+        XCTAssertTrue(openDetails.existsOrWait(timeout: 5))
         openDetails.click()
         let search = app.textFields["task-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.existsOrWait(timeout: 5))
         checkSheet(app)
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
@@ -137,7 +137,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         let app = try await launch(demo: true)
         app.typeKey("3", modifierFlags: .command)
         let search = app.textFields["task-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.existsOrWait(timeout: 5))
         let checkout = app.buttons["task-row-/sample/Commerce#task:checkout"]
         let unrelated = app.buttons["task-row-/sample/Multplx#task:library"]
         XCTAssertTrue(unrelated.exists)
@@ -147,16 +147,16 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertFalse(unrelated.exists)
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
         app.buttons["Clear search"].click()
-        XCTAssertTrue(unrelated.waitForExistence(timeout: 5))
+        XCTAssertTrue(unrelated.existsOrWait(timeout: 5))
 
         app.buttons["Browse artifacts"].click()
         let brief = app.buttons["artifact-result-/artifact/data/checkout/brief.md"]
-        XCTAssertTrue(brief.waitForExistence(timeout: 5))
+        XCTAssertTrue(brief.existsOrWait(timeout: 5))
         brief.click()
         let contents = app.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
         )).firstMatch
-        XCTAssertTrue(contents.waitForExistence(timeout: 5))
+        XCTAssertTrue(contents.existsOrWait(timeout: 5))
         let workspace = app.windows["Multplx"]
         // The parent Tasks sheet also contains the preview's controls. Scope
         // to its nested reader and keep the query valid in both viewing modes.
@@ -171,7 +171,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue((0.70...0.90).contains(previewSize.height / bounds.height))
         reader.buttons["View source"].click()
         let raw = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "# Checkout task")).firstMatch
-        XCTAssertTrue(raw.waitForExistence(timeout: 4))
+        XCTAssertTrue(raw.existsOrWait(timeout: 4))
         XCTAssertEqual(reader.frame.size, previewSize)
         XCTAssertTrue(reader.buttons["Done"].isHittable)
         reader.buttons["Done"].click()
@@ -181,7 +181,7 @@ final class MultplxUITests: WorkspaceUITestCase {
 
         app.buttons["task-project-picker"].click()
         let studio = app.buttons["task-project-studio"]
-        XCTAssertTrue(studio.waitForExistence(timeout: 5))
+        XCTAssertTrue(studio.existsOrWait(timeout: 5))
         studio.click()
         XCTAssertTrue(unrelated.exists)
         XCTAssertFalse(checkout.exists)
@@ -190,7 +190,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         let heading = app.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
         XCTAssertTrue(heading.exists)
         heading.click()
-        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        XCTAssertTrue(archived.existsOrWait(timeout: 5))
         archived.click()
         XCTAssertTrue(app.staticTexts["Document local setup"].exists)
     }
@@ -201,22 +201,22 @@ final class MultplxUITests: WorkspaceUITestCase {
         let window = app.windows["Multplx"]
         button("Open all tasks", app).click()
         let picker = window.buttons["task-project-picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.existsOrWait(timeout: 5))
         picker.click()
         let project = app.buttons["task-project-ops"]
-        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        XCTAssertTrue(project.existsOrWait(timeout: 5))
         project.click()
         let deploy = window.buttons["task-row-/sample/Multplx#task:deploy"]
-        XCTAssertTrue(deploy.waitForExistence(timeout: 5))
+        XCTAssertTrue(deploy.existsOrWait(timeout: 5))
 
         // The artifact catalog obeys project scope, even though another project has two files.
         window.buttons["Browse artifacts"].click()
         let searchArtifacts = app.textFields["artifact-search"]
-        XCTAssertTrue(searchArtifacts.waitForExistence(timeout: 5))
+        XCTAssertTrue(searchArtifacts.existsOrWait(timeout: 5))
         searchArtifacts.click()
         searchArtifacts.typeText("brief")
         let emptyCatalog = app.descendants(matching: .any).matching(identifier: "artifact-list-empty").firstMatch
-        XCTAssertTrue(emptyCatalog.waitForExistence(timeout: 5))
+        XCTAssertTrue(emptyCatalog.existsOrWait(timeout: 5))
         XCTAssertTrue(emptyCatalog.label == "No artifacts yet" || emptyCatalog.value as? String == "No artifacts yet")
         XCTAssertFalse(app.buttons["artifact-result-/artifact/data/checkout/brief.md"].exists)
         app.buttons["Close artifacts"].click()
@@ -234,7 +234,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         let document = button("status-task-/sample/Multplx#task:docs", app)
         document.click()
         XCTAssertTrue(document.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        XCTAssertTrue(archived.existsOrWait(timeout: 5))
         XCTAssertTrue(archived.isSelected)
         XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].exists)
         XCTAssertFalse(window.buttons["task-message-agent"].isEnabled)
@@ -332,7 +332,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         revealSettingsControl(preferences, in: sheet, paneAnchor: "settings-widgets")
         preferences.click()
         let notifications = app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
-        XCTAssertTrue(notifications.waitForExistence(timeout: 5))
+        XCTAssertTrue(notifications.existsOrWait(timeout: 5))
         XCTAssertTrue(notifications.isEnabled)
         closeSheet(app, "Done")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep this draft")
@@ -344,22 +344,22 @@ final class MultplxUITests: WorkspaceUITestCase {
         let app = try await launch(profile: "settings")
         let window = app.windows["Multplx"]
         let composer = window.textViews["chat-composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertTrue(composer.existsOrWait(timeout: 20))
         composer.click()
         composer.typeText("Keep this draft")
         XCTAssertEqual(composer.value as? String, "Keep this draft")
         app.typeKey(",", modifierFlags: .command)
         let sheet = window.sheets.firstMatch
         let models = sheet.buttons["settings-models"]
-        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        XCTAssertTrue(models.existsOrWait(timeout: 5))
         models.click()
         for role in ["worker", "researcher"] {
             let edit = sheet.buttons["models-edit-" + role]
-            XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            XCTAssertTrue(edit.existsOrWait(timeout: 10))
             let previous = try XCTUnwrap(edit.value as? String)
             edit.click()
             let cancel = app.buttons["models-cancel"]
-            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            XCTAssertTrue(cancel.existsOrWait(timeout: 5))
             cancel.click()
             XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
             XCTAssertEqual(edit.value as? String, previous)
@@ -369,29 +369,29 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(app.staticTexts["Keep active work running after Quit"].existsOrWait(timeout: 5))
         button("settings-usage", app).click()
         let week = sheet.buttons["usage-period-7"]
-        XCTAssertTrue(week.waitForExistence(timeout: 10))
+        XCTAssertTrue(week.existsOrWait(timeout: 10))
         week.click()
-        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].existsOrWait(timeout: 5))
 
         sheet.buttons["settings-mcp"].click()
         let add = sheet.buttons["mcp-add"]
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.existsOrWait(timeout: 5))
         add.click()
         let name = sheet.textFields["mcp-name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.existsOrWait(timeout: 5))
         name.click()
         name.typeText("sample-server")
         XCTAssertEqual(name.value as? String, "sample-server")
         sheet.buttons["Cancel"].click()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         add.click()
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.existsOrWait(timeout: 5))
         XCTAssertNotEqual(name.value as? String, "sample-server")
         sheet.buttons["Cancel"].click()
 
         sheet.buttons["settings-skills"].click()
-        XCTAssertTrue(sheet.buttons["skills-add"].waitForExistence(timeout: 10))
-        XCTAssertTrue(sheet.textFields["skills-search"].waitForExistence(timeout: 10))
+        XCTAssertTrue(sheet.buttons["skills-add"].existsOrWait(timeout: 10))
+        XCTAssertTrue(sheet.textFields["skills-search"].existsOrWait(timeout: 10))
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this draft")
@@ -429,7 +429,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         try await peer("release-ready")
 
         let reply = message("Received: " + request, in: app)
-        try requireSetup(reply.waitForExistence(timeout: 10), "Missing streamed reply")
+        try requireSetup(reply.existsOrWait(timeout: 10), "Missing streamed reply")
         XCTAssertTrue(accepted.waitForNonExistence(timeout: 5))
         try await observed([request])
         let expand = button("chat-message-expand", app)
@@ -717,7 +717,7 @@ class WorkspaceUITestCase: XCTestCase {
         path.typeText(directory)
         let entered = goTo.textFields.matching(identifier: "PathTextField")
             .matching(NSPredicate(format: "value == %@", directory)).firstMatch
-        try requireSetup(entered.waitForExistence(timeout: 5), "Go to Folder did not receive the fixture directory")
+        try requireSetup(entered.existsOrWait(timeout: 5), "Go to Folder did not receive the fixture directory")
         try requireSetup(ownsForeground(app), "File chooser lost foreground access")
         path.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
         try requireSetup(goTo.waitForNonExistence(timeout: 8), "Go to Folder remained open")
@@ -902,9 +902,15 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func expect(_ element: XCUIElement, _ predicate: NSPredicate, timeout: TimeInterval = 8,
                 file: StaticString = #filePath, line: UInt = #line) {
-        let ready = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: timeout), .completed,
-                       predicate.predicateFormat, file: file, line: line)
+        // XCTest waits a second before its first predicate probe. Check
+        // already mounted controls immediately, retaining the same predicate
+        // and waiter for transitions and for controls still being created.
+        func satisfied() -> Bool {
+            if element.exists && predicate.evaluate(with: element) { return true }
+            let ready = XCTNSPredicateExpectation(predicate: predicate, object: element)
+            return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
+        }
+        XCTAssertTrue(satisfied(), predicate.predicateFormat, file: file, line: line)
     }
 
     @MainActor

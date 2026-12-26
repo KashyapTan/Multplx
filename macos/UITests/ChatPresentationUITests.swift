@@ -50,8 +50,8 @@ final class ChatUITests: WorkspaceUITestCase {
 
         clickToolbarButton(appearance)
         try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
-        XCTAssertTrue(reset.waitForExistence(timeout: 4))
-        XCTAssertTrue(wide.waitForExistence(timeout: 4))
+        XCTAssertTrue(reset.existsOrWait(timeout: 4))
+        XCTAssertTrue(wide.existsOrWait(timeout: 4))
         wide.click()
         reset.click()
         XCTAssertEqual(reset.value as? String, "16 points")
@@ -80,7 +80,7 @@ final class ChatUITests: WorkspaceUITestCase {
 
         clickToolbarButton(appearance)
         try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
-        XCTAssertTrue(compact.waitForExistence(timeout: 4))
+        XCTAssertTrue(compact.existsOrWait(timeout: 4))
         compact.click()
         let increase = app.buttons["Increase chat text size"]
         for _ in 0..<3 { increase.click() }
@@ -100,7 +100,7 @@ final class ChatUITests: WorkspaceUITestCase {
         closeSheet(app)
         clickToolbarButton(appearance)
         try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
-        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        XCTAssertTrue(reset.existsOrWait(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
         wide.click()
@@ -422,7 +422,7 @@ extension ChatUITests {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertFalse(activity.exists)
         } else {
-            XCTAssertTrue(activity.waitForExistence(timeout: 5))
+            XCTAssertTrue(activity.existsOrWait(timeout: 5))
             XCTAssertEqual(activity.label, "Orchestrator is working")
             XCTAssertLessThan(activity.frame.maxY, element("chat-composer-container", app).frame.minY)
         }
@@ -450,10 +450,10 @@ extension ChatUITests {
         app.typeKey("h", modifierFlags: [.command, .shift])
         let sheet = app.windows["Multplx"].sheets.firstMatch
         let search = sheet.textFields["Search conversations"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.existsOrWait(timeout: 5))
         search.click()
         search.typeText("no matching words")
-        XCTAssertTrue(sheet.staticTexts["No conversations found"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["No conversations found"].existsOrWait(timeout: 5))
         search.typeKey("a", modifierFlags: .command)
         search.typeText("PRIVATE NOTE")
         try received("private note", in: app)
@@ -594,7 +594,7 @@ extension ChatUITests {
         brief.typeText("Retain this assignment")
         element("taskCreation.role", app).click()
         app.menuItems["Implementer"].click()
-        XCTAssertTrue(app.staticTexts["Choose a project for implementation."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Choose a project for implementation."].existsOrWait(timeout: 5))
         XCTAssertFalse(button("taskCreation.submit", app).isEnabled)
         button("taskCreation.done", app).click()
         button("taskCreation.open", app).click()
@@ -616,7 +616,7 @@ extension ChatUITests {
             app.typeKey(key, modifierFlags: .command)
             button("workspace-setup", app).click()
             let sheet = window.sheets.firstMatch
-            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+            XCTAssertTrue(sheet.existsOrWait(timeout: 5))
             for action in ["settings-models", "settings-messages-square", "Done"] {
                 try clickSetting(action, in: sheet)
             }

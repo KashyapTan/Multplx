@@ -62,25 +62,52 @@ if [[ $channel == release ]]; then
   swift_args+=(--scratch-path "$scratch")
   export CARGO_TARGET_DIR="$stage/target"
 fi
-swift build "${swift_args[@]}"
-bin=$(swift build "${swift_args[@]}" --show-bin-path)
-if [[ $channel == testing ]]; then
-  (cd "$root" && bash crates/multplx-host/tests/host_e2e.sh --build-only) > "$stage/paths"
-  host=$(sed -n '1p' "$stage/paths")
-  peer=$(sed -n '2p' "$stage/paths")
-  [[ -x "$host" && -x "$peer" ]]
-  cp "$peer" "$stage/codex"
-else
-  cargo build --locked --release -p multplx-host --bin multplx-host
-  host="$CARGO_TARGET_DIR/release/multplx-host"
-fi
-
 app="$stage/Multplx.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources" "$stage/Multplx.iconset"
+
+# Stage the host-only feature set independently from the Homebrew CLI.
+# SwiftPM and this group use disjoint products.
+build_runtime() {
+  if [[ $channel == testing ]]; then
+    (cd "$root" && bash crates/multplx-host/tests/host_e2e.sh --build-only) > "$stage/paths"
+    host=$(sed -n '1p' "$stage/paths")
+    peer=$(sed -n '2p' "$stage/paths")
+    [[ -x "$host" && -x "$peer" ]]
+    cp "$peer" "$stage/codex"
+  else
+    cargo build --locked --release -p multplx-host --bin multplx-host
+    host="$CARGO_TARGET_DIR/release/multplx-host"
+  fi
+  cp "$host" "$contents/MacOS/multplx-host"
+  if [[ $channel == homebrew ]]; then
+    cargo build --release --workspace --locked --bin mx
+  else
+    Packaging/private-git.sh "$contents" "$PWD/.build/private-git"
+  fi
+}
+
+# Hosted builds and source bottles can overlap the two bounded build groups.
+# Keep local development and protected signing serial. Always join both
+# groups before sealing or deleting staging, even when either compiler fails.
+if [[ $channel != release && ( $channel == homebrew || ${RUNNER_ENVIRONMENT:-} == github-hosted ) ]] &&
+   (( $(sysctl -n hw.logicalcpu) >= 3 )); then
+  echo "Building Swift and runtime in parallel with two jobs each"
+  swift build "${swift_args[@]}" &
+  swift_pid=$!
+  build_runtime &
+  runtime_pid=$!
+  status=0
+  wait "$swift_pid" || status=$?
+  wait "$runtime_pid" || status=$?
+  if (( status != 0 )); then exit "$status"; fi
+else
+  swift build "${swift_args[@]}"
+  build_runtime
+fi
+bin=$(swift build "${swift_args[@]}" --show-bin-path)
 cp "$bin/Multplx" "$bin/MultplxService" "$contents/MacOS/"
-cp "$host" "$contents/MacOS/multplx-host"
 cp Info.plist "$contents/"
 cp Sources/Multplx/Resources/multplx-orbit{,-white}.svg "$resources/"
 cp -R Sources/Multplx/Resources/{NativeKit,Reservoir} "$resources/"
@@ -97,13 +124,10 @@ swift Icon.swift "$resources/multplx-orbit-white.svg" "$stage/Multplx.iconset" "
 iconutil -c icns "$stage/Multplx.iconset" -o "$resources/Multplx.icns"
 if [[ $channel == homebrew ]]; then
   # Existing formula only. Public wrapper assets are never in standalone builds.
-  cargo build --release --workspace --locked
   "$root/bin/mx-release-package.sh" "$stage/package" "$CARGO_TARGET_DIR/release/mx"
   cp "$stage/package.tar.gz" "$stage/package/SHA256SUMS" RuntimeSetup.sh "$resources/"
   cp Homebrew.sh "$resources/multplx"
   cp Homebrew.sh "$resources/mx"
-else
-  Packaging/private-git.sh "$contents" "$PWD/.build/private-git"
 fi
 python3 Packaging/seal.py "$app" "$channel" "$identity" "$version" "$build" "${1:-}"
 echo "Built $output/Multplx.app"

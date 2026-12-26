@@ -2,6 +2,9 @@
 //! call via the session bridge after each decision is durably accepted.
 use super::*;
 
+#[path = "../../../fixtures/reviewed_paths.rs"]
+mod reviewed_paths;
+
 fn allow_proposals(h: &mut Host) {
     for key in [
         "application.worker_access",
@@ -141,7 +144,7 @@ fn wait_for_proposal(h: &mut Host, lab: &Lab, task: &str, name: &str) -> Value {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn orchestrator_and_opted_in_worker_add_local_servers_via_inbox() {
-    let lab = Lab::new();
+    let lab = Lab::with_temp(reviewed_paths::tempdir());
     let mut h = lab.connected();
     allow_proposals(&mut h);
     let names = ["tickets", "alerts", "metrics"];
