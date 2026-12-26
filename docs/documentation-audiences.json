@@ -458,6 +458,22 @@
       "audience": "agent-runtime"
     },
     {
+      "path": "macos/Sources/Multplx/Resources/Fonts/NOTICE.txt",
+      "audience": "public-product"
+    },
+    {
+      "path": "macos/Sources/Multplx/Resources/Fonts/OFL.txt",
+      "audience": "public-product"
+    },
+    {
+      "path": "macos/Sources/Multplx/Resources/NativeKit/Cosmos/PortfolioShader.txt",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "macos/Sources/Multplx/Resources/NativeKit/Providers/NOTICE.txt",
+      "audience": "public-product"
+    },
+    {
       "path": "workflows/new-feature.workflow.md",
       "audience": "operator-example"
     },
