@@ -711,7 +711,13 @@ extension NativeSessionTests {
         let snapshot = try #require(workspace.store.snapshot)
         let root = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
             .environment(\.accessibilityEnabled, true)
-        let view = HostedView(root, width: 1100, height: 740)
+        // Model a foreground click without activating the hidden test window.
+        // The backdrop is a tap gesture and rejects activation clicks by default.
+        @ViewBuilder func foregroundContent() -> some View {
+            if #available(macOS 15, *) { root.allowsWindowActivationEvents(true) }
+            else { root }
+        }
+        let view = HostedView(foregroundContent(), width: 1100, height: 740)
         defer { view.close() }
         try await view.wait(for: "graph") { view.views(OrbitSurface.self).first?.scene != nil }
         await view.settleWorkspaceFrame()
@@ -739,6 +745,9 @@ extension NativeSessionTests {
         try #require(view.window.contentLayoutRect.contains(point))
         func clickRecenterPoint() throws {
             try #require(view.window.frame == frame && view.window.contentLayoutRect.contains(point))
+            let parent = try #require(view.host.superview)
+            let hit = try #require(view.host.hitTest(parent.convert(point, from: nil)))
+            try #require(hit.window === view.window && view.window.attachedSheet == nil)
             try view.clickMessage(view.host.convert(point, from: nil))
         }
         workspace.showPrimaryChat()

@@ -274,16 +274,43 @@ extension MultplxUITests {
         try clickOutside(element("orbit-agent-finder", app), over: covered, in: app)
         try checkHome()
 
-        primary(app)
-        let chat = agentWindow(app)
-        app.typeKey(",", modifierFlags: .command)
-        checkSettingsWindow(app)
-        XCTAssertFalse(chat.exists)
-        XCTAssertFalse(editor.exists)
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        transcript(app, recipient: "Orchestrator")
-        XCTAssertEqual(editor.value as? String, "Preserve this draft")
-        try clickOutside(chat, over: covered, in: app)
+        func dismissAfterSettings(over frame: CGRect) throws {
+            primary(app)
+            let chat = agentWindow(app)
+            app.typeKey(",", modifierFlags: .command)
+            checkSettingsWindow(app)
+            XCTAssertFalse(chat.exists)
+            XCTAssertFalse(editor.exists)
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            transcript(app, recipient: "Orchestrator")
+            XCTAssertEqual(editor.value as? String, "Preserve this draft")
+            try clickOutside(chat, over: frame, in: app)
+            try checkHome()
+        }
+        try dismissAfterSettings(over: covered)
+
+        // A tap over the covered Recenter control must preserve the zoom.
+        // The same point on Home must actually reset it.
+        let graph = element("orbit-graph", app)
+        let recenter = button("workspace-recenter", app)
+        try requireSetup(graph.value as? String == "100%" && ownsForeground(app), "Graph is not ready for zoom")
+        graph.scroll(byDeltaX: 0, deltaY: graph.frame.height)
+        expect(graph, NSPredicate(format: "value != %@", "100%"))
+        let zoomed = try XCTUnwrap(graph.value as? String)
+        try requireSetup(zoomed != "100%", "Graph did not zoom")
+        // On compact displays the panel can cover the center of Recenter.
+        // Use the top quarter of its live button frame for both clicks.
+        let control = recenter.frame
+        let target = control.divided(atDistance: control.height / 4, from: .minYEdge).slice
+        try dismissAfterSettings(over: target)
+        XCTAssertEqual(graph.value as? String, zoomed)
+        let point = CGPoint(x: target.midX, y: target.midY)
+        try requireSetup(recenter.isHittable && recenter.frame.contains(point) && ownsForeground(app),
+                         "Recenter moved or the test window lost focus")
+        let bounds = window.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - bounds.minX, dy: point.y - bounds.minY)).click()
+        expect(graph, NSPredicate(format: "value == %@", "100%"))
         try checkHome()
 
         clickToolbarButton(window.buttons["workspace-new-session"])
