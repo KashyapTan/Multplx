@@ -620,9 +620,11 @@ struct ChatActionScope: Hashable {
     func answer(_ question: NativeQuestion, text: String) async throws {
         guard question.kind == "question", question.status == "pending", snapshot?.questions.contains(question) == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NativeHostError.stale }
+        let confirm = drafts.answerConfirmation(for: question, text: text)
         try await perform(question.target) { host in
             try await AgentAnswers.submit(question, text: text, host: host)
         }
+        confirm?()
     }
 
     func decide(_ question: NativeQuestion, allow: Bool) async throws {

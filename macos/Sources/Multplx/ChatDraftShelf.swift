@@ -8,7 +8,11 @@ import Observation
     private var startup = ChatDrafts()
     @ObservationIgnored private var startupTarget: ChatDraftKey?
     private var chats: [ChatDraftKey: ChatDrafts] = [:]
-    @ObservationIgnored private var answers = [ChatDraftKey: ChatDrafts]()
+    private struct AnswerDraft {
+        let storage: ChatDrafts
+        var submittedVersion: UUID?
+    }
+    @ObservationIgnored private var answers = [ChatDraftKey: AnswerDraft]()
     private var directory: URL
     private var attachments: ChatAttachmentStore
     @ObservationIgnored private var latest: NativeHostSnapshot?
@@ -18,10 +22,13 @@ import Observation
         latest = snapshot
         if let session = snapshot.workspaceSessionID, !snapshot.readOnly, !answers.isEmpty {
             for question in snapshot.questions where ["answered", "superseded"].contains(question.status) {
-                if let key = ChatDraftKey(question: question, session: session),
-                   let saved = answers.removeValue(forKey: key), !saved.draft.text.isEmpty {
-                    saved.draft.text = ""
-                }
+                guard let key = ChatDraftKey(question: question, session: session),
+                      let saved = answers.removeValue(forKey: key) else { continue }
+                // A terminal snapshot may arrive before the submission returns.
+                // An intervening edit belongs to a different version.
+                let draft = saved.storage.draft
+                if let version = saved.submittedVersion, version != draft.archiveVersion { continue }
+                if !draft.text.isEmpty { draft.text = "" }
             }
         }
         // Pin the first verified main even when a different session opens
@@ -113,17 +120,33 @@ import Observation
               ["pending", "unavailable"].contains(question.status),
               snapshot.questions.contains(question),
               let key = ChatDraftKey(question: question, session: session) else { return nil }
-        if let previous = answers[key] { return previous.draft }
+        if let previous = answers[key] { return previous.storage.draft }
         let value = ChatDrafts()
         value.bind(to: key, directory: directory, attachments: attachments)
-        answers[key] = value
+        answers[key] = AnswerDraft(storage: value)
         return value.draft
+    }
+
+    /// A receipt confirms the exact answer submitted before the suspension.
+    /// By then the host may already have cleared or replaced the turn ID.
+    /// Never derive a deletion key from that later target or load a new file.
+    func answerConfirmation(for question: NativeQuestion, text: String) -> (() -> Void)? {
+        guard let snapshot = latest, !snapshot.readOnly, let session = snapshot.workspaceSessionID,
+              question.status == "pending", snapshot.questions.contains(question),
+              let key = ChatDraftKey(question: question, session: session), let saved = answers[key]?.storage,
+              saved.draft.text.utf8.elementsEqual(text.utf8), let version = saved.draft.archiveVersion else { return nil }
+        answers[key]?.submittedVersion = version
+        return { [weak self] in
+            guard let self, self.answers[key]?.storage === saved, saved.draft.archiveVersion == version else { return }
+            self.answers[key] = nil
+            saved.draft.text = ""
+        }
     }
 
     func canLeaveAnswers(in snapshot: NativeHostSnapshot) -> Bool {
         guard let session = snapshot.workspaceSessionID, !answers.isEmpty else { return true }
         return snapshot.questions.allSatisfy { question in
-            guard let key = ChatDraftKey(question: question, session: session), let saved = answers[key],
+            guard let key = ChatDraftKey(question: question, session: session), let saved = answers[key]?.storage,
                   saved.hasSavedInput else { return true }
             return saved.canLeave(key)
         }
