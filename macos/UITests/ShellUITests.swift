@@ -319,6 +319,15 @@ extension MultplxUITests {
         try requireSetup(button("chat-stop", app).isEnabled, "Earlier work must be active")
         let before = try await observed([assignment("original", name: "Writer"), "original", "wait"])
         let active = try XCTUnwrap(before.last { $0.name == "input" })
+        // Sending “wait” continues the orchestrator's thread after delegation.
+        // This resume must belong to the running turn before any session change.
+        let first = try XCTUnwrap(before.first { $0.name == "input" })
+        XCTAssertEqual(active.session, first.session)
+        XCTAssertNotEqual(active.turn, first.turn)
+        let resumes = before.filter { $0.name == "thread/resume" }
+        XCTAssertEqual(resumes.map(\.session), [active.session])
+        XCTAssertEqual(resumes.map(\.turn), [active.turn])
+
         let oldGraph = Set(nodes.allElementsBoundByIndex.map(\.identifier))
         XCTAssertGreaterThan(oldGraph.count, 1)
         draft("Earlier session draft", in: app)
@@ -367,6 +376,8 @@ extension MultplxUITests {
         closeSheet(app, "Close tasks")
         primary(app)
         XCTAssertTrue(message("wait", in: app).existsOrWait(timeout: 5))
+        let held = try await peer()
+        XCTAssertFalse(held.contains { $0.name == "terminal" && $0.turn == active.turn })
         try await peer("finish-wait")
         try received("wait", in: app)
         closeSheet(app)
@@ -379,7 +390,10 @@ extension MultplxUITests {
         XCTAssertFalse(message("Received: wait", in: app).exists)
         let after = try await observed([assignment("original", name: "Writer"), "original", "wait"])
         XCTAssertEqual(after.filter { $0.name == "terminal" && $0.turn == active.turn }.map(\.text), ["completed"])
-        XCTAssertFalse(after.contains { $0.name == "turn/interrupt" || $0.name == "thread/resume" })
+        XCTAssertFalse(after.contains { $0.name == "turn/interrupt" })
+        let launches = ["thread/start", "thread/resume", "turn/start"]
+        XCTAssertEqual(after.filter { launches.contains($0.name) }, before.filter { launches.contains($0.name) },
+                       "Switching workspace sessions must not start or resume provider work")
     }
 
     @MainActor @objc

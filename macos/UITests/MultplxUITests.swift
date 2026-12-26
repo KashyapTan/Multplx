@@ -1502,7 +1502,11 @@ class WorkspaceUITestCase: XCTestCase {
         }
         selectSettings("settings-chat", in: app)
         let settings = settingsWindow(app)
-        if let recipient {
+        if recipient == "Orchestrator" {
+            // The main transcript uses Current conversation. Only a worker has a named override.
+            expect(settings.buttons["chat-setting-model"], NSPredicate(format: "value == %@", "Codex · fixture"))
+            XCTAssertFalse(settings.descendants(matching: .any)["chat-setting-recipient"].exists)
+        } else if let recipient {
             let name = settings.staticTexts["chat-setting-recipient"]
             XCTAssertTrue(name.existsOrWait(timeout: 5))
             XCTAssertTrue(name.label == recipient || name.value as? String == recipient)

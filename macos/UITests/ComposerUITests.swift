@@ -862,9 +862,15 @@ extension ChatUITests {
         for (name, choice) in [("First", "chat-decline"), ("Second", "chat-allow")] {
             openInbox(app, summary: name == "First" ? "0 open questions, 2 approvals" : "0 open questions, 1 approval")
             let decision = inboxRow("permission", from: name, in: app)
+            let requestID = decision.identifier
             decision.click()
-            inboxDetail(app)
+            let detail = inboxDetail(app)
             XCTAssertTrue(element("orbit-inbox-permission", app).existsOrWait(timeout: 8))
+            XCTAssertEqual(decision.value as? String, "Expanded")
+            let scope = "Codex requires one-time confirmation for this operation."
+            let confirmation = detail.staticTexts.matching(NSPredicate(
+                format: "value == %@ OR label == %@", scope, scope)).firstMatch
+            XCTAssertTrue(confirmation.existsOrWait(timeout: 5))
             XCTAssertFalse(element("chat-answer-field", app).exists)
             XCTAssertFalse(app.buttons["chat-choice-0"].exists)
             expect(button("chat-allow", app), NSPredicate(format: "enabled == true"))
@@ -876,17 +882,26 @@ extension ChatUITests {
             button(choice, app).click()
             try await waitForEvent("permission", count: name == "First" ? 1 : 2)
             returnedToInbox(app, category: "All")
+            // A command records a binary decision. “Allowed once” is the
+            // distinct outcome of choosing an explicit MCP grant scope.
             let history = element("orbit-inbox-permission-history", app)
-            let outcome = name == "First" ? "Declined" : "Allowed once"
-            expect(history, NSPredicate(format: "value == %@ OR label == %@", outcome, outcome))
+            let outcome = name == "First" ? "Declined" : "Allowed"
+            let recorded = NSPredicate(format: "value == %@ OR label == %@", outcome, outcome)
+            let expanded = NSPredicate(format: "identifier == %@ AND value == %@ AND label BEGINSWITH %@",
+                                       requestID, "Expanded", "\(name), echo fixture, \(outcome),")
+            expect(history, recorded)
+            expect(decision, expanded)
             XCTAssertFalse(app.buttons["chat-allow"].exists)
             XCTAssertFalse(app.buttons["chat-decline"].exists)
             decision.click()
             XCTAssertTrue(history.waitForNonExistence(timeout: 5))
-            XCTAssertTrue(decision.label.contains(outcome))
+            XCTAssertEqual(decision.identifier, requestID)
+            XCTAssertTrue(decision.label.hasPrefix("\(name), echo fixture, \(outcome),"))
             if name == "Second" { reviewWindow(app, named: "P34 Resolved permission decisions") }
             decision.click()
             XCTAssertTrue(history.existsOrWait(timeout: 5))
+            expect(history, recorded)
+            expect(decision, expanded)
             button("orbit-inbox-open-agent", app).click()
             transcript(app, recipient: name)
             XCTAssertFalse(element("orbit-inbox", app).exists)
