@@ -15,7 +15,7 @@ abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort
 # If a job is removed from both jobs and needs, a dynamic comparison alone
 # would allow the smaller graph to pass.
 required = %w[
-  mac-app mac-distribution swift-coverage host-e2e mac-pi
+  mac-app mac-app-tail swift-coverage host-e2e
   rust rust-release rust-advisories rust-coverage test-coverage invariants
   tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate
 ]
@@ -38,42 +38,88 @@ jobs.each do |name, job|
 end
 
 %w[rust rust-release host-e2e publish-platform].each do |name|
-  abort "Missing platform in #{name}" unless jobs[name].dig("strategy", "matrix") == { "os" => %w[ubuntu-latest macos-latest] }
+  abort "Missing platform in #{name}" unless jobs[name]["runs-on"] == '${{ matrix.os }}' &&
+    jobs[name].dig("strategy", "fail-fast") == false &&
+    jobs[name].dig("strategy", "matrix") == { "os" => %w[ubuntu-latest macos-latest] }
 end
 debug = jobs.fetch("rust").fetch("steps")
 release = jobs.fetch("rust-release").fetch("steps")
-abort "Rust test and package setup diverged" unless debug.take(5) == release.take(5)
+abort "Rust test and package setup diverged" unless debug.take(5) == release.take(5) &&
+  release.first["id"] == "source" && release.first["uses"] == "actions/checkout@v6"
 abort "Missing required Rust checks" unless debug.drop(5).map { |step| step["run"] } == [
   "cargo fmt --all -- --check",
   "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
   "cargo test --locked --workspace"
 ] && debug.drop(5).none? { |step| step["if"] }
 selection = "cargo build --release --workspace --locked --bin mx"
-abort "Missing Rust release checks" unless release.drop(5).size == 5 &&
-  release.drop(5).none? { |step| step["if"] } &&
+abort "Missing Rust release checks" unless release.size == 13 &&
+  release[5, 5].none? { |step| step["if"] } &&
   release[5]["run"] == "cargo build --release --workspace --locked" &&
   release[6]["run"] == "packaging/verify-platform.sh" &&
   release[7]["run"].include?("cmp .pi/extensions/mx-native-chat.ts -") &&
   release[8]["run"] == "target/release/mx test-run --family pure-contract-unit --jobs auto" &&
-  release[9]["run"].lines.map(&:strip).reject { |line| line.start_with?("#") } == [
+  release[9]["id"] == "relink" && release[9]["run"].lines.map(&:strip).reject { |line| line.start_with?("#") } == [
     "set -euo pipefail",
     "cargo clean --release --locked -p multplx-cli", "test ! -e target/release/mx",
     selection, 'name="multplx-${{ runner.os }}-${{ runner.arch }}"',
     'tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -'
   ]
-host = jobs.fetch("host-e2e")
-abort "Missing private host proof" unless host.fetch("steps").any? { |step|
-  !step["if"] && step["run"].to_s.include?("bash crates/multplx-host/tests/host_e2e.sh | tee") &&
-    step["run"].include?("grep -Fx 'MX_HOST_E2E ok'") && step["run"].include?("set -euo pipefail")
-}
-standalone = jobs.fetch("mac-distribution")
-abort "Missing standalone Mac checks" unless standalone["runs-on"] == "macos-latest" && standalone.fetch("steps").any? { |step|
-  !step["if"] && step["run"].to_s.include?("git clone ") &&
-    step["run"].lines.map(&:strip).last(2) == %w[./macos/build.sh ./macos/test-bundle.sh]
-}
-# A matrix is a single dependency in needs. Require every native test shard.
+mac_only = "runner.os == 'macOS'"
+node, chrome, pi = release.last(3)
+abort "Missing Mac Pi compatibility checks" unless
+  node["id"] == "pi_node" && node["if"] == "${{ !cancelled() && runner.os == 'macOS' && steps.source.outcome == 'success' }}" &&
+  chrome["id"] == "pi_tools" && chrome["if"] == "${{ !cancelled() && steps.pi_node.outcome == 'success' }}" &&
+  pi["if"] == "${{ !cancelled() && steps.pi_tools.outcome == 'success' }}" &&
+  pi.dig("env", "CLI_VERIFIED") == "${{ steps.relink.outcome }}" &&
+  node["uses"] == "actions/setup-node@v6" && node.dig("with", "node-version") == "24.14.1" &&
+  chrome.fetch("run").include?("brew install --cask google-chrome") &&
+  pi.fetch("run").lines.map(&:strip).reject { |line| line.start_with?("#") } == [
+    "set -euo pipefail", 'if [[ $CLI_VERIFIED != success ]]; then', 'clone="$RUNNER_TEMP/pi-source"',
+    'git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"', 'cd "$clone"',
+    'git checkout --detach "$GITHUB_SHA"', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+    selection, "fi", 'fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")',
+    %q{trap 'rm -rf "$fixture"' EXIT}, "pids=()", "for version in 0.81.1 1.9.0; do",
+    "(", 'prefix="$fixture/$version"', 'mkdir -p "$prefix"',
+    'npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"',
+    'export PATH="$prefix/node_modules/.bin:$PATH"', 'test "$(pi --version)" = "$version"',
+    "target/release/mx test-run tests/mx-calm-pi-extension.test.sh", 'if [[ $version == 1.9.0 ]]; then',
+    "python3 macos/Tests/Fixtures/pi-native-controls.py",
+    "MX_MAC_PI_MCP_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py",
+    "else", "MX_MAC_PI_LEGACY_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py", "fi",
+    ') >"$fixture/$version.log" 2>&1 &', 'pids+=("$!")', "done", "status=0",
+    'for pid in "${pids[@]}"; do wait "$pid" || status=1; done',
+    'cat "$fixture/0.81.1.log" "$fixture/1.9.0.log"', 'exit "$status"'
+  ]
+
+source, lsof, standalone, host = jobs.fetch("host-e2e").fetch("steps")
+abort "Missing host sources or Linux tools" unless source == release.first && lsof["id"] == "lsof" &&
+  lsof["if"] == "runner.os == 'Linux'" && lsof.fetch("run").include?("test -x /usr/bin/lsof")
+abort "Missing standalone Mac checks" unless standalone["id"] == "standalone" && standalone["if"] == mac_only &&
+  standalone.fetch("run").lines.map(&:strip) == [
+    "set -euo pipefail", 'clone="$RUNNER_TEMP/Multplx"',
+    'git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"', 'cd "$clone"',
+    'git checkout --detach "$GITHUB_SHA"', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+    "./macos/build.sh", "./macos/test-bundle.sh"
+  ]
+abort "Missing private host proof" unless
+  host["if"] == "${{ !cancelled() && steps.source.outcome == 'success' && (runner.os == 'macOS' || steps.lsof.outcome == 'success') }}" &&
+  host.dig("env", "STANDALONE_VERIFIED") == "${{ steps.standalone.outcome }}" &&
+  host.fetch("run").lines.map(&:strip).reject { |line| line.start_with?("#") } == [
+    "set -euo pipefail", 'if [[ $RUNNER_OS == macOS && $STANDALONE_VERIFIED == success ]]; then', 'cd "$RUNNER_TEMP/Multplx"',
+    'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+    'git diff --quiet HEAD', 'export CARGO_TARGET_DIR="$PWD/target" MACOSX_DEPLOYMENT_TARGET=14.0',
+    'else', 'export CARGO_TARGET_DIR="$RUNNER_TEMP/host-e2e"', 'fi',
+    'bash crates/multplx-host/tests/host_e2e.sh | tee "$RUNNER_TEMP/host-e2e.log"',
+    %q{grep -Fx 'MX_HOST_E2E ok' "$RUNNER_TEMP/host-e2e.log"}
+  ]
+
+# Both matrix groups must run identical checks on every signed shard.
 native = jobs.fetch("mac-app")
-abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 workspace-2 chat] } &&
+tail = jobs.fetch("mac-app-tail")
+abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 chat] } &&
+  tail.dig("strategy", "matrix") == { "ui" => %w[workspace-2] } && tail["if"] == "${{ !cancelled() }}" &&
+  [native, tail].all? { |job| job["runs-on"] == "macos-latest" && job.dig("strategy", "fail-fast") == false } &&
+  tail["steps"] == native["steps"] && tail["env"] == native["env"] &&
   !native["continue-on-error"] && native.fetch("steps").any? { |step|
     step["id"] == "native_ui" && step["if"] == "${{ !cancelled() && steps.mac_build.outcome == 'success' }}" &&
       step["run"].to_s.start_with?('./macos/test-ui.sh --suite "${{ matrix.ui }}" ')
@@ -82,10 +128,14 @@ abort "Missing signed coverage build" unless native.fetch("steps").any? { |step|
   !step["if"] && step["id"] == "mac_build" && step["run"] == "./macos/build.sh --ui-coverage"
 }
 abort "Missing packaged Swift tests" unless native.fetch("steps").one? { |step|
-  step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'workspace-1'" &&
+  step["id"] == "swift_tests" && step["if"] == "matrix.ui == 'chat'" &&
     step["run"].to_s.start_with?("./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app ")
 }
 native_steps = native.fetch("steps")
+["./macos/lint.sh", "python3 -B macos/test_ui_harness.py"].each do |command|
+  checks = native_steps.select { |step| step["run"] == command }
+  abort "Missing native Swift checks" unless checks.one? && checks.first["if"] == "matrix.ui == 'chat'"
+end
 after_tests = native_steps.index { |step| step["id"] == "swift_tests" } + 1
 diagnostic, upload = native_steps.values_at(after_tests, after_tests + 1)
 abort "Expected failure-only Swift diagnostics before XCTest" unless
@@ -94,7 +144,8 @@ abort "Expected failure-only Swift diagnostics before XCTest" unless
   upload["uses"] == "actions/upload-artifact@v4" && upload["if"] == "${{ !cancelled() && steps.swift_diagnostic.outcome == 'success' }}" &&
   upload.dig("with", "path") == '${{ runner.temp }}/swiftpm-failure.json' &&
   upload.dig("with", "name") == 'swiftpm-failure-attempt-${{ github.run_attempt }}'
-abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == "mac-app" &&
+abort "Missing Swift coverage gate" unless jobs["swift-coverage"]["needs"] == %w[mac-app mac-app-tail] &&
+  jobs["swift-coverage"]["if"] == "${{ !cancelled() && needs.mac-app.result == 'success' && needs.mac-app-tail.result == 'success' }}" &&
   jobs["swift-coverage"].fetch("steps").any? { |step|
     !step["if"] && step["shell"] == "bash" && step["run"].to_s.start_with?("python3 macos/swift_coverage.py check ")
   }
@@ -144,7 +195,7 @@ jobs.each do |name, job|
   job.fetch("steps", []).each do |step|
     next unless step["uses"].to_s.start_with?("actions/upload-artifact@")
     paths = step.fetch("with").fetch("path").lines.map(&:strip)
-    next if name == "mac-app" && step.equal?(upload)
+    next if %w[mac-app mac-app-tail].include?(name) && step.equal?(upload)
     abort "Unexpected upload in #{name}" unless (paths - diagnostics).empty?
   end
 end

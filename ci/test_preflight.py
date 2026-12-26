@@ -171,12 +171,59 @@ esac
     def test_mac_replay_keeps_all_required_shards(self):
         replay = api["select"](plan(disposable_mac=True), "swift-coverage")
         actual = [name[3:] for name in replay if name.startswith("ui-")]
-        self.assertEqual(actual, jobs["mac-app"]["strategy"]["matrix"]["ui"])
+        expected = [suite for group in jobs["swift-coverage"]["needs"]
+                    for suite in jobs[group]["strategy"]["matrix"]["ui"]]
+        self.assertEqual(actual, expected)
+        self.assertCountEqual(actual, ["workspace-1", "workspace-2", "chat"])
         self.assertEqual(set(replay) - {"ui-" + name for name in actual}, {"mac-app", "swift-tests", "swift-coverage"})
         self.assertFalse(any(stage["skip"] for stage in replay.values()))
         self.assertFalse(plan(scratch_install=True)["platform-package"]["skip"])
         with self.assertRaises(ValueError):
             api["select"](plan(), "typo")
+
+    def test_bottle_gate_rejects_incomplete_combined_jobs(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = Path(".github/workflows/ci.yml")
+        original = (root / workflow).read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            (scratch / workflow).parent.mkdir(parents=True)
+            for path in ("ci/rust-coverage", "crates/multplx-host/tests/host_e2e.sh"):
+                (scratch / path).parent.mkdir(parents=True)
+                (scratch / path).symlink_to(root / path)
+
+            def check(contents):
+                (scratch / workflow).write_text(contents)
+                return subprocess.run(["ruby", root / "packaging/homebrew/test-gate.rb"],
+                                      cwd=scratch, text=True, capture_output=True)
+
+            self.assertEqual(check(original).returncode, 0)
+            for before, after, message in [
+                ("ui: [workspace-2]", "ui: [chat]", "Incomplete native UI gate"),
+                ("needs: [mac-app, mac-app-tail]", "needs: mac-app", "Missing Swift coverage gate"),
+                ("./macos/test-bundle.sh --swift-tests", "true", "Missing packaged Swift tests"),
+                ("./macos/test-bundle.sh\n", "true\n", "Missing standalone Mac checks"),
+                ('clone="$RUNNER_TEMP/Multplx"', 'clone="$GITHUB_WORKSPACE"', "Missing standalone Mac checks"),
+                ("steps.standalone.outcome", "true", "Missing private host proof"),
+                ("steps.relink.outcome", "true", "Missing Mac Pi compatibility checks"),
+                ("steps.pi_tools.outcome", "success()", "Missing Mac Pi compatibility checks"),
+                ("$CLI_VERIFIED != success", "false", "Missing Mac Pi compatibility checks"),
+                ("grep -Fx 'MX_HOST_E2E ok'", "true", "Missing private host proof"),
+                ("cargo clean --release", "true", "Missing Rust release checks"),
+                ("cmp target/release/mx -", "true", "Missing Rust release checks"),
+                ("./macos/lint.sh", "true", "Missing native Swift checks"),
+                ("python3 -B macos/test_ui_harness.py", "true", "Missing native Swift checks"),
+                ("git diff --quiet HEAD", "true", "Missing private host proof"),
+                ("$version == 1.9.0", "$version != 1.9.0", "Missing Mac Pi compatibility checks"),
+                ('pids+=("$!")', 'true', "Missing Mac Pi compatibility checks"),
+                ("0.81.1 1.9.0", "1.9.0", "Missing Mac Pi compatibility checks"),
+                ("MX_MAC_PI_MCP_FIXTURE=1", "", "Missing Mac Pi compatibility checks"),
+                ('wait "$pid" || status=1', 'wait "$pid" || true', "Missing Mac Pi compatibility checks"),
+            ]:
+                with self.subTest(change=before):
+                    result = check(original.replace(before, after))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
 
     def test_fast_routes_and_conservative_fallback(self):
         rust = plan("fast", {"crates/multplx-host/src/lib.rs"})

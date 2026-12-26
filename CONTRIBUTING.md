@@ -167,12 +167,19 @@ Its private host uses typed requests and a signed resource envelope.
 Keep global configuration, CLI assets and test peers out of distribution builds.
 Keep [the private assignment contract](macos/Runtime/AGENTS.md) aligned with the host's role-specific tool inventory.
 
-CI builds a fresh signed test app on each Mac and runs XCTest serially per desktop.
+CI builds a fresh signed test app on each native UI runner and runs XCTest serially per desktop.
+The Mac private host job first builds and checks a separate standalone app in a clean clone.
+It runs the host tests in that clone with the same macOS 14 deployment target so Cargo can reuse the release host build.
+The Mac Rust release job tests both Pi CLI versions with the freshly rebuilt CLI after the byte comparison with the packaged binary.
 The native and private host jobs keep Rust line tables and debug assertions while reducing the bytes hashed at every controlled launch.
 Run `bash ci/test-mac-build` to check overlapping compiler groups, host staging and failure propagation with stand-ins.
 Only the Mac jobs exercise real compilation, signatures and installation.
 Use `python3 macos/check-ui-results.py --inventory` to see the current partitions.
-The first workspace shard runs SwiftPM once and takes fewer UI cases than the second.
+The chat shard runs SwiftPM once.
+On pull requests, CI queues the Mac private host job and shorter second workspace shard behind the first five Mac builds.
+Push builds can start the second workspace shard sooner, so they assign it more cases.
+Local runs use the pull request split by default.
+Both workspace shards use complementary selectors so newly discovered methods must still pass the inventory check.
 The 85 percent Swift gate combines executable lines from all three UI shards and SwiftPM for the same commit and toolchain.
 
 Controlled host tests, a copied development bundle, Xcode UI tests and signed system tests cover different boundaries.

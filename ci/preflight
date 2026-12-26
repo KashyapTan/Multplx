@@ -215,7 +215,8 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
     add("swift-tests", f'./macos/test-bundle.sh --swift-tests {APP} --jobs {count} --enable-code-coverage --xunit-output "$RUNNER_TEMP/swift.xml"\n'
         'python3 macos/swift_coverage.py unit "$RUNNER_TEMP"', ("mac-app",), reason)
     suites = jobs["mac-app"]["strategy"]["matrix"]["ui"]
-    if suites != ["workspace-1", "workspace-2", "chat"]:
+    suites = suites + jobs["mac-app-tail"]["strategy"]["matrix"]["ui"]
+    if suites != ["workspace-1", "chat", "workspace-2"]:
         raise ValueError("Review Mac UI suite configuration in ci.yml")
     for suite in suites:
         add("ui-" + suite, f'MULTPLX_COVERAGE_DIR="$RUNNER_TEMP" ./macos/test-ui.sh --suite {suite} {APP} "$RUNNER_TEMP/{suite}.xcresult"',
