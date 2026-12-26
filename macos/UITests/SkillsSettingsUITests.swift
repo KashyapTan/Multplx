@@ -42,7 +42,7 @@ extension MultplxUITests {
         func openSkills() {
             app.typeKey(",", modifierFlags: .command)
             selectSettings("settings-skills", in: app)
-            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            XCTAssertTrue(search.existsOrWait(timeout: 10))
         }
 
         func find(_ text: String) {
@@ -67,7 +67,7 @@ extension MultplxUITests {
             settings.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
         }
 
-        XCTAssertTrue(window.waitForExistence(timeout: 20))
+        XCTAssertTrue(window.existsOrWait(timeout: 20))
         openSkills()
         let add = settings.buttons["skills-add"]
         try requireSetup(add.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Cannot import skills")
@@ -75,7 +75,7 @@ extension MultplxUITests {
         try chooseSettingsItem("Original", in: root + "/imports", app: app)
         find("aaa-invoice")
         let row = matching("skills-row-custom-aaa-invoice-").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.existsOrWait(timeout: 10))
         reviewWindow(app, named: "P15 Skills")
         row.click()
         let content = element("skill-viewer-content", app)
@@ -87,9 +87,9 @@ extension MultplxUITests {
         filter(by: "Enabled")
         try checkFilterDismissal("skills", query: "aaa-invoice", in: app)
         let toggle = matching("skills-toggle-custom-aaa-invoice-").firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.existsOrWait(timeout: 5))
         toggle.click()
-        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertTrue(empty.existsOrWait(timeout: 8))
         XCTAssertFalse(viewer.exists, "Toggling a skill must not open its details")
 
         // Reopen a fresh model so only a persisted preference can satisfy the filter.
@@ -97,25 +97,25 @@ extension MultplxUITests {
         openSkills()
         find("aaa-invoice")
         filter(by: "Disabled")
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.existsOrWait(timeout: 5))
         toggle.click()
-        XCTAssertTrue(empty.waitForExistence(timeout: 8))
+        XCTAssertTrue(empty.existsOrWait(timeout: 8))
         XCTAssertFalse(viewer.exists, "Toggling a skill must not open its details")
         filter(by: "Enabled")
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.existsOrWait(timeout: 5))
 
         let importedID = row.identifier
         try requireSetup(add.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Cannot import skills")
         add.click()
         try chooseSettingsItem("Conflict", in: root + "/imports", app: app)
         let error = settings.descendants(matching: .any).matching(identifier: "skills-error").firstMatch
-        XCTAssertTrue(error.waitForExistence(timeout: 8))
+        XCTAssertTrue(error.existsOrWait(timeout: 8))
         XCTAssertFalse(error.label.isEmpty)
         // A failed write invalidates the catalog. Read back the saved copy before trusting it.
         XCTAssertFalse(settings.buttons["skills-add"].isEnabled)
         settings.buttons["skills-retry"].click()
         let imported = settings.descendants(matching: .any).matching(identifier: importedID).firstMatch
-        XCTAssertTrue(imported.waitForExistence(timeout: 8))
+        XCTAssertTrue(imported.existsOrWait(timeout: 8))
         XCTAssertFalse(error.exists)
         XCTAssertEqual(matching("skills-row-custom-aaa-invoice-").count, 1)
         XCTAssertTrue(imported.label.contains("Enabled."))

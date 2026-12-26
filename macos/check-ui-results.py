@@ -1,6 +1,7 @@
 """Require exact, disjoint coverage of native XCTest methods in all CI runs."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -38,10 +39,13 @@ def inventory(folder):
 
 
 def shards(suites):
-    # Workspace 1 also runs SwiftPM (~8 UI cases). In run 49639662213
-    # the first 16 of 39 cost 819s, leaving 1309s for workspace 2.
+    # Run 51882256537: moving the first 38 of 54 cases onto the first
+    # desktop gave a 1,589s / 461s split, offsetting ~19m in the PR queue.
+    # Push builds have no parallel bottle job and can admit the other
+    # desktop earlier (first 32: 1,316s / 734s). Share new cases evenly.
+    lead = 10 if os.environ.get("GITHUB_EVENT_NAME") == "push" else 22
     ordered = sorted(suites["workspace"])
-    split = max(1, (len(ordered) - 8 + 1) // 2)
+    split = min(len(ordered) - 1, (len(ordered) + lead) // 2)
     parts = {"workspace-1": ordered[:split], "workspace-2": ordered[split:], "chat": suites["chat"]}
     if not all(parts.values()) or Counter(name for part in parts.values() for name in part) != Counter(
             suites["workspace"] + suites["chat"]):

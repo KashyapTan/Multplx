@@ -15,11 +15,12 @@ extension MultplxUITests {
                               file: StaticString = #filePath, line: UInt = #line) throws {
         let control = button ?? element(id, app)
         try requireSetup(control.existsOrWait(timeout: 10), "Missing " + id, file: file, line: line)
-        try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+        try requireSetup(control.isEnabled || control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                          "Disabled " + id, file: file, line: line)
         let pane = app.scrollViews.containing(control.elementType, identifier: id).firstMatch
         if pane.exists { try scrollIntoLibraryPane(control, id: id, pane: pane, file: file, line: line) }
-        try requireSetup(ownsForeground(app) && control.wait(for: \.isHittable, toEqual: true, timeout: 5),
+        let hittable = control.isHittable || control.wait(for: \.isHittable, toEqual: true, timeout: 5)
+        try requireSetup(hittable && ownsForeground(app),
                          "Cannot click " + id, file: file, line: line)
         control.click()
     }

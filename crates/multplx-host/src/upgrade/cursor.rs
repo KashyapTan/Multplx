@@ -100,7 +100,7 @@ impl CursorProfile {
     pub(crate) fn accepts(&self, choices: &[String]) -> bool {
         self.effort
             .as_ref()
-            .map_or_else(|| choices.is_empty(), |e| choices.contains(e))
+            .map_or(choices.is_empty(), |e| choices.contains(e))
     }
 }
 

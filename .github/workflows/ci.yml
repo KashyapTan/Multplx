@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   mac-app:
-    # Keep the existing workspace status name on the SwiftPM owner.
+    # Five Mac runners started together in runs 51882256537 and 51887194992.
+    # Admit both longer native shards, the PR bottle and both Rust jobs first.
     name: Native Mac app (${{ matrix.ui == 'workspace-1' && 'workspace' || matrix.ui }})
     runs-on: macos-latest
     # Each runner builds its own signed bundle. UI tests share a desktop only
@@ -23,12 +24,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ui: [workspace-1, workspace-2, chat]
-    # Keep separate build and UI budgets. Only workspace-1 runs SwiftPM.
-    timeout-minutes: ${{ matrix.ui != 'chat' && 60 || 42 }}
-    env:
+        ui: [workspace-1, chat]
+    # Chat runs SwiftPM too. The smaller workspace shard queues separately.
+    timeout-minutes: 60
+    env: &native_env
       NATIVE_BUILD_CACHE_PATHS: ~/.cargo/registry
-    steps:
+    steps: &native_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -52,6 +53,10 @@ jobs:
           test ! -e macos/.build/release
       - name: Build signed application bundle
         id: mac_build
+        # Keep fixture binaries small for the launch-time trust checks.
+        env: &fixture_profiles
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
         if: ${{ github.event_name == 'push' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
@@ -60,7 +65,7 @@ jobs:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
       - name: Verify bundle and branding, then run Swift unit and integration tests
-        if: matrix.ui == 'workspace-1'
+        if: matrix.ui == 'chat'
         id: swift_tests
         run: |
           ./macos/test-bundle.sh --swift-tests macos/dist/coverage/Multplx.app \
@@ -78,10 +83,10 @@ jobs:
           path: ${{ runner.temp }}/swiftpm-failure.json
           if-no-files-found: error
       - name: Lint Swift safety rules
-        if: matrix.ui == 'workspace-1'
+        if: matrix.ui == 'chat'
         run: ./macos/lint.sh
       - name: Verify isolated UI fixtures and result guards
-        if: matrix.ui == 'workspace-1'
+        if: matrix.ui == 'chat'
         run: python3 -B macos/test_ui_harness.py
       - name: Report Swift line coverage
         if: ${{ !cancelled() && steps.swift_tests.outcome == 'success' }}
@@ -97,9 +102,8 @@ jobs:
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
-        # Run serially on each isolated desktop. Both workspace shards
-        # retain the existing workspace cap.
-        timeout-minutes: ${{ matrix.ui != 'chat' && 43 || 30 }}
+        # Retain the per-suite XCTest caps, with 30m for the short shard.
+        timeout-minutes: ${{ matrix.ui == 'workspace-1' && 43 || 30 }}
         env:
           MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
@@ -129,9 +133,25 @@ jobs:
             ${{ runner.temp }}/multplx-native-ui-attachments
           if-no-files-found: warn
 
+  mac-app-tail:
+    name: Native Mac app (${{ matrix.ui }})
+    # Give the longer host job a head start in the queue. A failed
+    # partition check must not suppress the independent UI tests.
+    needs: test-coverage
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 42
+    strategy:
+      fail-fast: false
+      matrix:
+        ui: [workspace-2]
+    env: *native_env
+    steps: *native_steps
+
   swift-coverage:
     name: Swift executable line coverage
-    needs: mac-app
+    needs: [mac-app, mac-app-tail]
+    if: ${{ !cancelled() && needs.mac-app.result == 'success' && needs.mac-app-tail.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -148,80 +168,6 @@ jobs:
       - name: Require 85 percent of Swift executable lines
         run: python3 macos/swift_coverage.py check "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-
-  # In runs 49624591930 and 49699580364 five Mac jobs started at once.
-  # Admit the three signed shards, PR bottle and Rust tests first. Let
-  # shorter lanes queue after the cheap Linux checks, independent of XCTest.
-  mac-distribution:
-    needs: invariants
-    name: Standalone Mac app from a clean local clone
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      # Ad hoc signing only. The protected distribution candidate, notarization
-      # and installed-system checks stay outside the public CLI release graph.
-      - name: Verify the sealed app with no global installation
-        run: |
-          set -euo pipefail
-          clone="$RUNNER_TEMP/Multplx"
-          git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"
-          cd "$clone"
-          git checkout --detach "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          ./macos/build.sh
-          ./macos/test-bundle.sh
-
-  # Optional public CLI compatibility, separate from the standalone app.
-  mac-pi:
-    needs: invariants
-    name: Pi CLI compatibility on macOS
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24.14.1'
-      - name: Install runtime test dependencies
-        run: |
-          set -euo pipefail
-          command -v rg >/dev/null || brew install ripgrep
-          command -v tmux >/dev/null || brew install tmux
-          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || brew install --cask google-chrome
-      - name: Build release workspace
-        run: cargo build --release --workspace --locked
-      - name: Verify both Pi CLI versions with isolated fixtures
-        run: |
-          set -euo pipefail
-          fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")
-          trap 'rm -rf "$fixture"' EXIT
-          pids=()
-          for version in 0.81.1 1.9.0; do
-            (
-              prefix="$fixture/$version"
-              mkdir -p "$prefix"
-              npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
-              export PATH="$prefix/node_modules/.bin:$PATH"
-              test "$(pi --version)" = "$version"
-              target/release/mx test-run tests/mx-calm-pi-extension.test.sh
-              if [[ $version == 1.9.0 ]]; then
-                python3 macos/Tests/Fixtures/pi-native-controls.py
-                MX_MAC_PI_MCP_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
-              else
-                MX_MAC_PI_LEGACY_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
-              fi
-            ) >"$fixture/$version.log" 2>&1 &
-            pids+=("$!")
-          done
-          status=0
-          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-          cat "$fixture/0.81.1.log" "$fixture/1.9.0.log"
-          exit "$status"
 
   rust:
     # Debug tests and release/package work use separate clean runners.
@@ -240,6 +186,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
+        id: source
         with:
           persist-credentials: false
       - &stable_rust
@@ -277,7 +224,6 @@ jobs:
 
   rust-release:
     name: Rust release checks (${{ matrix.os }})
-    needs: invariants
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
     strategy:
@@ -286,6 +232,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
+        id: source
         with:
           persist-credentials: false
       - *stable_rust
@@ -304,6 +251,72 @@ jobs:
             | cmp .pi/extensions/mx-native-chat.ts -
       - name: Exercise production Rust command boundaries
         run: target/release/mx test-run --family pure-contract-unit --jobs auto
+      - name: Require CLI selection to match the verified full workspace package
+        id: relink
+        run: |
+          set -euo pipefail
+          # Force a fresh CLI link while retaining dependency compilation.
+          cargo clean --release --locked -p multplx-cli
+          test ! -e target/release/mx
+          cargo build --release --workspace --locked --bin mx
+          name="multplx-${{ runner.os }}-${{ runner.arch }}"
+          tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -
+
+      # Use the fresh CLI-only build after proving byte identity. Keep Node
+      # setup after all Rust checks so it cannot affect the shell test PATH.
+      - uses: actions/setup-node@v6
+        id: pi_node
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.source.outcome == 'success' }}
+        with:
+          node-version: '24.14.1'
+      - name: Install runtime test dependencies
+        id: pi_tools
+        if: ${{ !cancelled() && steps.pi_node.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          command -v rg >/dev/null || brew install ripgrep
+          command -v tmux >/dev/null || brew install tmux
+          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || brew install --cask google-chrome
+      - name: Verify both Pi CLI versions with isolated fixtures
+        if: ${{ !cancelled() && steps.pi_tools.outcome == 'success' }}
+        env:
+          CLI_VERIFIED: ${{ steps.relink.outcome }}
+        run: |
+          set -euo pipefail
+          # Keep independent Pi diagnostics if a Rust step failed. Never
+          # consume an unverified product or retry the failed release check.
+          if [[ $CLI_VERIFIED != success ]]; then
+            clone="$RUNNER_TEMP/pi-source"
+            git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"
+            cd "$clone"
+            git checkout --detach "$GITHUB_SHA"
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            cargo build --release --workspace --locked --bin mx
+          fi
+          fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")
+          trap 'rm -rf "$fixture"' EXIT
+          pids=()
+          for version in 0.81.1 1.9.0; do
+            (
+              prefix="$fixture/$version"
+              mkdir -p "$prefix"
+              npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
+              export PATH="$prefix/node_modules/.bin:$PATH"
+              test "$(pi --version)" = "$version"
+              target/release/mx test-run tests/mx-calm-pi-extension.test.sh
+              if [[ $version == 1.9.0 ]]; then
+                python3 macos/Tests/Fixtures/pi-native-controls.py
+                MX_MAC_PI_MCP_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
+              else
+                MX_MAC_PI_LEGACY_FIXTURE=1 python3 macos/Tests/Fixtures/pi-native-controls.py
+              fi
+            ) >"$fixture/$version.log" 2>&1 &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          cat "$fixture/0.81.1.log" "$fixture/1.9.0.log"
+          exit "$status"
 
   rust-advisories:
     name: Rust dependency advisories
@@ -448,8 +461,9 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - &build_cli
+        name: Build the release CLI
+        run: cargo build --release --workspace --locked --bin mx
       - name: Run portable parallel shard 1
         run: |
           set -eu
@@ -478,8 +492,7 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - *build_cli
       - name: Run portable parallel shard 2
         run: |
           set -eu
@@ -513,8 +526,7 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - name: Build Rust runtime
-        run: cargo build --release --workspace --locked
+      - *build_cli
       - name: Require tmux for e2e tests
         run: |
           set -eu
@@ -551,6 +563,9 @@ jobs:
   host-e2e:
     needs: invariants
     name: Private host ownership and recovery (${{ matrix.os }})
+    # Every controlled launch hashes the entire debug host and its peers.
+    # Keep line tables, debug assertions, release tests and all trust pins.
+    env: *fixture_profiles
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 45 || 30 }}
     strategy:
@@ -559,19 +574,46 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v6
+        id: source
         with:
           persist-credentials: false
       - name: Require system lsof for writable worktree tests
+        id: lsof
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           if [[ ! -x /usr/bin/lsof ]]; then bash ci/ubuntu-tools lsof; fi
           test -x /usr/bin/lsof
-      - name: Exercise the release host and pinned controlled child processes
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/host-e2e
+      # Ad hoc signing only. The protected distribution candidate, notarization
+      # and installed-system checks stay outside the public CLI release graph.
+      - name: Verify the sealed app with no global installation
+        id: standalone
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          clone="$RUNNER_TEMP/Multplx"
+          git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"
+          cd "$clone"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ./macos/build.sh
+          ./macos/test-bundle.sh
+      - name: Exercise the release host and pinned controlled child processes
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && (runner.os == 'macOS' || steps.lsof.outcome == 'success') }}
+        env:
+          STANDALONE_VERIFIED: ${{ steps.standalone.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ $RUNNER_OS == macOS && $STANDALONE_VERIFIED == success ]]; then
+            # Same clean clone, target and deployment version as build.sh.
+            # Cargo still validates every input and builds the test peers.
+            cd "$RUNNER_TEMP/Multplx"
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            git diff --quiet HEAD
+            export CARGO_TARGET_DIR="$PWD/target" MACOSX_DEPLOYMENT_TARGET=14.0
+          else
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/host-e2e"
+          fi
           bash crates/multplx-host/tests/host_e2e.sh | tee "$RUNNER_TEMP/host-e2e.log"
           grep -Fx 'MX_HOST_E2E ok' "$RUNNER_TEMP/host-e2e.log"
 
@@ -632,9 +674,10 @@ jobs:
           persist-credentials: false
       - name: Require every test lane before uploading installable packages
         run: ruby packaging/homebrew/test-gate.rb
-      - name: Verify local preflight plans and UI selection
+      - name: Verify local preflight plans, Mac build scheduling and UI selection
         run: |
           python3 -B ci/test_preflight.py
+          bash ci/test-mac-build
           python3 -B macos/test_ui_harness.py SelectionTests
       - name: Symlinks must stay intact
         run: |
@@ -678,10 +721,9 @@ jobs:
     if: &green_main success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
     needs:
       - mac-app
-      - mac-distribution
+      - mac-app-tail
       - host-e2e
       - swift-coverage
-      - mac-pi
       - rust
       - rust-release
       - rust-advisories
@@ -732,11 +774,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout_package
-      - name: Build release workspace from the tested commit
+      - name: Build the release CLI from the tested commit
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          cargo build --release --workspace --locked
+          cargo build --release --workspace --locked --bin mx
       - name: Build and verify platform release package
         id: verify_cli
         run: packaging/verify-platform.sh

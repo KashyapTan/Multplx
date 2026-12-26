@@ -2,6 +2,23 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 
+#[test]
+fn action_parsers_accept_only_the_exact_command_names() {
+    for (name, action) in [
+        ("list", Action::List),
+        ("add", Action::Add),
+        ("remove", Action::Remove),
+    ] {
+        assert!(name.parse::<Action>() == Ok(action));
+        assert!(Action::try_from(name) == Ok(action));
+    }
+    for name in ["", "list ", "ADD", "delete", " remove"] {
+        let error = Err("Unknown MCP action.");
+        assert!(name.parse::<Action>() == error);
+        assert!(Action::try_from(name) == error);
+    }
+}
+
 struct Fixture {
     _home: tempfile::TempDir,
     receipt: PathBuf,

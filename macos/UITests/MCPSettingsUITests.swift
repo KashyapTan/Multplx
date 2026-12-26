@@ -9,7 +9,7 @@ extension MultplxUITests {
         selectSettings("settings-mcp", in: app)
         let settings = settingsWindow(app)
         let addServer = settings.buttons["mcp-add"]
-        XCTAssertTrue(addServer.waitForExistence(timeout: 10))
+        XCTAssertTrue(addServer.existsOrWait(timeout: 10))
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: addServer)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
     }
@@ -166,30 +166,30 @@ extension MultplxUITests {
         for server in ["manual", "retire"] {
             button("mcp-add", app).click()
             let item = settings.textFields["mcp-name"]
-            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            XCTAssertTrue(item.existsOrWait(timeout: 5))
             item.click()
             item.typeText(server)
             settings.textFields["mcp-url"].click()
             settings.textFields["mcp-url"].typeText("https://archive.invalid/mcp")
             for provider in ["Codex", "Claude"] { settings.checkBoxes[provider].click() }
             submit.click()
-            XCTAssertTrue(settings.staticTexts["Add to Cursor for this workspace?"].waitForExistence(timeout: 5))
+            XCTAssertTrue(settings.staticTexts["Add to Cursor for this workspace?"].existsOrWait(timeout: 5))
             submit.click()
-            XCTAssertTrue(settings.staticTexts["Added " + server + "."].waitForExistence(timeout: 8))
+            XCTAssertTrue(settings.staticTexts["Added " + server + "."].existsOrWait(timeout: 8))
         }
-        XCTAssertTrue(retire.waitForExistence(timeout: 5))
+        XCTAssertTrue(retire.existsOrWait(timeout: 5))
         XCTAssertFalse(archive.exists)
         settings.buttons["mcp-add"].click()
         let name = settings.textFields["mcp-name"]
         let url = settings.textFields["mcp-url"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.existsOrWait(timeout: 5))
         name.click()
         name.typeText("manual")
         url.click()
         url.typeText("https://archive.invalid/mcp")
         for provider in ["Codex", "Claude", "Cursor"] {
             let box = settings.checkBoxes[provider]
-            XCTAssertTrue(box.waitForExistence(timeout: 5))
+            XCTAssertTrue(box.existsOrWait(timeout: 5))
             XCTAssertTrue((box.value as? NSNumber)?.boolValue == true || box.value as? String == "1")
             if provider != "Cursor" { box.click() }
         }
@@ -197,12 +197,12 @@ extension MultplxUITests {
         // The existing workspace entry must survive a duplicate-name attempt.
         submit.click()
         XCTAssertTrue(settings.staticTexts["A server already uses this name. Choose a different one."]
-            .waitForExistence(timeout: 5))
+            .existsOrWait(timeout: 5))
         name.click()
         name.typeKey("a", modifierFlags: .command)
         name.typeText("archive")
         submit.click()
-        XCTAssertTrue(settings.staticTexts["Add to Cursor for this workspace?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["Add to Cursor for this workspace?"].existsOrWait(timeout: 5))
         XCTAssertTrue(settings.staticTexts["archive.invalid"].exists)
         XCTAssertFalse(url.exists)
         let preview = XCTAttachment(screenshot: window.screenshot())
@@ -210,18 +210,18 @@ extension MultplxUITests {
         preview.lifetime = .keepAlways
         add(preview)
         submit.click()
-        XCTAssertTrue(settings.staticTexts["Added archive."].waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.staticTexts["Added archive."].existsOrWait(timeout: 10))
         XCTAssertTrue(archive.existsOrWait(timeout: 5))
         XCTAssertFalse(sheet.exists)
         closeSheet(app, "Done")
 
         // Recreate the pane and read the saved inventory before removing a different managed server.
         openMCP(in: app)
-        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertTrue(archive.existsOrWait(timeout: 5))
         reviewWindow(app, named: "P17 MCPs and integrations")
         XCTAssertFalse(sheet.exists)
         archive.click()
-        XCTAssertTrue(sheet.staticTexts["Cursor · Configured"].waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["Cursor · Configured"].existsOrWait(timeout: 5))
         XCTAssertTrue(sheet.staticTexts["Saved configuration only. No verified runtime connection is available."].exists)
         for provider in ["Codex", "Claude"] {
             let prefix = provider + " · "
@@ -252,27 +252,27 @@ extension MultplxUITests {
         XCTAssertTrue(retire.isHittable)
         retire.click()
         let remove = sheet.buttons["Remove retire"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.existsOrWait(timeout: 5))
         revealSettingsControl(remove, in: sheet, paneAnchor: "mcp-edit-retire")
         remove.click()
         let confirmation = settings.staticTexts["Remove retire from Cursor?"]
-        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmation.existsOrWait(timeout: 5))
         settings.buttons["Cancel"].click()
         XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
         XCTAssertTrue(retire.exists)
         retire.click()
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.existsOrWait(timeout: 5))
         revealSettingsControl(remove, in: sheet, paneAnchor: "mcp-edit-retire")
         remove.click()
-        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmation.existsOrWait(timeout: 5))
         submit.click()
-        XCTAssertTrue(settings.staticTexts["Removed retire."].waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.staticTexts["Removed retire."].existsOrWait(timeout: 10))
         XCTAssertTrue(retire.waitForNonExistence(timeout: 5))
         XCTAssertEqual(search.value as? String, "retire")
         search.click()
         search.typeKey("a", modifierFlags: .command)
         search.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
-        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertTrue(archive.existsOrWait(timeout: 5))
         XCTAssertFalse(retire.exists)
         XCTAssertTrue(settings.buttons["mcp-server-manual"].exists)
     }
@@ -286,7 +286,7 @@ extension MultplxUITests {
         openMCP(in: app)
         settings.buttons["mcp-add"].click()
         let name = settings.textFields["mcp-name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.existsOrWait(timeout: 5))
         name.click()
         name.typeText("local-proof")
         settings.buttons["Local command"].click()
@@ -296,7 +296,7 @@ extension MultplxUITests {
         try requireSetup(settings.checkBoxes["mcp-autostart"].waitForNonExistence(timeout: 5),
                          "Workspace settings must not opt into workspace startup")
         let command = settings.textFields["mcp-command"]
-        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertTrue(command.existsOrWait(timeout: 5))
         command.click()
         command.typeText("/usr/bin/false")
         settings.buttons["Add argument"].click()
@@ -307,7 +307,7 @@ extension MultplxUITests {
         first.typeText("--verbose")
         settings.buttons["Add argument"].click()
         let second = settings.textFields["mcp-argument-2"]
-        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.existsOrWait(timeout: 5))
         settings.buttons["Remove argument 2"].click()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
         XCTAssertEqual(first.value as? String, "--verbose")
@@ -316,12 +316,12 @@ extension MultplxUITests {
         submit.click()
         // The form can still be focused in the full path editor after choosing a file.
         // Check the reviewed executable independently from the persisted provider files.
-        XCTAssertTrue(settings.staticTexts["inert-server · Local command"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["inert-server · Local command"].existsOrWait(timeout: 5))
         try requirePathControl("Copy executable path", in: settings)
         assertDetailsHidden(["/commands/", "--verbose"], in: settings)
         let title = "Review command and arguments"
         let disclosure = settings.disclosureTriangles[title]
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertTrue(disclosure.existsOrWait(timeout: 5))
         // AppKit reports a frame that includes the title and extends outside the
         // scroll view. Only the chevron at the visible leading edge toggles it.
         let review = settings.scrollViews.containing(.button, identifier: "copy-path").firstMatch
@@ -330,12 +330,12 @@ extension MultplxUITests {
         review.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
             dx: visible.minX - review.frame.minX + 5, dy: visible.midY - review.frame.minY
         )).click()
-        XCTAssertTrue(settings.staticTexts["Argument 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["Argument 1"].existsOrWait(timeout: 5))
         XCTAssertFalse(settings.staticTexts["Argument 2"].exists)
         assertDetailsHidden(["/commands/"], in: settings)
         // Saving used to clear the array while SwiftUI was still rendering these rows.
         submit.click()
-        XCTAssertTrue(settings.staticTexts["Added local-proof."].waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.staticTexts["Added local-proof."].existsOrWait(timeout: 10))
         closeSheet(app, "Done")
         openMCP(in: app)
         let servers = settings.buttons.matching(identifier: "mcp-server-local-proof")
@@ -346,7 +346,7 @@ extension MultplxUITests {
         expect(config, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "argument_count", "argument_count"))
         assertDetailsHidden(["--verbose", "inert-server", "/commands/"], in: sheet)
         for provider in ["Codex", "Claude", "Cursor"] {
-            XCTAssertTrue(sheet.staticTexts[provider + " · Configured"].waitForExistence(timeout: 5), provider)
+            XCTAssertTrue(sheet.staticTexts[provider + " · Configured"].existsOrWait(timeout: 5), provider)
         }
     }
 }

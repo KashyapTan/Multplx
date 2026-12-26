@@ -53,8 +53,8 @@ final class ChatUITests: WorkspaceUITestCase {
 
         clickToolbarButton(appearance)
         selectSettings("settings-messages-square", in: app)
-        XCTAssertTrue(reset.waitForExistence(timeout: 4))
-        XCTAssertTrue(wide.waitForExistence(timeout: 4))
+        XCTAssertTrue(reset.existsOrWait(timeout: 4))
+        XCTAssertTrue(wide.existsOrWait(timeout: 4))
         revealSettingsControl(wide, in: settingsWindow(app), paneAnchor: "chat-font-size")
         wide.click()
         revealSettingsControl(reset, in: settingsWindow(app), paneAnchor: "chat-font-size")
@@ -85,7 +85,7 @@ final class ChatUITests: WorkspaceUITestCase {
 
         clickToolbarButton(appearance)
         selectSettings("settings-messages-square", in: app)
-        XCTAssertTrue(compact.waitForExistence(timeout: 4))
+        XCTAssertTrue(compact.existsOrWait(timeout: 4))
         revealSettingsControl(compact, in: settingsWindow(app), paneAnchor: "chat-font-size")
         compact.click()
         let slider = element("chat-text-size-slider", app)
@@ -109,7 +109,7 @@ final class ChatUITests: WorkspaceUITestCase {
         closeSheet(app)
         clickToolbarButton(appearance)
         selectSettings("settings-messages-square", in: app)
-        XCTAssertTrue(reset.waitForExistence(timeout: 4))
+        XCTAssertTrue(reset.existsOrWait(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
         revealSettingsControl(wide, in: settingsWindow(app), paneAnchor: "chat-font-size")

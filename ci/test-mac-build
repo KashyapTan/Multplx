@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Exercise build.sh's scheduling and failure handling without Xcode or signing.
+set -euo pipefail
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+root=$(cd "$root" && pwd -P)
+mkdir -p "$root/bin" "$root/macos"
+cp macos/build.sh "$root/macos/"
+export PATH="$root/bin:/usr/bin:/bin" MULTPLX_VERSION=1.2.3 MULTPLX_BUILD_NUMBER=1
+export fixture="$root"
+printf '#!/bin/bash\necho 4\n' > "$root/bin/sysctl"
+cat > "$root/bin/swift" <<'SH'
+#!/bin/bash
+set -eu
+if [[ " $* " == *" --show-bin-path "* ]]; then
+  # Stop before any actual signing or packaging. The workspace build must
+  # not replace the standalone host already copied into the staging area.
+  test -f "$fixture/runtime-finished"
+  grep -Fx host dist/.multplx-build.*/Multplx.app/Contents/MacOS/multplx-host
+  touch "$fixture/assembled"
+  exit 23
+fi
+touch "$fixture/swift-started"
+for i in {1..100}; do [[ -f "$fixture/runtime-started" ]] && break; sleep .02; done
+test -f "$fixture/runtime-started"
+touch "$fixture/swift-finished"
+if [[ $failure == swift ]]; then exit 17; fi
+SH
+cat > "$root/bin/cargo" <<'SH'
+#!/bin/bash
+set -eu
+if [[ " $* " == *" --workspace "* ]]; then
+  test "$*" = 'build --release --workspace --locked --bin mx'
+  # Simulate replacement of the shared output to prove staging is isolated.
+  echo workspace > "$CARGO_TARGET_DIR/release/multplx-host"
+  touch "$fixture/runtime-finished"
+  if [[ $failure == workspace ]]; then exit 19; fi
+else
+  touch "$fixture/runtime-started"
+  for i in {1..100}; do [[ -f "$fixture/swift-started" ]] && break; sleep .02; done
+  test -f "$fixture/swift-started"
+  if [[ $failure == host ]]; then exit 18; fi
+  mkdir -p "$CARGO_TARGET_DIR/release"
+  echo host > "$CARGO_TARGET_DIR/release/multplx-host"
+fi
+SH
+chmod +x "$root/bin/"*
+check() {
+  local status=0
+  rm -f "$root/"*-started "$root/"*-finished "$root/assembled"
+  failure=$1 bash "$root/macos/build.sh" --homebrew || status=$?
+  [[ $status == "$2" && -f "$root/swift-finished" ]]
+  if [[ $1 == none ]]; then
+    test -f "$root/assembled"
+  else
+    test ! -e "$root/assembled"
+  fi
+  if [[ $1 == host ]]; then
+    test ! -e "$root/runtime-finished"
+  else
+    test -f "$root/runtime-finished"
+  fi
+  [[ -z $(ls -A "$root/macos/dist") ]]
+}
+check none 23
+check host 18
+check workspace 19
+check swift 17

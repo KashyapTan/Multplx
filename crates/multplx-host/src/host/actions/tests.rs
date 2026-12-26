@@ -8,7 +8,10 @@ fn fixture() -> (TempDir, Host, Target) {
 }
 
 fn fixture_with_message(text: &str) -> (TempDir, Host, Target) {
-    let tmp = tempfile::tempdir().unwrap();
+    fixture_in(tempfile::tempdir().unwrap(), text)
+}
+
+fn fixture_in(tmp: TempDir, text: &str) -> (TempDir, Host, Target) {
     let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
     let mut state = host.store.state().clone();
     state.providers.insert(

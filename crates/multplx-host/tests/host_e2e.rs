@@ -28,7 +28,10 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::with_temp(tempfile::tempdir().unwrap())
+    }
+
+    fn with_temp(temp: tempfile::TempDir) -> Self {
         let path = temp.path().canonicalize().unwrap();
         let controls = path.join(".host-e2e");
         for dir in [&controls, &path.join("home")] {

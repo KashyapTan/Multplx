@@ -9,17 +9,17 @@ extension MultplxUITests {
         let workspace = app.windows["Multplx"]
         let identifiedItem = app.descendants(matching: .any).matching(identifier: "multplx-status-item").firstMatch
         let statusItem = identifiedItem.exists ? identifiedItem : app.statusItems["Multplx"].firstMatch
-        XCTAssertTrue(statusItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(statusItem.existsOrWait(timeout: 5))
         XCTAssertTrue(statusItem.isHittable)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
 
         let helper = try launchOtherApp(windowed: true)
-        XCTAssertTrue(helper.windows["Windowed fixture ready"].waitForExistence(timeout: 8))
+        XCTAssertTrue(helper.windows["Windowed fixture ready"].existsOrWait(timeout: 8))
         XCTAssertTrue(statusItem.isHittable)
         statusItem.click()
         let open = app.buttons["Open workspace"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.existsOrWait(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add invoice payment to checkout")).firstMatch.exists)
         // The borderless NSPanel can have a different AX role than
         // a workspace window. Its content has a stable identifier.
@@ -32,15 +32,15 @@ extension MultplxUITests {
         capture(popup.screenshot(), named: "Multplx menu bar · needs attention")
 
         app.buttons["status-tab-active"].click()
-        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:commerce"].existsOrWait(timeout: 5))
         app.buttons["status-tab-completed"].click()
         let completed = app.buttons["status-task-/sample/Multplx#task:docs"]
-        XCTAssertTrue(completed.waitForExistence(timeout: 5))
+        XCTAssertTrue(completed.existsOrWait(timeout: 5))
         capture(popup.screenshot(), named: "Multplx menu bar · completed work")
         completed.click()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(workspace.existsOrWait(timeout: 5))
         let completedRow = app.buttons["task-row-/sample/Multplx#task:docs"]
-        XCTAssertTrue(completedRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(completedRow.existsOrWait(timeout: 5))
         XCTAssertTrue(completedRow.isSelected)
         XCTAssertTrue(completedRow.label.hasPrefix("Document local setup"))
         let openChat = try taskChatButton(for: completedRow, model: "Provider unknown, Model not reported", in: app)
@@ -63,9 +63,9 @@ extension MultplxUITests {
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
         statusItem.click()
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.existsOrWait(timeout: 5))
         open.click()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(workspace.existsOrWait(timeout: 5))
         XCTAssertEqual(app.windows.matching(identifier: "Multplx").count, 1)
 
         app.typeKey("m", modifierFlags: [.command, .shift])
@@ -79,11 +79,11 @@ extension MultplxUITests {
     func testMenuBarActivityStaysInTheOtherAppsFullscreenSpace() async throws {
         let app = try await launch(demo: true)
         let statusItem = app.statusItems["Multplx"].firstMatch
-        XCTAssertTrue(statusItem.waitForExistence(timeout: 5))
+        XCTAssertTrue(statusItem.existsOrWait(timeout: 5))
         let menuX = statusItem.frame.midX
         let helper = try launchOtherApp(windowed: false)
         let fullscreen = helper.windows["Fullscreen fixture ready"]
-        XCTAssertTrue(fullscreen.waitForExistence(timeout: 12))
+        XCTAssertTrue(fullscreen.existsOrWait(timeout: 12))
         let helperID = "com.kashyaptan.multplx.fullscreen-fixture"
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
 
@@ -100,7 +100,7 @@ extension MultplxUITests {
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed)
         click(at: statusItem)
         let open = app.buttons["Open workspace"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.existsOrWait(timeout: 5))
         XCTAssertTrue(open.isHittable)
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
         let bundleID = "com.kashyaptan.multplx.tests"
@@ -120,7 +120,7 @@ extension MultplxUITests {
                        "WindowServer did not show the activity popup in the fullscreen window's display")
 
         click(at: app.buttons["status-tab-completed"])
-        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:docs"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["status-task-/sample/Multplx#task:docs"].existsOrWait(timeout: 5))
         XCTAssertEqual(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, helperID)
 
         fullscreen.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.8)).click()
@@ -520,7 +520,7 @@ extension MultplxUITests {
         closeSheet(app, "Close tasks")
         app.typeKey("0", modifierFlags: .command)
         XCTAssertEqual(tab.frame.width, originalTabWidth, accuracy: 2)
-        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        XCTAssertTrue(response.existsOrWait(timeout: 5))
         XCTAssertEqual(response.frame.height, originalHeight, accuracy: 1)
         XCTAssertEqual(composer.value as? String, "Keep this draft")
         assertWorkspaceActions(in: app)
@@ -579,7 +579,7 @@ extension MultplxUITests {
         XCTAssertFalse(element("composer-pending", app).exists)
         noAgentTerminal(app)
         let editor = window.textViews["chat-composer"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.existsOrWait(timeout: 5))
         try requireForeground()
         capture(window.screenshot(), named: "Chat · first launch in an isolated workspace")
         // Set up later gives the empty editor keyboard focus. Typing
@@ -605,7 +605,7 @@ extension MultplxUITests {
         XCTAssertTrue(try codexOptions(app).isEnabled)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
         try setUpLater(app)
-        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        XCTAssertTrue(connect.existsOrWait(timeout: 5))
         XCTAssertFalse(welcome.exists)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
         XCTAssertEqual(editor.value as? String, "Keep this as a draft")
@@ -616,7 +616,7 @@ extension MultplxUITests {
         try requireForeground()
         checkSettingsWindow(app)
         selectSettings("settings-rotate-cw", in: app)
-        XCTAssertTrue(app.staticTexts["Workspace connected · foreground"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Workspace connected · foreground"].existsOrWait(timeout: 5))
         XCTAssertFalse(app.buttons["Copy launcher path"].exists)
         XCTAssertFalse(app.buttons["Install Multplx"].exists)
         try requireForeground()
@@ -628,7 +628,7 @@ extension MultplxUITests {
         closeSheet(app, "Done")
         try requireForeground()
         app.typeKey("3", modifierFlags: .command)
-        XCTAssertTrue(app.staticTexts["No active tasks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No active tasks"].existsOrWait(timeout: 5))
         try requireForeground()
         closeSheet(app, "Close tasks")
         try requireForeground()
@@ -651,7 +651,7 @@ extension MultplxUITests {
         gear.click()
         let sheet = settingsWindow(app)
         selectSettings("settings-rotate-cw", in: app)
-        try requireSetup(sheet.staticTexts["Workspace offline"].waitForExistence(timeout: 8), "Missing offline status")
+        try requireSetup(sheet.staticTexts["Workspace offline"].existsOrWait(timeout: 8), "Missing offline status")
         XCTAssertFalse(element("workspace-first-setup", app).exists)
         XCTAssertFalse(app.buttons["provider-open-login"].exists)
         selectSettings("settings-models", in: app)
@@ -681,7 +681,7 @@ extension MultplxUITests {
         try await peer("finish-wait")
         try await waitForEvent("terminal")
         let item = app.statusItems["Multplx"].firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        XCTAssertTrue(item.existsOrWait(timeout: 5))
         item.click()
         button("Open workspace", app).click()
         try received("wait", in: app)
@@ -1125,7 +1125,7 @@ extension MultplxUITests {
         let artifact = panel.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "agent-file-\(key)#"
         )).element
-        try requireSetup(artifact.waitForExistence(timeout: 8), "Missing artifact for the selected leaf task")
+        try requireSetup(artifact.existsOrWait(timeout: 8), "Missing artifact for the selected leaf task")
         try requireSetup(artifact.isEnabled && artifact.label == "Research complete, Evidence",
                          "The selected worker's verified report is unavailable")
         try requireSetup(artifact.isHittable && panel.frame.contains(artifact.frame) && ownsForeground(app),
@@ -1133,7 +1133,7 @@ extension MultplxUITests {
         artifact.click()
         let reader = app.windows["Multplx"].sheets.containing(.button, identifier: "Close preview").element
         let report = NSPredicate(format: "value CONTAINS %@", "Verified leaf report")
-        try requireSetup(reader.staticTexts.matching(report).firstMatch.waitForExistence(timeout: 8),
+        try requireSetup(reader.staticTexts.matching(report).firstMatch.existsOrWait(timeout: 8),
                          "Missing verified leaf report in preview")
         reader.buttons["Done"].click()
         try requireSetup(reader.waitForNonExistence(timeout: 5), "Leaf preview remained open")
@@ -1183,7 +1183,7 @@ extension MultplxUITests {
         )).element
         XCTAssertTrue(queue.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@", "Research complete"
-        )).element.waitForExistence(timeout: 5))
+        )).element.existsOrWait(timeout: 5))
         XCTAssertFalse(queue.buttons["queue-edit-1"].exists)
         XCTAssertFalse(queue.buttons["queue-delete-1"].exists)
         try await observed(["delegate", "coordinate", "investigate"])
@@ -1284,7 +1284,7 @@ extension MultplxUITests {
         XCTAssertFalse(app.buttons["chat-resume"].exists)
         try await observed(["no-ack"])
         recover.click()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.existsOrWait(timeout: 5))
         confirm.click()
         button("Open recovered conversation", app).click()
         let resumed = button("chat-resume", app)
@@ -1330,13 +1330,13 @@ extension MultplxUITests {
         let dismissed = try await observed(["delegate", "coordinate", "investigate"])
         XCTAssertFalse(dismissed.contains { $0.name == "turn/interrupt" })
         review.click()
-        try requireSetup(confirm.waitForExistence(timeout: 5), "Team stop review did not reopen")
+        try requireSetup(confirm.existsOrWait(timeout: 5), "Team stop review did not reopen")
         sheet.buttons["Cancel"].click()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         let cancelled = try await peer()
         XCTAssertFalse(cancelled.contains { $0.name == "turn/interrupt" })
         review.click()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.existsOrWait(timeout: 5))
         confirm.click()
         try await waitForEvent("terminal", count: 2)
         let events = try await observed(["delegate", "coordinate", "investigate"])
@@ -1369,11 +1369,11 @@ extension MultplxUITests {
         func review() -> XCUIElement {
             openTaskActions(in: app)
             let transfer = element("agent-transfer", app)
-            XCTAssertTrue(transfer.waitForExistence(timeout: 5))
+            XCTAssertTrue(transfer.existsOrWait(timeout: 5))
             revealSettingsControl(transfer, in: agentWindow(app), paneAnchor: "agent-check-delivery")
             transfer.click()
             let lead = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Lead · ")).firstMatch
-            XCTAssertTrue(lead.waitForExistence(timeout: 5))
+            XCTAssertTrue(lead.existsOrWait(timeout: 5))
             lead.click()
             return button("agent-confirm-transfer", app)
         }
@@ -1392,7 +1392,7 @@ extension MultplxUITests {
         XCTAssertTrue(confirm.isEnabled)
         confirm.click()
         let stale = app.staticTexts["The assignment or owner changed. Reopen this agent to see its current conversation."]
-        XCTAssertTrue(stale.waitForExistence(timeout: 8))
+        XCTAssertTrue(stale.existsOrWait(timeout: 8))
         button("graph-message-recipient", app).click()
         XCTAssertFalse(button("Center this agent", app).isEnabled)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])

@@ -12,19 +12,19 @@ extension MultplxUITests {
             let total = settings.buttons.matching(NSPredicate(
                 format: "label == %@ AND value == %@", "Tokens", count.formatted()
             )).firstMatch
-            XCTAssertTrue(total.waitForExistence(timeout: 10), "Expected a total of \(count) tokens")
+            XCTAssertTrue(total.existsOrWait(timeout: 10), "Expected a total of \(count) tokens")
         }
-        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 30 days."].waitForExistence(timeout: 8))
+        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 30 days."].existsOrWait(timeout: 8))
         settings.buttons["usage-period-7"].click()
-        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 7 days."].existsOrWait(timeout: 5))
         settings.buttons["Refresh local usage"].click()
         settings.buttons["usage-period-14"].click()
-        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 14 days."].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 14 days."].existsOrWait(timeout: 5))
         XCTAssertFalse(settings.buttons["usage-period-90"].exists)
         XCTAssertFalse(settings.popUpButtons["usage-provider"].exists)
         settings.buttons["usage-period-30"].click()
         let empty = settings.staticTexts["No activity recorded in the last 30 days."]
-        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertTrue(empty.existsOrWait(timeout: 5))
 
         let choose = settings.buttons["usage-cursor-import"]
         XCTAssertTrue(choose.wait(for: \.isEnabled, toEqual: true, timeout: 8))
@@ -32,7 +32,7 @@ extension MultplxUITests {
         choose.click()
         try chooseSettingsItem("mismatch.csv", in: exports, app: app)
         let error = settings.staticTexts["Couldn’t import Cursor usage. Choose a dashboard CSV with activity in the last 90 days."]
-        XCTAssertTrue(error.waitForExistence(timeout: 8))
+        XCTAssertTrue(error.existsOrWait(timeout: 8))
         XCTAssertTrue(empty.exists)
         XCTAssertTrue(choose.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         XCTAssertTrue(choose.isHittable)
@@ -45,13 +45,13 @@ extension MultplxUITests {
         reviewWindow(app, named: "P19 Usage")
         settings.buttons["Tokens"].click()
         let day = settings.staticTexts[36_000.formatted() + " tokens"]
-        XCTAssertTrue(day.waitForExistence(timeout: 5))
+        XCTAssertTrue(day.existsOrWait(timeout: 5))
         let previous = button("Previous day", app)
         revealSettingsControl(previous, in: settings, paneAnchor: "usage-period-7")
         previous.click()
-        XCTAssertTrue(settings.staticTexts["No recorded activity"].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["No recorded activity"].existsOrWait(timeout: 5))
         button("Next day", app).click()
-        XCTAssertTrue(day.waitForExistence(timeout: 5))
+        XCTAssertTrue(day.existsOrWait(timeout: 5))
         revealSettingsControl(settings.buttons["usage-period-7"], in: settings)
         settings.buttons["usage-period-7"].click()
         expectTokens(36_000)
@@ -63,7 +63,7 @@ extension MultplxUITests {
         let clear = settings.buttons["Clear import"]
         revealSettingsControl(clear, in: settings, paneAnchor: "usage-period-7")
         clear.click()
-        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        XCTAssertTrue(empty.existsOrWait(timeout: 5))
         XCTAssertFalse(clear.exists)
     }
 }

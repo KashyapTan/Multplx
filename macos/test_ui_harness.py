@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -42,6 +43,15 @@ class SelectionTests(unittest.TestCase):
             self.assertIn(f"path = {source.name};", project)
 
     def test_selectors_partition_all_workspace_methods_including_future_additions(self):
+        for event in (None, "pull_request", "push", "other"):
+            with self.subTest(event=event), patch.dict(os.environ):
+                if event is None:
+                    os.environ.pop("GITHUB_EVENT_NAME", None)
+                else:
+                    os.environ["GITHUB_EVENT_NAME"] = event
+                self.check_partition(10 if event == "push" else 22)
+
+    def check_partition(self, lead):
         suites = results.inventory(Path(__file__).parent / "UITests")
         for count in range(3):
             if count:
@@ -49,6 +59,7 @@ class SelectionTests(unittest.TestCase):
             parts = results.shards(suites)
             self.assertEqual(set(parts), {"workspace-1", "workspace-2", "chat"})
             self.assertEqual(parts["chat"], suites["chat"])
+            self.assertEqual(len(parts["workspace-1"]), (len(suites["workspace"]) + lead) // 2)
             self.assertEqual(parts, results.shards(dict(suites, workspace=suites["workspace"][::-1])))
             prefix = "MultplxUITests/MultplxUITests/"
             names = {prefix + method[:-2] for method in suites["workspace"]}

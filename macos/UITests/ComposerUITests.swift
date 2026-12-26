@@ -87,7 +87,7 @@ extension ChatUITests {
         expect(editor, NSPredicate(format: "value == %@", "last"))
         draft("discard these edits", in: app)
         button("queue-cancel", app).click()
-        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.existsOrWait(timeout: 5))
         first.click()
         expect(editor, NSPredicate(format: "value == %@", "first"))
         draft("revised", in: app)
@@ -382,7 +382,7 @@ extension ChatUITests {
         }
         try attachFiles()
         let chooser = app.windows["Multplx"].sheets["open-panel"]
-        XCTAssertTrue(chooser.waitForExistence(timeout: 8))
+        XCTAssertTrue(chooser.existsOrWait(timeout: 8))
         let cancel = try alertButton("Cancel", in: chooser.buttons)
         XCTAssertEqual(cancel.identifier, "CancelButton")
         cancel.click()
@@ -391,7 +391,7 @@ extension ChatUITests {
         XCTAssertFalse(element("draft-attachments", app).exists)
         try attachFiles()
         try chooseSettingsItem("note.txt", in: try settingsRoot(), app: app)
-        XCTAssertTrue(element("draft-attachments", app).waitForExistence(timeout: 5))
+        XCTAssertTrue(element("draft-attachments", app).existsOrWait(timeout: 5))
         XCTAssertEqual(element("chat-composer", app).value as? String, "Review invoice")
         let beforeSend = try await observed([])
         XCTAssertFalse(beforeSend.contains { ["app/list", "app/installed", "skills/list"].contains($0.name) })
@@ -423,7 +423,7 @@ extension ChatUITests {
         }
         edit.click()
         let editor = element("chat-message-edit-draft", app)
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(editor.existsOrWait(timeout: 5))
         XCTAssertFalse(button("chat-message-action-send", app).isEnabled)
         editor.click()
         editor.typeKey("a", modifierFlags: .command)
@@ -549,12 +549,12 @@ extension ChatUITests {
         XCTAssertEqual(expand.frame.maxX + 6, composerBounds.maxX, accuracy: 2)
         editor.click()
         paste(fileItem(clipboardFile), in: app)
-        XCTAssertTrue(app.buttons["Remove note.txt"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Remove note.txt"].existsOrWait(timeout: 8))
 
         let removed = fixture.appendingPathComponent("Remove me.txt")
         paste(fileItem(removed), in: app)
         let removeButton = app.buttons["Remove Remove me.txt"]
-        XCTAssertTrue(removeButton.waitForExistence(timeout: 8))
+        XCTAssertTrue(removeButton.existsOrWait(timeout: 8))
         removeButton.click()
         XCTAssertFalse(removeButton.exists)
 
@@ -564,16 +564,16 @@ extension ChatUITests {
         editor.click()
         paste(image, in: app)
         let preview = app.buttons["Preview Pasted Image.png"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertTrue(preview.existsOrWait(timeout: 8))
         preview.click()
         let previewImage = element("attachment-image-preview", app)
-        XCTAssertTrue(previewImage.waitForExistence(timeout: 5))
+        XCTAssertTrue(previewImage.existsOrWait(timeout: 5))
         captureComposer(app, named: "Chat attachment chips and image preview")
         app.buttons["attachment-preview-close"].click()
         XCTAssertTrue(previewImage.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Remove Pasted Image.png"].exists)
         preview.click()
-        XCTAssertTrue(previewImage.waitForExistence(timeout: 5))
+        XCTAssertTrue(previewImage.existsOrWait(timeout: 5))
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertFalse(previewImage.exists)
 
@@ -659,7 +659,7 @@ extension ChatUITests {
         try received(brief, in: app)
         inspectTask(app)
         let search = app.textFields["task-search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.existsOrWait(timeout: 5))
         let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-row-"))
         XCTAssertTrue(cards.firstMatch.existsOrWait(timeout: 5))
         XCTAssertEqual(cards.count, 1)
@@ -841,11 +841,11 @@ extension ChatUITests {
         selectSettings("settings-folders", in: app)
         button("Add project", app).click()
         let path = app.textFields["projects-input"]
-        XCTAssertTrue(path.waitForExistence(timeout: 5))
+        XCTAssertTrue(path.existsOrWait(timeout: 5))
         path.click()
         path.typeText(try settingsRoot() + "/Local Checkouts/store-web")
         button("Register", app).click()
-        XCTAssertTrue(settingsWindow(app).staticTexts["1 result"].waitForExistence(timeout: 10))
+        XCTAssertTrue(settingsWindow(app).staticTexts["1 result"].existsOrWait(timeout: 10))
         XCTAssertTrue(settingsWindow(app).buttons["Manage store-web"].exists)
         closeSheet(app, "Done")
         // Set up both independent requests before composing the private draft.
@@ -853,7 +853,7 @@ extension ChatUITests {
         for name in ["First", "Second"] {
             try createTask("permission", name: name, in: app, project: "store-web")
             selectWorker(name, in: app)
-            XCTAssertTrue(element("chat-prompt", app).waitForExistence(timeout: 12))
+            XCTAssertTrue(element("chat-prompt", app).existsOrWait(timeout: 12))
             XCTAssertFalse(element("chat-answer-field", app).exists)
             XCTAssertFalse(app.buttons["chat-choice-0"].exists)
             closeSheet(app)
