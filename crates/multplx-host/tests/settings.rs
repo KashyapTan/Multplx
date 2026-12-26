@@ -7,6 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "fixtures/reviewed_paths.rs"]
+mod reviewed_paths;
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -15,7 +18,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::with_temp(tempfile::tempdir().unwrap())
+    }
+    fn with_temp(tmp: tempfile::TempDir) -> Self {
         let root = tmp.path().canonicalize().unwrap().join("host");
         private_directory(&root).unwrap();
         let profiles = root.join("artifacts/providers");
@@ -215,7 +220,7 @@ fn explicit_skill_selection_is_bound_to_approved_content_and_checkout() {
 #[test]
 fn explicit_codex_enablement_checks_executable_fingerprint_and_activation_revision() {
     use std::os::unix::fs::PermissionsExt;
-    let f = Fixture::new();
+    let f = Fixture::with_temp(reviewed_paths::tempdir());
     let exe = f.root.parent().unwrap().join("never-execute");
     fs::write(&exe, b"inert fixture").unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();

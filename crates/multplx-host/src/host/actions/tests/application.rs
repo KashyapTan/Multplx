@@ -1,6 +1,13 @@
 //! One controlled owner exercises both the app pipe and provider tool routes.
 use super::*;
 
+#[path = "../../../../tests/fixtures/reviewed_paths.rs"]
+mod reviewed_paths;
+
+fn reviewed_path_fixture() -> (TempDir, Host, Target) {
+    fixture_in(reviewed_paths::tempdir(), "Delegate")
+}
+
 fn app(host: &mut Host, id: &str, input: Value) -> Result<Reply, String> {
     let target = host.store.state().chats[MAIN].agent.target.clone();
     let bytes = serde_json::to_vec(&json!({"v":VERSION,"id":id,"target":target,"op":"settings",
@@ -461,7 +468,7 @@ fn role_defaults_recheck_effort_and_verified_account_before_applying() {
 
 #[test]
 fn mcp_and_skill_proposals_use_workspace_managers_and_filter_results() {
-    let (tmp, mut host, main) = fixture();
+    let (tmp, mut host, main) = reviewed_path_fixture();
     let server = json!({"targets":["codex"],"transport":"stdio","name":"fixture","command":"/private/never-run"});
     let mut bad = server.clone();
     bad["args"] = json!(["--secret", "not-a-real-secret"]);
@@ -659,7 +666,7 @@ fn approved_notifications_and_refresh_are_distinct_requests() {
 #[test]
 fn mcp_enablement_binds_the_host_review_pin_and_keeps_it_private() {
     use std::os::unix::fs::PermissionsExt;
-    let (tmp, mut host, main) = fixture();
+    let (tmp, mut host, main) = reviewed_path_fixture();
     let executable = tmp.path().canonicalize().unwrap().join("never-run");
     std::fs::write(&executable, b"inert").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -744,7 +751,7 @@ fn mcp_enablement_binds_the_host_review_pin_and_keeps_it_private() {
 
 #[test]
 fn file_review_binds_the_real_service_target_and_entire_saved_audience() {
-    let (_tmp, mut host, main) = fixture();
+    let (_tmp, mut host, main) = reviewed_path_fixture();
     let home = host.home.join("artifacts/test-user");
     crate::store::private_directory(&home).unwrap();
     std::fs::create_dir(home.join(".codex")).unwrap();
@@ -869,7 +876,7 @@ fn explicit_read_only_pin_and_resume_are_bound_to_the_reviewed_scope() {
 
 #[test]
 fn local_authoring_pins_the_script_and_requires_one_explicit_choice() {
-    let (tmp, mut host, main) = fixture();
+    let (tmp, mut host, main) = reviewed_path_fixture();
     let home = host.home.join("artifacts/test-user");
     crate::store::private_directory(&home).unwrap();
     let cwd = tmp.path().canonicalize().unwrap().join("local");
@@ -1062,7 +1069,7 @@ fn active_native_items_lead_bounded_tool_pages_past_2048_entries() {
 
 #[test]
 fn skill_edits_review_literal_references_and_never_record_credentials() {
-    let (tmp, mut host, main) = fixture();
+    let (tmp, mut host, main) = reviewed_path_fixture();
     let source = tmp.path().join("source");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(
