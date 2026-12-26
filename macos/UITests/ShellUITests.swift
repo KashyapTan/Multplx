@@ -543,8 +543,7 @@ extension MultplxUITests {
         try inspectCodexOptions(app)
         XCTAssertTrue(welcome.exists)
         XCTAssertTrue(element("provider-setup", app).exists)
-        let status = element("provider-setup-status", app)
-        XCTAssertEqual(status.value as? String ?? status.label, "Codex CLI missing")
+        try requireMissingCLI("Codex", in: window)
         let check = window.buttons["provider-check-again"]
         try requireSetup(check.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing installation rescan")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
@@ -895,12 +894,38 @@ extension MultplxUITests {
         let answer = button("chat-answer", app)
         expect(answer, NSPredicate(format: "enabled == true"))
         try requireSetup(answer.isHittable, "Researcher answer is unavailable")
+        // Preserve the exact prompt and localized event time. Ignore the
+        // composer, including its Monday choice and its unsent draft.
+        func questionText(_ detail: XCUIElement) throws -> [(id: String, text: String)] {
+            func collect(_ node: any XCUIElementSnapshot) -> [(id: String, text: String)] {
+                guard node.identifier != "orbit-inbox-answer", node.elementType != .button else { return [] }
+                if node.elementType != .staticText { return node.children.flatMap(collect) }
+                let text = node.value as? String ?? node.label
+                return [(node.identifier, text.split(whereSeparator: \.isWhitespace).joined(separator: " "))]
+            }
+            return collect(try detail.snapshot())
+        }
+        let prompt = try questionText(inboxDetail(app)).map(\.text).joined(separator: " ")
+        let question = "Choose the release date"
+        try requireSetup(prompt == question || prompt.hasPrefix(question + " "), "Missing Researcher prompt")
         answer.click()
         try await waitForEvent("terminal", count: 3)
         returnedToInbox(app, category: "All events")
         XCTAssertTrue(reply.waitForNonExistence(timeout: 8))
-        let history = element("orbit-inbox-reply-history", app)
-        expect(history, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Monday", "Monday"))
+        expect(row, NSPredicate(format: "identifier == %@ AND value == %@ AND label BEGINSWITH %@",
+                                questionID, "Expanded", "Researcher, " + question + ", Question · Answer acknowledged"))
+        let history = try questionText(inboxDetail(app))
+        let expected = prompt + " Monday Answer acknowledged"
+        XCTAssertEqual(history.map(\.text).joined(separator: " "), expected)
+        // AppKit may coalesce consecutive static text into a single node,
+        // dropping the answer ID. Only accept the complete joined response.
+        let replies = history.filter { $0.id == "orbit-inbox-reply-history" }
+        if replies.isEmpty {
+            XCTAssertTrue(history.count == 1 && history.first?.text == expected, "Missing grouped answer")
+        } else {
+            XCTAssertEqual(replies.count, 1)
+            XCTAssertTrue(["Monday", "Monday Answer acknowledged", expected].contains(replies[0].text))
+        }
         XCTAssertFalse(answer.exists)
         closeSheet(app, "orbit-inbox-close")
         selectWorker("Researcher", in: app)

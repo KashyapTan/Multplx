@@ -376,9 +376,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         draft("Keep this draft", in: app)
         try openHomeProviderReview(app)
         try inspectCodexOptions(app)
-        let status = element("provider-setup-status", app)
-        XCTAssertTrue(status.existsOrWait(timeout: 8))
-        XCTAssertEqual(status.value as? String ?? status.label, "Codex CLI missing")
+        try requireMissingCLI("Codex", in: app.windows["Multplx"])
         reviewWindow(app, named: "Deferred provider review after relaunch")
         try setUpLater(app)
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep this draft")
@@ -1113,13 +1111,19 @@ class WorkspaceUITestCase: XCTestCase {
                              file: StaticString = #filePath, line: UInt = #line) {
         // Match the unique directory component even if the system resolves /tmp
         // to /private/tmp. Identifiers may contain routes and are not UI text.
-        let hidden = NSCompoundPredicate(orPredicateWithSubpredicates: ([caseDirectory] + fragments).map {
-            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", $0, $0, $0)
-        })
-        XCTAssertFalse(container.staticTexts.matching(hidden).firstMatch.exists,
-                       "Unexpected details in text", file: file, line: line)
-        XCTAssertFalse(container.buttons.matching(hidden).firstMatch.exists,
-                       "Unexpected details in a control", file: file, line: line)
+        // AppKit can group text under a parent and expose non-string
+        // checkbox values. Check labels and string values locally for
+        // every role without including sensitive content in failures.
+        let hidden = [caseDirectory] + fragments
+        func exposesDetails(_ node: any XCUIElementSnapshot) -> Bool {
+            let fields = [node.label, node.title, node.value as? String].compactMap { $0 }
+            return fields.contains { text in hidden.contains { text.contains($0) } }
+                || node.children.contains(where: exposesDetails)
+        }
+        guard let snapshot = try? container.snapshot() else {
+            return XCTFail("Could not inspect accessibility details", file: file, line: line)
+        }
+        XCTAssertFalse(exposesDetails(snapshot), "Unexpected details in the interface", file: file, line: line)
     }
 
     func fixtureValue(_ key: String) throws -> String {
@@ -1304,6 +1308,7 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertFalse(window.buttons["chat-connect"].exists)
         XCTAssertFalse(element("provider-setup-status", app).exists)
         XCTAssertFalse(element("provider-setup-detail", app).exists)
+        XCTAssertFalse(element("provider-setup-diagnostics", app).exists)
         XCTAssertFalse(element("home-provider-review", app).exists)
         return action
     }
@@ -1320,6 +1325,9 @@ class WorkspaceUITestCase: XCTestCase {
         try requireSetup(later.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing review dismissal")
         XCTAssertTrue(window.frame.contains(review.frame))
         XCTAssertTrue(review.frame.contains(later.frame))
+        XCTAssertFalse(action.exists)
+        XCTAssertFalse(element("chat-composer", app).exists)
+        XCTAssertFalse(element("chat-composer-send", app).exists)
         XCTAssertFalse(element("workspace-first-setup", app).exists)
         XCTAssertFalse(window.sheets.firstMatch.exists)
     }
@@ -1402,12 +1410,11 @@ class WorkspaceUITestCase: XCTestCase {
             .matching(NSPredicate(format: "label == %@ OR title == %@", action, action)).element
         try requireSetup(connect.existsOrWait(timeout: 18), "Missing reviewed account action " + action)
         try requireSetup(connect.isEnabled && connect.isHittable, "Account action is unavailable")
-        let terms = window.staticTexts.matching(identifier: "provider-setup-detail")
-            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@",
-                                  "existing billing settings", "existing billing settings")).firstMatch
-        try requireSetup(terms.exists, "Missing CLI and billing consent")
+        let terms = try providerNotice(in: window, above: connect, panel: panel)
+        try requireSetup(terms.contains("CLI account, settings and integrations") &&
+                         terms.contains("existing billing settings") && terms.contains("hooks can run commands"),
+                         "Missing CLI, billing or hook consent")
         XCTAssertTrue(panel.frame.contains(connect.frame))
-        XCTAssertTrue(panel.frame.contains(terms.frame))
         XCTAssertFalse(window.buttons["provider-private-sign-in"].exists)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
         try await waitForEvent("account/read")
@@ -1467,9 +1474,15 @@ class WorkspaceUITestCase: XCTestCase {
         save.click()
         try requireSetup(save.waitForNonExistence(timeout: 8), "Model editor remained open")
         try requireSetup(row.existsOrWait(timeout: 8), "Current model row disappeared")
-        try requireSetup((row.value as? String)?.contains("fixture") == true, "Fixture model was not saved")
+        // A different provider, an account review or a similarly named
+        // model must not satisfy setup. An effort can follow the model.
+        let saved = (row.value as? String)?.components(separatedBy: " · ") ?? []
+        try requireSetup(saved.prefix(2).elementsEqual(["Codex", "fixture"]), "Codex fixture model was not saved")
         closeSheet(app, "Done")
         try requireSetup(window.textViews["chat-composer"].existsOrWait(timeout: 5), "Editor did not return")
+        let composerModel = element("chat-composer-model", app)
+        try requireSetup(composerModel.existsOrWait(timeout: 5) && composerModel.value as? String == "fixture",
+                         "Home did not reflect the selected model")
         try await observed([])
     }
 

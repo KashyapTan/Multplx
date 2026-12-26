@@ -1,6 +1,46 @@
 import AppKit
 import XCTest
 
+extension WorkspaceUITestCase {
+    // SwiftUI may join consecutive text into one AXStaticText carrying only
+    // the first identifier. Read the displayed provider rows in AX order,
+    // never an unrelated label elsewhere in the window or a hidden copy.
+    @MainActor
+    func providerNotice(in window: XCUIElement, above action: XCUIElement, panel: XCUIElement? = nil) throws -> String {
+        let identifiers: Set<String> = [
+            "provider-setup-status", "provider-setup-diagnostics", "provider-setup-introduction",
+            "provider-setup-access", "provider-setup-detail", "provider-setup-workspace"
+        ]
+        let bounds = (panel ?? window).frame
+        let limit = action.frame.minY
+        var rows: [String] = []
+        @MainActor func collect(_ node: any XCUIElementSnapshot) throws {
+            if node.elementType == .staticText && identifiers.contains(node.identifier) {
+                try requireSetup(!node.frame.isEmpty && bounds.contains(node.frame) && node.frame.maxY <= limit,
+                                 "Provider notice clipped or outside its review")
+                rows.append(node.value as? String ?? node.label)
+            }
+            for child in node.children { try collect(child) }
+        }
+        try collect(window.snapshot())
+        return rows.joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    @MainActor
+    func requireMissingCLI(_ name: String, in window: XCUIElement) throws {
+        let missing = name + " CLI missing"
+        let status = window.staticTexts["provider-setup-status"]
+        expect(status, NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", missing, missing), timeout: 18)
+        let message = try providerNotice(in: window, above: window.buttons["chat-connect"])
+        try requireSetup(message.hasPrefix(missing + " ") && message.contains("Install the official CLI"),
+                         "Missing provider installation guidance")
+        if name == "Cursor Agent" {
+            try requireSetup(message.contains("may replace the agent and cursor-agent commands"),
+                             "Missing command replacement warning")
+        }
+    }
+}
+
 extension MultplxUITests {
     @MainActor @objc
     func testModelChoicesSurviveWorkerCompletionAndStartOneBatchFromInbox() async throws {
@@ -196,32 +236,30 @@ extension MultplxUITests {
     @MainActor
     private func reviewFirstRunTerms(_ provider: String, in app: XCUIApplication, signedOut: Bool = false) throws {
         let window = app.windows["Multplx"]
-        let action = window.buttons["chat-connect"]
-        let access = window.staticTexts["provider-setup-access"]
-        let billing = window.staticTexts["provider-setup-detail"]
-        let workspace = window.staticTexts["provider-setup-workspace"]
-        try requireSetup(access.existsOrWait(timeout: 18), "Missing CLI account consent")
+        let name = provider == "claude" ? "Claude Code" : (provider == "cursor" ? "Cursor Agent" : "Codex")
+        let title = (signedOut ? "Sign in to " : "Connect ") + name
+        let action = window.buttons.matching(identifier: "chat-connect")
+            .matching(NSPredicate(format: "label == %@ OR title == %@", title, title)).element
+        try requireSetup(action.existsOrWait(timeout: 18), "Missing provider consent action")
+        let notice = try providerNotice(in: window, above: action)
         if signedOut {
-            let status = window.staticTexts["provider-setup-status"]
-            XCTAssertEqual(status.value as? String ?? status.label, "Signed out of Codex")
-            XCTAssertTrue(window.staticTexts["provider-setup-introduction"].exists)
+            XCTAssertTrue(window.staticTexts["provider-setup-status"].exists)
+            XCTAssertTrue(notice.hasPrefix("Signed out of Codex "))
+            XCTAssertTrue(notice.contains("The official CLI will guide you through sign-in."))
         } else {
             XCTAssertFalse(element("provider-setup-status", app).exists)
             XCTAssertFalse(element("provider-profile-details", app).exists)
         }
-        let grants = access.value as? String ?? access.label
-        XCTAssertTrue(grants.contains("CLI account") && grants.contains("settings") && grants.contains("integrations"))
-        let terms = billing.value as? String ?? billing.label
-        XCTAssertTrue(terms.contains(provider == "cursor" ? "Cursor plan access separately" : "existing billing settings"))
-        XCTAssertEqual(workspace.exists, provider == "codex")
+        XCTAssertTrue(notice.contains("Agents use your CLI account, settings and integrations."))
+        let terms = provider == "cursor" ? "Review Cursor plan access separately after sign-in." :
+            "Your existing billing settings, fees and org policies apply."
+        XCTAssertTrue(notice.contains(terms))
+        XCTAssertEqual(notice.contains("AGENTS.md"), provider == "codex")
         if provider == "codex" {
-            let hooks = workspace.value as? String ?? workspace.label
-            XCTAssertTrue(hooks.contains("AGENTS.md") && hooks.contains("hooks can run commands") && hooks.contains("see prompts"))
-        }
-        for row in [access, billing, workspace] where row.exists {
-            XCTAssertFalse(row.frame.isEmpty)
-            XCTAssertTrue(window.frame.contains(row.frame))
-            XCTAssertLessThanOrEqual(row.frame.maxY, action.frame.minY)
+            XCTAssertTrue(notice.contains("Agents share this workspace and personal AGENTS.md."))
+            XCTAssertTrue(notice.contains("Trusted hooks can run commands and see prompts."))
+        } else {
+            XCTAssertFalse(window.staticTexts["provider-setup-workspace"].exists)
         }
         XCTAssertTrue(action.isHittable)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
@@ -241,18 +279,12 @@ extension MultplxUITests {
             XCTAssertEqual(choice.label.isEmpty ? choice.title : choice.label, name)
             try requireSetup(choice.isHittable && ownsForeground(app), "Unavailable provider selector")
             choice.click()
-            let status = window.staticTexts["provider-setup-status"]
-            let missing = name + " CLI missing"
-            expect(status, NSPredicate(format: "label == %@ OR value == %@", missing, missing), timeout: 18)
+            try requireMissingCLI(name, in: window)
             XCTAssertTrue(choice.isSelected)
             let guide = window.buttons["chat-connect"]
             let title = provider == "cursor" ? "View Cursor installer" : "Installation instructions"
             XCTAssertEqual(guide.label.isEmpty ? guide.title : guide.label, title)
             XCTAssertTrue(guide.isHittable)
-            if provider == "cursor" {
-                let warning = window.staticTexts["provider-setup-detail"]
-                XCTAssertTrue((warning.value as? String ?? warning.label).contains("may replace"))
-            }
             XCTAssertTrue(window.buttons["provider-check-again"].isHittable)
             XCTAssertTrue(window.menuButtons["provider-more-options"].isHittable)
             XCTAssertTrue(window.buttons["provider-setup-later"].isHittable)
@@ -328,7 +360,9 @@ extension MultplxUITests {
         cursor.click()
         XCTAssertTrue(try checked(claude))
         XCTAssertTrue(try checked(cursor))
-        XCTAssertTrue(window.staticTexts["Review Cursor plan access separately after connecting."].exists)
+        let warning = "Review Cursor plan access separately after connecting."
+        XCTAssertTrue(window.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", warning, warning)).firstMatch.exists)
         expect(connect, NSPredicate(format: "label == %@ OR title == %@", "Connect 3 accounts", "Connect 3 accounts"))
         let preview = try await observed([])
         XCTAssertTrue(preview.contains { $0.name == "account/read" })
@@ -342,11 +376,15 @@ extension MultplxUITests {
         let plan = window.buttons["provider-cursor-plan-on"]
         try requireSetup(plan.existsOrWait(timeout: 30) && plan.isEnabled, "Missing separate Cursor plan approval")
         XCTAssertEqual(plan.label.isEmpty ? plan.title : plan.label, "Use my Cursor plan")
-        let terms = window.staticTexts["provider-setup-detail"]
-        let notice = terms.value as? String ?? terms.label
-        XCTAssertTrue(notice.contains("team policies") && notice.contains("may incur charges"))
         XCTAssertFalse(window.textViews["chat-composer"].exists)
         revealSettingsControl(plan, in: window)
+        // The combined account review can join this text with the Cursor heading.
+        let charges = "Cursor bills this account under its current plan and team policies. " +
+            "Usage beyond included limits may incur charges."
+        let terms = window.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", charges, charges)).element
+        try requireSetup(terms.exists && !terms.frame.isEmpty && window.frame.contains(terms.frame) &&
+                         terms.frame.maxY <= plan.frame.minY, "Missing Cursor plan and usage charges")
         try checkSetupPrivacy(in: window)
         reviewWindow(app, named: "R18 Review Cursor plan")
         try requireSetup(ownsForeground(app), "Lost foreground before controlled plan approval")
@@ -400,16 +438,17 @@ extension MultplxUITests {
         reviewWindow(app, named: "R18 Sign-in handoff")
         cancel.click()
         try await waitForEvent("account/login/cancel")
-        let cancelled = window.staticTexts.matching(identifier: "provider-setup-diagnostics")
-            .matching(NSPredicate(format: "label == %@ OR value == %@",
-                                  "Connection cancelled.", "Connection cancelled.")).firstMatch
-        try requireSetup(cancelled.existsOrWait(timeout: 8), "Cancellation was not confirmed")
+        let check = window.buttons.matching(identifier: "chat-connect")
+            .matching(NSPredicate(format: "label == %@ OR title == %@", "Check account", "Check account")).element
+        try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled && check.isHittable,
+                         "Cancellation should require a new account check")
+        let cancelled = try providerNotice(in: window, above: check)
+        try requireSetup(window.staticTexts["provider-setup-status"].exists &&
+                         cancelled == "Codex installed Connection cancelled.", "Cancellation was not confirmed")
         XCTAssertTrue(welcome.exists)
         XCTAssertFalse(browser.exists)
         XCTAssertFalse(cancel.exists)
-        let check = window.buttons.matching(identifier: "chat-connect")
-            .matching(NSPredicate(format: "label == %@ OR title == %@", "Check account", "Check account")).element
-        try requireSetup(check.existsOrWait(timeout: 5) && check.isEnabled, "Cancellation should require a new account check")
+        try checkSetupPrivacy(in: window)
         reviewWindow(app, named: "R18 Canceled connection")
         check.click()
         try requireSetup(retry.existsOrWait(timeout: 8), "Signed-out CLI must offer a new sign-in after cancellation")
@@ -461,6 +500,7 @@ extension MultplxUITests {
         XCTAssertFalse(browser.exists)
         XCTAssertFalse(cancel.exists)
         let events = try await observed([])
+        XCTAssertEqual(events.filter { $0.name == "cancel-matched" }.map(\.session), [firstLogin.session])
         XCTAssertEqual(events.filter { $0.name.hasPrefix("account/login/") }.map(\.name),
                        ["account/login/start", "account/login/cancel", "account/login/start"])
     }
