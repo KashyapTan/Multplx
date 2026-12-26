@@ -60,6 +60,49 @@ extension NativeSessionTests {
         }
     }
 
+    @Test func repeatedMenuNavigationRevealsTheSelectedTaskAfterScrollingAway() async throws {
+        let workspace = Workspace(demo: true)
+        let docs = "/sample/Multplx#task:docs"
+        workspace.showTasks()
+        workspace.filter = TaskFilter(project: "ops", search: "rollback")
+        let sheet = OrbitSheet(workspace: workspace, viewport: CGSize(width: 860, height: 646),
+                               hasDraft: false, restoreStatusItem: { "" })
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+        let view = HostedView(sheet, width: 791, height: 594)
+        defer { view.close() }
+        try await view.pressInboxButton("task-row-/sample/Multplx#task:deploy")
+        try await view.wait(for: "filtered deployment selected") {
+            workspace.selected == "/sample/Multplx#task:deploy"
+        }
+
+        func requestCompletion() async throws {
+            let menu = HostedView(StatusPanel(workspace: workspace, notices: workspace.notices,
+                                              openWorkspace: {}).environment(\.accessibilityEnabled, true),
+                                  width: 410, height: 388)
+            defer { menu.close() }
+            try await menu.pressInboxButton("status-tab-completed")
+            try await menu.pressInboxButton("status-task-" + docs)
+            try await view.wait(for: "completed lane including its trailing margin") {
+                guard workspace.selected == docs, workspace.filter == TaskFilter(),
+                      let scroll = view.views(NSScrollView.self).first(where: { $0.hasHorizontalScroller }),
+                      let document = scroll.documentView else { return false }
+                return document.bounds.width > scroll.contentView.bounds.width &&
+                    abs(document.bounds.maxX - scroll.contentView.bounds.maxX) < 1 &&
+                    skillTestButton("task-view-agent", in: view.host) != nil
+            }
+        }
+        try await requestCompletion()
+        let scroll = try #require(view.views(NSScrollView.self).first { $0.hasHorizontalScroller })
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+        scroll.reflectScrolledClipView(clip)
+        try await view.wait(for: "first lane visible without changing selection") {
+            clip.bounds.minX < 1 && workspace.selected == docs && skillTestButton("task-view-agent", in: view.host) == nil
+        }
+        try await requestCompletion()
+    }
+
     @Test func taskCardsTrackArchiveFilteringAndNewSearches() async throws {
         @Bindable var workspace = Workspace(demo: true)
         let snapshot = try #require(workspace.store.snapshot)

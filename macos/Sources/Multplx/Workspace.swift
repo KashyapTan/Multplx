@@ -88,6 +88,7 @@ extension PortfolioSnapshot {
     }
     var chatSelection = ChatSelection()
     var selected: String?
+    private(set) var taskRevealSequence = 0
     var filter = TaskFilter()
     var history = false
     @ObservationIgnored let overlayFocus = WorkspaceOverlayFocus()
@@ -353,6 +354,7 @@ extension PortfolioSnapshot {
     }
 
     func showTask(_ key: String) {
+        taskRevealSequence &+= 1
         selected = key
         filter = TaskFilter()
         history = store.snapshot?.tasks.first { $0.id == key }?.isHistory == true
@@ -1053,7 +1055,8 @@ struct OrbitSheet: View {
             Divider()
             TaskBrowser(snapshot: snapshot, store: workspace.store,
                         selected: $workspace.selected, filter: $workspace.filter,
-                        showAgent: { workspace.openTaskChat($0, in: snapshot) })
+                        showAgent: { workspace.openTaskChat($0, in: snapshot) },
+                        revealSequence: workspace.taskRevealSequence)
         }.astraPanel().id(snapshot.primary?.nativeTarget?.conversationID)
     }
 }

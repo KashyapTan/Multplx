@@ -91,6 +91,7 @@ struct TaskBrowser: View {
     @Binding var selected: String?
     @Binding var filter: TaskFilter
     let showAgent: (PortfolioTask) -> Void
+    var revealSequence = 0
 
     @ScaledMetric(relativeTo: .body) private var headingSize: CGFloat = 14
     @State private var loaded: (query: TaskQuery, board: TaskBoard)?
@@ -111,7 +112,9 @@ struct TaskBrowser: View {
                 if loaded.board.lanes.isEmpty {
                     empty
                 } else {
-                    board(loaded.board)
+                    // Reapply the initial position on explicit navigation, even
+                    // to the same task. Preserve scrolling on ordinary updates.
+                    board(loaded.board).id(revealSequence)
                 }
             } else {
                 WorkspaceLoading("Loading tasks…")
@@ -160,14 +163,7 @@ struct TaskBrowser: View {
                 ForEach(model.lanes) { lane in
                     column(lane, selection: laneID == lane.id ? selected : nil)
                         .frame(width: width)
-                        .background {
-                            if let selected, lane.id == laneID, width * CGFloat(model.lanes.count) > available {
-                                TaskLaneReveal(width: width)
-                                    .frame(width: 0, height: 0)
-                                    .allowsHitTesting(false).accessibilityHidden(true)
-                                    .id(selected)
-                            }
-                        }
+                        .id(lane.id)
                 }
             }
             .padding(.horizontal, 22).padding(.top, 20)
@@ -176,7 +172,26 @@ struct TaskBrowser: View {
                 // hits on the per-lane vertical documents.
                 lanes.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                AstraScrollView(.horizontal) { lanes }
+                // Equally spaced columns divide the horizontal scroll range
+                // into equal parts. Start on the requested lane at layout time.
+                let index = model.lanes.firstIndex { $0.id == laneID } ?? 0
+                let fraction = CGFloat(index) / CGFloat(max(1, model.lanes.count - 1))
+                let anchor = UnitPoint(x: fraction, y: 0)
+                ScrollViewReader { horizontal in
+                    let scroll = AstraScrollView(.horizontal) { lanes }
+                    Group {
+                        if #available(macOS 15, *) {
+                            scroll.defaultScrollAnchor(anchor, for: .initialOffset)
+                        } else {
+                            scroll.defaultScrollAnchor(anchor)
+                        }
+                    }
+                    // A click on a partially visible column should expose its
+                    // action. Never queue a second scroll on initial presentation.
+                    .onChange(of: selected) {
+                        if let laneID { horizontal.scrollTo(laneID) }
+                    }
+                }
             }
         }
     }
@@ -226,42 +241,6 @@ struct TaskBrowser: View {
                     await Task.yield()
                     if !Task.isCancelled { vertical.scrollTo(selection) }
                 }
-            }
-        }
-    }
-}
-
-// The horizontal scroll document may not be laid out when SwiftUI first
-// publishes the selection. Reveal its actual column once on attachment,
-// never on routine board updates or while the user scrolls through lanes.
-private struct TaskLaneReveal: NSViewRepresentable {
-    let width: CGFloat
-
-    func makeNSView(context: Context) -> Marker {
-        let marker = Marker()
-        marker.setAccessibilityElement(false)
-        marker.width = width
-        return marker
-    }
-
-    func updateNSView(_ marker: Marker, context: Context) { marker.width = width }
-
-    final class Marker: NSView {
-        var width: CGFloat = 0
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard window != nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, let scroll = self.enclosingScrollView,
-                      let document = scroll.documentView else { return }
-                document.layoutSubtreeIfNeeded()
-                let center = self.convert(self.bounds, to: document).midX
-                let rect = NSRect(x: center - self.width / 2, y: document.visibleRect.minY,
-                                  width: self.width, height: 1)
-                document.scrollToVisible(rect)
             }
         }
     }
