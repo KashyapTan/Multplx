@@ -196,10 +196,15 @@ import Combine
         let request = Request(target: target, provider: provider.rawValue, path: path, expectedVersion: expected,
                               installWithHomebrew: install ? true : nil)
         let receipt: NativeReceipt = try await host.request("adopt_provider", request)
-        guard receipt.status == "saved", host.snapshot?.main?.target == target, host.isReady,
-              let current = info(provider), current.account == original.account,
+        // An unrelated account check can advance the cursor while the adoption
+        // snapshot is in flight. Join the scheduled read, then verify that the
+        // entire adopted record and its target survived. Never repeat the write.
+        guard receipt.status == "saved", let adopted = host.snapshot, adopted.cursor >= receipt.cursor,
+              adopted.main?.target == target, let current = info(provider), current.account == original.account,
               current.canPreview || (current.accountSource == .cli && current.account != nil),
-              expected == nil || expected == "unversioned" || current.version == expected else {
+              expected == nil || expected == "unversioned" || current.version == expected,
+              let confirmed = await host.readySnapshot(for: target), confirmed.main?.target == target,
+              confirmed.providers.first(where: { $0.id == provider.rawValue }) == current else {
             throw NativeHostError(code: "unconfirmed", message: "The installation changed. Check the CLI again.")
         }
     }
