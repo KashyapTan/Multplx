@@ -405,3 +405,29 @@ fn cursor_entitlements_do_not_authorize_login_or_retry_after_a_turn_started() {
     adapter.started = true;
     assert_eq!(adapter.rpc_error(&error).err(), Some(Error::Uncertain));
 }
+
+#[test]
+fn project_profile_overlap_only_blocks_existing_cursor_trust_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = config(&dir.path().canonicalize().unwrap());
+    c.account = Some(identity(None, "user-123", "123"));
+    c.probe = false;
+    c.cwd = c.cursor_home.as_ref().unwrap().join("task");
+    fs::create_dir(&c.cwd).unwrap();
+    check_cli_launch(&c).unwrap();
+    c.cursor_workspace_approval =
+        Some(workspace_approval(c.existing_native.as_ref().unwrap(), &c.cwd).unwrap());
+    assert!(
+        check_cli_launch(&c)
+            .unwrap_err()
+            .to_string()
+            .contains("separate project folder")
+    );
+    assert_eq!(check_workspace(&c), Err(Error::ProjectProfileOverlap));
+    c.writable = true;
+    c.role = "researcher".into();
+    assert_eq!(check_cli_launch(&c), Err(Error::Policy));
+    c.writable = false;
+    c.cursor_workspace_approval = Some("stale".into());
+    assert_eq!(check_cli_launch(&c), Err(Error::CursorWorkspace));
+}

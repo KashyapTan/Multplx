@@ -249,6 +249,7 @@ impl State {
             completed_at_ms: None,
             reported_blocker: None,
             pending_application_approval: None,
+            project_profile_overlap: None,
             follow_up_message_id: None,
             can_steer: false,
             can_interrupt_and_follow_up: false,
@@ -394,6 +395,18 @@ impl Chat {
             agent.reason = Some("Choose a model in Inbox for this assignment.".into());
         } else {
             self.project_account(state, &mut agent);
+        }
+        // This is evidence for the last failed project reservation. A
+        // separate owner, usage or installation hold takes precedence.
+        if agent.project_profile_overlap.is_some()
+            && (!agent.paused
+                || agent.state != "failed"
+                || agent.project_id.is_none()
+                || agent.queue.is_empty()
+                || self.launch_account(state).is_err()
+                || state.upgrades.blocked(&agent.provider).is_some())
+        {
+            agent.project_profile_overlap = None;
         }
         agent
     }

@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+pub(super) const PROJECT_PROFILE_OVERLAP: &str = "project_profile_overlap";
+
 // Host-local references only. Request IDs can be supplied by a client.
 static NEXT_FAILURE: AtomicU64 = AtomicU64::new(1);
 
@@ -185,6 +187,12 @@ impl Failure {
                 "Organization policy",
                 false,
                 "Confirm the active workspace and required settings with your administrator.",
+            ),
+            ProjectProfileOverlap => (
+                PROJECT_PROFILE_OVERLAP,
+                "Project folder",
+                false,
+                "Start a new session with a project folder separate from the provider’s CLI profile.",
             ),
             Policy => (
                 "permission",

@@ -38,7 +38,7 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
         || profile.file_name().is_none()
         || !profile.is_absolute()
         || profile.to_str().is_none()
-        || [&config.cwd, &config.home, &config.executable]
+        || [&config.home, &config.executable]
             .into_iter()
             .any(|p| profile.starts_with(p) || p.starts_with(profile))
     {
@@ -58,11 +58,19 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
     Ok(format!("{:x}", h.finalize()))
 }
 
-pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<String, Error> {
+pub(crate) fn use_cli_profile(
+    config: &mut Config,
+    profile: &Path,
+    expected: Option<&str>,
+) -> Result<String, Error> {
     if !login_capable(config) || config.existing_native.is_some() || config.claude_home.is_some() {
         return Err(Error::Policy);
     }
     let digest = profile_digest(config, profile)?;
+    if expected.is_some_and(|pin| pin != digest) {
+        return Err(Error::Auth);
+    }
+    config.check_profile_cwd(profile)?;
     config.claude_home = Some(profile.to_owned());
     Ok(digest)
 }
@@ -70,7 +78,9 @@ pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<Str
 pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
     match (&config.claude_home, &config.existing_native) {
         (None, None) if config.native_home.is_none() => Ok(()),
-        (Some(path), Some(previous)) if profile_digest(config, path)? == *previous => Ok(()),
+        (Some(path), Some(previous)) if profile_digest(config, path)? == *previous => {
+            config.check_profile_cwd(path)
+        }
         _ => Err(Error::Auth),
     }
 }
@@ -129,7 +139,7 @@ mod tests {
         };
         let peer = controlled_digest("claude");
         if peer.is_some() || !cfg!(target_os = "macos") {
-            assert_eq!(use_cli_profile(&mut c, &profile), Err(Error::Policy));
+            assert_eq!(use_cli_profile(&mut c, &profile, None), Err(Error::Policy));
             let mut forged = c.clone();
             forged.native_login = true;
             forged.claude_home = Some(profile.clone());
@@ -143,7 +153,7 @@ mod tests {
             return;
         }
         assert!(supports_cli_login());
-        let selected = use_cli_profile(&mut c, &profile).unwrap();
+        let selected = use_cli_profile(&mut c, &profile, None).unwrap();
         c.existing_native = Some(selected);
         let mut a = new(&c).unwrap();
         assert!(a.env().is_empty());
@@ -197,6 +207,36 @@ mod tests {
         c.logout = false;
         fs::rename(&profile, root.join("old")).unwrap();
         fs::create_dir(&profile).unwrap();
+        assert_eq!(check_cli_launch(&c), Err(Error::Auth));
+    }
+
+    #[test]
+    fn project_profile_overlap_keeps_claude_pin_and_policy_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let profile = root.join(".claude");
+        fs::create_dir(&profile).unwrap();
+        let mut c = Config {
+            provider: "claude".into(),
+            home: root.join("process"),
+            executable: root.join("cli"),
+            cwd: root.join("scratch"),
+            claude_home: Some(profile.clone()),
+            ..Default::default()
+        };
+        c.existing_native = Some(profile_digest(&c, &profile).unwrap());
+        check_cli_launch(&c).unwrap();
+        c.cwd = profile.join("projects/task");
+        assert!(
+            check_cli_launch(&c)
+                .unwrap_err()
+                .to_string()
+                .contains("separate project folder")
+        );
+        c.executable = profile.join("cli");
+        assert_eq!(check_cli_launch(&c), Err(Error::Policy));
+        c.executable = root.join("cli");
+        c.existing_native = Some("replaced".into());
         assert_eq!(check_cli_launch(&c), Err(Error::Auth));
     }
 }

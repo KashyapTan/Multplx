@@ -362,6 +362,7 @@ impl State {
                 completed_at_ms: None,
                 reported_blocker: None,
                 pending_application_approval: None,
+                project_profile_overlap: None,
                 follow_up_message_id: None,
                 can_steer: false,
                 can_interrupt_and_follow_up: false,

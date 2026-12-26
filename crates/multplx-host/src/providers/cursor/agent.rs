@@ -92,6 +92,10 @@ fn check_workspace(config: &Config) -> Result<(), Error> {
         return Ok(());
     };
     let pin = config.existing_native.as_deref().ok_or(Error::Policy)?;
+    let profile = config
+        .cursor_home
+        .as_deref()
+        .ok_or(Error::CursorWorkspace)?;
     if config.probe
         || config.verify_checkpoint
         || config.account.is_none()
@@ -99,18 +103,20 @@ fn check_workspace(config: &Config) -> Result<(), Error> {
             .native_home
             .as_ref()
             .is_none_or(|home| home.starts_with(&config.cwd))
-        || config.cursor_home.as_ref().is_none_or(|profile| {
-            config.cwd.starts_with(profile) || profile.starts_with(&config.cwd)
-        })
         || &workspace_approval(pin, &config.cwd)? != expected
     {
         return Err(Error::CursorWorkspace);
     }
-    Ok(())
+    config.check_profile_cwd(profile)
 }
 
 pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
-    check_workspace(config)?;
+    // Keep stale grants invalid. A valid grant for an overlapping checkout
+    // must still pass the independent identity and policy checks below.
+    let workspace = check_workspace(config);
+    if workspace != Err(Error::ProjectProfileOverlap) {
+        workspace?;
+    }
     let native = match (&config.existing_native, &config.cursor_home) {
         (None, None) if config.native_home.is_none() && !config.native_login => false,
         (Some(pin), Some(profile)) if !config.private_login => {
@@ -143,7 +149,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
         if config.cursor_mcp.is_some() {
             return Err(Error::Policy);
         }
-        return Ok(());
+        return workspace;
     }
     // The host has already bound this connection to a verified account.
     // A turn must never choose a new account from the current CLI state.
@@ -169,7 +175,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
     // The native CLI owns normal settings, managed hooks and trust policy.
     // Keep isolation checks only for legacy private sessions.
     if native {
-        Ok(())
+        workspace
     } else {
         ambient::check(config)
     }

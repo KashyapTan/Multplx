@@ -106,6 +106,19 @@ pub struct Config {
     pub bridge: Option<PathBuf>, // scoped bundled MCP executable
 }
 impl Config {
+    // Check only after the selected profile and its pin have been verified.
+    // A project conflict cannot change the account used by other sessions.
+    pub(super) fn check_profile_cwd(&self, profile: &std::path::Path) -> Result<(), Error> {
+        if self.cwd.starts_with(profile) || profile.starts_with(&self.cwd) {
+            return Err(if self.probe || self.verify_checkpoint {
+                Error::Policy
+            } else {
+                Error::ProjectProfileOverlap
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn launch_sha256(&self) -> &str {
         self.executable_sha256.as_deref().unwrap_or(&self.sha256)
     }
@@ -393,6 +406,10 @@ pub enum Error {
         "The provider could not confirm the requested permissions. Check its policy or choose a more restricted mode."
     )]
     Policy,
+    #[error(
+        "This project overlaps the provider’s CLI profile. Start a new session with a separate project folder."
+    )]
+    ProjectProfileOverlap,
     #[error(
         "Codex could not verify managed command hooks. Ask your administrator to check the required hooks and Codex policy."
     )]
