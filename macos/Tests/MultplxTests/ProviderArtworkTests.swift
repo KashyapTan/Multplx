@@ -56,27 +56,36 @@ struct ProviderArtworkTests {
             renderer.scale = scale
             let cg = try #require(renderer.cgImage)
             #expect(cg.width == Int(points * scale))
-            verifyPixels(cg, product: product, scheme: scheme)
+            try verifyPixels(cg, product: product, scheme: scheme)
         }
     }
 
-    private func verifyPixels(_ cg: CGImage, product: ProviderProduct, scheme: ColorScheme) {
-        let pixels = NSBitmapImageRep(cgImage: cg)
+    private func verifyPixels(_ cg: CGImage, product: ProviderProduct, scheme: ColorScheme) throws {
         #expect(cg.height == cg.width)
+        // colorAt can tag display-space samples as Generic RGB. Convert the image to
+        // sRGB once, then read the premultiplied RGBA bytes without another conversion.
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        var rgba = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let context = try #require(CGContext(
+                data: bytes.baseAddress, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                bytesPerRow: cg.width * 4, space: space,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        }
         var ink = 0
         var correct = 0
-        for x in 0..<cg.width {
-            for y in 0..<cg.height {
-                guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                      color.alphaComponent > 0.5 else { continue }
-                ink += 1
-                if product == .claudeCode {
-                    if color.redComponent > 0.75 && color.greenComponent < 0.6 && color.blueComponent < 0.45 {
-                        correct += 1
-                    }
-                } else if scheme == .dark ? color.redComponent > 0.85 : color.redComponent < 0.2 {
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            let alpha = Double(rgba[i + 3])
+            guard alpha > 0.5 * 255 else { continue }
+            ink += 1
+            let red = Double(rgba[i]) / alpha
+            if product == .claudeCode {
+                if red > 0.75 && Double(rgba[i + 1]) / alpha < 0.6 && Double(rgba[i + 2]) / alpha < 0.45 {
                     correct += 1
                 }
+            } else if scheme == .dark ? red > 0.85 : red < 0.2 {
+                correct += 1
             }
         }
         #expect(ink > cg.width * cg.height / 20)

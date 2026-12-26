@@ -58,6 +58,7 @@ private struct TrackingText: NSViewRepresentable {
     }
 
     @MainActor private final class Turn { var finished = false }
+    @MainActor private final class ReaderTarget { var proxy: ScrollViewProxy? }
 
     @MainActor private func settle<V>(_ view: HostedView<V>) async throws {
         let turn = Turn()
@@ -135,13 +136,19 @@ private struct TrackingText: NSViewRepresentable {
             [ChatMessage(id: "u\(i)", role: .user, text: "Read part \(i)"),
              ChatMessage(id: "a\(i)", role: .assistant, text: "Received: Read part \(i)")]
         }
-        let content = ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ChatMessageRows(messages: messages, lazyHistorySpacing: 20, pasteboard: board) { _ in EmptyView() }
+        let reader = ReaderTarget()
+        let content = ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    ChatMessageRows(messages: messages, lazyHistorySpacing: 20, pasteboard: board) { _ in EmptyView() }
+                }
+                .padding(.horizontal, 24).padding(.vertical, 30)
+                .id("transcript")
             }
-            .padding(.horizontal, 24).padding(.vertical, 30)
+            .defaultScrollAnchor(.bottom)
+            .onAppear { reader.proxy = proxy }
         }
-        .defaultScrollAnchor(.bottom).chatMessageSurface().environment(\.accessibilityEnabled, true)
+        .chatMessageSurface().environment(\.accessibilityEnabled, true)
         let view = HostedView(content, width: 782, height: 382)
         defer { view.close() }
         let scroll = try #require(view.views(NSScrollView.self).first)
@@ -152,13 +159,20 @@ private struct TrackingText: NSViewRepresentable {
             return area.map { $0.convert($0.bounds, to: view.host) }
         }
         func copy() -> AnyObject? { buttons("chat-message-copy", in: view.host).first }
-        try await view.wait(for: "scrollable history") { scroll.contentView.bounds.minY > 0 }
-        scroll.contentView.scroll(to: .zero)
-        scroll.reflectScrolledClipView(scroll.contentView)
+        try await view.wait(for: "scrollable history") {
+            scroll.contentView.bounds.minY > 0 && reader.proxy != nil
+        }
+        // Move the SwiftUI reader itself. Moving only the native clip can
+        // leave the lazy stack anchored to the end on the next update.
+        let proxy = try #require(reader.proxy)
+        proxy.scrollTo("transcript", anchor: .top)
         try await view.wait(for: "first prompt at top") {
             guard let rect = first() else { return false }
             return scroll.contentView.bounds.minY == 0 && rect.minY > 0 && view.host.bounds.contains(rect)
         }
+        try await settle(view)
+        let initial = try #require(first())
+        try #require(scroll.contentView.bounds.minY == 0)
         func click(_ delta: CGFloat) throws {
             let box = try #require(first())
             // Press.finish compares native window points. Apply the fractional
@@ -178,6 +192,7 @@ private struct TrackingText: NSViewRepresentable {
         #expect(copy() == nil)
         try click(0.5)
         try await view.wait(for: "first prompt copy button") { copy() != nil }
+        #expect(first() == initial)
         let frame = try #require(copy()?.accessibilityFrame?())
         let button = view.host.convert(view.window.convertFromScreen(frame), from: nil)
         try view.clickMessage(CGPoint(x: button.midX, y: button.midY))
@@ -185,6 +200,7 @@ private struct TrackingText: NSViewRepresentable {
         try click(-0.5)
         try await view.wait(for: "closed first prompt") { copy() == nil }
         #expect(scroll.contentView.bounds.minY == 0)
+        #expect(first() == initial)
     }
 
     @Test(arguments: [true, false], [true, false]) @MainActor
