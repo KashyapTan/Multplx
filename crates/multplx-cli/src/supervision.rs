@@ -5903,6 +5903,7 @@ mod tests {
     #[test]
     fn nudge_retains_a_completed_actionable_result_beside_a_slow_pr_probe() {
         use multplx_core::identifiers::{Sha256Digest, TaskId};
+        use multplx_core::process::{ProcessProbe, SystemProcessProbe};
         use multplx_domain::review_delivery::PollRegistration;
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -5911,7 +5912,11 @@ mod tests {
         fs::create_dir(&state).expect("state");
         fs::create_dir_all(source.join("bin")).expect("source bin");
         let fast = state.join("fast.check.sh");
-        fs::write(&fast, b"#!/bin/sh\nprintf 'fast-critical\\n'\n").expect("fast check");
+        fs::write(
+            &fast,
+            b"#!/bin/sh\nprintf 'fast-critical\\n'\necho \"$$\" > \"$0.pid\"\n",
+        )
+        .expect("fast check");
         fs::set_permissions(&fast, fs::Permissions::from_mode(0o700)).expect("fast mode");
         let digest = format!("{:x}", Sha256::digest(fs::read(&fast).expect("fast bytes")));
         let trust = state.join("fast.check-trust");
@@ -5922,7 +5927,11 @@ mod tests {
             multplx_core::checks::CheckSnapshot::prepare(&state, &task).expect("custom snapshot");
 
         let poll = source.join("bin/mx-pr-poll.sh");
-        fs::write(&poll, b"#!/bin/sh\nsleep 2\n").expect("poll");
+        fs::write(
+            &poll,
+            b"#!/bin/sh\necho \"$$\" > \"$0.pid\"\nexec sleep 2\n",
+        )
+        .expect("poll");
         fs::set_permissions(&poll, fs::Permissions::from_mode(0o700)).expect("poll mode");
         let hash = Sha256Digest::parse("0".repeat(64)).expect("hash");
         let registration = PollRegistration::parse(
@@ -5934,6 +5943,8 @@ mod tests {
             .as_bytes(),
         )
         .expect("registration");
+        let fast_pid = custom.path().with_added_extension("pid");
+        let slow_pid = poll.with_added_extension("pid");
         let checks = vec![
             AuthenticatedCheck::Custom {
                 task,
@@ -5955,7 +5966,25 @@ mod tests {
         let nudge = std::sync::atomic::AtomicBool::new(false);
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(100));
+                // Wait for the fast child to be reaped while the PR probe is live.
+                // Its output may still be in transit during process-group cleanup.
+                let probe = SystemProcessProbe::default();
+                let pid = |path: &std::path::Path| {
+                    fs::read_to_string(path).ok()?.strip_suffix('\n')?.parse::<u32>().ok()
+                };
+                let started = std::time::Instant::now();
+                loop {
+                    let fast_done = pid(&fast_pid).is_some_and(|pid| !probe.is_alive(pid));
+                    let slow_running = pid(&slow_pid).is_some_and(|pid| probe.is_alive(pid));
+                    if fast_done && slow_running {
+                        break;
+                    }
+                    assert!(
+                        started.elapsed() < Duration::from_secs(2),
+                        "probe readiness timed out (fast_done={fast_done}, slow_running={slow_running})"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
                 nudge.store(true, std::sync::atomic::Ordering::SeqCst);
             });
             run_check_batch(
@@ -5973,10 +6002,11 @@ mod tests {
             CheckBatchOutcome::Actionable {
                 completed,
                 all_due_complete: false,
-            } if completed.iter().any(|completed| matches!(
-                completed,
-                super::CompletedCheck::Custom { output, .. } if output == "fast-critical\n"
-            ))
+            } if matches!(
+                completed.as_slice(),
+                [super::CompletedCheck::Custom { task, output }]
+                    if task.as_str() == "fast" && output == "fast-critical\n"
+            )
         ));
         assert!(
             !state.join(".fast.last-check").exists(),
