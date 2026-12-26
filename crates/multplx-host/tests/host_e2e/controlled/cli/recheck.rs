@@ -215,3 +215,122 @@ fn native_codex_login_verifies_both_update_orders_without_a_manual_refresh() {
         assert!(lab.inputs().is_empty());
     }
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn project_profile_overlap_pauses_only_the_unsent_assignment() {
+    let lab = Lab::new();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&lab.path, fs::Permissions::from_mode(0o700)).unwrap();
+    let profile = lab.controls.join("cli-profile");
+    let nested = profile.join("examples/Orchard");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(nested.parent().unwrap())
+        .unwrap();
+    fs::rename(project(&lab), &nested).unwrap();
+    let independent = project(&lab);
+
+    let mut host = lab.connected();
+    let before = host.read("snapshot");
+    host.accept(accounts::select(&before, "codex"));
+    host.main(json!({"op":"add_project","path":nested}));
+    let id = host.read("snapshot")["projects"][0]["id"].clone();
+    host.queue("main ready");
+    let ready = host.idle();
+    assert_eq!(
+        agent(&ready, "main")["preferences"]["permission"],
+        "read_only"
+    );
+    let account = &codex(&ready)["account"];
+    assert!(account.is_string());
+    let batch = |task: &str, project: &Value| {
+        json!({"op":"batch","items":[{"id":task,"name":task,"role":"coordinator",
+        "text":task,"project_id":project,"provider":"codex","model":"fixture"}]})
+    };
+    host.main(batch("overlap", &id));
+    let failed = host.until(|s| find(s, "overlap").is_some_and(|a| a["state"] == "failed"));
+    let worker = agent(&failed, "overlap");
+    let unchanged = |s: &Value| {
+        let current = agent(s, "overlap");
+        assert_eq!(codex(s)["state"], "connected");
+        assert_eq!(codex(s)["account"], *account);
+        assert!(codex(s)["execution_block_reason"].is_null());
+        assert_eq!(current["paused"], true);
+        assert_eq!(current["project_profile_overlap"], true);
+        assert!(
+            current["reason"]
+                .as_str()
+                .unwrap()
+                .contains("separate project folder")
+        );
+        assert!(
+            !current["reason"]
+                .as_str()
+                .unwrap()
+                .contains(nested.to_str().unwrap())
+        );
+        assert_eq!(current["queue"], worker["queue"]);
+        assert_eq!(current["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(current["queue"][0]["text"], "overlap");
+        assert!(current["target"]["session_id"].is_null());
+        assert!(current["actual_model"].is_null());
+        assert!(agent(s, "main")["project_profile_overlap"].is_null());
+    };
+    unchanged(&failed);
+    let report = extensions::read(
+        &mut host,
+        json!({"kind":"provider_diagnostics","provider":"codex"}),
+    );
+    let failure = &report["last_failure"];
+    assert_eq!(failure["category"], "project_profile_overlap");
+    assert_eq!(failure["stage"], "profile");
+    assert_eq!(failure["retryable"], false);
+    assert!(!failure.to_string().contains(profile.to_str().unwrap()));
+    host.quit();
+    lab.no_children();
+
+    let mut host = lab.launch();
+    unchanged(&host.read("hello"));
+    host.main(json!({"op":"add_project","path":independent}));
+    let snapshot = host.read("snapshot");
+    let other = &snapshot["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] != id)
+        .unwrap()["id"];
+    host.main(batch("independent", other));
+    let done = host.until(|s| {
+        find(s, "independent")
+            .is_some_and(|a| a["state"] == "idle" && a["target"]["session_id"].is_string())
+    });
+    unchanged(&done);
+    assert!(agent(&done, "independent")["project_profile_overlap"].is_null());
+
+    // A genuine policy failure still fences the entire account. Restoring
+    // verification must neither clear nor replay the original assignment.
+    fs::write(profile.join("hooks"), "").unwrap();
+    host.reject(json!({"op":"refresh_usage","target":main_target(&done),"provider":"codex","account":account}));
+    let fenced = host.read("snapshot");
+    assert_eq!(codex(&fenced)["state"], "verification_required");
+    let held = agent(&fenced, "overlap");
+    assert!(held["project_profile_overlap"].is_null());
+    assert_eq!(held["queue"], worker["queue"]);
+    assert_eq!(held["paused"], true);
+    fs::remove_file(profile.join("hooks")).unwrap();
+    host.main(json!({"op":"verify_account","provider":"codex","account":account}));
+    unchanged(&host.read("snapshot"));
+    host.quit();
+    lab.no_children();
+    assert!(lab.inputs().iter().all(|text| text != "overlap"));
+    assert_eq!(
+        lab.inputs()
+            .iter()
+            .filter(|text| *text == "independent")
+            .count(),
+        1
+    );
+    no_auth_changes(&lab);
+}

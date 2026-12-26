@@ -59,7 +59,7 @@ pub(crate) fn standard_home() -> Result<PathBuf, Error> {
 }
 
 fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Preferences), Error> {
-    for path in [&config.cwd, &config.home, &config.executable] {
+    for path in [&config.home, &config.executable] {
         if path.starts_with(profile) || profile.starts_with(path) {
             return Err(Error::Policy);
         }
@@ -127,6 +127,25 @@ impl Registry {
             }
             config.native_home = Some(fixture.clone());
             if id == "codex" {
+                // A project cannot be registered inside Workspace. Only a
+                // pinned test peer can opt into the lab's sibling CODEX_HOME.
+                #[cfg(all(feature = "host-fixtures", debug_assertions))]
+                let fixture = if self.root.ends_with("Workspace")
+                    && let Some(lab) = self.root.parent()
+                    && super::package::private(lab).is_ok()
+                    && super::package::private(&lab.join(".host-e2e")).is_ok()
+                {
+                    let profile = lab.join(".host-e2e/cli-profile");
+                    match profile.symlink_metadata() {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fixture,
+                        _ => {
+                            super::package::private(&profile)?;
+                            profile
+                        }
+                    }
+                } else {
+                    fixture
+                };
                 fixture
             } else {
                 fixture.join(format!(".{id}"))
@@ -155,7 +174,7 @@ impl Registry {
         private_directory(&config.home).map_err(|_| Error::Policy)?;
         if id != "codex" {
             let pin = match id.as_str() {
-                "claude" => claude::use_cli_profile(config, &profile)?,
+                "claude" => claude::use_cli_profile(config, &profile, expected)?,
                 "cursor" => cursor::use_cli_profile(config, &profile)?,
                 _ => return Err(Error::Unsupported),
             };
@@ -172,6 +191,7 @@ impl Registry {
         if expected.is_some_and(|old| old != pin) {
             return Err(Error::Auth);
         }
+        config.check_profile_cwd(&profile)?;
         config.codex_shell = prefs.shell;
         config.codex_store = Some(prefs.store);
         config.codex_inactive_servers = prefs.inactive_servers;
@@ -241,6 +261,10 @@ impl Registry {
         {
             return Err(Error::Unsupported);
         }
+        Self::check_codex_launch(config)
+    }
+
+    fn check_codex_launch(config: &Config) -> Result<(), Error> {
         let profile = config.codex_home.as_deref().ok_or(Error::Policy)?;
         let (pin, prefs) = binding(config, profile)?;
         if config.existing_codex.as_ref() != Some(&pin)
@@ -256,6 +280,49 @@ impl Registry {
         if config.codex_inactive_servers != prefs.inactive_servers {
             return Err(Error::CodexMcpIsolation);
         }
-        Ok(())
+        config.check_profile_cwd(profile)
     }
+}
+
+#[test]
+fn project_profile_overlap_preserves_codex_policy_and_profile_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let profile = root.join("user/.codex");
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut c = Config {
+        provider: "codex".into(),
+        home: root.join("process"),
+        executable: root.join("cli"),
+        cwd: root.join("user/.codex-other"),
+        codex_home: Some(profile.clone()),
+        codex_store: Some("file".into()),
+        ..Default::default()
+    };
+    c.existing_codex = Some(binding(&c, &profile).unwrap().0);
+    let check = Registry::check_codex_launch;
+    check(&c).unwrap();
+    for cwd in [
+        root.join("user"),
+        profile.clone(),
+        profile.join("examples/task"),
+    ] {
+        c.cwd = cwd;
+        assert_eq!(check(&c), Err(Error::ProjectProfileOverlap));
+    }
+    c.full_access = true;
+    assert_eq!(check(&c), Err(Error::ProjectProfileOverlap));
+    c.probe = true;
+    assert_eq!(check(&c), Err(Error::Policy));
+    c.probe = false;
+    c.home = profile.join("scratch");
+    assert_eq!(check(&c), Err(Error::Policy));
+    c.home = root.join("process");
+    c.executable = profile.join("cli");
+    assert_eq!(check(&c), Err(Error::Policy));
+    c.executable = root.join("cli");
+    c.existing_codex = Some("replaced".into());
+    assert_eq!(check(&c), Err(Error::Auth));
+    std::fs::write(profile.join("hooks"), "").unwrap();
+    assert_eq!(check(&c), Err(Error::CodexHooksDirectory));
 }

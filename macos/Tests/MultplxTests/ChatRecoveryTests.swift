@@ -348,6 +348,97 @@ extension ChatRecoveryTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test(arguments: ["project", "account", "retry", "failed"])
+    func failedWorkerShowsOnlyTheApplicableRecovery(_ reason: String) async throws {
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        let target = NativeTarget(homeID: "child", ownerID: "owner", epoch: 1, conversationID: "child",
+            taskID: "task", attemptID: "attempt", generation: 1, revision: 1, executionID: "run",
+            sessionID: nil, turnID: nil)
+        let project = "This project overlaps the provider’s CLI profile. Start a new session with a separate project folder."
+        let accountHold = reason == "account"
+        let paused = reason != "failed"
+        var child = NativeAgent(target: target, name: "Review", role: "researcher", provider: "codex",
+                                state: "failed", parentID: main.id, projectID: "project")
+        if paused {
+            child.paused = true
+            child.queue = [.init(id: "brief", text: "Review project", held: false, routed: true)]
+            child.reason = accountHold ? "Connect a verified provider before resuming saved work."
+                : reason == "project" ? project : "The provider was unavailable."
+        }
+        // Decode the host's signal. Missing is the legacy wire shape.
+        if reason == "project" {
+            var wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(child)) as? [String: Any])
+            wire["project_profile_overlap"] = true
+            child = try JSONDecoder().decode(NativeAgent.self, from: JSONSerialization.data(withJSONObject: wire))
+        }
+        var snapshot = ChatFixture.projection([main, child])
+        snapshot.providers = [account(.codex, state: accountHold ? "verification_required" : "connected")]
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: directory.appending(path: "home"), transport: peer)
+        let workspace = Workspace(demo: true, host: host)
+        workspace.chat.bind(host: host)
+        await host.refresh()
+        let worker = try #require(workspace.chat.agent(for: target))
+        // Mount the same text-selection environment as the worker sheet. Forcing
+        // selectable text globally replaces the queue notice's SwiftUI AX node.
+        let view = HostedView(NativeChatConversation(controller: workspace.chat, agent: worker, writable: true, inChatModal: true)
+            .environment(workspace).environment(host).environment(\.accessibilityEnabled, true),
+            width: 650, height: 440)
+        defer { view.close() }
+        try await view.wait(for: "worker actions") {
+            view.widgetElements().contains { $0.id == "failed-worker-orchestrator" }
+        }
+        let elements = view.widgetElements()
+        let resume = elements.first { $0.id == "chat-resume" }
+        let review = elements.first { $0.id == "chat-review-account-codex" }
+        #expect((resume?.isEnabled == true) == (paused && !accountHold))
+        #expect((review?.isEnabled == true) == accountHold)
+        let text = Set(elements.flatMap { [$0.label, $0.value] })
+        #expect(text.contains("This worker failed and can’t receive new messages.") == !paused)
+        #expect(text.contains("Resume uses the same checkout.") == (reason == "project"))
+        if let warning = worker.reason {
+            #expect(view.displayedText(warning) != nil)
+            let refresh = try #require(elements.first { $0.id == "chat-check-delivery" })
+            #expect(refresh.label == "Refresh status")
+            let saved = try #require(elements.first { $0.id == "queue-saved-local" })
+            let notice = "Queued messages are saved on this Mac. They have not been sent."
+            #expect(saved.value == notice || saved.label == notice)
+            #expect(elements.contains { $0.id == "queue-toggle" && $0.isEnabled })
+        }
+        #expect(!workspace.chat.canSend(worker))
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func unknownDeliveryStillOffersAVerificationCheckInsteadOfResume() async throws {
+        var worker = ChatFixture.agent("worker", state: "uncertain")
+        worker.paused = true
+        worker.turnVerification = "owner_lost"
+        worker.queue = [.init(id: "brief", text: "Review project", held: false, routed: true)]
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([ChatFixture.agent(), worker]))
+        let controls = ChatSessionControls(controller: chat, agent: worker, writable: true)
+        let view = HostedView(controls.environment(\.accessibilityEnabled, true), width: 700, height: 110)
+        defer { view.close() }
+        try await view.wait(for: "delivery check") {
+            view.widgetElements().contains { $0.id == "chat-check-delivery" && $0.label == "Check delivery" }
+        }
+        let actions = view.widgetElements()
+        #expect(actions.contains { $0.id == "chat-recover" && $0.isEnabled })
+        #expect(!actions.contains { $0.id == "chat-resume" })
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func cancelledAssignmentHistoryDoesNotSuggestAnEmptyQueueCanResume() {
+        var worker = ChatFixture.agent("worker", state: "cancelled", turn: nil)
+        worker.paused = true
+        worker.messages = [.init(id: "brief", role: "system", text: "Review project", status: "cancelled")]
+        #expect(worker.portfolioLabel == "Cancelled")
+        #expect(!worker.canResumeQueue)
+        #expect(worker.paused && worker.queue.isEmpty)
+        #expect(worker.messages.first?.status == "cancelled")
+    }
+
     @Test func reviewRequiresLivePausedMessagesAndUnambiguousVerification() async throws {
         var main = ChatFixture.agent(state: "interrupted", turn: nil)
         main.paused = true

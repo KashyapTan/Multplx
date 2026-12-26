@@ -219,6 +219,7 @@ impl State {
             ..Dispatch::default()
         });
         chat.agent.reason = None;
+        chat.agent.project_profile_overlap = None;
         let target = chat.agent.target.clone();
         self.upgrades
             .preserve_session(selected, &target.execution_id);
@@ -902,6 +903,11 @@ impl Host {
                     diagnostics::Failure::execution(&error).measured("driver", run.started),
                 );
                 let chat = state.chat(&target)?;
+                if !chat.record()?.submitted
+                    && error == crate::providers::Error::ProjectProfileOverlap
+                {
+                    chat.agent.project_profile_overlap = Some(true);
+                }
                 if chat.record()?.proof.is_none() {
                     chat.record()?.failure = Some(error.to_string());
                     state.finish(&target, None)?;
@@ -1254,7 +1260,11 @@ impl Host {
                 } = *pair;
                 if let Err(error) = self.prepared(&target, result, access) {
                     let mut state = self.store.state().clone();
-                    state.chat(&target)?.record()?.failure = Some(error.1);
+                    let chat = state.chat(&target)?;
+                    if error.0 == diagnostics::PROJECT_PROFILE_OVERLAP {
+                        chat.agent.project_profile_overlap = Some(true);
+                    }
+                    chat.record()?.failure = Some(error.1);
                     state.finish(&target, None)?;
                     self.store.commit(state)?;
                     self.schedule = true;

@@ -3,11 +3,13 @@ use super::*;
 
 impl Peer {
     pub(super) fn cli_config(&self, config: &mut Value) {
-        let profile = self
+        let home = self
             .controls
             .parent()
             .unwrap()
             .join("Workspace/artifacts/providers/codex/cli-profile");
+        let sibling = self.controls.join("cli-profile");
+        let profile = if sibling.exists() { &sibling } else { &home };
         assert_eq!(env::var_os("CODEX_HOME").unwrap(), profile.as_os_str());
         for flag in [
             "agents.enabled=false",
@@ -33,10 +35,10 @@ impl Peer {
                 "unexpected {prefix}"
             );
         }
-        assert_eq!(PathBuf::from(env::var_os("HOME").unwrap()), profile);
+        assert_eq!(PathBuf::from(env::var_os("HOME").unwrap()), home);
         assert_eq!(
             env::current_dir().unwrap(),
-            profile.with_file_name("cli-process")
+            home.with_file_name("cli-process")
         );
         config["forced_login_method"] = Value::Null;
         config["features"]["apps"] = json!(true);

@@ -1141,7 +1141,7 @@ impl Host {
         &mut self,
         config: &mut crate::providers::Config,
         profile: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         use crate::providers::Error;
         let started = Instant::now();
         if let Err(error) = self.registry.use_cli_profile(config, Some(profile)) {
@@ -1185,7 +1185,13 @@ impl Host {
                     self.store.commit(next).map_err(|e| e.to_string())?;
                 }
             }
-            return Err(error.to_string());
+            if error == Error::ProjectProfileOverlap {
+                return Err(Fault(
+                    diagnostics::PROJECT_PROFILE_OVERLAP,
+                    error.to_string(),
+                ));
+            }
+            return Err(error.to_string().into());
         }
         Ok(())
     }
@@ -1276,7 +1282,7 @@ impl Host {
             let saved = &self.store.state().providers[provider];
             config.account = Some(saved.identity.clone());
             let profile = saved.cli_profile.clone().ok_or(accounts::VERIFY)?;
-            self.bind_cli(&mut config, &profile)?;
+            self.bind_cli(&mut config, &profile).map_err(|e| e.1)?;
             // Only a no-login, non-inference verification may compare a new
             // canonical identifier against the old pin after SDK confirmation.
             if verify && provider == "claude" {

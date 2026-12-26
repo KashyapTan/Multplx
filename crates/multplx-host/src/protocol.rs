@@ -1072,6 +1072,9 @@ pub struct Agent {
     pub reported_blocker: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_application_approval: Option<bool>,
+    /// A local failure before submission. Never enables any provider action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_profile_overlap: Option<bool>,
     /// Direct Send that opened this exact revision after completion or failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_message_id: Option<String>,

@@ -40,6 +40,13 @@ extension NativeAgent {
         }
     }
 
+    // A failed worker can still resume a routed brief that never started.
+    // This is a display hint only. The host still authorizes every retry.
+    var hasPausedAssignment: Bool {
+        isFailedWorker && !archived && target.turnID == nil && canResumeQueue && !queue.isEmpty &&
+            (queue.first?.routed == true || projectProfileOverlap == true)
+    }
+
     var portfolioLabel: String {
         let label: String = switch state {
         case "idle" where !queue.isEmpty: queue.first?.held == true ? "Editing queued message" : "Queued"
@@ -63,6 +70,7 @@ extension NativeAgent {
         default: "Unknown state"
         }
         if archived { return "Archived · " + label }
+        if state == "cancelled" && queue.isEmpty { return label }
         return paused ? label + " · Queue paused" : label
     }
 }

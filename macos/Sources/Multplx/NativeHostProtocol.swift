@@ -144,6 +144,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
     var turnVerification: String?
+    var projectProfileOverlap: Bool?
     /// Host capability for this exact live turn. Older hosts default to Queue.
     @NativeFlag var canSteer: Bool = false
     /// Cursor may instead offer a host-managed cancel and same-session follow-up.
@@ -160,6 +161,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case turnVerification = "turn_verification"
+        case projectProfileOverlap = "project_profile_overlap"
         case canSteer = "can_steer"
         case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
         case questionAccountMatches = "question_account_matches"
