@@ -205,6 +205,13 @@ pub enum Action {
 impl TryFrom<&str> for Action {
     type Error = &'static str;
     fn try_from(value: &str) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl std::str::FromStr for Action {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self> {
         match value {
             "list" => Ok(Self::List),
             "add" => Ok(Self::Add),
