@@ -3,8 +3,7 @@ import Observation
 
 extension NativeProject {
     func decisionLabel(ambiguous: Bool) -> String {
-        guard ambiguous else { return displayName }
-        return id.contains("/") ? WorkspaceLocation.distinguish(displayName, id: id) : "\(displayName) · \(id)"
+        ambiguous ? WorkspaceLocation.distinguish(displayName, id: id) : displayName
     }
 }
 
@@ -12,7 +11,7 @@ extension NativeHostSnapshot {
     /// Project names are mutable and can be duplicated. Use the stored ID for
     /// comparisons and derive a short reference for ambiguous names.
     func decisionProjectLabel(_ id: String) -> String {
-        guard let project = projects.first(where: { $0.id == id }) else { return WorkspaceLocation.label(id) }
+        guard let project = projects.first(where: { $0.id == id }) else { return "Project unavailable" }
         let duplicate = projects.contains { $0.id != id && $0.displayName == project.displayName }
         return project.decisionLabel(ambiguous: duplicate)
     }
@@ -32,6 +31,64 @@ extension NativeHostSnapshot {
     }
 }
 
+/// Human-facing names only. The internal keys still identify the exact
+/// conversation, question and assignment for every action.
+struct DecisionRecipientNames {
+    private var numbers = [String: Int]()
+    private var prompts = [NativeQuestion.ChatIdentity: Int]()
+
+    init(in snapshot: NativeHostSnapshot?, questions: [QuestionsWidgetItem] = []) {
+        var senders = [String: String]()
+        for agent in snapshot?.agents ?? [] {
+            senders[agent.id] = Self.label(agent.name, target: agent.target)
+        }
+        for item in questions {
+            let target = item.question.target
+            senders[target.conversationID] = Self.label(item.name, target: target)
+        }
+        for group in Dictionary(grouping: senders, by: { $0.value.lowercased() }).values where group.count > 1 {
+            for (index, sender) in group.sorted(by: { $0.key < $1.key }).enumerated() {
+                numbers[sender.key] = index + 1
+            }
+        }
+        // Include pinned selections and results so that sorting by focus or
+        // accepting one response does not renumber the other questions.
+        var seen = Set<NativeQuestion.ChatIdentity>()
+        let ids = questions.map(\.id).filter { seen.insert($0).inserted }
+        for group in Dictionary(grouping: ids, by: { $0.target.conversationID }).values where group.count > 1 {
+            // A replacement assignment can reuse a question ID still in
+            // the previous submission. Break ties by the pinned assignment.
+            let ordered = group.sorted {
+                ($0.id, $0.target.epoch, $0.target.generation, $0.target.revision) <
+                    ($1.id, $1.target.epoch, $1.target.generation, $1.target.revision)
+            }
+            for (index, id) in ordered.enumerated() {
+                prompts[id] = index + 1
+            }
+        }
+    }
+
+    private static func label(_ name: String, target: NativeTarget) -> String {
+        if name.isEmpty || name == target.conversationID || name == target.taskID {
+            return target.taskID == "main" ? "Main" : "Agent"
+        }
+        return name
+    }
+
+    func name(_ name: String, target: NativeTarget) -> String {
+        let label = Self.label(name, target: target)
+        guard let number = numbers[target.conversationID] else { return label }
+        return "\(label) \(number)"
+    }
+
+    func title(_ item: QuestionsWidgetItem, preview: Bool = false) -> String {
+        let sender = name(item.name, target: item.question.target)
+        let base = item.origin(sender, preview: preview)
+        guard let number = prompts[item.id] else { return base }
+        return "\(base) · Question \(number)"
+    }
+}
+
 extension NativeDecision {
     /// Only the recorded human text identifies the decision. The worker’s
     /// reply, suggested options and receipt status remain separate details.
@@ -44,21 +101,25 @@ extension NativeDecision {
         return question.status == "superseded" ? stage + " for an earlier assignment" : stage
     }
 
-    var historyTask: String {
-        let task = question.origin.taskID
-        return taskName == task ? taskName : taskName + " · " + task
-    }
-
     fileprivate var historyIDs: [String] {
         [question.id, decision.id, reply?.id].compactMap { $0 }
     }
 
-    func historySource(in snapshot: NativeHostSnapshot?) -> String {
-        let name = question.source(in: snapshot)?.name ?? question.actorID ?? question.actor
-        let project = question.origin.taskID == "main" ? "Workspace" :
-            projectID.map { snapshot?.decisionProjectLabel($0) ?? WorkspaceLocation.label($0) }
-        let sender = name == taskName ? question.origin.conversationID : name
+    func historySource(in snapshot: NativeHostSnapshot?, names: DecisionRecipientNames? = nil) -> String {
+        let target = question.origin
+        let source = question.source(in: snapshot)?.name ?? taskName
+        let sender = (names ?? DecisionRecipientNames(in: snapshot)).name(source, target: target)
+        let project = target.taskID == "main" ? "Workspace" :
+            projectID.map { snapshot?.decisionProjectLabel($0) ?? "Project unavailable" }
         return [sender, project].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    func historyTitle(in snapshot: NativeHostSnapshot, names: DecisionRecipientNames) -> String {
+        let source = historySource(in: snapshot, names: names)
+        guard !taskName.isEmpty, taskName != question.origin.taskID, taskName != question.origin.conversationID,
+              let agent = question.source(in: snapshot),
+              taskName.caseInsensitiveCompare(agent.name) != .orderedSame else { return source }
+        return "\(taskName) · \(source)"
     }
 }
 

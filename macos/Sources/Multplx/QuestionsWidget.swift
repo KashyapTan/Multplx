@@ -35,9 +35,12 @@ import SwiftUI
                             .accessibilityLabel(action)
                             .accessibilityIdentifier("widget-questions-review")
                         }
-                        if !stale {
+                        if !stale && !rows.isEmpty {
+                            let names = DecisionRecipientNames(in: host.snapshot,
+                                questions: rows + review.selected + review.results.map(\.item))
                             ForEach(rows) { row in
-                                prompt(row, single: rows.count == 1 && review.resumeAction == nil)
+                                prompt(row, origin: names.title(row, preview: true),
+                                       single: rows.count == 1 && review.resumeAction == nil)
                             }
                         }
                     }
@@ -48,7 +51,7 @@ import SwiftUI
         .widgetCount(stale || rows.count < 2 ? 0 : rows.count, label: "Open questions")
     }
 
-    private func prompt(_ row: QuestionsWidgetItem, single: Bool) -> some View {
+    private func prompt(_ row: QuestionsWidgetItem, origin: String, single: Bool) -> some View {
         let fullAction = single && context.size.width >= 150 && context.size.height >= 90
         return Button { openReview(row.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -60,7 +63,7 @@ import SwiftUI
                         WidgetSymbol(.answer, label: "Review and answer")
                     }
                 }
-                Text(verbatim: row.previewOrigin).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: origin).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 if fullAction {
                     HStack(spacing: 6) {
                         WidgetSymbol(.answer, label: "Review and answer")
@@ -74,8 +77,8 @@ import SwiftUI
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .help(Text(verbatim: "Review and answer this question from \(row.name)"))
-        .accessibilityLabel(Text(verbatim: "\(row.question.text) \(row.previewOrigin)"))
+        .help(Text(verbatim: "Review and answer. \(origin)"))
+        .accessibilityLabel(Text(verbatim: "\(row.question.text) \(origin)"))
         .accessibilityHint("Open this question to review and answer it")
         .accessibilityIdentifier("widget-question-review")
     }
@@ -99,6 +102,8 @@ import SwiftUI
 
     var body: some View {
         let available = QuestionsWidgetItem.open(in: controller.snapshot)
+        let names = DecisionRecipientNames(in: controller.snapshot,
+            questions: available + review.selected + review.results.map(\.item))
         let rows = available.filter { $0.id == focus } + available.filter { $0.id != focus }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -115,29 +120,32 @@ import SwiftUI
                     }
                     if !rows.isEmpty { Text("Choose questions to answer").font(.astra(.subheadline, weight: .medium)) }
                     ForEach(rows) { row in
+                        let title = names.title(row)
                         let selected = review.selected.contains { $0.id == row.id }
                         Toggle(isOn: Binding(get: { selected }, set: { _ in review.toggle(row) })) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: row.title).fontWeight(.medium)
+                                Text(verbatim: title).fontWeight(.medium)
                                 Text(verbatim: row.question.text)
                             }
                         }
                         .toggleStyle(.checkbox).disabled(review.submitting)
                         .help(selected ? "Remove this question from review" : "Select this question for review")
-                        .accessibilityLabel(Text(verbatim: "\(row.title), \(row.question.text)"))
+                        .accessibilityLabel(Text(verbatim: "\(title), \(row.question.text)"))
                         .accessibilityIdentifier("widget-question-select")
                     }
-                    if !review.selected.isEmpty || !review.draft.isEmpty { editor }
+                    if !review.selected.isEmpty || !review.draft.isEmpty { editor(names) }
                     if !review.results.isEmpty {
                         Divider()
                         Text("Last submission").font(.astra(.headline))
                         ForEach(review.results) { result in
-                            VStack(alignment: .leading) {
-                                let question = result.item.question
-                                Text(verbatim: "\(result.item.title) · \(question.target.conversationID) · \(question.id)")
-                                    .fontWeight(.medium)
+                            let question = result.item.question
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: names.title(result.item)).fontWeight(.medium)
+                                Text(verbatim: question.text).lineLimit(2)
                                 Text(verbatim: result.message).textSelection(.enabled)
                             }.accessibilityElement(children: .combine)
+                            DecisionReferenceDetails(title: "Submission details", identifier: "widget-question-submission-details",
+                                                     target: question.target, questionID: question.id)
                         }
                     }
                     Button("Open Inbox") {
@@ -153,13 +161,13 @@ import SwiftUI
         .onDisappear { review.stopRemaining() }
     }
 
-    private var editor: some View {
+    private func editor(_ names: DecisionRecipientNames) -> some View {
         let count = review.selected.count
         return VStack(alignment: .leading, spacing: 10) {
             Divider()
             Text(count == 1 ? "Review one question" : "Review \(count) questions").font(.astra(.headline))
             ForEach(review.selected) { row in
-                recipient(row)
+                recipient(row, title: names.title(row))
                 Divider()
             }
             if let choices = review.sharedChoices {
@@ -200,10 +208,10 @@ import SwiftUI
         }.disabled(review.submitting)
     }
 
-    private func recipient(_ row: QuestionsWidgetItem) -> some View {
+    private func recipient(_ row: QuestionsWidgetItem, title: String) -> some View {
         let target = row.question.target
         return VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: row.title).fontWeight(.medium)
+            Text(verbatim: title).fontWeight(.medium)
             let account = row.reviewedAccount(in: controller.snapshot)
             if let account {
                 Text(verbatim: account).foregroundStyle(.secondary)
@@ -212,14 +220,8 @@ import SwiftUI
                     .foregroundStyle(.orange).textSelection(.enabled)
                     .accessibilityIdentifier("widget-question-account-review")
             }
-            AstraDisclosure("Recipient details") {
-                VStack(alignment: .leading) {
-                    Text(verbatim: "Task \(target.taskID), brief \(target.revision)")
-                    Text(verbatim: "Conversation \(target.conversationID)")
-                    Text(verbatim: "Question \(row.question.id)")
-                    Text(verbatim: "Attempt \(target.attemptID), generation \(target.generation)")
-                }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.astra(.caption)).foregroundStyle(.secondary)
+            DecisionReferenceDetails(title: "Recipient details", identifier: "widget-question-recipient-details",
+                                     target: target, questionID: row.question.id)
             Text(verbatim: row.question.text).textSelection(.enabled)
             ForEach(AstraStringItem.rows(row.question.choices)) { choice in
                 Text(verbatim: "• " + choice.text).foregroundStyle(.secondary)
@@ -233,7 +235,28 @@ import SwiftUI
             }
             Button("Remove") { review.toggle(row) }
                 .help("Remove this question from review")
-                .accessibilityLabel(Text(verbatim: "Remove \(row.title), \(row.question.id) from review"))
+                .accessibilityLabel(Text(verbatim: "Remove \(title) from review"))
+                .accessibilityIdentifier("widget-question-remove")
         }
+    }
+}
+
+/// Exact references remain selectable on request, outside the default
+/// spoken summary. No account, home path or session credentials are copied.
+struct DecisionReferenceDetails: View {
+    let title: String
+    let identifier: String
+    let target: NativeTarget
+    let questionID: String?
+
+    var body: some View {
+        AstraDisclosure(title, toggleIdentifier: identifier) {
+            VStack(alignment: .leading) {
+                Text(verbatim: "Task \(target.taskID), brief \(target.revision)")
+                Text(verbatim: "Conversation \(target.conversationID)")
+                if let questionID { Text(verbatim: "Question \(questionID)") }
+                Text(verbatim: "Attempt \(target.attemptID), generation \(target.generation)")
+            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.font(.astra(.caption)).foregroundStyle(.secondary)
     }
 }

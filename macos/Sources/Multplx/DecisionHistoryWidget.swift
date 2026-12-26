@@ -92,8 +92,9 @@ import SwiftUI
     }
 
     @ViewBuilder private func records(_ scope: DecisionHistoryWidgetFeed.Scope, in snapshot: NativeHostSnapshot) -> some View {
+        let names = DecisionRecipientNames(in: snapshot)
         ForEach(feed.rows, id: \.decision.id) { row in
-            let source = row.historySource(in: snapshot)
+            let source = row.historyTitle(in: snapshot, names: names)
             if row.decision.id != feed.rows.first?.decision.id { Divider() }
             Button {
                 let host = context.workspace.host
@@ -111,8 +112,8 @@ import SwiftUI
                     }
                     if row.question.status == "superseded" {
                         Text("Earlier assignment").font(.astra(.caption)).foregroundStyle(.secondary)
-                    } else if context.size.height >= 150 && !row.taskName.isEmpty {
-                        Text(verbatim: row.taskName).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                    } else if context.size.height >= 150 {
+                        Text(verbatim: source).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .multilineTextAlignment(.leading)
@@ -121,7 +122,7 @@ import SwiftUI
             }
             .help("Read the original question, answer and any linked reply")
             .accessibilityLabel(Text(verbatim: row.question.text))
-            .accessibilityValue(Text(verbatim: "Your answer, " + row.previewAnswer))
+            .accessibilityValue(Text(verbatim: "Your answer, " + row.previewAnswer + ". From " + source))
             .accessibilityHint("Open the decision to check delivery and any reply")
             .accessibilityIdentifier("widget-history-record")
         }
@@ -161,10 +162,9 @@ import SwiftUI
                         Text("Earlier snapshot. Reopen the decision for the latest status.").foregroundStyle(.orange)
                     }
                     Text(row.historyStage).font(.astra(.headline))
-                    Text(verbatim: row.historyTask).fontWeight(.medium)
-                    Text(verbatim: source)
-                    Text(verbatim: "Brief \(row.question.origin.revision) · \(row.question.questionID ?? "")")
-                        .font(.astra(.caption)).foregroundStyle(.secondary)
+                    Text(verbatim: source).fontWeight(.medium)
+                    DecisionReferenceDetails(title: "Decision details", identifier: "widget-history-details",
+                                             target: row.question.origin, questionID: row.question.questionID)
                     event("Original question", row.question)
                     if !row.choices.isEmpty {
                         AstraDisclosure("Original choices (\(row.choices.count))") {
@@ -174,9 +174,7 @@ import SwiftUI
                         }
                     }
                     event("Saved answer", row.decision)
-                    if row.submitted {
-                        Text("Submission time unavailable").font(.astra(.caption)).foregroundStyle(.secondary)
-                    } else { Text("No submission receipt recorded.") }
+                    if !row.submitted { Text("No submission receipt recorded.") }
                     if let reply = row.reply {
                         event("Linked reply", reply)
                     } else {

@@ -51,11 +51,11 @@ private actor WidgetBoardPeer: NativeHostTransport {
             return try encoder.encode(Frame(id: id, type: "dependencies", page: page))
         case "read_decisions":
             let question = NativeEvent(id: "prompt", origin: origin, category: "question", kind: "question", status: "sent",
-                                       text: "Keep receipts?", actor: "agent", correlationID: "q", questionID: "q")
+                                       text: "Keep receipts?", actor: "agent", correlationID: "tool-private", questionID: "tool-private")
             let decision = NativeEvent(id: "decision", origin: origin, category: "activity", kind: "decision", status: "saved",
-                                       text: "Keep for 30 days.", actor: "human", correlationID: "a", questionID: "q")
+                                       text: "Keep for 30 days.", actor: "human", correlationID: "a", questionID: "tool-private")
             let row = NativeDecision(question: question, decision: decision, reply: nil, submitted: true,
-                                     choices: [], projectID: "shop", taskName: "Receipt validation")
+                                     choices: [], projectID: "shop", taskName: "Details")
             let page = NativeDecisionPage(ownerID: "owner", homeID: "home-main", cursor: 1,
                                           projectID: nil, rows: [row], nextBefore: nil)
             return try encoder.encode(Frame(id: id, type: "decisions", page: page))
@@ -175,6 +175,41 @@ private struct HostedBoard: View {
         #expect(WidgetLayout(data: saved) == model)
     }
 
+    @Test func decisionReferencesAreAvailableOnlyOnRequest() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: name),
+                                   transport: WidgetBoardPeer())
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        var detail: WidgetContext.Inspector?
+        let context = WidgetContext(workspace: workspace, snapshot: try #require(workspace.store.snapshot),
+                                    size: CGSize(width: 400, height: 400), collapsed: false, stale: false,
+                                    present: { detail = $0 })
+        let tile = HostedView(DecisionHistoryWidget(context: context)
+            .environment(\.accessibilityEnabled, true), width: 400, height: 400)
+        defer { tile.close() }
+        try await tile.pressWidget("Keep receipts?")
+        try await tile.wait(for: "decision detail") { detail != nil }
+        // Inspect the actual requested content without the obscured board's
+        // overlapping scroll view competing for the same AX hit targets.
+        let inspector = try #require(detail)
+        let view = HostedView(inspector { }.environment(\.accessibilityEnabled, true), width: 400, height: 580)
+        defer { view.close() }
+        func elements() -> [HostedWidgetElement] { view.widgetElements(scanVisibleContent: true) }
+        try await view.wait(for: "decision disclosure") { elements().contains { $0.id == "widget-history-details" } }
+        let button = try #require(elements().first { $0.id == "widget-history-details" })
+        #expect(button.label == "Decision details")
+        #expect(button.value == "Collapsed")
+        #expect(!elements().contains { ($0.label + $0.value + $0.help).contains("tool-private") })
+        try button.press()
+        try await view.wait(for: "decision references") {
+            let values = elements().map(\.value)
+            return values.contains("Question tool-private") && values.contains("Conversation leaf")
+        }
+    }
+
     @Test(arguments: WidgetKind.allCases)
     func compactEnlargedAndFolded(_ kind: WidgetKind) async throws {
         let name = UUID().uuidString
@@ -241,6 +276,15 @@ private struct HostedBoard: View {
             if kind == .artifacts {
                 try await waitFor("Copy artifact path")
                 #expect(!shows("report.md"))
+            }
+            if kind == .decisionHistory {
+                let visible = view.widgetElements().flatMap { [$0.label, $0.value, $0.help] }
+                #expect(visible.contains("Details · Shop"))
+                #expect(!visible.contains { $0.contains("tool-private") || $0.contains("Details · review") })
+                #expect(!visible.contains("leaf · Shop"))
+                #expect(!visible.contains("Submission time unavailable"))
+                #expect(visible.contains("Saved answer"))
+                #expect(visible.contains("Keep for 30 days."))
             }
             if kind == .projects {
                 let checkout = try #require(native.projects.first)

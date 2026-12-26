@@ -54,6 +54,15 @@ import Testing
         }
     }
 
+    @Test func historyUsesTheRecordedNameWhenTheAgentCannotBeResolved() {
+        let input = decision("opaque")
+        let row = NativeDecision(question: input.question, decision: input.decision, reply: nil, submitted: false,
+                                 choices: [], projectID: "project-private", taskName: "Details")
+        #expect(row.historySource(in: snapshot) == "Details · Project unavailable")
+        #expect(row.historySource(in: nil) == "Details · Project unavailable")
+        #expect(snapshot.decisionProjectLabel("project-private") == "Project unavailable")
+    }
+
     @Test func mainHistoryRemainsWorkspaceWideAfterProjectSwitch() {
         var live = snapshot
         live.projects.append(NativeProject(id: "other", name: "Shop", path: "/fixture/other"))
@@ -72,7 +81,7 @@ import Testing
             #expect(live.answeredCount(projectID: nil) == 2)
             #expect(live.answeredCount(projectID: "shop") == 1)
             #expect(live.answeredCount(projectID: "other") == 0)
-            #expect(row.historySource(in: live) == "main · Workspace")
+            #expect(row.historySource(in: live) == "Main · Workspace")
         }
         #expect(live.decisionProjectLabel("shop") != live.decisionProjectLabel("other"))
     }

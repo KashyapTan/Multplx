@@ -40,6 +40,21 @@ private actor QuestionsWidgetPeer: NativeHostTransport {
         return snapshot
     }
 
+    func useSimilarRecipients() {
+        let main = snapshot.agents[0]
+        let workers = ["chat-beta", "chat-alpha"].map { id in
+            NativeAgent(target: AgentFixture.target(id), name: "Researcher", role: "researcher",
+                        provider: "codex", state: "idle", parentID: "main", questionAccountMatches: true)
+        }
+        snapshot.agents = [main] + workers
+        snapshot.questions = workers.map {
+            NativeQuestion(id: "tool-shared", target: $0.target, kind: "question", text: "Choose the release date",
+                           status: "pending", choices: ["Monday", "Tuesday"])
+        }
+        snapshot.questions.append(NativeQuestion(id: "tool-second", target: workers[0].target,
+            kind: "question", text: "Choose the release date", status: "pending", choices: ["Monday", "Tuesday"]))
+    }
+
     func switchLogin(match: Bool?) {
         snapshot.providers[0].account = "other-account"
         snapshot.providers[0].accountDisplay = "ChatGPT · Personal · pro"
@@ -160,6 +175,80 @@ private actor QuestionsWidgetPeer: NativeHostTransport {
         #expect(QuestionsWidgetItem.open(in: snapshot).isEmpty)
     }
 
+    @Test func reviewAndSubmissionUseDistinctHumanNamesWithoutChangingDelivery() async throws {
+        let peer = Peer()
+        await peer.useSimilarRecipients()
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host)
+        await host.refresh()
+        let chat = workspace.chat
+        let review = QuestionsWidgetReview()
+        let items = QuestionsWidgetItem.open(in: chat.snapshot)
+        try #require(items.count == 3)
+        for item in items { review.toggle(item) }
+        review.draft = "Monday"
+        let view = HostedView(QuestionsWidgetInspector(workspace: workspace, controller: chat,
+            review: review, focus: items[1].id, close: {}).environment(\.accessibilityEnabled, true),
+            width: 490, height: 1800)
+        defer { view.close() }
+        func spoken() -> [String] {
+            view.widgetElements().flatMap { [$0.label, $0.value, $0.help] }
+        }
+        func expectPrivateReferences() {
+            let labels = spoken()
+            for token in ["chat-alpha", "chat-beta", "tool-shared", "tool-second", "private-id"] {
+                #expect(!labels.contains { $0.contains(token) })
+                #expect(view.displayedText(in: nil, matching: { $0.contains(token) }) == nil)
+            }
+        }
+        try await view.wait(for: "review recipients") {
+            view.widgetElements().filter { $0.label.hasPrefix("Remove ") && $0.role == .button }.count == 3
+        }
+        let titles = ["Researcher 1", "Researcher 2 · Question 1", "Researcher 2 · Question 2"]
+        let removals = view.widgetElements().filter { $0.id == "widget-question-remove" }
+        #expect(Set(removals.map(\.label)) == Set(titles.map { "Remove \($0) from review" }))
+        expectPrivateReferences()
+        let submission = try #require(review.submit(via: chat))
+        await submission.value
+        let writes = await peer.writes
+        #expect(writes.compactMap(\.target) == items.map(\.question.target))
+        #expect(writes.compactMap(\.questionID) == items.map(\.question.id))
+        #expect(writes.compactMap(\.text) == ["Monday", "Monday", "Monday"])
+        #expect(review.results.map(\.accepted) == [true, true, true])
+        // SwiftUI can omit static headings from a scroll area's navigation
+        // children. Include the actual AX hit targets across its visible text.
+        try await view.wait(for: "submission results") {
+            view.widgetElements(scanVisibleContent: true).contains { $0.value == "Last submission" }
+        }
+        expectPrivateReferences()
+        for title in titles { #expect(spoken().contains { $0.contains(title) }) }
+        #expect(spoken().contains { $0.contains("Choose the release date") })
+        #expect(spoken().contains { $0.contains("Answer saved by the workspace.") })
+        let details = view.widgetElements().filter { $0.id == "widget-question-submission-details" }
+        try #require(details.count == 3)
+        try details[0].press()
+        try await view.wait(for: "selected question references") {
+            spoken().contains("Conversation chat-beta") && spoken().contains("Question tool-shared")
+        }
+        #expect(!spoken().contains("Conversation chat-alpha"))
+    }
+
+    @Test func reusedQuestionIDsKeepPinnedAndCurrentReferencesDistinct() throws {
+        func item(_ generation: UInt64) throws -> QuestionsWidgetItem {
+            let snapshot = AgentFixture.snapshot(generation: generation)
+            return try #require(QuestionsWidgetItem.open(in: snapshot).first)
+        }
+        let older = try item(1)
+        let current = try item(2)
+        #expect(older.question.id == current.question.id)
+        #expect(older.id != current.id)
+        for order in [[older, current], [current, older, older]] {
+            let names = DecisionRecipientNames(in: AgentFixture.snapshot(generation: 2), questions: order)
+            #expect(names.title(older) == "Details · Shop · Question 1")
+            #expect(names.title(current) == "Details · Shop · Question 2")
+        }
+    }
+
     @Test func requiresExplicitSelectionAndExactSharedOption() async throws {
         let peer = Peer()
         let chat = await controller(peer)
@@ -226,6 +315,9 @@ private actor QuestionsWidgetPeer: NativeHostTransport {
             let rejected = ["failed", "cancelled"].contains(status)
             #expect(review.ready(via: chat) == rejected)
             #expect(review.results.first?.accepted == false)
+            let expected = rejected ? "Answer not saved. Review the question and try again." :
+                "Delivery unconfirmed. Check Inbox before retrying."
+            #expect(review.results.first?.message == expected)
             #expect(review.draft == "  Exact words  ")
             let writes = await peer.writes
             #expect(writes.compactMap(\.text) == ["  Exact words  "])
@@ -285,7 +377,8 @@ private actor QuestionsWidgetPeer: NativeHostTransport {
         let scope = try #require(initial.first { $0.question.target.taskID == "scope" })
         #expect(main.project == nil)
         #expect(main.title == "Main · Workspace")
-        #expect(scope.project == "Same · a")
+        #expect(scope.project == WorkspaceLocation.distinguish("Same", id: "a"))
+        #expect(scope.project != WorkspaceLocation.distinguish("Same", id: "b"))
         review.toggle(main)
         review.draft = "Later"
         #expect(review.ready(via: chat))
