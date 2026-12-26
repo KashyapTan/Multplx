@@ -6,14 +6,15 @@ final class ChatUITests: WorkspaceUITestCase {
     func testWorkspaceThemeAndMenuAttentionPersistWithDraft() async throws {
         let app = try await launch()
         draft("Keep my settings draft", in: app)
-        let sheet = app.windows["Multplx"].sheets.firstMatch
         button("workspace-setup", app).click()
-        try clickSetting("settings-messages-square", in: sheet)
+        selectSettings("settings-messages-square", in: app)
         let black = button("settings-theme-black", app)
+        revealSettingsControl(black, in: settingsWindow(app), paneAnchor: "chat-font-size")
         black.click()
         XCTAssertTrue(black.isSelected)
-        try clickSetting("settings-panel-top", in: sheet)
+        selectSettings("settings-user-preferences", in: app)
         let attention = element("settings-menu-attention", app)
+        revealSettingsControl(attention, in: settingsWindow(app), paneAnchor: "settings-restore-menu")
         try requireSetup(attention.existsOrWait(timeout: 5) && attention.isHittable, "Missing attention dot switch")
         let before = try XCTUnwrap(attention.value as? NSNumber)
         attention.click()
@@ -21,13 +22,15 @@ final class ChatUITests: WorkspaceUITestCase {
         closeSheet(app, "Done")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep my settings draft")
         app.typeKey(",", modifierFlags: .command)
-        try clickSetting("settings-panel-top", in: sheet)
+        selectSettings("settings-user-preferences", in: app)
+        revealSettingsControl(attention, in: settingsWindow(app), paneAnchor: "settings-restore-menu")
         XCTAssertNotEqual(try XCTUnwrap(attention.value as? NSNumber), before)
         attention.click()
         expect(attention, NSPredicate(format: "value == %@", before))
-        try clickSetting("settings-messages-square", in: sheet)
+        selectSettings("settings-messages-square", in: app)
         XCTAssertTrue(black.isSelected)
         let orbit = button("settings-theme-orbit", app)
+        revealSettingsControl(orbit, in: settingsWindow(app), paneAnchor: "chat-font-size")
         orbit.click()
         XCTAssertTrue(orbit.isSelected)
         closeSheet(app, "Done")
@@ -49,18 +52,20 @@ final class ChatUITests: WorkspaceUITestCase {
         let compact = chatAppearanceChoice("Compact", in: app)
 
         clickToolbarButton(appearance)
-        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
+        selectSettings("settings-messages-square", in: app)
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertTrue(wide.waitForExistence(timeout: 4))
+        revealSettingsControl(wide, in: settingsWindow(app), paneAnchor: "chat-font-size")
         wide.click()
+        revealSettingsControl(reset, in: settingsWindow(app), paneAnchor: "chat-font-size")
         reset.click()
         XCTAssertEqual(reset.value as? String, "16 points")
         dismissChatAppearance(in: app)
-        XCTAssertLessThanOrEqual(composer.frame.width, 396)
+        XCTAssertLessThanOrEqual(composer.frame.width, 424)
         primary(app)
         let expanded = composer.frame
         let defaultTextHeight = response.frame.height
-        let sheet = window.sheets.firstMatch
+        let sheet = agentWindow(app)
         XCTAssertEqual(expanded.width, min(sheet.frame.width - 48, 880), accuracy: 2)
 
         let copy = window.buttons["chat-message-copy"]
@@ -79,12 +84,16 @@ final class ChatUITests: WorkspaceUITestCase {
         closeSheet(app)
 
         clickToolbarButton(appearance)
-        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
+        selectSettings("settings-messages-square", in: app)
         XCTAssertTrue(compact.waitForExistence(timeout: 4))
+        revealSettingsControl(compact, in: settingsWindow(app), paneAnchor: "chat-font-size")
         compact.click()
-        let increase = app.buttons["Increase chat text size"]
-        for _ in 0..<3 { increase.click() }
-        XCTAssertEqual(reset.value as? String, "19 points")
+        let slider = element("chat-text-size-slider", app)
+        revealSettingsControl(slider, in: settingsWindow(app), paneAnchor: "chat-font-size")
+        // The slider covers 12...24 in single-point steps.
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 7.0 / 12, dy: 0.5)).click()
+        expect(reset, NSPredicate(format: "value == %@", "19 points"))
+        reviewWindow(app, named: "P04 Chat appearance")
         dismissChatAppearance(in: app)
         primary(app)
         XCTAssertEqual(composer.frame.width, min(expanded.width, 600), accuracy: 2)
@@ -99,11 +108,13 @@ final class ChatUITests: WorkspaceUITestCase {
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         closeSheet(app)
         clickToolbarButton(appearance)
-        try clickSetting("settings-messages-square", in: window.sheets.firstMatch)
+        selectSettings("settings-messages-square", in: app)
         XCTAssertTrue(reset.waitForExistence(timeout: 4))
         XCTAssertEqual(reset.value as? String, "19 points")
         captureChat(app.screenshot(), name: "Chat appearance · persisted reading preferences")
+        revealSettingsControl(wide, in: settingsWindow(app), paneAnchor: "chat-font-size")
         wide.click()
+        revealSettingsControl(reset, in: settingsWindow(app), paneAnchor: "chat-font-size")
         reset.click()
     }
 
@@ -130,7 +141,7 @@ final class ChatUITests: WorkspaceUITestCase {
         let request = message(text, in: app)
         let expand = button("chat-message-expand", app)
         let composer = element("chat-composer-container", app)
-        XCTAssertLessThanOrEqual(composer.frame.width, 396)
+        XCTAssertLessThanOrEqual(composer.frame.width, 424)
         XCTAssertLessThan(request.frame.maxY, response.frame.minY)
         XCTAssertGreaterThan(request.frame.minX, response.frame.minX)
         XCTAssertGreaterThan(expand.frame.midX, request.frame.maxX)
@@ -212,7 +223,7 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor @objc
-    func testLightSystemKeepsGraphiteHeaderThroughFullScreen() async throws {
+    func testLightSystemKeepsLightHeaderThroughFullScreen() async throws {
         try await verifyChatBrandingThroughFullScreen(dark: false)
     }
 
@@ -227,9 +238,8 @@ final class ChatUITests: WorkspaceUITestCase {
         let appearance = dark ? "dark system" : "light system"
         let titles = window.staticTexts.matching(identifier: "Multplx")
         let title = titles.firstMatch
-        let agents = element("workspace-agent-menu", app)
+        let newSession = window.buttons["workspace-new-session"]
         let finder = window.buttons["workspace-find-agent"]
-        let browser = window.buttons["workspace-browser"]
         let settings = window.buttons["workspace-setup"]
         let inbox = window.buttons["orbit-inbox-button"]
         func checkHeader(_ state: String) throws {
@@ -237,18 +247,22 @@ final class ChatUITests: WorkspaceUITestCase {
             assertCenteredNavigation(in: app)
             assertWorkspaceActions(in: app)
             XCTAssertEqual(window.title, "Multplx")
-            try requireSetup(agents.exists && title.exists, "Missing Home header during " + state)
-            XCTAssertNotEqual(title.identifier, "task-brand-title")
+            try requireSetup(newSession.exists && title.exists, "Missing Home header during " + state)
+            XCTAssertFalse(element("workspace-agent-menu", app).exists)
+            XCTAssertFalse(window.buttons["workspace-terminal"].exists)
+            XCTAssertFalse(window.buttons["workspace-browser"].exists)
+            XCTAssertEqual(titles.count, 1)
             XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
-            XCTAssertLessThan(title.frame.maxX, agents.frame.minX)
-            XCTAssertLessThan(agents.frame.maxX, finder.frame.minX)
-            XCTAssertEqual(agents.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertLessThan(title.frame.maxX, inbox.frame.minX)
+            XCTAssertLessThan(inbox.frame.maxX, newSession.frame.minX)
+            XCTAssertEqual(newSession.frame.maxX, finder.frame.minX, accuracy: 2)
+            XCTAssertEqual(newSession.frame.midY, title.frame.midY, accuracy: 2)
             XCTAssertEqual(finder.frame.midY, settings.frame.midY, accuracy: 2)
             XCTAssertFalse(window.toolbars.buttons["workspace-setup"].exists)
             XCTAssertEqual(window.buttons.matching(identifier: "workspace-find-agent").count, 1)
-            browser.hover()
+            finder.hover()
             let shot = window.screenshot()
-            captureChat(shot, name: "\(state) · \(appearance) · Browser hover")
+            captureChat(shot, name: "\(state) · \(appearance) · Search hover")
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
             let bounds = window.frame
             let scale = CGFloat(bitmap.pixelsWide) / bounds.width
@@ -256,16 +270,21 @@ final class ChatUITests: WorkspaceUITestCase {
                 let point = CGPoint(x: (x - bounds.minX) * scale, y: (y - bounds.minY) * scale)
                 return try XCTUnwrap(bitmap.colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
             }
-            let midY = browser.frame.midY
-            let hover = try brightness(browser.frame.minX + 5, midY)
+            let midY = finder.frame.midY
+            let hover = try brightness(finder.frame.minX + 5, midY)
             let idle = try brightness(settings.frame.minX + 5, midY)
-            XCTAssertGreaterThan(hover, idle + 0.01)
-            let emptyX = (inbox.frame.maxX + window.buttons["workspace-recenter"].frame.minX) / 2
+            let contrast = dark ? hover - idle : idle - hover
+            XCTAssertGreaterThan(contrast, 0.01)
+            let emptyX = (inbox.frame.maxX + newSession.frame.minX) / 2
             // Compare a strip of the empty header. Keep isolated stars, reject an opaque rule.
             let samples = try (-15...15).map { y in
                 try (-5...5).map { x in try brightness(emptyX + CGFloat(x), midY + CGFloat(y)) }.sorted()[5]
             }
-            XCTAssertLessThan(try XCTUnwrap(samples.max()), 0.2)
+            if dark {
+                XCTAssertLessThan(try XCTUnwrap(samples.max()), 0.2)
+            } else {
+                XCTAssertGreaterThan(try XCTUnwrap(samples.min()), 0.8)
+            }
             XCTAssertLessThan(try XCTUnwrap(samples.max()) - XCTUnwrap(samples.min()), 0.04)
         }
 
@@ -273,9 +292,9 @@ final class ChatUITests: WorkspaceUITestCase {
         draft("Keep through full screen", in: app)
         primary(app)
         checkSheet(app)
-        XCTAssertFalse(agents.exists)
+        XCTAssertFalse(newSession.exists)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 5), "Escape left the transcript open")
+        try requireSetup(element("agent-window", app).waitForNonExistence(timeout: 5), "Escape left the transcript open")
         let view = app.menuBars.menuBarItems["View"]
         view.click()
         let enterFullScreen = view.menuItems["Enter Full Screen"]
@@ -288,18 +307,16 @@ final class ChatUITests: WorkspaceUITestCase {
         try checkHeader("Full screen")
         tasks(app)
         checkSheet(app)
-        // The Tasks sidebar has its own Multplx title. There must be
-        // exactly one title while the Home header is covered.
-        let taskTitle = window.sheets.firstMatch.staticTexts["task-brand-title"]
-        try requireSetup(taskTitle.exists && titles.count == 1 && title.identifier == taskTitle.identifier,
-                         "Expected only the Tasks sidebar title")
-        try requireSetup(!agents.exists, "Home agent menu remained accessible behind Tasks")
+        let tasksTitle = window.sheets.firstMatch.staticTexts.matching(identifier: "Tasks")
+        try requireSetup(tasksTitle.count == 1 && !title.exists, "Expected only the Tasks board header")
+        XCTAssertFalse(window.buttons["task-sidebar-toggle"].exists)
+        try requireSetup(!newSession.exists, "Home actions remained accessible behind Tasks")
         closeSheet(app, "Close tasks")
         try requireSetup(!window.sheets.firstMatch.exists, "Tasks remained open")
         primary(app)
         try requireSetup(response.existsOrWait(timeout: 5), "Missing reply after reopening transcript")
         app.typeKey("2", modifierFlags: .command)
-        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 5), "Graph shortcut left transcript open")
+        try requireSetup(element("agent-window", app).waitForNonExistence(timeout: 5), "Graph shortcut left transcript open")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep through full screen")
         try checkHeader("Full screen · after Tasks and Transcript")
         try await observed(["Previous request"])
@@ -353,14 +370,51 @@ final class ChatUITests: WorkspaceUITestCase {
         return "workspace=foreground target=\(box(target)) viewport=\(box(viewport)) tray=\(box(tray)) state=\(state)"
     }
 
-    static func messageCounts(_ data: Data?) -> String {
-        let keys = ["installed", "down", "outside", "armed", "drag", "up",
-                    "invalidated", "linked", "committed", "closed", "shown", "hidden"]
+    private static let messageCounterKeys = [
+        "installed", "down", "outside", "armed", "drag", "up",
+        "invalidated", "linked", "committed", "closed", "shown", "hidden"
+    ]
+
+    private static func messageCounters(_ data: Data?) -> [String: Int]? {
         guard let data, data.count <= 1024,
               let counts = try? JSONDecoder().decode([String: Int].self, from: data),
-              counts.keys.allSatisfy(keys.contains),
-              counts.values.allSatisfy({ (0...999_999).contains($0) }) else { return "unavailable" }
-        return keys.map { "\($0)=\(counts[$0] ?? 0)" }.joined(separator: " ")
+              counts.keys.allSatisfy(messageCounterKeys.contains),
+              counts.values.allSatisfy({ (0...999_999).contains($0) }) else { return nil }
+        return counts
+    }
+
+    static func messageCounts(_ data: Data?) -> String {
+        guard let counts = messageCounters(data) else { return "unavailable" }
+        return messageCounterKeys.map { "\($0)=\(counts[$0] ?? 0)" }.joined(separator: " ")
+    }
+
+    @MainActor
+    func checkWorkerLink(_ reply: XCUIElement, in app: XCUIApplication) throws {
+        // The signed app consumes chat links locally. Only our exact loopback
+        // URL increments this counter. No external app or network is involved.
+        let port = try fixtureValue("FixturePort")
+        try requireSetup(app.launchEnvironment["MX_UI_TEST_LINK_PORT"] == port && ownsForeground(app),
+                         "Missing the signed link fixture")
+        let file = URL(filePath: try settingsRoot() + "/.host-e2e/message-click.json")
+        let before = try XCTUnwrap(Self.messageCounters(try Data(contentsOf: file)))
+        try requireSetup(before["linked", default: 0] == 0 && reply.isHittable,
+                         "Expected a visible reply with no earlier link activity")
+        // The rendered reply is one line, with 'Received: ' followed by
+        // the longer linked title. Use a physical click on the link text.
+        let link = reply.links.firstMatch
+        if link.exists && link.isHittable {
+            link.click()
+        } else {
+            reply.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        }
+        let recorded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            Self.messageCounters(try? Data(contentsOf: file))?["linked"] == 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [recorded], timeout: 5), .completed)
+        XCTAssertTrue(ownsForeground(app))
+        XCTAssertFalse(app.windows["Multplx"].sheets.firstMatch.exists)
+        XCTAssertFalse(element("chat-message-tray", app).exists)
+        XCTAssertEqual(reply.value as? String, "Collapsed")
     }
 
     @MainActor
@@ -377,27 +431,13 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    private func clickSetting(_ action: String, in sheet: XCUIElement) throws {
-        let control = sheet.buttons[action]
-        // At the hosted display height, Chat appearance initially lies below
-        // the scrollable sidebar. Done belongs to the fixed header.
-        if action != "Done" {
-            revealSettingsControl(control, in: sheet, paneAnchor: "settings-models")
-        }
-        try requireSetup(control.existsOrWait(timeout: 5), "Missing settings control")
-        try requireSetup(control.isHittable && sheet.frame.contains(control.frame), "Settings control is clipped")
-        control.click()
-    }
-
-    @MainActor
     private func chatAppearanceChoice(_ title: String, in app: XCUIApplication) -> XCUIElement {
-        chatElement("chat-reading-width", in: app.windows["Multplx"].sheets.firstMatch).buttons[title]
+        chatElement("chat-reading-width", in: element("settings-window", app)).buttons[title]
     }
 
     @MainActor
     private func dismissChatAppearance(in app: XCUIApplication) {
-        app.sheets.firstMatch.buttons["Done"].click()
-        XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 4))
+        closeSheet(app, "Done")
         XCTAssertFalse(app.buttons["chat-font-size"].exists)
     }
 
@@ -415,27 +455,88 @@ extension ChatUITests {
     func testChatActivityFollowsBusyConversationAndDisappearsAtCompletion() async throws {
         let app = try await launch(connectedChat: true)
         let activity = element("chat-activity", app)
-        XCTAssertFalse(activity.exists)
+        let reduced = element("chat-working-static", app)
+        let orchestrator = button("orbit-node-graph:orchestrator", app)
+        XCTAssertTrue(orchestrator.label.hasPrefix("Orchestrator,"))
+        XCTAssertFalse(orchestrator.label.contains("Working"))
+        let finder = button("workspace-find-agent", app)
+        finder.hover()
+        reviewWindow(app, named: "P26 Idle graph without a focused node")
+        let sendControl = button("chat-composer-send", app)
+        let sendFrame = sendControl.frame
+        let stop = app.buttons["chat-stop"]
+        let composer = element("chat-composer-container", app)
+        XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
         send("wait", in: app)
+        XCTAssertTrue(message("wait", in: app).existsOrWait(timeout: 5))
+        expect(stop, NSPredicate(format: "enabled == true AND label == %@", "Stop turn"))
+        XCTAssertEqual(stop.frame, sendFrame)
+        XCTAssertFalse(sendControl.exists)
+        XCTAssertFalse(activity.exists || reduced.exists)
+        XCTAssertFalse(app.staticTexts["Accepted"].exists)
+        expect(orchestrator, NSPredicate(format: "label CONTAINS %@", "Working"))
+        reviewWindow(app, named: "P29 Active graph and Stop")
+        // The caption appears on inspection only. VoiceOver retains the
+        // identity and working state even when the pointer leaves the graph.
+        let workingLabel = orchestrator.label
+        orchestrator.hover()
+        XCTAssertEqual(orchestrator.label, workingLabel)
+        reviewWindow(app, named: "P29 Working orchestrator on hover")
+        finder.hover()
+        XCTAssertEqual(orchestrator.label, workingLabel)
+        XCTAssertTrue(stop.isEnabled)
         primary(app)
         try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertFalse(activity.exists)
-        } else {
-            XCTAssertTrue(activity.waitForExistence(timeout: 5))
-            XCTAssertEqual(activity.label, "Orchestrator is working")
-            XCTAssertLessThan(activity.frame.maxY, element("chat-composer-container", app).frame.minY)
-        }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let indicator = reduceMotion ? reduced : activity
+        XCTAssertTrue(indicator.existsOrWait(timeout: 5))
+        XCTAssertFalse((reduceMotion ? activity : reduced).exists)
+        XCTAssertEqual(indicator.value as? String ?? indicator.label, "Orchestrator is working")
+        XCTAssertLessThan(indicator.frame.maxY, composer.frame.minY)
+        XCTAssertEqual(indicator.frame.midX, composer.frame.midX, accuracy: 2)
+        XCTAssertFalse(app.staticTexts["Accepted"].exists)
+        reviewWindow(app, named: "P41 Orchestrator Chat during a turn")
+        let modalStop = stop.frame
+        draft("Keep through Timeline", in: app)
+        XCTAssertEqual(stop.frame, modalStop)
+        let timeline = button("agent-tab-timeline", app)
+        let header = button("graph-message-recipient", app)
+        let headerFrame = header.frame
+        timeline.click()
+        XCTAssertTrue(timeline.isSelected)
+        XCTAssertEqual(header.frame, headerFrame)
+        XCTAssertEqual(header.value as? String, "To Orchestrator")
+        let rows = agentWindow(app).descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "agent-timeline-row-"))
+        XCTAssertTrue(rows.firstMatch.existsOrWait(timeout: 5))
+        XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(stop.exists || composer.exists)
+        button("agent-tab-chat", app).click()
+        transcript(app, recipient: "Orchestrator")
+        XCTAssertTrue(indicator.existsOrWait(timeout: 5))
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep through Timeline")
         closeSheet(app)
+        XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(stop.isEnabled)
+        XCTAssertEqual(stop.frame, sendFrame)
+        XCTAssertTrue(orchestrator.label.contains("Working"))
         tasks(app)
-        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["chat-stop"].exists)
+        XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
         closeSheet(app, "Close tasks")
         primary(app)
         try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
         try await peer("finish-wait")
         try received("wait", in: app)
-        XCTAssertTrue(activity.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(button("chat-composer-send", app).frame, modalStop)
+        closeSheet(app)
+        XCTAssertEqual(button("chat-composer-send", app).frame, sendFrame)
+        expect(orchestrator, NSPredicate(format: "NOT (label CONTAINS %@)", "Working"))
+        XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
+        let events = try await observed(["wait"])
+        XCTAssertEqual(events.filter { $0.name == "terminal" }.map(\.text), ["completed"])
+        XCTAssertFalse(events.contains { $0.name == "turn/interrupt" })
     }
 
     @MainActor @objc
@@ -449,21 +550,34 @@ extension ChatUITests {
         draft("main draft", in: app)
         app.typeKey("h", modifierFlags: [.command, .shift])
         let sheet = app.windows["Multplx"].sheets.firstMatch
-        let search = sheet.textFields["Search conversations"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let current = sheet.buttons["history-row-main"]
+        try requireSetup(current.existsOrWait(timeout: 5) && current.isSelected, "Missing current workspace session")
+        XCTAssertTrue(element("workspace-session-history", app).exists)
+        XCTAssertEqual(sheet.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history-row-")).count, 1)
+        XCTAssertFalse(sheet.buttons["history-browse"].exists)
+        XCTAssertFalse(sheet.buttons["history-open"].exists)
+        XCTAssertFalse(sheet.buttons["history-import-open"].exists)
+        XCTAssertFalse(sheet.textFields["Search conversations"].exists)
+        XCTAssertFalse(sheet.staticTexts["Conversations"].exists)
+        current.click()
+        try requireSetup(sheet.waitForNonExistence(timeout: 5), "Current session did not close History")
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "main draft"))
+        // Search for the worker inside this session, independently of History.
+        app.typeKey("f", modifierFlags: .command)
+        let search = app.textFields["orbit-agent-search"]
+        try requireSetup(search.existsOrWait(timeout: 5), "Missing agent search")
         search.click()
         search.typeText("no matching words")
-        XCTAssertTrue(sheet.staticTexts["No conversations found"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No matching agents"].existsOrWait(timeout: 5))
         search.typeKey("a", modifierFlags: .command)
-        search.typeText("PRIVATE NOTE")
-        try received("private note", in: app)
-        XCTAssertTrue(sheet.staticTexts["Your draft stays in its original conversation."].exists)
-        button("history-open", app).click()
+        search.typeText("WRITER")
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
         transcript(app, recipient: "Writer")
+        try received("private note", in: app)
         expect(element("worker-composer", app), NSPredicate(format: "value == %@", "worker draft"))
         closeSheet(app)
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "main draft"))
-        let events = try await observed(["private note"])
+        let events = try await observed([assignment("private note", name: "Writer"), "private note"])
         XCTAssertFalse(events.contains { $0.name == "thread/resume" })
     }
 
@@ -475,56 +589,72 @@ extension ChatUITests {
         draft("Keep this draft", in: app)
         let finder = button("workspace-find-agent", app)
         XCTAssertEqual(finder.frame.width, 36, accuracy: 2)
+        let search = app.textFields["orbit-agent-search"]
+        func typeInSearch(_ query: String) throws {
+            // Never target the field, click it or press Tab. The first
+            // keystroke must go to the new search instead of the Home draft.
+            try requireSetup(ownsForeground(app), "The signed fixture lost focus before typing")
+            app.typeText(query)
+            try requireSetup(search.existsOrWait(timeout: 5) && search.value as? String == query,
+                             "Search did not receive the complete query on opening")
+        }
+        try requireSetup(ownsForeground(app), "The signed fixture lost focus before Search")
+        app.typeKey("f", modifierFlags: .command)
+        try typeInSearch("no matching words")
+        XCTAssertTrue(app.staticTexts["No matching agents"].existsOrWait(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try requireSetup(search.waitForNonExistence(timeout: 5), "Escape did not close Search")
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
         let nodes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "orbit-node-"))
         let nested = nodes.matching(NSPredicate(format: "label BEGINSWITH %@", "leaf,")).element
         let scope = nodes.matching(NSPredicate(format: "label BEGINSWITH %@", "scope,")).element
         XCTAssertTrue(nested.existsOrWait(timeout: 5))
+        reviewWindow(app, named: "P26 Graph with delegated branch")
         XCTAssertTrue(nested.label.contains("Reports to scope"))
-        let scopeID = String(scope.identifier.dropFirst("orbit-node-".count))
-        try requireSetup(!scopeID.isEmpty, "Missing scope identity")
-        // Native node IDs include both the home and conversation IDs.
-        // XCTest's identifier subscript can abort on this long string.
-        let branch = app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-branch-" + scopeID)).element
-        find(app, name: "scope")
-        try requireSetup(branch.existsOrWait(timeout: 8), "Missing scope branch control")
-        XCTAssertEqual(branch.label, "Collapse branch")
-        branch.click()
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertTrue(nested.waitForNonExistence(timeout: 5))
-        app.typeKey("f", modifierFlags: .command)
-        try requireSetup(branch.existsOrWait(timeout: 8), "Missing collapsed scope branch")
-        XCTAssertEqual(branch.label, "Expand branch")
-        branch.click()
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        finder.click()
+        try typeInSearch("scope")
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        transcript(app, recipient: "scope")
+        closeSheet(app)
+        XCTAssertTrue(scope.existsOrWait(timeout: 5))
         XCTAssertTrue(nested.existsOrWait(timeout: 5))
         nested.hover()
         let frozen = nested.frame
         XCTAssertTrue(nested.label.contains("Reports to scope"))
+        reviewWindow(app, named: "P26 Worker on hover after opening the parent chat")
         XCTAssertEqual(nested.frame, frozen)
         nested.click()
         transcript(app, recipient: "leaf")
+        XCTAssertFalse(element("chat-activity", app).exists)
+        XCTAssertFalse(element("chat-working-static", app).exists)
+        button("graph-message-recipient", app).click()
         let visibility = button("agent-toolbar-visibility", app)
         expect(visibility, NSPredicate(format: "enabled == true AND label == %@", "Hide from graph"))
         visibility.click()
         expect(visibility, NSPredicate(format: "enabled == true AND label == %@", "Restore to graph"))
         XCTAssertFalse(button("Center this agent", app).isEnabled)
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(visibility.waitForNonExistence(timeout: 5))
         XCTAssertTrue(button("chat-stop", app).isEnabled)
         closeSheet(app)
         XCTAssertTrue(nested.waitForNonExistence(timeout: 5))
         XCTAssertTrue(scope.exists)
-        find(app, name: "Hidden from graph")
+        finder.click()
+        try typeInSearch("Hidden from graph")
         let hidden = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "orbit-open-", "leaf")).element
         try requireSetup(hidden.existsOrWait(timeout: 5), "A hidden worker must remain reachable")
-        hidden.click()
+        reviewWindow(app, named: "P30 Hidden agent in search")
+        hidden.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).click()
         transcript(app, recipient: "leaf")
         XCTAssertTrue(button("chat-stop", app).isEnabled)
-        button("agent-tab-details", app).click()
-        let restore = button("agent-graph-visibility", app)
-        expect(restore, NSPredicate(format: "enabled == true AND label == %@", "Restore to graph"))
-        revealSettingsControl(restore, in: app.windows["Multplx"].sheets.firstMatch, paneAnchor: "agent-graph-visibility")
-        restore.click()
+        // Opening a hidden result must not restore it or disturb its active turn.
+        button("graph-message-recipient", app).click()
+        expect(visibility, NSPredicate(format: "enabled == true AND label == %@", "Restore to graph"))
+        visibility.click()
         expect(visibility, NSPredicate(format: "enabled == true AND label == %@", "Hide from graph"))
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(visibility.waitForNonExistence(timeout: 5))
         closeSheet(app)
         XCTAssertTrue(nested.existsOrWait(timeout: 5))
         XCTAssertTrue(nested.label.contains("Reports to scope"))
@@ -584,23 +714,62 @@ extension ChatUITests {
     }
 
     @MainActor @objc
-    func testNewTaskDraftValidationAndCancellationWithoutDispatch() async throws {
+    func testTasksAreDelegatedFromChatWithoutManualCreationRoutes() async throws {
         let app = try await launch(connectedChat: true)
+        func assertNoCreationForm() {
+            let controls = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH %@", "taskCreation."))
+            XCTAssertFalse(controls.firstMatch.exists)
+            XCTAssertFalse(app.buttons["New task"].exists)
+            XCTAssertFalse(app.buttons["New Task"].exists)
+        }
+        send("hello", in: app)
+        try received("hello", in: app)
+        draft("delegate", in: app)
         tasks(app)
-        button("taskCreation.open", app).click()
-        XCTAssertFalse(button("taskCreation.submit", app).isEnabled)
-        let brief = element("taskCreation.brief", app)
-        brief.click()
-        brief.typeText("Retain this assignment")
-        element("taskCreation.role", app).click()
-        app.menuItems["Implementer"].click()
-        XCTAssertTrue(app.staticTexts["Choose a project for implementation."].waitForExistence(timeout: 5))
-        XCTAssertFalse(button("taskCreation.submit", app).isEnabled)
-        button("taskCreation.done", app).click()
-        button("taskCreation.open", app).click()
-        expect(brief, NSPredicate(format: "value == %@", "Retain this assignment"))
-        XCTAssertFalse(button("taskCreation.submit", app).isEnabled)
-        try await observed([])
+        XCTAssertTrue(app.staticTexts["No active tasks"].existsOrWait(timeout: 5))
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "task-row-"))
+        XCTAssertEqual(cards.count, 0)
+        assertNoCreationForm()
+        closeSheet(app, "Close tasks")
+        primary(app)
+        button("graph-message-recipient", app).click()
+        let taskTab = button("agent-tab-tasks", app)
+        XCTAssertFalse(app.buttons["agent-tab-activity"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-details"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-results"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-browser"].exists)
+        XCTAssertTrue(button("agent-tab-files", app).isEnabled)
+        taskTab.click()
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5))
+        assertNoCreationForm()
+        XCTAssertFalse(app.buttons["Details"].exists)
+        button("agent-tab-chat", app).click()
+        transcript(app, recipient: "Orchestrator")
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "delegate"))
+        try await observed(["hello"])
+        button("chat-composer-send", app).click()
+        try await waitForEvent("input", count: 4)
+        closeSheet(app)
+        tasks(app)
+        let leaf = cards.matching(NSPredicate(format: "label == %@", "leaf")).element
+        try requireSetup(leaf.existsOrWait(timeout: 8), "Delegated task did not reach Tasks")
+        let delegated = cards.allElementsBoundByIndex
+        XCTAssertEqual(delegated.map(\.label).sorted(), ["leaf", "scope"])
+        XCTAssertEqual(Set(delegated.map(\.identifier)).count, 2)
+        assertNoCreationForm()
+        if !leaf.isSelected { leaf.click() }
+        try taskChatButton(for: leaf, model: "Codex, fixture", in: app).click()
+        transcript(app, recipient: "leaf")
+        let timeline = button("agent-tab-timeline", app)
+        timeline.click()
+        XCTAssertTrue(timeline.isSelected)
+        let rows = agentWindow(app).descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "agent-timeline-row-"))
+        XCTAssertTrue(rows.firstMatch.existsOrWait(timeout: 8))
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To leaf"))
+        reviewWindow(app, named: "P40 Delegated worker Timeline")
+        try await observed(["hello", "delegate", "coordinate", "investigate"])
     }
 
     @MainActor @objc
@@ -615,12 +784,11 @@ extension ChatUITests {
         for key in ["=", "-", "0"] {
             app.typeKey(key, modifierFlags: .command)
             button("workspace-setup", app).click()
-            let sheet = window.sheets.firstMatch
-            XCTAssertTrue(sheet.waitForExistence(timeout: 5))
-            for action in ["settings-models", "settings-messages-square", "Done"] {
-                try clickSetting(action, in: sheet)
+            checkSettingsWindow(app)
+            for action in ["settings-models", "settings-messages-square"] {
+                selectSettings(action, in: app)
             }
-            XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+            closeSheet(app, "Done")
             XCTAssertEqual(editor.value as? String, "Keep\nthis draft")
         }
     }

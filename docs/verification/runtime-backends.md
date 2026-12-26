@@ -19,7 +19,7 @@ Treat the following as evidence for specific boundaries.
 | `./macos/build.sh` followed by `./macos/test-bundle.sh` | Development bundle, local signatures, copied resources and helper integrity | Developer ID distribution, notarization, Finder quarantine and installed service continuity |
 
 For the [Mac recovery tests](../../macos/Tests/MultplxTests/HostRecoveryTests.swift), set `MX_TEST_PRIVATE_HOST` to the absolute path of the current checkout's built `multplx-host` executable.
-Run `./macos/test.sh --jobs 2 --force-resolved-versions --filter 'HostRecoveryTests|PipeIsolationTests|ConversationRecoveryTests'`.
+Run `./macos/test.sh --jobs 2 --filter 'HostRecoveryTests|PipeIsolationTests|ConversationRecoveryTests'`.
 The lease test starts two host clients against one temporary workspace.
 Scripted peers exercise delayed replies, interrupted connections and wake handling without requiring the Mac to sleep.
 The [conversation tests](../../macos/Tests/MultplxTests/ConversationRecoveryTests.swift) check draft continuity in open views and rejection of mismatched assignments.

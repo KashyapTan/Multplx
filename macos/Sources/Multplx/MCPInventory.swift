@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct MCPInventory: Decodable, Equatable, Sendable {
@@ -37,9 +38,12 @@ struct MCPInventory: Decodable, Equatable, Sendable {
         var observedAt, lastUsedAt: UInt64?
         var authenticated, excludable, savedOnly: Bool?
         var toolCount, pendingToolCount: Int?
+        var configuration: MCPConfiguration?
+        var enabled, autostart: Bool?
 
         enum CodingKeys: String, CodingKey {
             case name, transport, source, managed, revision, harnesses, tools, codexEnabled
+            case configuration, enabled, autostart
             case id, kind, origin, plugin, providers, roles, effective, authenticated, excludable, assignments
             case sourceProvider = "source_provider", liveChats = "live_chats", savedOnly = "saved_only"
             case pendingTools = "pending_tools", pendingToolCount = "pending_tool_count"
@@ -111,11 +115,25 @@ struct MCPInventory: Decodable, Equatable, Sendable {
         case nativeDiscovery = "native_discovery", nativeObservedAt = "native_observed_at"
     }
 
-    var rows: [MCPServerRow] { servers.map { MCPServerRow(server: $0) } }
+    var rows: [MCPServerRow] { rows(projects: [:]) }
+
+    // Count the complete catalog before filtering, so search and reordering
+    // never change which control opens a particular registration.
+    func rows(projects: [String: String]) -> [MCPServerRow] {
+        var seen = Set<String>()
+        var duplicates = Set<String>()
+        for server in servers where !seen.insert(server.name).inserted {
+            duplicates.insert(server.name)
+        }
+        return servers.map {
+            MCPServerRow(server: $0, projects: projects, disambiguate: duplicates.contains($0.name))
+        }
+    }
 }
 
 struct MCPServerRow: Identifiable, Sendable {
     let server: MCPInventory.Server
+    let controlID: String
     let tools, pendingTools: [String]
     let source: String
     let project: String?
@@ -130,8 +148,16 @@ struct MCPServerRow: Identifiable, Sendable {
         var id: String? { assignment.projectID }
     }
 
-    init(server: MCPInventory.Server, projects: [String: String] = [:]) {
+    init(server: MCPInventory.Server, projects: [String: String] = [:], disambiguate: Bool = false) {
         self.server = server
+        if disambiguate {
+            // Host-approved names exclude "#". Never expose the registration
+            // handle or a legacy identity containing project/profile fields.
+            let token = Data(SHA256.hash(data: Data(server.identity.utf8))).base64EncodedString()
+            controlID = server.name + "#" + token
+        } else {
+            controlID = server.name
+        }
         let disclosed = Set(server.tools.filter(MCPDraft.identifier))
         tools = disclosed.sorted()
         pendingTools = Set((server.pendingTools ?? []).filter(MCPDraft.identifier)).subtracting(disclosed).sorted()
@@ -257,11 +283,12 @@ struct MCPServerRow: Identifiable, Sendable {
 struct MCPIndex: Sendable {
     let rows: [MCPServerRow]
     let counts: String
+    let providers, origins, statuses: Set<String>
     let providerFiles: [String: Set<MCPProviderFile>]
 
     static func build(_ inventory: MCPInventory, projects: [NativeProject]) async -> Self {
         let names = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let rows = inventory.servers.map { MCPServerRow(server: $0, projects: names) }
+        let rows = inventory.rows(projects: names)
         let connected = rows.filter { $0.server.harnesses.contains { $0.status == "connected" } }.count
         let native = rows.filter { $0.server.harnesses.contains { $0.status == "available" } }.count
         let attention = rows.filter { $0.issue != nil }.count
@@ -277,6 +304,7 @@ struct MCPIndex: Sendable {
         if native > 0 { parts.append("\(native) available natively") }
         if attention > 0 { parts.append(attention == 1 ? "1 needs attention" : "\(attention) need attention") }
         return Self(rows: rows, counts: parts.joined(separator: " · "),
-                    providerFiles: MCPProviderFile.group(inventory.servers))
+                    providers: Set(rows.flatMap(\.providerIDs)), origins: Set(rows.map(\.originGroup)),
+                    statuses: Set(rows.map(\.summary)), providerFiles: MCPProviderFile.group(inventory.servers))
     }
 }

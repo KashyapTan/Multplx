@@ -7,7 +7,7 @@ final class MultplxUITests: WorkspaceUITestCase {
     private let checkoutQuestion = "Should customers need approval for invoices over $5,000, or should all invoice payments use the same approval policy?"
 
     @MainActor
-    func testZoomAndToggleGraphBranch() async throws {
+    func testZoomAndOpenGraphBranchFromSearch() async throws {
         let app = try await launch(demo: true)
         let graph = element("orbit-graph", app)
         XCTAssertTrue(graph.existsOrWait(timeout: 10))
@@ -17,6 +17,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         root.hover()
         root.click(forDuration: 0.15, thenDragTo: root.withOffset(CGVector(dx: 30, dy: 12)))
         XCTAssertFalse(app.sheets.firstMatch.exists)
+        XCTAssertFalse(element("agent-window", app).exists)
         app.typeKey("=", modifierFlags: [])
         expect(graph, NSPredicate(format: "value != %@", zoom))
         let enlarged = try XCTUnwrap(graph.value as? String)
@@ -25,34 +26,62 @@ final class MultplxUITests: WorkspaceUITestCase {
         expect(graph, NSPredicate(format: "value == %@", zoom))
         app.typeKey("=", modifierFlags: [])
         expect(graph, NSPredicate(format: "value == %@", enlarged))
-        button("workspace-recenter", app).click()
+        // Drag left the graph as first responder. Select the root without
+        // hovering a node and open the same conversation with the keyboard.
+        let recenter = button("workspace-recenter", app)
+        recenter.hover()
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        reviewWindow(app, named: "P26 Graph with keyboard focus on the orchestrator")
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To Orchestrator"))
+        closeSheet(app)
+        recenter.click()
         expect(graph, NSPredicate(format: "value == %@", zoom))
 
         let checkout = checkoutNode(in: app)
         XCTAssertEqual(graph.label, "Agent hierarchy")
         XCTAssertTrue(graph.frame.contains(checkout.frame))
-        let branchID = "agent-branch-/sample/Multplx#task:commerce"
-        let branch = app.buttons[branchID]
+        reviewWindow(app, named: "P37 Task widget with sample tasks")
         let bodies = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "orbit-node-"))
         let count = bodies.count
         XCTAssertTrue(checkout.exists)
-        find(app, name: "Commerce rollout")
-        XCTAssertTrue(branch.isHittable)
-        XCTAssertEqual(branch.label, "Collapse branch")
-        let branchFrame = branch.frame
-        branch.click()
-        expect(branch, NSPredicate(format: "label == %@", "Expand branch"))
-        XCTAssertEqual(branch.frame.midX, branchFrame.midX, accuracy: 1)
-        XCTAssertEqual(branch.frame.midY, branchFrame.midY, accuracy: 1)
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertTrue(checkout.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(bodies.count, count - 2)
-        find(app, name: "Commerce rollout")
-        branch.click()
-        expect(branch, NSPredicate(format: "label == %@", "Collapse branch"))
-        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        let accessibleName = checkout.label
+        XCTAssertTrue(accessibleName.hasPrefix(checkoutTitle))
+        checkout.hover()
+        XCTAssertEqual(checkout.label, accessibleName)
+        recenter.hover()
+        XCTAssertEqual(checkout.label, accessibleName)
+        // Browse without a query so any global graph controls would be visible.
+        find(app, name: "invoice payment")
+        let panel = element("orbit-agent-finder", app)
+        let result = app.buttons["orbit-open-/sample/Multplx#task:commerce"]
+        XCTAssertTrue(result.waitForNonExistence(timeout: 5))
+        button("Clear search", app).click()
+        XCTAssertFalse(panel.buttons["Clear search"].exists)
+        let row = button("orbit-open-/sample/Multplx#task:commerce", app)
+        XCTAssertEqual(row.label, "Commerce rollout")
+        XCTAssertFalse(panel.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ OR identifier BEGINSWITH %@", "agent-branch-", "orbit-scope-"
+        )).firstMatch.exists)
+        let graphActions = ["Show history on graph", "Expand all", "Collapse branch",
+                            "Expand branch", "Focus branch", "Recenter"]
+        for label in graphActions {
+            let action = NSPredicate(format: "identifier == %@ OR label == %@ OR title == %@", label, label, label)
+            XCTAssertFalse(panel.descendants(matching: .any).matching(action).firstMatch.exists, label)
+        }
+        // The trailing edge used to contain separate branch actions. It now
+        // opens the same Chat as clicking the title.
+        XCTAssertGreaterThanOrEqual(row.frame.width, panel.frame.width - 50)
+        XCTAssertTrue(row.isHittable)
+        reviewWindow(app, named: "P30 Search agents with full-width rows")
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).click()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To Commerce rollout"))
+        XCTAssertTrue(button("agent-tab-chat", app).isSelected)
+        closeSheet(app)
         XCTAssertTrue(checkout.existsOrWait(timeout: 5))
         XCTAssertEqual(bodies.count, count)
+        XCTAssertEqual(checkout.label, accessibleName)
     }
 
     @MainActor
@@ -60,20 +89,17 @@ final class MultplxUITests: WorkspaceUITestCase {
         let app = try await launch(demo: true)
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.existsOrWait(timeout: 10))
-        find(app, name: "Commerce rollout")
-        button("orbit-scope-/sample/Multplx#task:commerce", app).click()
-        XCTAssertTrue(button("Show full graph", app).isHittable)
-        XCTAssertFalse(app.buttons["orbit-node-/sample/Multplx#task:library"].exists)
-        XCTAssertTrue(checkout.exists)
         find(app, name: "invoice payment")
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
         expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To " + checkoutTitle))
+        XCTAssertTrue(button("agent-tab-chat", app).isSelected)
         closeSheet(app, "Center this agent")
+        XCTAssertTrue(button("orbit-node-/sample/Multplx#task:library", app).exists)
         let center = element("orbit-graph", app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.hover()
         center.click()
-        button("agent-tab-tasks", app).click()
-        XCTAssertTrue(button("Open task details", app).exists)
+        selectAgentSection("tasks", in: app)
+        XCTAssertTrue(button("Open in Tasks", app).exists)
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
         closeSheet(app)
         app.typeKey("0", modifierFlags: [.option, .command])
@@ -84,7 +110,7 @@ final class MultplxUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    func testOpenTaskDetailsFromGraph() async throws {
+    func testOpenTaskBoardFromGraph() async throws {
         let app = try await launch(demo: true)
         let checkout = checkoutNode(in: app)
         XCTAssertTrue(checkout.waitForExistence(timeout: 5))
@@ -92,40 +118,59 @@ final class MultplxUITests: WorkspaceUITestCase {
         find(app, name: "invoice payment")
         button("orbit-open-/sample/Commerce#task:checkout", app).click()
 
-        let details = app.buttons["agent-tab-details"]
-        XCTAssertTrue(details.waitForExistence(timeout: 5))
-        details.click()
+        let agent = agentWindow(app)
+        XCTAssertTrue(agent.buttons["agent-tab-chat"].isSelected)
+        XCTAssertTrue(agent.buttons["agent-tab-timeline"].exists)
+        XCTAssertFalse(agent.buttons["agent-tab-details"].exists)
+        XCTAssertFalse(agent.buttons["agent-tab-tasks"].exists)
+        button("graph-message-recipient", app).click()
+        let taskTab = button("agent-tab-tasks", app)
+        XCTAssertFalse(app.buttons["agent-tab-details"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-activity"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-results"].exists)
+        XCTAssertFalse(app.buttons["agent-tab-browser"].exists)
+        taskTab.click()
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5))
         for label in ["Copy project path", "Copy workspace path"] {
             let copy = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
             XCTAssertTrue(copy.waitForExistence(timeout: 3))
         }
         XCTAssertFalse(app.staticTexts["/sample/Projects/Commerce"].exists)
         XCTAssertFalse(app.staticTexts["/sample/Multplx"].exists)
-        let taskTab = app.buttons["agent-tab-tasks"]
-        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
-        taskTab.click()
-        let openDetails = app.buttons["Open task details"]
-        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
+        let openBoard = app.buttons["Open in Tasks"]
+        XCTAssertTrue(openBoard.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
-        app.buttons["Close details"].click()
-        XCTAssertTrue(openDetails.waitForNonExistence(timeout: 5))
+        closeSheet(app)
+        XCTAssertFalse(openBoard.exists)
         XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
         find(app, name: "invoice payment")
         button("orbit-open-/sample/Commerce#task:checkout", app).click()
-        XCTAssertTrue(taskTab.waitForExistence(timeout: 5))
-        taskTab.click()
-        XCTAssertTrue(openDetails.waitForExistence(timeout: 5))
-        openDetails.click()
+        selectAgentSection("tasks", in: app)
+        XCTAssertTrue(openBoard.waitForExistence(timeout: 5))
+        openBoard.click()
         let search = app.textFields["task-search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         checkSheet(app)
+        let card = button("task-row-/sample/Commerce#task:checkout", app)
+        XCTAssertTrue(card.isSelected)
+        XCTAssertEqual(card.label, checkoutTitle)
+        XCTAssertTrue(element("task-lane-needsAnswer", app).exists)
+        XCTAssertFalse(app.buttons["task-sidebar-toggle"].exists)
+        XCTAssertFalse(app.staticTexts[checkoutQuestion].exists)
+        let open = try taskChatButton(for: card, model: "Codex, Model not reported", in: app)
+        reviewWindow(app, named: "P39 Task board and selected card")
+        open.click()
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To " + checkoutTitle))
+        XCTAssertTrue(button("agent-tab-chat", app).isSelected)
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sample workspace · Read only"].existsOrWait(timeout: 5))
+        XCTAssertFalse(element("worker-composer", app).exists)
+        selectAgentSection("tasks", in: app)
+        XCTAssertTrue(app.staticTexts[checkoutQuestion].existsOrWait(timeout: 5))
         XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
-        XCTAssertTrue(app.staticTexts[checkoutQuestion].exists)
-        XCTAssertFalse(element("orbit-graph", app).exists)
-        let answer = app.buttons["Answer in conversation"]
-        XCTAssertTrue(answer.exists)
-        XCTAssertFalse(answer.isEnabled)
-        XCTAssertFalse(app.buttons["task-message-agent"].isEnabled)
+        XCTAssertFalse(app.buttons["chat-answer"].exists)
+        let answer = app.buttons["Send answer"]
+        XCTAssertFalse(answer.exists && answer.isEnabled)
         let capture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         capture.name = "Tasks · Open decision"
         capture.lifetime = .keepAlways
@@ -140,12 +185,16 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         let checkout = app.buttons["task-row-/sample/Commerce#task:checkout"]
         let unrelated = app.buttons["task-row-/sample/Multplx#task:library"]
-        XCTAssertTrue(unrelated.exists)
+        XCTAssertTrue(unrelated.existsOrWait(timeout: 5))
+        XCTAssertFalse(checkout.isSelected)
+        XCTAssertEqual(checkout.label, checkoutTitle)
+        XCTAssertFalse(app.buttons["task-view-agent"].exists)
+        XCTAssertFalse(element("task-model-/sample/Commerce#task:checkout", app).exists)
         search.click()
         search.typeText("Accepted brief")
-        XCTAssertTrue(checkout.exists)
-        XCTAssertFalse(unrelated.exists)
-        XCTAssertTrue(app.staticTexts[checkoutTitle].exists)
+        XCTAssertTrue(unrelated.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(checkout.existsOrWait(timeout: 5))
+        XCTAssertTrue(checkout.label.contains(checkoutTitle))
         app.buttons["Clear search"].click()
         XCTAssertTrue(unrelated.waitForExistence(timeout: 5))
 
@@ -183,16 +232,24 @@ final class MultplxUITests: WorkspaceUITestCase {
         let studio = app.buttons["task-project-studio"]
         XCTAssertTrue(studio.waitForExistence(timeout: 5))
         studio.click()
-        XCTAssertTrue(unrelated.exists)
-        XCTAssertFalse(checkout.exists)
-        let archived = app.buttons["task-row-/sample/Multplx#task:docs"]
-        XCTAssertFalse(archived.exists)
-        let heading = app.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
-        XCTAssertTrue(heading.exists)
-        heading.click()
-        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        XCTAssertTrue(checkout.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(unrelated.existsOrWait(timeout: 5))
+        let archived = button("task-row-/sample/Multplx#task:docs", app)
+        XCTAssertFalse(archived.isSelected)
+        XCTAssertFalse(app.buttons["task-history-heading"].exists)
+        XCTAssertEqual(archived.label, "Document local setup")
         archived.click()
-        XCTAssertTrue(app.staticTexts["Document local setup"].exists)
+        XCTAssertTrue(archived.isSelected)
+        let chat = try taskChatButton(for: archived, model: "Provider unknown, Model not reported", in: app)
+        chat.click()
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To Document local setup"))
+        XCTAssertTrue(button("agent-tab-chat", app).isSelected)
+        XCTAssertTrue(app.staticTexts["Sample workspace · Read only"].existsOrWait(timeout: 5))
+        XCTAssertFalse(element("worker-composer", app).exists)
+        closeSheet(app)
+        self.tasks(app)
+        XCTAssertTrue(archived.existsOrWait(timeout: 5) && archived.isSelected)
+        XCTAssertFalse(checkout.exists)
     }
 
     @MainActor
@@ -224,6 +281,9 @@ final class MultplxUITests: WorkspaceUITestCase {
         let search = window.textFields["task-search"]
         search.click()
         search.typeText("rollback")
+        XCTAssertTrue(deploy.existsOrWait(timeout: 5))
+        XCTAssertFalse(deploy.isSelected)
+        deploy.click()
         XCTAssertTrue(deploy.isSelected)
         let archived = window.buttons["task-row-/sample/Multplx#task:docs"]
         XCTAssertFalse(archived.exists)
@@ -237,11 +297,16 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         XCTAssertTrue(archived.isSelected)
         XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].exists)
-        XCTAssertFalse(window.buttons["task-message-agent"].isEnabled)
-        let history = window.descendants(matching: .any).matching(identifier: "task-history-heading").firstMatch
-        history.click()
-        XCTAssertTrue(archived.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].isSelected)
+        _ = try taskChatButton(for: archived, model: "Provider unknown, Model not reported", in: app)
+        archived.click()
+        XCTAssertFalse(archived.isSelected)
+        XCTAssertFalse(window.buttons["task-view-agent"].exists)
+        XCTAssertFalse(element("task-model-/sample/Multplx#task:docs", app).exists)
+        let checkout = window.buttons["task-row-/sample/Commerce#task:checkout"]
+        checkout.click()
+        XCTAssertTrue(checkout.isSelected)
+        XCTAssertFalse(archived.isSelected)
+        _ = try taskChatButton(for: checkout, model: "Codex, Model not reported", in: app)
     }
 
     @MainActor
@@ -264,6 +329,8 @@ final class MultplxUITests: WorkspaceUITestCase {
         let editor = element("chat-composer-container", app)
         let tile = element("orbit.tasks", app)
         XCTAssertTrue(tile.existsOrWait(timeout: 5))
+        let size = element("widget-resize-size", app)
+        XCTAssertFalse(size.exists)
         XCTAssertLessThan(tile.frame.maxX, editor.frame.minX)
         XCTAssertGreaterThan(tile.frame.midY, app.windows["Multplx"].frame.midY)
         for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
@@ -273,6 +340,7 @@ final class MultplxUITests: WorkspaceUITestCase {
             let end = corner.withOffset(CGVector(dx: left ? 12 : -12, dy: top ? 12 : -12))
             corner.click(forDuration: 0.2, thenDragTo: end)
             let next = tile.frame
+            XCTAssertFalse(size.exists)
             XCTAssertEqual(next.width, start.width - 12, accuracy: 2)
             XCTAssertEqual(next.height, start.height - 12, accuracy: 2)
             XCTAssertEqual(left ? next.maxX : next.minX, left ? start.maxX : start.minX, accuracy: 1)
@@ -284,6 +352,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         title.click(forDuration: 0.2, thenDragTo: title.withOffset(CGVector(dx: 0, dy: -24)))
         XCTAssertEqual(tile.frame.minY, previous.minY - 24, accuracy: 2)
         XCTAssertEqual(tile.frame.size, previous.size)
+        reviewWindow(app, named: "P38 Resized task widget after release")
         tile.buttons["Open all tasks"].click()
         checkSheet(app)
         closeSheet(app, "Close tasks")
@@ -300,40 +369,55 @@ final class MultplxUITests: WorkspaceUITestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(element("chat-composer", app).existsOrWait(timeout: 18))
-        XCTAssertTrue(element("provider-setup-status", app).existsOrWait(timeout: 8))
         XCTAssertFalse(element("workspace-first-setup", app).exists)
         XCTAssertFalse(app.buttons["provider-setup-later"].exists)
-        try inspectCodexOptions(app)
         let afterRestart = try await peer()
         XCTAssertTrue(afterRestart.isEmpty)
         draft("Keep this draft", in: app)
+        try openHomeProviderReview(app)
+        try inspectCodexOptions(app)
+        let status = element("provider-setup-status", app)
+        XCTAssertTrue(status.existsOrWait(timeout: 8))
+        XCTAssertEqual(status.value as? String ?? status.label, "Codex CLI missing")
+        reviewWindow(app, named: "Deferred provider review after relaunch")
+        try setUpLater(app)
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Keep this draft")
+        try await observed([])
         app.typeKey(",", modifierFlags: .command)
-        button("settings-graph", app).click()
+        let settings = settingsWindow(app)
+        selectSettings("settings-rotate-cw", in: app)
         let pause = element("settings-graph-pause", app)
         XCTAssertTrue(pause.existsOrWait(timeout: 5))
+        reviewWindow(app, named: "P23 Updates and recovery")
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             XCTAssertFalse(pause.isEnabled)
         } else {
+            revealSettingsControl(pause, in: settings)
             let initial = try XCTUnwrap(pause.value as? NSNumber)
             pause.click()
             XCTAssertNotEqual(pause.value as? NSNumber, initial)
             pause.click()
             XCTAssertEqual(pause.value as? NSNumber, initial)
         }
-        button("settings-graph-reset", app).click()
-        let sheet = app.windows["Multplx"].sheets.firstMatch
-        button("settings-widgets", app).click()
+        let reset = button("settings-graph-reset", app)
+        revealSettingsControl(reset, in: settings)
+        reset.click()
+        selectSettings("settings-widgets", in: app)
         for (id, expected) in [("tasks", true), ("dependencies", false)] {
             let toggle = element("widget-enable-" + id, app)
             XCTAssertTrue(toggle.existsOrWait(timeout: 5))
             XCTAssertEqual(try XCTUnwrap(toggle.value as? NSNumber, id).boolValue, expected, id)
         }
-        let preferences = sheet.buttons["settings-bell"]
-        revealSettingsControl(preferences, in: sheet, paneAnchor: "settings-widgets")
-        preferences.click()
+        reviewWindow(app, named: "P06 Widgets")
+        selectSettings("settings-user-preferences", in: app)
         let notifications = app.descendants(matching: .any).matching(identifier: "notification-preference").firstMatch
         XCTAssertTrue(notifications.waitForExistence(timeout: 5))
+        revealSettingsControl(notifications, in: settings)
         XCTAssertTrue(notifications.isEnabled)
+        XCTAssertTrue(element("settings-menu-attention", app).exists)
+        XCTAssertFalse(element("settings-private-chat-links", app).exists)
+        XCTAssertFalse(element("settings-browser", app).exists)
+        XCTAssertFalse(element("settings-terminal", app).exists)
         closeSheet(app, "Done")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Keep this draft")
         try await observed([])
@@ -349,14 +433,15 @@ final class MultplxUITests: WorkspaceUITestCase {
         composer.typeText("Keep this draft")
         XCTAssertEqual(composer.value as? String, "Keep this draft")
         app.typeKey(",", modifierFlags: .command)
-        let sheet = window.sheets.firstMatch
-        let models = sheet.buttons["settings-models"]
-        XCTAssertTrue(models.waitForExistence(timeout: 5))
-        models.click()
+        let settings = settingsWindow(app)
+        checkSettingsWindow(app)
+        selectSettings("settings-models", in: app)
         for role in ["worker", "researcher"] {
-            let edit = sheet.buttons["models-edit-" + role]
+            let edit = settings.buttons["models-edit-" + role]
             XCTAssertTrue(edit.waitForExistence(timeout: 10))
+            XCTAssertTrue(edit.wait(for: \.isEnabled, toEqual: true, timeout: 8))
             let previous = try XCTUnwrap(edit.value as? String)
+            revealSettingsControl(edit, in: settings)
             edit.click()
             let cancel = app.buttons["models-cancel"]
             XCTAssertTrue(cancel.waitForExistence(timeout: 5))
@@ -367,34 +452,182 @@ final class MultplxUITests: WorkspaceUITestCase {
 
         app.typeKey("2", modifierFlags: [.option, .command])
         XCTAssertTrue(app.staticTexts["Keep active work running after Quit"].existsOrWait(timeout: 5))
-        button("settings-usage", app).click()
-        let week = sheet.buttons["usage-period-7"]
+        selectSettings("settings-usage", in: app)
+        let week = settings.buttons["usage-period-7"]
         XCTAssertTrue(week.waitForExistence(timeout: 10))
         week.click()
-        XCTAssertTrue(sheet.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["No activity recorded in the last 7 days."].waitForExistence(timeout: 5))
 
-        sheet.buttons["settings-mcp"].click()
-        let add = sheet.buttons["mcp-add"]
+        selectSettings("settings-mcp", in: app)
+        let add = settings.buttons["mcp-add"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 8))
         add.click()
-        let name = sheet.textFields["mcp-name"]
+        let name = settings.textFields["mcp-name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
         name.typeText("sample-server")
         XCTAssertEqual(name.value as? String, "sample-server")
-        sheet.buttons["Cancel"].click()
+        settings.buttons["Cancel"].click()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
         add.click()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertNotEqual(name.value as? String, "sample-server")
-        sheet.buttons["Cancel"].click()
+        settings.buttons["Cancel"].click()
 
-        sheet.buttons["settings-skills"].click()
-        XCTAssertTrue(sheet.buttons["skills-add"].waitForExistence(timeout: 10))
-        XCTAssertTrue(sheet.textFields["skills-search"].waitForExistence(timeout: 10))
-        sheet.buttons["Done"].click()
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        selectSettings("settings-skills", in: app)
+        XCTAssertTrue(settings.buttons["skills-add"].waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.textFields["skills-search"].waitForExistence(timeout: 10))
+        closeSheet(app, "Done")
         XCTAssertEqual(composer.value as? String, "Keep this draft")
+    }
+
+    @MainActor
+    func testSettingsSearchKeepsInstructionDraftAndLocalSearchIndependent() async throws {
+        let app = try await launch(connectedChat: true)
+        draft("Back to this message", in: app)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = settingsWindow(app)
+        let search = element("settings-search", app)
+        let editor = element("instructions-editor", app)
+        let note = "KeepResponsesConcise"
+        selectSettings("settings-instructions", in: app)
+        try requireSetup(editor.existsOrWait(timeout: 10) && editor.isEnabled, "Missing editable instructions")
+        let original = try XCTUnwrap(editor.value as? String)
+        editor.click()
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeText(note)
+        XCTAssertEqual(editor.value as? String, note)
+        reviewWindow(app, named: "P05 Personal instructions")
+
+        func query(_ text: String) throws {
+            try requireSetup(ownsForeground(app) && search.isHittable, "Settings search unavailable")
+            app.typeKey("k", modifierFlags: .command)
+            app.typeText(text)
+            try requireSetup(search.value as? String == text, "Search did not receive keyboard focus")
+        }
+
+        // Neither the private draft nor retired commands should be indexed.
+        for term in [note, "browser", "terminal", "imported chats", "browse conversations", "agent results"] {
+            try query(term)
+            XCTAssertTrue(element("settings-search-empty", app).existsOrWait(timeout: 5), term)
+            XCTAssertEqual(settings.buttons.matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "settings-result-")).count, 0, term)
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            try requireSetup(settings.buttons["settings-chat"].existsOrWait(timeout: 5), "Search did not dismiss")
+            XCTAssertEqual(editor.value as? String, note)
+        }
+        try query("tool discovery")
+        XCTAssertTrue(settings.buttons["settings-result-library.info"].existsOrWait(timeout: 5))
+        settings.buttons["settings-search-clear"].click()
+        try query("history")
+        XCTAssertTrue(settings.buttons["settings-result-usage.refresh"].existsOrWait(timeout: 5))
+        XCTAssertFalse(settings.buttons["settings-result-library.info"].exists)
+        settings.buttons["settings-search-clear"].click()
+        try query("permissions")
+        let current = settings.buttons["settings-result-chat.permissions"]
+        let defaults = settings.buttons["settings-result-chat.defaults"]
+        XCTAssertTrue(current.existsOrWait(timeout: 5))
+        XCTAssertTrue(defaults.exists)
+        XCTAssertLessThan(current.frame.minY, defaults.frame.minY)
+        reviewWindow(app, named: "P02 Search settings")
+        XCTAssertTrue(editor.isHittable)
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(defaults.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        let permissions = element("settings-default-permissions", app)
+        XCTAssertTrue(permissions.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(permissions.value as? String, "Full access")
+        XCTAssertFalse(element("settings-shortcut-terminal", app).exists)
+        XCTAssertFalse(element("settings-shortcut-browser", app).exists)
+
+        selectSettings("settings-skills", in: app)
+        let local = settings.textFields["skills-search"]
+        try requireSetup(local.existsOrWait(timeout: 10), "Missing local search")
+        local.click()
+        local.typeText("invoice")
+        try query("steer")
+        XCTAssertTrue(settings.buttons["settings-result-chat.busy"].existsOrWait(timeout: 5))
+        settings.buttons["settings-search-clear"].click()
+        XCTAssertEqual(local.value as? String, "invoice")
+        try query("parallel")
+        button("settings-result-preferences.concurrent", app).click()
+        let limit = settings.textFields["settings-concurrency"]
+        expect(limit, NSPredicate(format: "value == %@", "8"))
+        XCTAssertTrue(limit.isHittable)
+        selectSettings("settings-skills", in: app)
+        XCTAssertEqual(local.value as? String, "invoice")
+        selectSettings("settings-instructions", in: app)
+        XCTAssertEqual(editor.value as? String, note)
+        button("instructions-revert", app).click()
+        expect(editor, NSPredicate(format: "value == %@", original))
+        closeSheet(app, "Done")
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Back to this message")
+        try await observed([])
+    }
+
+    @MainActor
+    func testConcurrentAgentsAcceptsLargePastesAndPersistsAcrossRelaunch() async throws {
+        let app = try await launch(profile: "settings")
+        func openPreferences() -> XCUIElement {
+            app.typeKey(",", modifierFlags: .command)
+            selectSettings("settings-user-preferences", in: app)
+            let field = settingsWindow(app).textFields["settings-concurrency"]
+            XCTAssertTrue(field.existsOrWait(timeout: 10))
+            XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            return field
+        }
+        let field = openPreferences()
+        XCTAssertEqual(field.value as? String, "8")
+        let save = app.buttons["settings-save-concurrency"]
+        let workers = element("settings-worker-access", app)
+        let proposals = element("settings-worker-mcp-proposals", app)
+        let cli = element("settings-cli-access", app)
+        try requireSetup(workers.existsOrWait(timeout: 8) && proposals.exists && cli.exists, "Access controls unavailable")
+        XCTAssertTrue(try XCTUnwrap(workers.value as? NSNumber).boolValue)
+        XCTAssertFalse(try XCTUnwrap(cli.value as? NSNumber).boolValue)
+        reviewWindow(app, named: "P20 Preferences")
+        let validation = settingsWindow(app).staticTexts["settings-concurrency-detail"]
+        let overflow = "18446744073709551616"
+        for invalid in ["", "0", "-1", "1.5", overflow] {
+            try requireSetup(ownsForeground(app) && field.isHittable, "Concurrent agents unavailable")
+            field.click()
+            field.typeKey("a", modifierFlags: .command)
+            if invalid.isEmpty { field.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: []) }
+            else { field.typeText(invalid) }
+            let reason = invalid == overflow ? "This number is too large for this Mac. Enter a smaller number."
+                : "Enter a whole number greater than zero."
+            expect(validation, NSPredicate(format: "label == %@ OR value == %@", reason, reason))
+            XCTAssertFalse(save.exists)
+        }
+        prepareClipboard()
+        for value in ["1", "20", "100", "101", "500"] {
+            try requireSetup(ownsForeground(app) && field.isHittable, "Concurrent agents unavailable")
+            field.click()
+            field.typeKey("a", modifierFlags: .command)
+            if value == "500" {
+                NSPasteboard.general.clearContents()
+                XCTAssertTrue(NSPasteboard.general.setString(value, forType: .string))
+                field.typeKey("v", modifierFlags: .command)
+            } else {
+                field.typeText(value)
+            }
+            try requireSetup(field.value as? String == value && save.existsOrWait(timeout: 5) && save.isEnabled,
+                             "Cannot submit \(value) concurrent agents")
+            if value == "1" { field.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: []) }
+            else { save.click() }
+            XCTAssertTrue(save.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(field.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            XCTAssertEqual(field.value as? String, value)
+            XCTAssertTrue(validation.waitForNonExistence(timeout: 5))
+            if value == "100" { reviewWindow(app, named: "P21 Concurrent agents") }
+        }
+        closeSheet(app, "Done")
+        app.terminate()
+        app.launch()
+        try requireSetup(element("chat-composer", app).existsOrWait(timeout: 18), "Workspace did not reopen")
+        XCTAssertEqual(openPreferences().value as? String, "500")
+        try await observed([])
     }
 
     @MainActor
@@ -422,8 +655,14 @@ final class MultplxUITests: WorkspaceUITestCase {
         try await waitForEvent("ready-held")
         let accepted = app.staticTexts.matching(identifier: "chat-message-status")
             .matching(NSPredicate(format: "label == %@ OR value == %@", "Accepted", "Accepted")).firstMatch
-        XCTAssertTrue(accepted.existsOrWait(timeout: 5))
-        XCTAssertTrue(message(request, in: app).exists)
+        // The host accepted the prompt while the controlled provider is
+        // held. Keep its single echo visible without a redundant status.
+        let echoes = app.windows["Multplx"].descendants(matching: .any).matching(identifier: "chat-message-details")
+            .matching(NSPredicate(format: "label == %@", request))
+        XCTAssertTrue(echoes.firstMatch.existsOrWait(timeout: 5))
+        XCTAssertEqual(echoes.count, 1)
+        XCTAssertFalse(accepted.exists)
+        XCTAssertFalse(message("Received: " + request, in: app).exists)
         XCTAssertEqual(composer.value as? String, "")
         try await observed([])
         try await peer("release-ready")
@@ -431,7 +670,9 @@ final class MultplxUITests: WorkspaceUITestCase {
         let reply = message("Received: " + request, in: app)
         try requireSetup(reply.waitForExistence(timeout: 10), "Missing streamed reply")
         XCTAssertTrue(accepted.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(echoes.count, 1)
         try await observed([request])
+        reviewWindow(app, named: "P40 Orchestrator chat")
         let expand = button("chat-message-expand", app)
         XCTAssertEqual(expand.value as? String, "Collapsed")
         XCTAssertEqual(expand.label, "Expand prompt")
@@ -440,6 +681,7 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertEqual(element("chat-message-full", app).value as? String, request)
         expand.click()
         XCTAssertFalse(element("chat-message-full", app).exists)
+        XCTAssertTrue(send.existsOrWait(timeout: 5))
         XCTAssertFalse(send.isEnabled)
         let internalOutput = app.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@ OR value CONTAINS %@",
@@ -464,6 +706,23 @@ extension XCUIElement {
 }
 
 class WorkspaceUITestCase: XCTestCase {
+    // Opt-in comparisons use only the foreground, signed fixture window.
+    // Never capture the screen, reactivate an app, or save outside XCTest.
+    @MainActor
+    func reviewWindow(_ app: XCUIApplication, named name: String) {
+        guard Bundle(for: MultplxUITests.self).object(forInfoDictionaryKey: "MultplxUIReview") as? String == "1",
+              (testRun?.failureCount ?? 0) == 0,
+              let root = try? settingsRoot(),
+              app.launchEnvironment["MX_UI_TEST_HOME"] == root + "/Workspace",
+              ownsForeground(app) else { return }
+        let window = app.windows["Multplx"]
+        guard window.exists, ownsForeground(app) else { return }
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     @MainActor
     func prepareClipboard() {
         let board = NSPasteboard.general
@@ -484,52 +743,109 @@ class WorkspaceUITestCase: XCTestCase {
     func assertCenteredNavigation(in app: XCUIApplication) {
         let window = app.windows["Multplx"]
         let inbox = button("orbit-inbox-button", app)
+        let questions = button("orbit-inbox-questions", app)
+        let approvals = button("orbit-inbox-approvals", app)
         let finder = button("workspace-find-agent", app)
         let centered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(inbox.frame.midX - window.frame.midX) <= 2
+            abs(approvals.frame.midX - window.frame.midX) <= 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [centered], timeout: 5), .completed)
         XCTAssertEqual(window.buttons.matching(identifier: "orbit-inbox-button").count, 1)
+        XCTAssertEqual(questions.label, "Questions")
+        XCTAssertEqual(approvals.label, "Approvals")
         XCTAssertEqual(inbox.label, "Inbox")
-        XCTAssertTrue(inbox.isHittable)
+        XCTAssertTrue(questions.isHittable && approvals.isHittable && inbox.isHittable)
+        XCTAssertLessThanOrEqual(questions.frame.maxX, approvals.frame.minX)
+        XCTAssertLessThanOrEqual(approvals.frame.maxX, inbox.frame.minX)
+        XCTAssertEqual(approvals.frame.midX - questions.frame.midX, inbox.frame.midX - approvals.frame.midX, accuracy: 2)
         XCTAssertEqual(finder.frame.midY, inbox.frame.midY, accuracy: 2)
-        XCTAssertLessThan(finder.frame.maxX, inbox.frame.minX)
-        XCTAssertGreaterThan(button("workspace-recenter", app).frame.minX, inbox.frame.maxX)
+        XCTAssertGreaterThan(finder.frame.minX, inbox.frame.maxX)
+        XCTAssertEqual(finder.frame.maxX, button("workspace-recenter", app).frame.minX, accuracy: 2)
+        XCTAssertFalse(window.menuButtons["workspace-agent-menu"].exists)
         XCTAssertFalse(window.buttons["workspace-tab-chat"].exists)
         XCTAssertFalse(window.buttons["workspace-activity"].exists)
     }
 
     @MainActor
+    func settingsWindow(_ app: XCUIApplication) -> XCUIElement {
+        let settings = element("settings-window", app)
+        XCTAssertTrue(settings.existsOrWait(timeout: 5))
+        return settings
+    }
+
+    @MainActor
+    func selectSettings(_ id: String, in app: XCUIApplication) {
+        let settings = settingsWindow(app)
+        let destination = settings.buttons[id]
+        revealSettingsControl(destination, in: settings, paneAnchor: "settings-chat")
+        destination.click()
+    }
+
+    @MainActor
+    func agentWindow(_ app: XCUIApplication) -> XCUIElement {
+        let agent = element("agent-window", app)
+        XCTAssertTrue(agent.existsOrWait(timeout: 5))
+        return agent
+    }
+
+    @MainActor
+    func checkSettingsWindow(_ app: XCUIApplication) {
+        let window = app.windows["Multplx"]
+        let settings = settingsWindow(app)
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+        XCTAssertFalse(window.buttons["workspace-setup"].exists)
+        XCTAssertEqual(settings.frame.width, window.frame.width, accuracy: 3)
+        XCTAssertEqual(settings.frame.midX, window.frame.midX, accuracy: 3)
+        XCTAssertEqual(settings.frame.maxY, window.frame.maxY, accuracy: 3)
+        // The native title bar can reserve part of the content viewport.
+        XCTAssertEqual(settings.frame.minY, window.frame.minY, accuracy: 38)
+        XCTAssertTrue(settings.buttons["settings-close"].isHittable)
+        XCTAssertTrue(settings.buttons["settings-chat"].exists)
+    }
+
+    @MainActor
     func checkSheet(_ app: XCUIApplication) {
         let window = app.windows["Multplx"]
+        let agent = element("agent-window", app)
+        if agent.exists {
+            XCTAssertFalse(window.sheets.firstMatch.exists)
+            XCTAssertEqual(agent.frame.midX, window.frame.midX, accuracy: 3)
+            XCTAssertEqual(agent.frame.midY, window.frame.midY, accuracy: 20)
+            XCTAssertEqual(agent.frame.width, min(720, window.frame.width * 0.92), accuracy: 3)
+            XCTAssertEqual(agent.frame.height, min(620, window.frame.height * 0.92), accuracy: 35)
+            XCTAssertFalse(window.buttons["workspace-setup"].exists)
+            return
+        }
         let sheet = window.sheets.firstMatch
         XCTAssertTrue(sheet.existsOrWait(timeout: 5))
         XCTAssertEqual(sheet.frame.midX, window.frame.midX, accuracy: 3)
-        XCTAssertEqual(sheet.frame.width / window.frame.width, 0.92, accuracy: 0.025)
-        XCTAssertEqual(sheet.frame.height / window.frame.height, 0.92, accuracy: 0.065)
+        if element("orbit-inbox", app).exists {
+            // The Inbox fits its content and scrolls only at its height cap.
+            XCTAssertEqual(sheet.frame.width, min(700, window.frame.width * 0.92), accuracy: 3)
+            XCTAssertTrue(sheet.frame.contains(sheet.buttons["orbit-inbox-close"].frame))
+            XCTAssertLessThanOrEqual(sheet.frame.height, window.frame.height * 0.92 + 3)
+        } else {
+            XCTAssertEqual(sheet.frame.width / window.frame.width, 0.92, accuracy: 0.025)
+            XCTAssertEqual(sheet.frame.height / window.frame.height, 0.92, accuracy: 0.065)
+        }
         XCTAssertFalse(window.buttons["workspace-setup"].exists)
     }
 
     @MainActor
-    func browserLink(_ name: String, in app: XCUIApplication, timeout: TimeInterval = 5) throws -> XCUIElement {
-        // WebKit can expose an anchor's name on its child text. Require
-        // a link in the current browser sheet in either representation.
-        let links = app.windows["Multplx"].sheets.firstMatch.links
-        let text = NSPredicate(format: "identifier == %@ OR label == %@ OR title == %@ OR value == %@",
-                               name, name, name, name)
-        let named = links.matching(text).firstMatch
-        let containing = links.containing(text).firstMatch
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            named.exists || containing.exists
-        }, object: nil)
-        let found = XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
-        return try XCTUnwrap(found ? (named.exists ? named : containing) : nil, "Missing browser link \(name)")
-    }
-
-    @MainActor
-    func closeSheet(_ app: XCUIApplication, _ action: String = "Close details") {
-        let sheet = app.windows["Multplx"].sheets.firstMatch
-        let close = sheet.buttons[action]
+    func closeSheet(_ app: XCUIApplication, _ action: String = "Close conversation") {
+        let sheet: XCUIElement
+        switch action {
+        case "Done": sheet = settingsWindow(app)
+        case "Center this agent":
+            let agent = agentWindow(app)
+            button("graph-message-recipient", app).click()
+            button(action, app).click()
+            XCTAssertTrue(agent.waitForNonExistence(timeout: 5))
+            return
+        case "Close conversation": sheet = agentWindow(app)
+        default: sheet = app.windows["Multplx"].sheets.firstMatch
+        }
+        let close = sheet.buttons[action == "Done" ? "settings-close" : action]
         XCTAssertTrue(close.existsOrWait(timeout: 5), action)
         close.click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
@@ -537,6 +853,7 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func transcript(_ app: XCUIApplication, recipient: String) {
+        _ = agentWindow(app)
         let address = element("graph-message-recipient", app)
         expect(address, NSPredicate(format: "value == %@", "To " + recipient))
         XCTAssertTrue(button("agent-tab-chat", app).isSelected)
@@ -559,16 +876,48 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
+    func selectAgentSection(_ id: String, in app: XCUIApplication) {
+        button("graph-message-recipient", app).click()
+        button("agent-tab-" + id, app).click()
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func taskChatButton(for card: XCUIElement, model: String, in app: XCUIApplication) throws -> XCUIElement {
+        let board = app.windows["Multplx"].sheets.firstMatch
+        try requireSetup(card.existsOrWait(timeout: 5) && card.isSelected, "Missing expanded task")
+        let key = String(card.identifier.dropFirst("task-row-".count))
+        // Native task keys can exceed XCTest’s identifier subscript limit.
+        let metadata = board.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@", "task-model-" + key)).element
+        try requireSetup(metadata.existsOrWait(timeout: 5), "Expanded card has no model information")
+        XCTAssertTrue(metadata.label == model || metadata.value as? String == model, "Expected " + model)
+        let arrows = board.buttons.matching(identifier: "task-view-agent")
+        try requireSetup(arrows.count == 1 && arrows.element.isEnabled && arrows.element.isHittable,
+                         "Expected a single usable Chat action")
+        let arrow = arrows.element
+        XCTAssertEqual(arrow.label, "Open chat")
+        XCTAssertLessThanOrEqual(metadata.frame.maxX, arrow.frame.minX)
+        XCTAssertEqual(metadata.frame.midY, arrow.frame.midY, accuracy: 3)
+        XCTAssertGreaterThan(arrow.frame.midY, card.frame.maxY)
+        XCTAssertFalse(board.sheets.firstMatch.exists)
+        for id in ["task-details", "task-message-agent", "agent-toolbar-visibility", "task-retire"] {
+            XCTAssertFalse(board.buttons[id].exists, id)
+        }
+        return arrow
+    }
+
+    @MainActor
     func inspectTask(_ app: XCUIApplication) {
-        button("agent-tab-tasks", app).click()
-        button("Open task details", app).click()
+        selectAgentSection("tasks", in: app)
+        button("Open in Tasks", app).click()
         XCTAssertTrue(app.textFields["task-search"].existsOrWait(timeout: 5))
     }
 
     @MainActor
     func models(_ app: XCUIApplication) {
         button("workspace-setup", app).click()
-        button("settings-models", app).click()
+        selectSettings("settings-models", in: app)
     }
 
     @MainActor
@@ -604,7 +953,7 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(element("orbit-inbox", app).existsOrWait(timeout: 5))
         let category = element("orbit-inbox-category", app)
         XCTAssertTrue(category.existsOrWait(timeout: 5))
-        XCTAssertTrue(category.value as? String == "All" || category.title == "All")
+        XCTAssertTrue(category.value as? String == "All events" || category.title == "All events")
         checkSheet(app)
     }
 
@@ -618,11 +967,20 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor @discardableResult
-    func inboxDetail(_ app: XCUIApplication, control: String = "orbit-inbox-detail-close",
+    func inboxDetail(_ app: XCUIApplication, control: String = "orbit-inbox-detail",
                      file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let list = app.windows["Multplx"].sheets.firstMatch
-        let child = list.sheets.containing(.button, identifier: control).element
-        XCTAssertTrue(child.existsOrWait(timeout: 8), "Expected a second Inbox sheet", file: file, line: line)
+        let child: XCUIElement
+        if control == "orbit-inbox-detail" {
+            let expanded = list.descendants(matching: .any).matching(identifier: control)
+            XCTAssertTrue(expanded.firstMatch.existsOrWait(timeout: 8), file: file, line: line)
+            XCTAssertEqual(expanded.count, 1, "Only one row can expand", file: file, line: line)
+            XCTAssertFalse(list.sheets.firstMatch.exists, file: file, line: line)
+            child = expanded.element
+        } else {
+            child = list.sheets.containing(.button, identifier: control).element
+            XCTAssertTrue(child.existsOrWait(timeout: 8), "Missing Inbox dialog", file: file, line: line)
+        }
         XCTAssertTrue(list.buttons["orbit-inbox-close"].exists, file: file, line: line)
         return child
     }
@@ -635,19 +993,28 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(list.buttons["orbit-inbox-close"].wait(for: \.isHittable, toEqual: true, timeout: 5),
                       "Inbox should remain usable", file: file, line: line)
         let picker = element("orbit-inbox-category", app)
-        XCTAssertTrue(picker.value as? String == category || picker.title == category, file: file, line: line)
+        let expected = category == "All" ? "All events" : category
+        XCTAssertTrue(picker.value as? String == expected || picker.title == expected, file: file, line: line)
     }
 
     // Settings uses a separate scroll view for navigation. Scroll only the pane
     // containing this control, and check the actual hit target on a compact display.
     @MainActor
-    func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String,
+    func revealSettingsControl(_ button: XCUIElement, in sheet: XCUIElement, paneAnchor: String? = nil,
                                file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(button.existsOrWait(timeout: 5), file: file, line: line)
+        guard button.existsOrWait(timeout: 5) else {
+            return XCTFail("Missing control", file: file, line: line)
+        }
         // A clipped button under a fixed header can still report isHittable.
         // Never click it through a different control in that header.
-        let pane = sheet.scrollViews.containing(.button, identifier: paneAnchor).firstMatch
-        XCTAssertTrue(pane.exists, file: file, line: line)
+        let pane = sheet.scrollViews.containing(paneAnchor == nil ? button.elementType : .button,
+                                                identifier: paneAnchor ?? button.identifier).firstMatch
+        guard pane.exists else {
+            // Pinned page actions do not scroll with the body.
+            XCTAssertNil(paneAnchor, "Missing scroll view", file: file, line: line)
+            XCTAssertTrue(sheet.frame.contains(button.frame) && button.isHittable, file: file, line: line)
+            return
+        }
         for _ in 0..<6 where !pane.frame.contains(button.frame) {
             pane.scroll(byDeltaX: 0, deltaY: button.frame.midY < pane.frame.midY ? 170 : -170)
         }
@@ -821,6 +1188,7 @@ class WorkspaceUITestCase: XCTestCase {
         app.launchEnvironment = [
             "HOME": root + "/user", "CFFIXED_USER_HOME": root + "/user", "TMPDIR": fixture,
             "PATH": root + "/poison", "MX_UI_TEST_HOME": root + "/Workspace",
+            "MX_UI_TEST_LINK_PORT": try fixtureValue("FixturePort"),
             "LLVM_PROFILE_FILE": fixture + "/profiles/app-%p-%c.profraw"
         ]
         if let dark { app.launchEnvironment["MX_UI_TEST_APPEARANCE"] = dark ? "dark" : "light" }
@@ -862,9 +1230,10 @@ class WorkspaceUITestCase: XCTestCase {
     // CI can terminate an unfinished result bundle. Keep a compact trace
     // in the job log without printing any value supplied by the app or peer.
     static func failureSummary(_ snapshot: String, events: [String]?) -> String {
-        let controls = ["provider-setup", "provider-open-login", "chat-review-session",
+        let controls = ["provider-setup", "home-provider-setup", "home-provider-review",
+                        "provider-open-login", "chat-review-session",
                         "chat-check-delivery", "chat-resume", "chat-stop", "chat-prompt",
-                        "taskCreation.open", "taskCreation.submit", "taskCreation.receipt"]
+                        "task-search", "task-view-agent", "agent-tab-chat"]
         let visible = controls.filter { snapshot.contains("identifier: '\($0)'") }
         let allowed = ["initialize", "config/read", "account/read", "model/list", "thread/start",
                        "thread/resume", "turn/start", "input", "permission", "tool-result",
@@ -912,9 +1281,56 @@ class WorkspaceUITestCase: XCTestCase {
         let later = app.windows["Multplx"].buttons["provider-setup-later"]
         try requireSetup(later.existsOrWait(timeout: 8), "Missing Set up later")
         try requireSetup(later.isEnabled && later.isHittable, "Set up later is unavailable")
+        try requireSetup(ownsForeground(app), "Lost foreground before deferring setup")
         later.click()
+        try requireSetup(later.waitForNonExistence(timeout: 8), "Setup did not dismiss")
         try requireSetup(element("chat-composer", app).existsOrWait(timeout: 8), "Missing editor after Set up later")
         try requireSetup(!element("workspace-first-setup", app).exists, "First-use setup remained open")
+        try requireSetup(!element("home-provider-review", app).exists, "Deferred provider review remained open")
+    }
+
+    @MainActor
+    func homeProviderAction(_ app: XCUIApplication) throws -> XCUIElement {
+        let window = app.windows["Multplx"]
+        let action = window.buttons["home-provider-setup"]
+        try requireSetup(action.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing provider action on Home")
+        let label = action.label.isEmpty ? action.title : action.label
+        XCTAssertTrue(["Connect provider", "Review provider"].contains(label))
+        let dock = element("orbit-home-chat", app)
+        let frame = action.frame
+        try requireSetup(action.isEnabled && !frame.isEmpty && window.frame.contains(frame) && dock.frame.contains(frame),
+                         "Provider action clipped in the Home dock")
+        XCTAssertLessThanOrEqual(frame.maxY, element("chat-composer", app).frame.minY)
+        XCTAssertFalse(window.buttons["chat-connect"].exists)
+        XCTAssertFalse(element("provider-setup-status", app).exists)
+        XCTAssertFalse(element("provider-setup-detail", app).exists)
+        XCTAssertFalse(element("home-provider-review", app).exists)
+        return action
+    }
+
+    @MainActor
+    func openHomeProviderReview(_ app: XCUIApplication) throws {
+        let action = try homeProviderAction(app)
+        try requireSetup(ownsForeground(app), "Lost foreground before opening provider review")
+        action.click()
+        let review = element("home-provider-review", app)
+        try requireSetup(review.existsOrWait(timeout: 8), "Missing provider review on Home")
+        let window = app.windows["Multplx"]
+        let later = window.buttons["provider-setup-later"]
+        try requireSetup(later.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing review dismissal")
+        XCTAssertTrue(window.frame.contains(review.frame))
+        XCTAssertTrue(review.frame.contains(later.frame))
+        XCTAssertFalse(element("workspace-first-setup", app).exists)
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+    }
+
+    @MainActor
+    private func providerReview(_ app: XCUIApplication) throws -> XCUIElement {
+        let welcome = element("workspace-first-setup", app)
+        if welcome.exists { return welcome }
+        let review = element("home-provider-review", app)
+        if !review.exists { try openHomeProviderReview(app) }
+        return review
     }
 
     @MainActor
@@ -922,6 +1338,9 @@ class WorkspaceUITestCase: XCTestCase {
         // The signed host-fixtures build cannot inspect a user's installation.
         // Wait for the passive no-match state. Never open an external installer.
         let window = app.windows["Multplx"]
+        let panel = try providerReview(app)
+        // AppKit can flatten a scroll view's accessibility children. Locate
+        // controls in the window and verify each frame against the active card.
         let primary = window.buttons.matching(identifier: "chat-connect")
             .matching(NSPredicate(format: "label == %@ OR title == %@", "Installation instructions", "Installation instructions"))
         try requireSetup(primary.firstMatch.existsOrWait(timeout: 18), "Expected no detected installation")
@@ -929,11 +1348,14 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertFalse(window.buttons["provider-private-sign-in"].exists)
         let inlinePicker = window.descendants(matching: .any).matching(identifier: "provider-choose-cli")
         try requireSetup(!inlinePicker.firstMatch.exists, "Picker must be inside More options")
-        let check = window.links["provider-check-again"]
+        let check = window.buttons["provider-check-again"]
         try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled, "Missing installation rescan")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
         let menu = window.menuButtons["provider-more-options"]
         try requireSetup(menu.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing More options")
+        for control in [primary.element, check, menu] {
+            XCTAssertTrue(control.isHittable && panel.frame.contains(control.frame), "Clipped provider setup action")
+        }
         XCTAssertTrue(menu.isEnabled)
         XCTAssertEqual(menu.label.isEmpty ? menu.title : menu.label, "More options")
         return menu
@@ -975,6 +1397,7 @@ class WorkspaceUITestCase: XCTestCase {
         // The action identifier is shared with installation help and rescans.
         // Do not follow a link or click through a changed account action.
         let window = app.windows["Multplx"]
+        let panel = try providerReview(app)
         let connect = window.buttons.matching(identifier: "chat-connect")
             .matching(NSPredicate(format: "label == %@ OR title == %@", action, action)).element
         try requireSetup(connect.existsOrWait(timeout: 18), "Missing reviewed account action " + action)
@@ -983,6 +1406,8 @@ class WorkspaceUITestCase: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@",
                                   "existing billing settings", "existing billing settings")).firstMatch
         try requireSetup(terms.exists, "Missing CLI and billing consent")
+        XCTAssertTrue(panel.frame.contains(connect.frame))
+        XCTAssertTrue(panel.frame.contains(terms.frame))
         XCTAssertFalse(window.buttons["provider-private-sign-in"].exists)
         XCTAssertFalse(window.buttons["provider-open-login"].exists)
         try await waitForEvent("account/read")
@@ -1002,6 +1427,12 @@ class WorkspaceUITestCase: XCTestCase {
     @MainActor
     func chooseCurrentModel(_ app: XCUIApplication) async throws {
         let window = app.windows["Multplx"]
+        // Fresh verified previews deliberately omit the identity row.
+        // The card itself must dismiss before checking transient status.
+        let welcome = element("workspace-first-setup", app)
+        try requireSetup(!welcome.exists || welcome.waitForNonExistence(timeout: 12), "First-use setup is still pending")
+        let review = element("home-provider-review", app)
+        try requireSetup(!review.exists || review.waitForNonExistence(timeout: 12), "Home provider review is still pending")
         let setup = element("provider-setup-status", app)
         try requireSetup(!setup.exists || setup.waitForNonExistence(timeout: 12), "Provider setup is still pending")
         try requireSetup(!window.buttons["provider-cancel"].exists, "Sign-in is pending")
@@ -1010,57 +1441,59 @@ class WorkspaceUITestCase: XCTestCase {
         let settings = window.buttons["workspace-setup"]
         try requireSetup(settings.existsOrWait(timeout: 8), "Missing model settings")
         settings.click()
-        let sheet = window.sheets.firstMatch
-        let models = sheet.buttons["settings-models"]
-        try requireSetup(models.existsOrWait(timeout: 8), "Missing model settings pane")
-        models.click()
-        let verified = sheet.buttons.matching(identifier: "models-provider-codex")
-            .matching(NSPredicate(format: "label == %@", "Verify Codex")).firstMatch
+        selectSettings("settings-models", in: app)
+        let sheet = settingsWindow(app)
+        let verified = sheet.buttons.matching(identifier: "models-details-codex")
+            .matching(NSPredicate(format: "value CONTAINS %@", "Connected")).firstMatch
         try requireSetup(verified.existsOrWait(timeout: 12), "Controlled account not connected")
         let row = sheet.buttons["models-edit-current"]
         try requireSetup(row.existsOrWait(timeout: 8), "Missing current model")
+        revealSettingsControl(row, in: sheet)
+        try requireSetup(ownsForeground(app), "Lost foreground before choosing current model")
         row.click()
-        let menu = element("models-provider", app)
-        try requireSetup(menu.existsOrWait(timeout: 5), "Missing provider menu")
-        menu.click()
-        try requireSetup(app.menuItems["Codex"].existsOrWait(timeout: 5), "Missing Codex option")
-        try requireSetup(app.menuItems["Codex"].isEnabled, "Codex option unavailable")
-        try requireSetup(app.menuItems["Claude"].exists && !app.menuItems["Claude"].isEnabled, "Check Claude availability")
-        try requireSetup(app.menuItems["Cursor"].exists && !app.menuItems["Cursor"].isEnabled, "Check Cursor availability")
-        app.menuItems["Codex"].click()
-        let model = element("models-model", app)
-        try requireSetup(model.existsOrWait(timeout: 5), "Missing model menu")
+        let picker = window.sheets.firstMatch
+        let model = picker.buttons["models-choice-codex-fixture"]
+        try requireSetup(model.existsOrWait(timeout: 5) && model.isEnabled, "Missing available fixture model")
+        for provider in ["claude", "cursor"] {
+            try requireSetup(picker.staticTexts["models-unavailable-" + provider].exists,
+                             "Missing unavailable provider " + provider)
+            let choices = picker.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND enabled == true",
+                                                              "models-choice-" + provider + "-"))
+            try requireSetup(choices.count == 0, "Unavailable provider offered selectable models")
+        }
         model.click()
-        try requireSetup(app.menuItems["fixture"].existsOrWait(timeout: 5), "Missing fixture model")
-        app.menuItems["fixture"].click()
         let save = window.buttons["models-save"]
         try requireSetup(save.existsOrWait(timeout: 8), "Missing model save button")
         save.click()
         try requireSetup(save.waitForNonExistence(timeout: 8), "Model editor remained open")
         try requireSetup(row.existsOrWait(timeout: 8), "Current model row disappeared")
         try requireSetup((row.value as? String)?.contains("fixture") == true, "Fixture model was not saved")
-        sheet.buttons["Done"].click()
-        try requireSetup(sheet.waitForNonExistence(timeout: 5), "Model settings remained open")
+        closeSheet(app, "Done")
+        try requireSetup(window.textViews["chat-composer"].existsOrWait(timeout: 5), "Editor did not return")
         try await observed([])
     }
 
     @MainActor
     func mode(_ mode: String, in app: XCUIApplication, recipient: String? = nil) {
-        if let recipient {
+        if recipient != nil {
+            button("graph-message-recipient", app).click()
             button("Agent settings", app).click()
-            button("settings-chat", app).click()
-            XCTAssertTrue(app.windows["Multplx"].sheets.staticTexts[recipient].existsOrWait(timeout: 5))
         } else {
             app.typeKey(",", modifierFlags: .command)
         }
+        selectSettings("settings-chat", in: app)
+        let settings = settingsWindow(app)
+        if let recipient {
+            let name = settings.staticTexts["chat-setting-recipient"]
+            XCTAssertTrue(name.existsOrWait(timeout: 5))
+            XCTAssertTrue(name.label == recipient || name.value as? String == recipient)
+        }
         let choice = button("settings-busy-" + mode, app)
+        revealSettingsControl(choice, in: settings)
         choice.click()
         XCTAssertTrue(choice.isSelected)
         closeSheet(app, "Done")
-        if let recipient {
-            if recipient == "Orchestrator" { primary(app) }
-            else { selectWorker(recipient, in: app) }
-        }
+        if let recipient { transcript(app, recipient: recipient) }
     }
 
     @MainActor
@@ -1096,7 +1529,7 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func selectWorker(_ name: String, in app: XCUIApplication) {
-        if app.windows["Multplx"].sheets.buttons["Close details"].exists { closeSheet(app) }
+        if element("agent-window", app).exists { closeSheet(app) }
         find(app, name: name)
         let matches = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "orbit-open-", name))
@@ -1108,9 +1541,13 @@ class WorkspaceUITestCase: XCTestCase {
 
     @MainActor
     func noAgentTerminal(_ app: XCUIApplication) {
-        for id in ["chat-console", "worker-console", "agent-tab-console", "console-terminal", "slash-command-menu"] {
-            XCTAssertFalse(element(id, app).exists, id)
-        }
+        let removed = ["chat-console", "worker-console", "agent-tab-console", "console-terminal",
+                       "slash-command-menu", "agent-tab-browser", "agent-tab-results", "agent-tab-activity",
+                       "agent-tab-details", "workspace-terminal", "workspace-browser", "terminal-view",
+                       "companion.browser.address", "settings-shortcut-terminal", "settings-shortcut-browser",
+                       "history-browse", "history-import-open"]
+        let unexpected = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", removed as NSArray))
+        XCTAssertFalse(unexpected.firstMatch.exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(
             format: "label MATCHES[c] %@", ".*(agent terminal|provider console|terminal for|open console).*"
         )).firstMatch.exists)

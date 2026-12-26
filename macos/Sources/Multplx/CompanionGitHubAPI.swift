@@ -26,6 +26,7 @@ extension GitHubAPI {
         let (user, _): (GitHubUser, Bool) = try await get(.profile, token: token)
         guard user.id > 0, !user.login.isEmpty, expected == nil || user.id == expected?.id else { throw GitHubError.signIn }
         if registration.usesCLI {
+            guard GitHubCLIAccount.valid(login: user.login) else { throw GitHubError.signIn }
             return Identity(user: user, app: "GitHub CLI", appID: nil)
         }
         let installations = try await approvedInstallations(token)

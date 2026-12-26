@@ -80,6 +80,7 @@ enum ChatWorkLabel {
 struct ChatWorkView: View {
     let turn: ChatTurnActivity
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.chatPalette) private var palette
     @State var expanded = false
 
     var body: some View {
@@ -104,7 +105,9 @@ struct ChatWorkView: View {
                 .padding(.bottom, 6)
             }
         }
-        .font(.system(size: max(12, textSize - 3), weight: .medium))
+        .font(.astra(size: max(12, textSize - 3), weight: .medium))
+        .foregroundStyle(palette?.text.color ?? Color.primary)
+        .tint(palette?.text.color ?? Color.accentColor)
         .preference(key: ChatRowInteraction.self, value: expanded)
     }
 
@@ -137,6 +140,7 @@ private struct WorkDisclosure<Label: View>: View {
     @Binding var expanded: Bool
     let identifier: String
     @ViewBuilder let label: () -> Label
+    @Environment(\.chatPalette) private var palette
     @State private var hovering = false
     @FocusState private var focused: Bool
 
@@ -154,7 +158,7 @@ private struct WorkDisclosure<Label: View>: View {
         .buttonStyle(.plain)
         .focused($focused)
         .onHover { hovering = $0 }
-        .foregroundStyle(hovering || focused ? AstraStyle.text : AstraStyle.muted)
+        .foregroundStyle(palette?.text.color ?? (hovering || focused ? AstraStyle.text : AstraStyle.muted))
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier(identifier)
         .help(expanded ? "Hide details" : "Show details")
@@ -224,6 +228,7 @@ private struct WorkStep: View {
     let entry: ChatActivityEntry
     @State private var expanded = false
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.chatPalette) private var palette
 
     private var symbol: String {
         switch entry.kind {
@@ -238,35 +243,37 @@ private struct WorkStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if entry.kind == .commentary, let detail = entry.detail {
-                ChatMarkdown(source: detail, size: max(12, textSize - 2))
+                ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
                     .padding(.vertical, 4)
             } else if entry.detail != nil || entry.output != nil {
                 WorkDisclosure(expanded: $expanded, identifier: "chat-work-\(entry.kind)") { title }
                 if expanded {
                     if entry.kind == .reasoning, let detail = entry.detail {
-                        ChatMarkdown(source: detail, size: max(12, textSize - 2))
+                        ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
                             .padding(.leading, 24)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             if let detail = entry.detail {
                                 Text(verbatim: detail)
+                                    .font(ChatCodeStyle.font(for: detail, size: max(12, textSize - 3)))
                             }
                             if let output = entry.output {
                                 if entry.detail != nil { Divider() }
-                                Text(verbatim: output).foregroundStyle(.secondary)
+                                Text(verbatim: output)
+                                    .font(ChatCodeStyle.font(for: output, size: max(12, textSize - 3)))
+                                    .foregroundStyle(palette?.text.color ?? Color.secondary)
                             }
                         }
-                        .font(.system(size: max(12, textSize - 3), design: .monospaced))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
-                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                        .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                         .padding(.leading, 24)
                     }
                 }
             } else {
-                title.foregroundStyle(.secondary)
+                title.foregroundStyle(palette?.text.color ?? Color.secondary)
             }
         }
     }
@@ -289,10 +296,10 @@ private struct WorkStep: View {
     private var title: some View {
         HStack(spacing: 7) {
             AstraIcon(symbol, size: 16)
-            Text(verbatim: stepLabel).fontWeight(.medium).lineLimit(1)
+            Text(verbatim: stepLabel).lineLimit(1)
             if entry.kind != .reasoning, let preview = entry.detail?.split(separator: "\n").first {
                 Text(verbatim: String(preview))
-                    .font(.system(size: max(12, textSize - 3), design: entry.kind == .command ? .monospaced : .default))
+                    .font(.astra(size: max(12, textSize - 3)))
                     .lineLimit(1).truncationMode(.middle)
                     .layoutPriority(-1)
             }
@@ -303,7 +310,7 @@ private struct WorkStep: View {
             default: EmptyView()
             }
             if let duration = ChatWorkLabel.duration(entry.durationMs) {
-                Text(verbatim: duration).monospacedDigit().foregroundStyle(.secondary)
+                Text(verbatim: duration).monospacedDigit().foregroundStyle(palette?.text.color ?? Color.secondary)
             }
         }
     }

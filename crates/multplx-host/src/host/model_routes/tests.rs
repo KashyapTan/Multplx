@@ -267,3 +267,261 @@ fn precise_names_require_the_same_provider_and_current_verified_catalog() {
         assert!(language::current(&route, &language::names(&models, |_| label)).is_empty());
     }
 }
+
+fn routes_for(providers: &[&str], models: &[&str]) -> Vec<ModelOption> {
+    providers
+        .iter()
+        .flat_map(|&provider| {
+            models.iter().map(move |&model| ModelOption {
+                id: format!("{provider}:{model}"),
+                provider: provider.into(),
+                model: model.into(),
+                controls: vec![],
+                efforts: vec!["high".into(), "xhigh".into()],
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn equivalent_provider_phrases_filter_the_same_catalog_mention() {
+    let mut catalog = routes_for(
+        &["cursor", "claude", "codex", "test-engine"],
+        &["claude-sonnet-5-5"],
+    );
+    for (name, provider) in [
+        ("Claude Code", "claude"),
+        ("Claude CLI", "claude"),
+        ("Cursor", "cursor"),
+        ("Cursor Agent", "cursor"),
+        ("Codex", "codex"),
+        ("OpenAI Codex", "codex"),
+        ("Test Engine", "test-engine"),
+    ] {
+        for text in [
+            format!("Use {name} for Sonnet 5.5"),
+            format!("Sonnet 5.5 via {name}"),
+            format!("Use Sonnet 5.5 through {name}."),
+            format!("Launch a {name} agent using Sonnet 5.5"),
+            format!("Start a {name} worker running Sonnet 5.5"),
+            format!("Run Sonnet 5.5 on a {name} worker"),
+            format!("Spawn a {name} subagent with Sonnet 5.5"),
+            format!("Run Sonnet 5.5 via {name}."),
+            format!("Run Sonnet 5.5 on {name}"),
+            format!("Use the {name} CLI with Sonnet 5.5"),
+            format!("Create a worker from {name} using Sonnet 5.5"),
+            format!("  USE   ({}) — FOR:  ‘Sonnet  5.5’!", name.to_uppercase()),
+            format!("Use Claude Sonnet 5.5, through the {name} CLI."),
+            format!("Launch a {name} sub-agent, using the model: Claude Sonnet 5.5."),
+        ] {
+            catalog.reverse();
+            let grants = language::parse("active", &text, &catalog);
+            assert_eq!(grants.len(), 1, "{text}");
+            let grant = &grants[0];
+            assert_eq!(grant.provider.as_deref(), Some(provider), "{text}");
+            assert_eq!(
+                grant.options,
+                [format!("{provider}:claude-sonnet-5-5")],
+                "{text}"
+            );
+            let current = language::current(grant, &language::names(&catalog, |_| None));
+            assert_eq!(current.len(), 1, "{text}");
+            assert_eq!(current[0].provider, provider, "{text}");
+        }
+    }
+}
+
+#[test]
+fn provider_scope_stays_with_its_assignment_on_either_side() {
+    let catalog = routes_for(&["cursor", "claude", "codex"], &["model-a", "model-b"]);
+    for (text, left, right) in [
+        (
+            "Launch a Cursor worker using Model A and a Claude Code worker using Model B.",
+            Some("cursor"),
+            Some("claude"),
+        ),
+        (
+            "Use Cursor for Model A, OpenAI Codex for Model B.",
+            Some("cursor"),
+            Some("codex"),
+        ),
+        (
+            "Model A via Claude Code, Model B through Cursor.",
+            Some("claude"),
+            Some("cursor"),
+        ),
+        (
+            "Model A via Claude Code, Cursor worker using Model B",
+            Some("claude"),
+            Some("cursor"),
+        ),
+        ("Model A on Cursor and Model B.", Some("cursor"), None),
+        ("Model A Cursor Model B.", None, None),
+        ("Model A on Cursor Model B.", Some("cursor"), None),
+        ("Model A Cursor for Model B.", None, Some("cursor")),
+        ("Model A, via Cursor and Model B.", Some("cursor"), None),
+        ("Model A on Cursor & Model B.", Some("cursor"), None),
+        ("Model A on Cursor, Model B.", Some("cursor"), None),
+        ("Model A, Claude Code for Model B.", None, Some("claude")),
+        (
+            "Model A and a worker from Codex using Model B.",
+            None,
+            Some("codex"),
+        ),
+        ("Model A through Codex; Model B.", Some("codex"), None),
+        ("Model A. Cursor for Model B.", None, Some("cursor")),
+    ] {
+        let grants = language::parse("active", text, &catalog);
+        assert_eq!(grants.len(), 2, "{text}");
+        for (grant, expected) in grants.iter().zip([left, right]) {
+            assert_eq!(grant.provider.as_deref(), expected, "{text}");
+            assert_eq!(
+                grant.options.len(),
+                if expected.is_some() { 1 } else { 3 },
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn manufacturer_unrelated_mentions_and_competing_providers_do_not_choose_a_provider() {
+    let catalog = routes_for(&["claude", "cursor"], &["claude-sonnet-5-5"]);
+    for text in [
+        "Use Claude Sonnet 5.5",
+        "Use Sonnet 5.5",
+        "I have Cursor installed. Run Claude Sonnet 5.5.",
+        "Review Cursor docs, then use Sonnet 5.5",
+        "Use Sonnet 5.5 for Cursor integration",
+        "Use Sonnet 5.5 and review Cursor",
+        "Use Sonnet 5.5, Cursor is only my editor",
+        "I sometimes use Cursor, Claude Sonnet 5.5 is my preference",
+        "Check Cursor and Claude Sonnet 5.5",
+        "Ask me to choose between Cursor and Claude Code for Sonnet 5.5.",
+        "Use Claude Code or Cursor for Sonnet 5.5.",
+        "Run Sonnet 5.5 via Cursor or Claude Code.",
+        "Use Cursor for Sonnet 5.5 via Claude Code.",
+    ] {
+        let grant = language::parse("active", text, &catalog).remove(0);
+        assert!(grant.provider.is_none(), "{text}");
+        assert_ne!(grant.options.len(), 1, "{text}");
+        assert!(
+            language::current(&grant, &language::names(&catalog, |_| None)).len() != 1,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn provider_filter_preserves_verified_identity_effort_and_manual_choice() {
+    let catalog = routes_for(&["cursor"], &["atlas-9"]);
+    for text in [
+        "Use Atlas 9",
+        "Use Cursor for Atlas 9",
+        "Run Atlas 9 through Cursor",
+        "Create a worker from Cursor using Atlas 9",
+    ] {
+        let grant = language::parse("active", text, &catalog).remove(0);
+        assert_eq!(grant.options, ["cursor:atlas-9"]);
+        assert!(matches!(grant.direction, Some(Directive::Single)), "{text}");
+    }
+    for text in [
+        "Use Claude Code for Atlas 9",
+        "Run Atlas 9 through OpenAI Codex",
+    ] {
+        let grant = language::parse("active", text, &catalog).remove(0);
+        assert!(grant.options.is_empty(), "{text}");
+        assert!(language::current(&grant, &language::names(&catalog, |_| None)).is_empty());
+    }
+    let shared = routes_for(&["cursor", "codex"], &["atlas-9"]);
+    for text in [
+        "Use Codex for Atlas 9 with extra high effort",
+        "Use Atlas 9 at extra high effort through Codex",
+    ] {
+        let grant = language::parse("active", text, &shared).remove(0);
+        assert_eq!(grant.options, ["codex:atlas-9"], "{text}");
+        assert_eq!(grant.inline_effort.as_deref(), Some("xhigh"), "{text}");
+        assert_eq!(
+            language::effort(&grant, &shared[1], "extra high"),
+            Some("xhigh")
+        );
+        assert_eq!(language::effort(&grant, &shared[1], "high"), None);
+        assert!(language::current(&grant, &language::names(&catalog, |_| None)).is_empty());
+    }
+    for text in [
+        "Ask me before using Codex for Atlas 9",
+        "Use Atlas 9 through Codex, but let me pick first.",
+    ] {
+        let grant = language::parse("active", text, &shared).remove(0);
+        assert!(grant.direction.is_none(), "{text}");
+    }
+}
+
+#[test]
+fn competing_providers_and_efforts_stay_unresolved_beside_a_clear_route() {
+    let catalog = routes_for(&["cursor", "claude", "codex"], &["atlas-9"]);
+    for text in [
+        "Atlas 9 via Cursor or Codex and Claude Code for Atlas 9",
+        "Use Cursor for Atlas 9 high or extra high and Claude Code for Atlas 9",
+        "Use Cursor for Atlas 9 with high effort, actually use low effort and Claude Code for Atlas 9",
+    ] {
+        let grants = language::parse("active", text, &catalog);
+        assert_eq!(grants.len(), 2, "{text}");
+        assert!(grants[0].options.is_empty(), "{text}");
+        assert_eq!(grants[1].options, ["claude:atlas-9"], "{text}");
+    }
+}
+
+#[test]
+fn a_comma_introducing_a_provider_suffix_is_not_an_assignment_boundary() {
+    let catalog = routes_for(&["cursor", "claude", "codex"], &["model-a", "model-b"]);
+    for (text, first, second) in [
+        (
+            "Model A, via Cursor, Model B via Codex",
+            Some("cursor"),
+            Some("codex"),
+        ),
+        (
+            "Model A, via Cursor, Claude Code for Model B",
+            Some("cursor"),
+            Some("claude"),
+        ),
+        (
+            "Model A high, through the Cursor CLI, OpenAI Codex for Model B",
+            Some("cursor"),
+            Some("codex"),
+        ),
+        ("Model A，on Claude Code，Model B", Some("claude"), None),
+        (
+            "Model A, with high effort, via Cursor, Claude Code for Model B",
+            Some("cursor"),
+            Some("claude"),
+        ),
+        (
+            "Model A, a Cursor worker, using Model B",
+            None,
+            Some("cursor"),
+        ),
+        ("Model A, Cursor is my editor, Model B", None, None),
+        (
+            "Model A, via Cursor, inspect Claude Code logs, Model B",
+            Some("cursor"),
+            None,
+        ),
+    ] {
+        let grants = language::parse("active", text, &catalog);
+        assert_eq!(grants.len(), 2, "{text}");
+        assert_eq!(
+            (grants[0].provider.as_deref(), grants[1].provider.as_deref()),
+            (first, second),
+            "{text}"
+        );
+        for (grant, expected) in grants.iter().zip([first, second]) {
+            assert_eq!(
+                grant.options.len(),
+                if expected.is_some() { 1 } else { 3 },
+                "{text}"
+            );
+        }
+    }
+}

@@ -77,6 +77,11 @@ extension NativeEvent {
         let cursor: UInt64
         let projectID: String?
 
+        func canDisplay(_ previous: Self?) -> Bool {
+            guard let previous else { return false }
+            return target == previous.target && projectID == previous.projectID
+        }
+
         init?(_ snapshot: NativeHostSnapshot?, projectID: String?) {
             guard let snapshot, let target = snapshot.main?.target, !snapshot.readOnly else { return nil }
             self.target = target
@@ -89,6 +94,7 @@ extension NativeEvent {
     private(set) var rows = [NativeDecision]()
     private(set) var next: String?
     private(set) var loading = false
+    private(set) var loadingEarlier = false
     private(set) var problem: String?
     private var visited = Set<String>()
     private var operation = UUID()
@@ -98,34 +104,54 @@ extension NativeEvent {
         let token = UUID()
         operation = token
         let append = earlier && self.scope == scope && next != nil
-        if !append {
+        // A new cursor invalidates pagination, not the visible page. Keep
+        // verified rows in place until their replacement arrives atomically.
+        if scope?.canDisplay(self.scope) != true {
             rows = []
             visited = []
             next = nil
-            self.scope = scope
+            self.scope = nil
+            problem = nil
         }
-        loading = false
-        problem = nil
-        guard let scope, !Task.isCancelled else { return }
+        guard let scope, !Task.isCancelled else {
+            loading = false
+            loadingEarlier = false
+            return
+        }
         loading = true
-        defer { if operation == token { loading = false } }
+        loadingEarlier = append
+        defer {
+            if operation == token {
+                loading = false
+                loadingEarlier = false
+            }
+        }
         do {
-            let page = try await fetch(next)
+            let page = try await fetch(append ? next : nil)
             guard operation == token, !Task.isCancelled else { return }
             // The host reader validates assignments and correlations within
             // each page. Verify continuity and uniqueness across pages too.
-            let known = Set(rows.flatMap(\.historyIDs))
+            let known = append ? Set(rows.flatMap(\.historyIDs)) : []
             guard page.cursor == scope.cursor, page.ownerID == scope.target.ownerID,
                   page.homeID == scope.target.homeID, page.projectID == scope.projectID,
-                  page.nextBefore.map({ !visited.contains($0) }) ?? true,
+                  !append || (page.nextBefore.map({ !visited.contains($0) }) ?? true),
                   page.rows.allSatisfy({ known.isDisjoint(with: $0.historyIDs) }) else {
                 throw NativeHostError.invalidFrame
             }
-            rows += page.rows
+            if !append {
+                visited = []
+                self.scope = scope
+                if rows != page.rows { rows = page.rows }
+            } else {
+                rows += page.rows
+            }
+            problem = nil
             next = page.nextBefore
             if let next { visited.insert(next) }
         } catch {
             guard operation == token, !Task.isCancelled else { return }
+            if error is CancellationError { return }
+            if self.scope == nil { self.scope = scope }
             if append {
                 problem = "History incomplete. Couldn’t verify earlier answers."
             } else if (error as? NativeHostError)?.code == "incomplete_history" {

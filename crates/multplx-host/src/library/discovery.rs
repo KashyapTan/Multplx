@@ -513,6 +513,7 @@ impl<'a> Inventory<'a> {
                     kind: "mcp".into(),
                     project,
                     origin: id,
+                    configuration: Some(multplx_core::mcp::ConfigurationPreview::from_entry(entry)),
                     name: name.into(),
                     disabled: disabled || entry["enabled"] == false || entry["disabled"] == true,
                     ..Candidate::default()

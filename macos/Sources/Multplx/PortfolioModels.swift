@@ -86,6 +86,7 @@ struct PortfolioTask: Identifiable, Sendable {
     var nativeAgent: NativeAgent?
     var nativeTarget: NativeTarget? { nativeAgent?.target }
     var parentKey: String?
+    var needsApproval = false
     var requestedModel: String? { nativeAgent?.requestedModel }
     var actualModel: String? { nativeAgent?.actualModel }
     var canMessage: Bool { observationQuality == "current" && nativeAgent?.allowsConversation == true }

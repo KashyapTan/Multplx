@@ -3,6 +3,9 @@
 //! the wire. The peers have no need for the source profiles or the catalog.
 use serde_json::{Value, json};
 
+#[path = "assignment.rs"]
+mod assignment;
+
 pub fn check_environment(controls: &std::path::Path, provider: &str) {
     use std::env;
     let user = env::var("USER").unwrap();
@@ -89,6 +92,9 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    if let Some(stage) = text.strip_prefix("assignment ") {
+        return Some(assignment::run(stage, rpc));
+    }
     if text == "Review two servers." {
         // Only propose. The human decisions and any inventory changes must
         // take the normal app route, even after a workspace restart.

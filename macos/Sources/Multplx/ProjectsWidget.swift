@@ -119,8 +119,8 @@ struct ProjectsWidgetRow: Identifiable {
         let copy = current.map { WorkspacePathButton(path: $0.project.path, actionLabel: "Copy project path") }
         WidgetRecordInspector(title: "Project", close: close, pathButton: copy) {
             if let snapshot, let current {
-                let stale = workspace.store.isStale || snapshot.freshness.partial
-                Text(verbatim: current.label).font(.headline)
+                let stale = !workspace.store.hasLiveProjection || snapshot.freshness.partial
+                Text(verbatim: current.label).font(.astra(.headline))
                 if stale { Text("Last known. Reconnect to make changes.") }
                 if current.isDefault {
                     AstraLabel("Default for new work", icon: "check")
@@ -129,14 +129,17 @@ struct ProjectsWidgetRow: Identifiable {
                         .accessibilityValue(Text(verbatim: current.label))
                 } else if let target = snapshot.primary?.nativeTarget {
                     Button("Use for new work") {
-                        guard row.current(in: workspace.store.snapshot, home: home),
-                              !workspace.store.isStale else { return }
-                        Task { await model.use(row.project, target: target) }
+                        Task {
+                            guard await workspace.host.readySnapshot(for: target) != nil,
+                                  row.current(in: workspace.store.snapshot, home: home),
+                                  !workspace.store.isStale else { return }
+                            await model.use(row.project, target: target)
+                        }
                     }
                     .buttonStyle(AstraButtonStyle())
                     .help("Make this project the default for new work. Existing assignments keep their project.")
                     .accessibilityValue(Text(verbatim: current.label))
-                    .disabled(stale || model.busy || model.target != target)
+                    .disabled(stale || model.busy || model.availableTarget != target)
                     .accessibilityHint("Existing assignments keep their project.")
                 }
                 if let error = model.error { Text(verbatim: error) }
@@ -165,7 +168,7 @@ struct ProjectsWidgetRow: Identifiable {
                         } label: {
                             WidgetRecordRow(title: task.title, badge: nil, subtitle: task.statusLabel)
                         }.astraSelection(false)
-                        .help("Open task details in the task browser.")
+                        .help("Show this task on the board.")
                         .accessibilityLabel(Text(verbatim: "Open \(task.title)"))
                         .accessibilityValue(Text(verbatim: task.statusLabel))
                     }

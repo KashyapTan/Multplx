@@ -88,7 +88,7 @@ impl Scope {
     }
 
     fn checkout(&self, projects: &Projects, target: &Target) -> Result<Option<PathBuf>, String> {
-        if target.conversation_id == MAIN {
+        if target.is_main() {
             return Ok(None);
         }
         let checkout = projects.checkout(target)?;
@@ -216,7 +216,7 @@ impl Access {
         id: &str,
         tool: &str,
         args: &Value,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<(ReviewReason, String)>, String> {
         let entry = self.entries.get(id).ok_or(CHANGED)?;
         let endpoint = entry.endpoint.as_deref().ok_or(CHANGED)?;
         if library::skills::sensitive_arguments(args) {
@@ -236,14 +236,14 @@ impl Access {
             json!(entry.name)
         );
         let prompt = match reason {
-            Some(reason) => format!("{} · {reason}\n{prompt}", policy.label()),
+            Some(reason) => format!("{} · {}\n{prompt}", policy.label(), reason.summary("MCP")),
             None => prompt,
         };
         let misleading = |c| matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
         if prompt.len() > 8192 || prompt.chars().any(misleading) {
             return Err("Cannot display this MCP request safely.".into());
         }
-        Ok(reason.map(|_| prompt))
+        Ok(reason.map(|reason| (reason, prompt)))
     }
 
     fn inventory(&self, items: &BTreeMap<String, Approved>) -> Value {
@@ -437,7 +437,8 @@ mod tests {
         access.scope.permission = FileAccess::WorkspaceEdit;
         let review = |args: &Value| access.review("Reader", "handle", "lookup", args);
         let arguments = json!({"employee":"Pat","active":true});
-        let text = review(&arguments).unwrap().unwrap();
+        let (reason, text) = review(&arguments).unwrap().unwrap();
+        assert_eq!(reason, ReviewReason::Multplx);
         assert!(text.contains("Workspace Edit") && text.contains("outside"));
         for expected in [
             "Reader",

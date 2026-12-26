@@ -740,7 +740,12 @@ fn mid_turn_peer_loss_fences_only_the_uncertain_worker_even_after_restart() {
             sibling["target"]["turn_id"],
             agent(&active, id)["target"]["turn_id"]
         );
-        h.accept(json!({"op":"send","target":sibling["target"],"mode":"steer","text":format!("finish {id}")}));
+        h.accept(json!({"op":"send","target":sibling["target"],"mode":"queue","text":format!("finish {id}")}));
+        h.accept(json!({"op":"stop","target":sibling["target"]}));
+        let stopped = h.until(|s| {
+            agent(s, id)["target"]["turn_id"].is_null() && agent(s, id)["paused"] == true
+        });
+        h.accept(json!({"op":"resume","target":agent(&stopped, id)["target"]}));
     }
     let done =
         h.until(|s| replied(s, "beta", "finish beta") && replied(s, "gamma", "finish gamma"));

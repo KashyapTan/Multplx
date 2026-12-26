@@ -81,13 +81,12 @@ private actor TeamStopPeer: NativeHostTransport {
     #expect(outcomes.last?.contains(complete ? "Recorded" : "Skipped") == true)
 }
 
-private struct TeamStopDetails: View {
+private struct TeamStopControls: View {
     let host: NativeHostStore
-    let snapshot: PortfolioSnapshot
 
     var body: some View {
         if let scope = host.snapshot?.agents.first(where: { $0.id == "scope" }) {
-            AgentInspection(agent: scope, snapshot: snapshot, readOnly: !host.isReady).environment(host)
+            AgentTeamStopButton(root: scope.target, readOnly: !host.isReady).environment(host)
         }
     }
 }
@@ -95,9 +94,7 @@ private struct TeamStopDetails: View {
 @Test @MainActor private func teamStopPartialResultSurvivesRemovalOfReviewButton() async throws {
     let peer = TeamStopPeer(.readOnly)
     let host = try await peer.connect()
-    let current = try #require(host.snapshot)
-    let snapshot = try PortfolioSnapshot(native: current, home: AgentFixture.home)
-    let view = HostedView(TeamStopDetails(host: host, snapshot: snapshot)
+    let view = HostedView(TeamStopControls(host: host)
         .environment(\.accessibilityEnabled, true))
     defer { view.close() }
     view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))

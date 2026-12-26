@@ -49,7 +49,8 @@ impl Chat {
             return Some(Queued);
         }
         self.user_row(id).map(|row| match row.status.as_str() {
-            "completed" | "failed" | "interrupted" => Settled,
+            "steer_pending" | "steer_submitted" => Active,
+            "completed" | "failed" | "interrupted" | "steer_accepted" | "steer_rejected" => Settled,
             _ => Uncertain,
         })
     }

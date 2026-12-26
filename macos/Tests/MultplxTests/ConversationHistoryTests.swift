@@ -2,20 +2,20 @@ import Foundation
 import Testing
 @testable import Multplx
 
-@Test @MainActor func historySearchIncludesAllProvidersAndExcludesInternalDetails() {
+@Test @MainActor func historySearchMatchesSessionTitlesOnly() {
     let main = ChatFixture.agent()
     var writer = ChatFixture.agent("Writer", provider: "claude")
-    writer.messages = [
-        .init(id: "one", role: "user", text: "Release FAQ", status: "saved"),
-        .init(id: "two", role: "system", text: "Internal", status: "completed")
+    writer.messages = [.init(id: "one", role: "user", text: "Release FAQ", status: "saved")]
+    var snapshot = ChatFixture.projection([main, writer])
+    #expect(ConversationHistory.sessions(snapshot, order: [], search: "").isEmpty)
+    snapshot.workspaceSessionID = main.id
+    snapshot.workspaceSessions = [
+        NativeWorkspaceSession(id: main.id, title: "Release notes", updatedAtMs: 1, activeCount: 0, pendingCount: 0)
     ]
-    let checker = ChatFixture.agent("Dates", provider: "cursor")
-    let agents = [main, writer, checker]
-    #expect(ConversationHistory.filtered(agents, search: "") == agents)
-    #expect(ConversationHistory.filtered(agents, search: "claude") == [writer])
-    #expect(ConversationHistory.filtered(agents, search: "faq") == [writer])
-    #expect(ConversationHistory.filtered(agents, search: "DATES") == [checker])
-    #expect(ConversationHistory.filtered(agents, search: "internal").isEmpty)
+    #expect(ConversationHistory.sessions(snapshot, order: [], search: "NOTES").map(\.id) == [main.id])
+    for term in ["writer", "claude", "FAQ"] {
+        #expect(ConversationHistory.sessions(snapshot, order: [], search: term).isEmpty)
+    }
 }
 
 @Test @MainActor func workerSelectionKeepsDraftOnTheOriginalAssignmentAcrossTurns() async throws {

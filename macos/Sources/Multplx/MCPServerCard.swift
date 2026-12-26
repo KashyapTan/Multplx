@@ -17,37 +17,53 @@ struct MCPServerCard: View {
     var retrying = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        if expanded {
+            details
+        } else {
             let status = stale ? "Last known" : row.summary
-            ExtensionDisclosure(name: row.name, status: status, attention: !stale && row.issue != nil,
-                                expanded: expanded, subtitle: row.source, toggle: toggle)
-                .accessibilityLabel("\(row.name). \(row.source). \(status)")
-                .accessibilityIdentifier("mcp-server-" + row.name)
-            if expanded {
-                details.padding(.leading, 29).padding(.vertical, 8)
+            Button(action: toggle) {
+                HStack(spacing: 12) {
+                    MCPIntegrationIcon(row: row)
+                    Text(verbatim: row.name).font(SettingsLayout.rowFont)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 7) {
+                        Circle().frame(width: 5, height: 5)
+                        Text(verbatim: status).lineLimit(1).font(SettingsLayout.secondaryFont)
+                    }.foregroundStyle(AstraStyle.muted).layoutPriority(1)
+                    AstraIcon("chevron-right", size: 12).foregroundStyle(AstraStyle.muted)
+                }.frame(minHeight: SettingsLayout.rowHeight).contentShape(Rectangle())
             }
-        }.padding(.horizontal, 8).padding(.vertical, 6)
+            .buttonStyle(.plain).astraSelection(false)
+            .help("\(row.name) · \(row.source) · \(status)")
+            .accessibilityLabel("\(row.name). \(row.source). \(status)")
+            .accessibilityHint("Show configuration")
+            .accessibilityIdentifier("mcp-server-" + row.controlID)
+        }
     }
 
     private var details: some View {
         let server = row.server
         return VStack(alignment: .leading, spacing: 10) {
             if stale { Text("These details reflect the last successful refresh.") }
-            ToolNotice(message: row.source).foregroundStyle(AstraStyle.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack { controls }.fixedSize()
+                VStack(alignment: .leading) { controls }
+            }.disabled(busy)
             ForEach(server.harnesses, id: \.harness) { provider in
                 VStack(alignment: .leading, spacing: 3) {
                     let status = server.savedOnly == true ? "Unverified" : MCPServerRow.status(provider.status)
-                    Text(verbatim: provider.name + " · " + status)
-                        .fontWeight(.medium)
+                    HStack(spacing: 7) {
+                        if let product = ProviderProduct(source: provider.harness) {
+                            ProviderMark(product: product, size: 14)
+                        }
+                        Text(verbatim: provider.name + " · " + status).fontWeight(.medium)
+                    }
                     if !provider.detail.isEmpty && !(provider.harness == "codex" && provider.status == "connected") {
                         ToolNotice(message: provider.detail).foregroundStyle(AstraStyle.muted)
                     }
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack { controls }.fixedSize()
-                VStack(alignment: .leading) { controls }
-            }.disabled(busy)
             if !row.tools.isEmpty {
                 let unverified = server.libraryID == nil && server.transport == "native"
                     && ["discovering", "unknown"].contains(server.harnesses.first?.status ?? "")
@@ -63,7 +79,7 @@ struct MCPServerCard: View {
             if server.effective != nil || server.origin != nil {
                 AstraDisclosure("Access & source") { access }
             }
-        }.font(.callout)
+        }.font(.astra(.callout))
     }
 
     private var access: some View {
@@ -121,19 +137,19 @@ struct MCPServerCard: View {
         if server.canEdit, let edit {
             Button("Edit…", action: edit)
                 .accessibilityLabel("Edit \(server.name)")
-                .accessibilityIdentifier("mcp-edit-" + server.name)
+                .accessibilityIdentifier("mcp-edit-" + row.controlID)
         }
         if server.canChangeCodex, let enabled = server.codexEnabled {
             Button(enabled ? "Disable in Codex…" : "Enable in Codex…") { changeCodex(server) }
                 .accessibilityLabel("\(enabled ? "Disable" : "Enable") \(server.name) in Codex")
-                .accessibilityIdentifier("mcp-change-codex-" + server.name)
+                .accessibilityIdentifier("mcp-change-codex-" + row.controlID)
         }
         if server.canManageSettings {
             AstraIconButton("Remove \(server.name)", icon: "trash") { remove(server) }
         } else {
             if let openLibrary, let id = server.libraryID, let action = row.libraryAction {
                 Button(action) { openLibrary(id, server.projectID) }
-                    .accessibilityIdentifier("mcp-library-" + row.name)
+                    .accessibilityIdentifier("mcp-library-" + row.controlID)
             }
             if let openProviders, server.harnesses.contains(where: { $0.status == "auth_required" }) {
                 Button("Models & accounts…", action: openProviders)
@@ -143,7 +159,7 @@ struct MCPServerCard: View {
                 Button("Refresh \(label) tools", action: retry)
                     .disabled(retrying)
                     .help("Check installed tools through \(label). This may start configured servers.")
-                    .accessibilityIdentifier("mcp-retry-" + server.name)
+                    .accessibilityIdentifier("mcp-retry-" + row.controlID)
             }
         }
     }
@@ -178,7 +194,7 @@ private struct MCPToolList: View {
     @ViewBuilder private func names(_ visible: [String]) -> some View {
         Text(verbatim: visible.prefix(limit).joined(separator: "   ·   ")).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            .font(.system(.callout, design: .monospaced))
+            .font(.astra(.callout))
         if limit < visible.count {
             Button("Show more tools") { limit += 50 }.buttonStyle(.link)
         }

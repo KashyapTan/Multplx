@@ -35,11 +35,13 @@ struct OrbitPose {
 
 struct OrbitGallery: View {
     let model: GraphModel?
+    private let width: CGFloat
     @State private var pose: OrbitPose
     @FocusState private var focused: Bool
 
-    init(index: Int, model: GraphModel? = nil, showsGrid: Bool = false) {
+    init(index: Int, model: GraphModel? = nil, showsGrid: Bool = false, availableWidth: CGFloat = 362) {
         self.model = model
+        width = min(362, max(270, availableWidth))
         _pose = State(initialValue: OrbitPose(index: index, showsGrid: showsGrid))
     }
 
@@ -47,11 +49,11 @@ struct OrbitGallery: View {
         VStack(spacing: 12) {
             HStack {
                 Text(pose.showsGrid ? "Space gallery" : OrbitCatalog.name(index: pose.index))
-                    .font(.headline)
+                    .font(.astra(.headline)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if !pose.showsGrid {
                     Text("\(pose.index + 1) of \(OrbitCatalog.names.count)")
-                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .font(.astra(.caption)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
                 }
             }
             if pose.showsGrid {
@@ -62,14 +64,15 @@ struct OrbitGallery: View {
             }
         }
         .padding(16)
-        .frame(width: 362, height: 382)
+        .font(.astra(.body))
+        .frame(width: width, height: 382)
         .background(Color(white: 0.064), in: RoundedRectangle(cornerRadius: 14))
         .environment(\.colorScheme, .dark)
     }
 
     private var grid: some View {
         AstraScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6)) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 5)]) {
                 ForEach(OrbitCatalog.names.indices, id: \.self) { index in
                     Button {
                         pose.show(index)
@@ -90,7 +93,7 @@ struct OrbitGallery: View {
             if pose.index == 0 {
                 if let image = OrbitCatalog.horizonLarge {
                     Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high)
-                        .scaledToFit().frame(width: 330, height: 220)
+                        .scaledToFit().frame(maxWidth: 330, maxHeight: 220)
                         .rotationEffect(.radians(-0.235))
                         .accessibilityHidden(true)
                 } else {
@@ -100,7 +103,7 @@ struct OrbitGallery: View {
                 rotationControls
             }
             let users = model?.nodes.filter { model?.orbitIndices[$0.id] == pose.index }.map(\.title).joined(separator: ", ") ?? ""
-            Text(users).font(.caption).lineLimit(1).help(users)
+            Text(users).font(.astra(.caption)).lineLimit(1).help(users)
         }
         .frame(maxHeight: .infinity)
     }

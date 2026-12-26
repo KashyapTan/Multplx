@@ -82,7 +82,7 @@ struct ArtifactsWidgetRow: Identifiable {
                             WidgetSymbol(.warning, label: "Verification unavailable")
                             Text(verbatim: report.displayTitle).foregroundStyle(.secondary).lineLimit(1)
                             Spacer(minLength: 0)
-                            Text("Unverified").font(.caption.weight(.medium))
+                            Text("Unverified").font(.astra(.caption, weight: .medium))
                         }
                         .frame(minHeight: 22)
                         .accessibilityElement(children: .combine)
@@ -103,11 +103,11 @@ struct ArtifactsWidgetRow: Identifiable {
     @State private var retry = 0
 
     var body: some View {
-        let available = row.available(in: store.snapshot, stale: store.isStale)
+        let available = row.available(in: store.snapshot, stale: !store.hasLiveProjection)
         let copy = row.report.copyPath.map { WorkspacePathButton(path: $0, actionLabel: "Copy artifact path") }
         WidgetRecordInspector(title: "Verified report", close: close, pathButton: available ? copy : nil) {
             if available {
-                Text(verbatim: row.report.displayTitle).font(.headline)
+                Text(verbatim: row.report.displayTitle).font(.astra(.headline))
                 Text(verbatim: row.origin)
                 Text(verbatim: row.period)
                 AstraDisclosure("Evidence details") {
@@ -134,7 +134,7 @@ struct ArtifactsWidgetRow: Identifiable {
                     failed = false
                     do {
                         let value = try await store.readArtifact(row.report)
-                        guard !Task.isCancelled, row.available(in: store.snapshot, stale: store.isStale) else { return }
+                        guard !Task.isCancelled, row.available(in: store.snapshot, stale: !store.hasLiveProjection) else { return }
                         text = value
                     } catch {
                         if !Task.isCancelled { failed = true }

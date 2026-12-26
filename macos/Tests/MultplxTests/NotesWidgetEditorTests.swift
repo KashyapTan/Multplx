@@ -16,6 +16,8 @@ struct NotesWidgetEditorTests {
         try await view.wait(for: "notes") { !view.views(NSTextView.self).isEmpty }
         let editor = try #require(view.views(NSTextView.self).first)
         #expect(editor.accessibilityIdentifier() == "widget-notes-editor")
+        #expect(editor.font?.familyName == "Montserrat")
+        #expect(!editor.drawsBackground && editor.enclosingScrollView?.drawsBackground == false)
         #expect(editor.enclosingScrollView?.hasVerticalScroller == true)
         #expect(editor.enclosingScrollView?.hasHorizontalScroller == false)
         #expect(editor.textContainer?.widthTracksTextView == true)

@@ -117,7 +117,8 @@ extension ExtensionSettingsTests {
         let model = MCPSettingsModel()
         func pane(_ model: MCPSettingsModel) -> some View {
             MCPSettingsPane(model: model, host: host)
-                .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
+                .buttonStyle(AstraButtonStyle()).font(.astra(size: 14)).padding(24).astraPanel()
+                .environment(\.accessibilityEnabled, true)
         }
         let view = HostedView(pane(model), width: 924, height: 768)
         defer { view.close() }
@@ -127,11 +128,14 @@ extension ExtensionSettingsTests {
         #expect(await peer.kinds == ["mcp"])
         try await view.wait(for: "search field") { view.views(NSTextField.self).contains { $0.isEditable } }
         try await captureMCP("light", view.host)
-        try view.click(CGPoint(x: 90, y: 188))
-        try await view.wait(for: "expanded tools") { model.expanded == 0 }
+        let first = try #require(model.visibleRows.first)
+        try await view.clickButton("\(first.name). \(first.source). \(first.summary)")
+        try await view.wait(for: "server preview") { model.expanded == 0 && view.window.attachedSheet != nil }
         view.window.appearance = NSAppearance(named: .darkAqua)
-        try await captureMCP("dark", view.host)
-        try view.click(CGPoint(x: 846, y: 40))
+        try await captureMCP("dark", try #require(view.window.attachedSheet?.contentView))
+        model.expandedID = nil
+        try await view.wait(for: "dismissed preview") { view.window.attachedSheet == nil }
+        try await view.clickButton("Add server")
         try await view.wait(for: "MCP form") {
             if case .add = model.screen { return true }
             return false
@@ -139,8 +143,7 @@ extension ExtensionSettingsTests {
         model.draft = MCPDraft(name: "calendar", address: "https://example.invalid/mcp")
         try await view.wait(for: "server name") { view.views(NSTextField.self).contains { $0.stringValue == "calendar" } }
         try await captureMCP("add", view.host)
-        let submit = CGPoint(x: 862, y: 728)
-        try view.click(submit)
+        try await view.clickButton("Review")
         try await view.wait(for: "MCP review") {
             if case .confirmAdd = model.screen { return true }
             return false
@@ -148,7 +151,7 @@ extension ExtensionSettingsTests {
         try await captureMCP("review", view.host)
         #expect(await peer.kinds == ["mcp"])
         try await Task.sleep(for: .milliseconds(60))
-        try view.click(submit)
+        try await view.clickButton("Add server")
         try await view.wait(for: "add and refresh") { model.result == "Added calendar." && !model.busy }
         let request = try extensionAction(await peer.calls[1])
         let serverBody = try #require(request["server"] as? [String: Any])
@@ -193,7 +196,8 @@ extension ExtensionSettingsTests {
         model.draft.arguments.removeAll()
         func pane(_ model: MCPSettingsModel) -> some View {
             MCPSettingsPane(model: model, host: host)
-                .buttonStyle(AstraButtonStyle()).font(.system(size: 14)).padding(24).astraPanel()
+                .buttonStyle(AstraButtonStyle()).font(.astra(size: 14)).padding(24).astraPanel()
+                .environment(\.accessibilityEnabled, true)
         }
         let view = HostedView(pane(model), width: 924, height: 400)
         defer { view.close() }
@@ -203,9 +207,14 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "local review") { contentHeight() > 200 }
         let collapsed = contentHeight()
         // Leave the argument rows mounted when the successful add clears the editor.
-        try view.click(CGPoint(x: 29, y: 163))
+        let disclosure = "Review command and arguments"
+        try await view.wait(for: "argument disclosure") {
+            view.widgetElements().contains { $0.label == disclosure && $0.role == .disclosureTriangle }
+        }
+        let triangle = try #require(view.widgetElements().first { $0.label == disclosure && $0.role == .disclosureTriangle })
+        try triangle.press()
         try await view.wait(for: "expanded argument rows") { contentHeight() > collapsed + 20 }
-        try view.click(CGPoint(x: 860, y: 360))
+        try await view.clickButton("Add server")
         try await view.wait(for: "return to inventory after saving") {
             model.result == "Added local-proof." && view.views(NSTextField.self).contains { $0.isEditable }
         }

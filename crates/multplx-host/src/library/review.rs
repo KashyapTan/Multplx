@@ -11,13 +11,18 @@ struct Source<'a> {
     prior: Option<&'a Record>,
 }
 
+pub(super) struct SavedServer {
+    pub row: LibraryItem,
+    pub configuration: Option<multplx_core::mcp::ConfigurationPreview>,
+}
+
 /// Reuse the reviewed assignment checks without scanning unrelated skills
 /// or materializing the full desktop review for every saved project.
 pub(super) fn saved_servers(
     root: &Path,
     catalog: &Catalog,
     scope: Option<&Scope>,
-) -> LibraryResult<Vec<LibraryItem>> {
+) -> LibraryResult<Vec<SavedServer>> {
     let action = SettingsAction::LibraryList {
         project_id: scope.map(|s| s.id.clone()),
     };
@@ -25,9 +30,11 @@ pub(super) fn saved_servers(
     sources
         .into_iter()
         .map(|source| {
-            source
-                .choice(root, scope, catalog, false)
-                .map(|choice| choice.row)
+            let choice = source.choice(root, scope, catalog, false)?;
+            Ok(SavedServer {
+                row: choice.row,
+                configuration: choice.candidate.configuration,
+            })
         })
         .collect()
 }
@@ -684,4 +691,64 @@ fn long_descriptions_and_reference_lists_preserve_every_revoke_control() {
     }
     assert!(compacted > 0);
     assert!(serde_json::to_vec(&reply).unwrap().len() < crate::protocol::MAX_FRAME_BYTES - 4096);
+}
+
+/// Re-discover just the selected origin. A saved project row opened from
+/// Skills has no project selector, so recover its registration from disk.
+pub(crate) fn view_skill(
+    root: &Path,
+    bindings: &[multplx_domain::project_registry::ProjectBinding],
+    project: Option<&str>,
+    id: &str,
+    revision: &str,
+) -> LibraryResult<Value> {
+    let catalog = disk::load(root)?;
+    let prior = catalog.saved.get(id);
+    let scope = project
+        .or_else(|| prior?.project.as_ref().map(|s| s.id.as_str()))
+        .map(|project| {
+            bindings
+                .iter()
+                .find(|b| b.checkout_id == project && b.at_registered_location())
+                .map(Scope::registered)
+                .ok_or(STALE)
+        })
+        .transpose()?;
+    let scope = scope.as_ref();
+    if prior.is_some_and(|r| r.project.is_some() && r.project.as_ref() != scope) {
+        return Err(STALE.into());
+    }
+    let scan = discovery::review(
+        &user_home(root)?,
+        scope
+            .filter(|s| s.identity.is_some())
+            .map(|s| s.path.as_path()),
+        &|source, origin, kind, local| {
+            kind == "skill"
+                && catalog
+                    .origin(source, origin, kind, scope.filter(|_| local))
+                    .is_ok_and(|key| key == id)
+        },
+    );
+    let mut candidates = scan
+        .items
+        .into_iter()
+        .filter(|item| item.kind == "skill" && catalog.id(item, scope).is_ok_and(|key| key == id));
+    let candidate = candidates.next().ok_or(STALE)?;
+    if candidates.next().is_some() || candidate.blocked.is_some() {
+        return Err(STALE.into());
+    }
+    let choice = Source {
+        id: id.into(),
+        prior,
+        candidate,
+    }
+    .choice(root, scope, &catalog, false)?;
+    if choice.row.revision != revision {
+        return Err(STALE.into());
+    }
+    match choice.candidate.payload {
+        Some(Payload::Skill(skill)) => skill.preview(),
+        _ => Err(INVALID.into()),
+    }
 }

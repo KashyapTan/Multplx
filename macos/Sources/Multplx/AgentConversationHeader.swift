@@ -1,0 +1,102 @@
+import ScrollChrome
+import SwiftUI
+
+/// The title keeps assignment tools within reach without competing with
+/// Chat and Timeline. All destinations share the same reviewed selection.
+struct AgentConversationHeader<Options: View>: View {
+    let title: String
+    @Binding var tab: AgentWorkspaceTab
+    @Binding var optionsOpen: Bool
+    let destinations: [AgentWorkspaceTab]
+    let editing: Bool
+    let close: () -> Void
+    @ViewBuilder let options: () -> Options
+    @FocusState private var focusedTab: AgentWorkspaceTab?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Button { optionsOpen.toggle() } label: {
+                    HStack(spacing: 7) {
+                        Text(verbatim: title)
+                            .font(.astra(size: 17, weight: .semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        AstraIcon("chevron-down", size: 12).foregroundStyle(AstraStyle.muted)
+                    }
+                    .frame(minHeight: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(title) · Conversation options")
+                .accessibilityLabel("Recipient")
+                .accessibilityValue("To \(title)")
+                .accessibilityHint("Show conversation options")
+                .accessibilityIdentifier("graph-message-recipient")
+                .astraPopover(isPresented: $optionsOpen, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        options()
+                        Divider().padding(.vertical, 4)
+                        ForEach(destinations) { destination in
+                            destinationButton(destination)
+                        }
+                    }
+                    .padding(12).frame(width: 270).astraPanel()
+                }
+                Spacer(minLength: 0)
+                WorkspaceToolbarButton(symbol: "x", label: "Close conversation", action: close)
+                    .foregroundStyle(AstraStyle.muted)
+                    .background(Circle().fill(AstraStyle.card))
+                    .keyboardShortcut(editing || optionsOpen ? nil : .cancelAction)
+            }
+            HStack(spacing: 22) {
+                ForEach(AgentWorkspaceTab.tabs) { section in
+                    sectionButton(section)
+                }
+            }
+        }
+        .padding(.top, 14).padding(.leading, 24).padding(.trailing, 16)
+    }
+
+    private func destinationButton(_ destination: AgentWorkspaceTab) -> some View {
+        Button {
+            optionsOpen = false
+            tab = destination
+        } label: {
+            HStack {
+                Text(destination.rawValue)
+                Spacer()
+                if tab == destination { AstraIcon("check", size: 13) }
+            }
+            .padding(.horizontal, 10).frame(minHeight: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).astraSelection(tab == destination)
+        .accessibilityIdentifier("agent-tab-" + destination.id)
+        .accessibilityAddTraits(tab == destination ? .isSelected : [])
+    }
+
+    private func sectionButton(_ section: AgentWorkspaceTab) -> some View {
+        let selected = section == tab
+        return Button { tab = section } label: {
+            Text(section.rawValue)
+                .font(.astra(size: 13, weight: .medium))
+                .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
+                .padding(.horizontal, 2).frame(minHeight: 38)
+                .overlay(alignment: .bottom) {
+                    if selected { Rectangle().fill(AstraStyle.text).frame(height: 2) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-tab-" + section.id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .focused($focusedTab, equals: section)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { press in
+            switch press.key {
+            case .home: tab = .transcript
+            case .end: tab = .timeline
+            default: tab = section == .transcript ? .timeline : .transcript
+            }
+            focusedTab = tab
+            return .handled
+        }
+    }
+}

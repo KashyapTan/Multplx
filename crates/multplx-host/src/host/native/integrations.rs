@@ -39,7 +39,10 @@ impl Agents {
         let members: Vec<_> = state
             .chats
             .values()
-            .filter(|chat| !chat.agent.archived)
+            .filter(|chat| {
+                !chat.agent.archived
+                    && state.in_selected_session(&chat.agent.target.conversation_id)
+            })
             .map(|chat| {
                 let policy = McpPolicy::new(chat.permission());
                 Member {
@@ -71,7 +74,11 @@ impl Agents {
                 .any(|m| m.project_id.is_some())
                 .then(|| Arc::new(state.projects.clone())),
             members,
-            uses: host.integration_uses(),
+            uses: host
+                .integration_uses()
+                .into_iter()
+                .filter(|u| state.in_selected_session(&u.conversation_id))
+                .collect(),
             home: host.home.clone(),
             started: Some(Instant::now()),
         }
@@ -120,7 +127,7 @@ impl Agents {
                 .bindings()
                 .into_iter()
                 .find(|p| p.checkout_id == *project)?;
-            let checkout = if member.conversation_id == MAIN {
+            let checkout = if target.is_main() {
                 None
             } else {
                 let checkout = projects.checkout(target).ok()??;

@@ -10,6 +10,7 @@ use std::{
 };
 
 mod mcp;
+pub(crate) use crate::protocol::ReviewReason;
 pub(crate) use mcp::{McpPolicy, SourceApprovals};
 
 #[derive(Clone, PartialEq)]

@@ -10,6 +10,8 @@ pub(crate) mod driver;
 pub(crate) mod personal;
 pub mod policy;
 pub mod registry;
+#[cfg(test)]
+mod steering_tests;
 pub(crate) mod version;
 
 pub use common::*;
@@ -65,6 +67,11 @@ pub enum Control {
         text: String,
         attachments: Vec<Attachment>,
     },
+    Steer {
+        id: String,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     AnswerPrompt {
         id: String,
         text: String,
@@ -87,6 +94,11 @@ impl Control {
         match self {
             Self::Start { id, text } | Self::AnswerPrompt { id, text } => id.len() + text.len(),
             Self::StartAttached {
+                id,
+                text,
+                attachments,
+            }
+            | Self::Steer {
                 id,
                 text,
                 attachments,
@@ -124,6 +136,20 @@ impl Control {
             Self::ToolResult { id, result, error } => {
                 (Action::Respond, Input::ToolResult { id, result, error })
             }
+            Self::Steer {
+                id,
+                text,
+                attachments,
+            } => (
+                Action::Steer,
+                Input::Steer {
+                    session: target.session_id.clone().ok_or(Error::Stale)?,
+                    turn: target.turn_id.clone().ok_or(Error::Stale)?,
+                    id,
+                    text,
+                    attachments,
+                },
+            ),
             Self::Interrupt => (
                 Action::Interrupt,
                 Input::Interrupt {
@@ -151,6 +177,7 @@ enum Permit {
     Login,
     CancelLogin,
     Start,
+    Steer,
     Interrupt,
     Decide(String),
     Tool(String),
@@ -165,6 +192,7 @@ impl From<&Control> for Permit {
             Control::CancelLogin => Self::CancelLogin,
             Control::Start { .. } | Control::StartAttached { .. } => Self::Start,
             Control::Interrupt => Self::Interrupt,
+            Control::Steer { .. } => Self::Steer,
             Control::Decide { id, .. } | Control::AnswerPrompt { id, .. } => {
                 Self::Decide(id.clone())
             }
@@ -175,7 +203,11 @@ impl From<&Control> for Permit {
 }
 
 struct Route {
-    // A full tool-reply mailbox must not prevent Stop or Steer.
+    // Each guidance ID has exactly one use on this execution. A full
+    // tool-reply mailbox must still leave room for an explicit Stop.
+    steers: Option<HashSet<String>>,
+    can_interrupt_and_follow_up: bool,
+    follow_up_images: bool,
     interrupt: Option<Target>,
     permits: HashSet<Permit>,
     target: Target,
@@ -286,6 +318,9 @@ impl Execution {
         let (sender, receiver) = mpsc::sync_channel(32);
         let route = Arc::new(Mutex::new(Route {
             interrupt: None,
+            steers: None,
+            can_interrupt_and_follow_up: false,
+            follow_up_images: false,
             permits: HashSet::from([Permit::Shutdown]),
             target: target.clone(),
             bytes: 0,
@@ -354,6 +389,39 @@ impl Execution {
         Ok(Self { route, sender })
     }
 
+    pub(crate) fn can_steer(&self, target: &Target) -> bool {
+        self.route.lock().is_ok_and(|route| {
+            route.target == *target
+                && route.permits.contains(&Permit::Interrupt)
+                && route.steers.as_ref().is_some_and(|seen| seen.len() < 4096)
+        })
+    }
+
+    pub(crate) fn can_interrupt_and_follow_up(&self, target: &Target) -> bool {
+        self.route.lock().is_ok_and(|route| {
+            route.target == *target
+                && route.permits.contains(&Permit::Interrupt)
+                && route.can_interrupt_and_follow_up
+        })
+    }
+
+    pub(crate) fn supports_follow_up(&self, target: &Target, files: &[Attachment]) -> bool {
+        self.route.lock().is_ok_and(|route| {
+            route.target == *target
+                && route.can_interrupt_and_follow_up
+                && files.len() <= 128
+                && files.iter().map(|f| f.bytes.len()).sum::<usize>()
+                    <= crate::protocol::MAX_ARTIFACT_BYTES
+                && files.iter().all(|f| match f.mime.as_str() {
+                    "image/png" | "image/jpeg" | "image/webp" | "image/gif" => {
+                        route.follow_up_images
+                    }
+                    "text/plain" => std::str::from_utf8(&f.bytes).is_ok(),
+                    _ => false,
+                })
+        })
+    }
+
     /// Always supply the freshly resolved authority target. A stale control
     /// cannot be redirected to a later session, turn, or sibling execution.
     pub fn send(&self, target: &Target, command: Control) -> Result<(), Error> {
@@ -369,9 +437,21 @@ impl Execution {
             return Err(Error::Busy);
         }
         let permit = Permit::from(&command);
-        if !route.permits.contains(&permit) {
+        let steering = if let Control::Steer { id, .. } = &command {
+            if !route.permits.contains(&Permit::Interrupt)
+                || route
+                    .steers
+                    .as_ref()
+                    .is_none_or(|seen| seen.contains(id) || seen.len() >= 4096)
+            {
+                return Err(Error::Stale);
+            }
+            Some(id.clone())
+        } else if route.permits.contains(&permit) {
+            None
+        } else {
             return Err(Error::Stale);
-        }
+        };
         if permit == Permit::Interrupt {
             route
                 .permits
@@ -389,6 +469,9 @@ impl Execution {
                 TrySendError::Full(_) => Error::Busy,
                 TrySendError::Disconnected(_) => Error::Stale,
             })?;
+        if let (Some(seen), Some(id)) = (&mut route.steers, steering) {
+            seen.insert(id);
+        }
         route.permits.remove(&permit);
         match permit {
             Permit::Shutdown => route.permits.clear(),
@@ -467,9 +550,22 @@ impl Worker {
                 route.bytes -= message.bytes;
                 if matches!(
                     message.command,
-                    Control::Decide { .. } | Control::AnswerPrompt { .. }
+                    Control::Decide { .. } | Control::AnswerPrompt { .. } | Control::Steer { .. }
                 ) && !route.permits.contains(&Permit::Interrupt)
                 {
+                    // An explicit Stop can overtake guidance still waiting
+                    // in the mailbox. Here we know no provider write occurred.
+                    if message.target == *target
+                        && let Control::Steer { id, .. } = message.command
+                        && let Some(turn) = &target.turn_id
+                    {
+                        drop(route);
+                        self.publish(Observation::Event(Event::Steer {
+                            id,
+                            turn: turn.clone(),
+                            status: SteerStatus::Rejected,
+                        }))?;
+                    }
                     return Ok(None);
                 }
                 // An accepted control can become stale while a frame is being
@@ -598,6 +694,19 @@ impl Worker {
                         .map_err(|_| Error::Stale)?;
                     binding.target.turn_id = Some(turn.clone());
                     self.update(&binding.target)?;
+                    let (live, fallback, images) = custody
+                        .dispatch(&ticket, Some(&binding), Action::Observe, |driver| {
+                            (
+                                driver.can_steer(),
+                                driver.can_interrupt_and_follow_up(),
+                                driver.can_follow_up_with_images(),
+                            )
+                        })
+                        .map_err(|_| Error::Stale)?;
+                    let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
+                    route.steers = live.then(HashSet::new);
+                    route.can_interrupt_and_follow_up = !live && fallback;
+                    route.follow_up_images = fallback && images;
                     deadline = None;
                 }
                 self.publish(Observation::Event(event))?;

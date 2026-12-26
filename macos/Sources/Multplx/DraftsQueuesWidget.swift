@@ -66,7 +66,7 @@ struct DraftsQueuesRow: Identifiable {
          paused ? "Queue paused" : nil,
          held > 0 ? (held == 1 && queued == 1 ? "Held for editing" : "\(held) held for editing") : nil,
          routed > 0 ? "\(routed) routed" : nil, unknown > 0 ? "\(unknown) with unknown source" : nil,
-         replies > 0 ? (replies == 1 ? "1 reply in memory" : "\(replies) replies in memory") : nil]
+         replies > 0 ? (replies == 1 ? "1 reply draft" : "\(replies) reply drafts") : nil]
             .compactMap { $0 }
     }
 
@@ -94,8 +94,8 @@ struct DraftsQueuesRow: Identifiable {
                 return row.drafts + row.queued > 0 || row.storageProblem ? row : nil
             }
             content(rows, loading: request.keys.contains { archives[$0] == nil })
-                // Reply drafts live only in ChatController. Re-read these
-                // counts when returning from the inbox or an agent sheet.
+                // The controller resolves reply drafts for the selected session.
+                // Re-read counts on returning from Inbox or an agent sheet.
                 .disabled(workspace.sheet != nil)
                 .task(id: request) {
                     do {
@@ -158,7 +158,7 @@ struct DraftsQueuesRow: Identifiable {
                                 if !notes.isEmpty {
                                     Text(notes.joined(separator: ", "))
                                         .foregroundStyle(row.storageProblem || row.detachedEdit ? Color.orange : .secondary)
-                                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                        .font(.astra(.caption)).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .multilineTextAlignment(.leading).padding(.vertical, context.compact ? 1 : 3)

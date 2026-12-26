@@ -9,7 +9,7 @@ import SwiftUI
 
     func canChange(_ agent: NativeAgent, host: NativeHostStore) -> Bool {
         guard agent.target.taskID != "main", agent.hasLifecycleProjection,
-              host.isReady, let snapshot = host.snapshot, snapshot.ownerID == agent.target.ownerID,
+              host.hasLiveSnapshot, let snapshot = host.snapshot, snapshot.ownerID == agent.target.ownerID,
               pending[agent.target] == nil else { return false }
         return snapshot.agents.contains { $0.target == agent.target && $0.graphHidden == agent.graphHidden }
     }
@@ -24,6 +24,10 @@ import SwiftUI
         return Task {
             defer { pending[target] = nil }
             do {
+                guard let reviewed = await host.readySnapshot(for: target),
+                      reviewed.agents.contains(where: {
+                          $0.target == target && $0.hasLifecycleProjection && $0.graphHidden == agent.graphHidden
+                      }) else { throw NativeHostError.stale }
                 let operation = hidden ? "hide_from_graph" : "restore_to_graph"
                 let receipt: NativeReceipt = try await host.request(operation, NativeTargetPayload(target: target))
                 guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot, snapshot.cursor >= receipt.cursor,
@@ -55,7 +59,7 @@ struct AgentGraphControl: View {
                 ? (hidden ? "Restore to graph" : "Hide from graph")
                 : (hidden ? "Hiding from graph…" : "Restoring to graph…")
             let hint = hidden
-                ? "Restore normal visibility. Turn on graph history to see completed or archived work."
+                ? "Restore normal visibility. Use Search agents to find earlier work."
                 : "Hide only this node. Work continues and remains available in Tasks. Decisions stay in Inbox."
             let icon = desired == nil ? (hidden ? "eye" : "eye-off") : "clock-3"
             Group {
@@ -76,7 +80,7 @@ struct AgentGraphControl: View {
             .accessibilityLabel(title)
             .accessibilityHint(hint)
             if !compact {
-                Text(hint).font(.callout).foregroundStyle(AstraStyle.muted)
+                Text(hint).font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                 if let failure = visibility.errors[agent.target] {
                     AgentDisclosure(text: failure, subject: "graph change")
                 }

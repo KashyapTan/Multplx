@@ -22,6 +22,7 @@ logo=multplx-orbit-white.svg
 resources="$app/Contents/Resources"
 cmp "$directory/Sources/Multplx/Resources/multplx-orbit.svg" "$resources/multplx-orbit.svg"
 cmp "$directory/Sources/Multplx/Resources/$logo" "$resources/$logo"
+diff -qr "$directory/Sources/Multplx/Resources/Fonts" "$resources/Fonts"
 diff -qr "$directory/Sources/Multplx/Resources/NativeKit" "$resources/NativeKit"
 diff -qr "$directory/Sources/Multplx/Resources/Reservoir" "$resources/Reservoir"
 diff -qr "$directory/Runtime" "$resources/Runtime"

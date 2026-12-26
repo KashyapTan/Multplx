@@ -38,10 +38,40 @@ import Observation
     }
 
     static func size(in available: CGSize) -> CGSize {
-        func dimension(_ length: CGFloat, minimum: CGFloat) -> CGFloat {
-            min(max(0, length - min(28, length * 0.05)), max(minimum, floor(length * 0.7)))
-        }
-        return CGSize(width: dimension(available.width, minimum: 720),
-                      height: dimension(available.height, minimum: 490))
+        CGSize(width: min(720, floor(max(0, available.width) * 0.92)),
+               height: min(620, floor(max(0, available.height) * 0.92)))
+    }
+}
+
+extension Workspace {
+    /// Inbox verifies the event-to-execution link. Only an exact public
+    /// answer in this projection can become a transcript destination.
+    @discardableResult
+    func showAgent(_ target: NativeTarget, finalMessageID: String?) -> Bool {
+        guard let finalMessageID else { return showAgent(target) }
+        guard host.hasLiveSnapshot, let state = host.snapshot,
+              let agent = state.agents.first(where: { $0.target == target }),
+              chat.agent(for: target) == agent,
+              agent.hasFinalReply(finalMessageID, in: chat.transcript(for: agent)),
+              showAgent(target), let selection = sheet?.agent else { return false }
+        selection.resumeVisit = ResumePointsVisit(id: ResumePoint.key(agent, in: state),
+                                                 message: finalMessageID, source: .result)
+        return true
+    }
+}
+
+extension NativeAgent {
+    func hasFinalReply(_ messageID: String, in transcript: [ChatMessage]) -> Bool {
+        guard !messageID.isEmpty else { return false }
+        let candidates = messages.filter { $0.id == messageID }
+        guard candidates.count == 1, let answer = candidates.first,
+              answer.id.utf8.elementsEqual(messageID.utf8), answer.role == "assistant", answer.status == "completed",
+              !answer.text.isEmpty || !answer.attachments.isEmpty else { return false }
+        let rows = transcript.filter { $0.id == messageID }
+        guard rows.count == 1, let row = rows.first, row.role == .assistant else { return false }
+        // An activity group can own a different scroll ID than its answer.
+        // Ambiguous anchors must not send the user to a different message.
+        let anchor = ChatMessageGroup(first: row).id
+        return transcript.lazy.filter { ChatMessageGroup(first: $0).id == anchor }.prefix(2).count == 1
     }
 }

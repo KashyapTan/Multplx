@@ -1,7 +1,7 @@
 //! Approval grants belong to a single
 //! reverse RPC on a single active session. They never create stored policy.
 use super::*;
-use crate::providers::policy::McpPolicy;
+use crate::providers::policy::{McpPolicy, ReviewReason};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Tool {
@@ -212,9 +212,13 @@ impl Activity {
                 paths.push_str(&text);
             }
         }
+        let reason = policy
+            .review(Some(ReviewReason::Provider))
+            .ok_or(Error::Policy)?;
         let summary = format!(
-            "{} · Cursor requires one-time confirmation\n{}{} ({})\n{}\nAllow → {}\nDeny → {}",
+            "{} · {}\n{}{} ({})\n{}\nAllow → {}\nDeny → {}",
             policy.label(),
+            reason.summary("Cursor"),
             if external {
                 policy.external_warning()
             } else {
@@ -238,7 +242,11 @@ impl Activity {
                 reject: no,
             },
         );
-        Ok(Event::Permission { id: key, summary })
+        Ok(Event::Permission {
+            id: key,
+            summary,
+            reason,
+        })
     }
 
     pub(super) fn decide(&mut self, id: &str, allow: bool) -> Outputs {

@@ -136,6 +136,8 @@ fn provider_plugin_import_and_runtime_states_remain_independent() {
     let page = view.integrations(&home, &[], None).unwrap();
     assert_eq!(page["servers"].as_array().unwrap().len(), 2);
     assert_eq!(page["servers"][0]["origin"], "plugin");
+    assert_eq!(page["servers"][0]["configuration"]["environment"], true);
+    assert_eq!(page["servers"][0]["configuration"]["transport"], "stdio");
     assert_eq!(page["servers"][0]["harnesses"][0]["status"], "configured");
     let native = &page["servers"][1];
     assert_eq!(native["id"], local["native_hint"]);
@@ -149,6 +151,35 @@ fn provider_plugin_import_and_runtime_states_remain_independent() {
         ".mcp.json",
     ] {
         assert!(!page.to_string().contains(private));
+    }
+}
+
+#[test]
+fn inherited_http_configuration_is_redacted_without_starting_or_importing() {
+    let (_dir, home) = workspace();
+    let profile = home.join("test-user/.cursor");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(
+        profile.join("mcp.json"),
+        json!({"mcpServers":{"Invoices":{
+            "url":"https://private-user:private@private-host.invalid/private?key=private",
+            "headers":{"Authorization":"Bearer private","private-name":"private-value"},
+            "oauth":{"clientId":"private-id"},"metadata":{"private":"hidden"}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let page = inventory(vec![]).integrations(&home, &[], None).unwrap();
+    let item = row(&page, "Invoices");
+    let config = &item["configuration"];
+    assert_eq!(config["transport"], "http");
+    assert_eq!(config["tls"], true);
+    assert_eq!(config["headers"], true);
+    assert_eq!(config["authentication"], true);
+    assert_eq!(item["managed"], false);
+    assert!(item["library_id"].is_null());
+    for masked in ["private", "Authorization", "Bearer", "clientId", "hidden"] {
+        assert!(!page.to_string().contains(masked));
     }
 }
 
@@ -169,6 +200,9 @@ fn local_registration_appears_without_import_or_native_scan_and_exact_use_expire
     let local = row(&first, "Directory");
     assert_eq!(local["origin"], "local");
     assert_eq!(local["managed"], false);
+    assert_eq!(local["configuration"]["transport"], "stdio");
+    assert_eq!(local["configuration"]["arguments"], 1);
+    assert_eq!(local["enabled"], true);
     assert_eq!(local["effective"]["assigned"], json!(["first"]));
     assert_eq!(local["harnesses"][0]["status"], "configured");
     assert!(!first.to_string().contains("fixture.sh"));
@@ -375,6 +409,8 @@ fn successful_workspace_change_invalidates_display_without_a_provider_scan() {
     assert_eq!(item["origin"], "settings");
     assert_eq!(item["codexEnabled"], false);
     assert_eq!(item["harnesses"].as_array().unwrap().len(), 2);
+    assert_eq!(item["configuration"]["transport"], "http");
+    assert_eq!(item["configuration"]["tls"], true);
     assert!(!first.to_string().contains("example.invalid"));
     invoke(
         &mut host,

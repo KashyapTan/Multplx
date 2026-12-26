@@ -54,56 +54,183 @@ fn aliases(name: &str) -> Vec<Vec<String>> {
     result
 }
 
-// Provider names can qualify a model on either side, including a harness
-// label or an explicit reasoning suffix. Do not search arbitrary prose.
-fn provider(token: &str) -> bool {
-    matches!(token, "codex" | "claude" | "cursor")
-}
-
-fn link(token: &str) -> bool {
-    matches!(
-        token,
-        "via"
-            | "on"
-            | "using"
-            | "with"
-            | "in"
-            | "the"
-            | "model"
-            | "cli"
-            | "agent"
-            | "sub"
-            | "worker"
-            | "harness"
-            | "provider"
-            | "code"
-    )
-}
-
-fn prefix(before: &[String]) -> usize {
-    before
-        .iter()
-        .rev()
-        .take(6)
-        .take_while(|s| provider(s) || link(s))
-        .enumerate()
-        .filter_map(|(i, s)| provider(s).then_some(i + 1))
-        .last()
-        .unwrap_or_default()
-}
+// Keep supported names even if that account is unavailable. Dropping a
+// qualifier in that case could authorize a different provider's only match.
+const PROVIDER_ALIASES: &[(&str, &str)] = &[
+    ("openai codex", "codex"),
+    ("codex cli", "codex"),
+    ("claude code", "claude"),
+    ("claude cli", "claude"),
+    ("cursor agent", "cursor"),
+    ("cursor cli", "cursor"),
+];
 
 pub(super) fn matches_provider(supplied: &str, expected: &str) -> bool {
     if supplied.is_empty() {
         return true;
     }
     let value = words(supplied).join(" ");
-    value == expected
+    value == expected || PROVIDER_ALIASES.contains(&(value.as_str(), expected))
+}
+
+fn connector(token: &str, qualified: bool) -> bool {
+    matches!(token, "via" | "on" | "using" | "with" | "in")
+        || qualified && matches!(token, "through" | "running" | "from")
+}
+
+fn link(token: &str, qualified: bool) -> bool {
+    connector(token, qualified)
         || matches!(
-            (value.as_str(), expected),
-            ("openai codex" | "codex cli", "codex")
-                | ("claude code" | "claude cli", "claude")
-                | ("cursor agent" | "cursor cli", "cursor")
+            token,
+            "a" | "an"
+                | "the"
+                | "model"
+                | "cli"
+                | "agent"
+                | "sub"
+                | "worker"
+                | "harness"
+                | "provider"
         )
+        || qualified && token == "subagent"
+}
+
+enum Side {
+    Before,
+    After,
+}
+
+struct Providers<'a> {
+    names: BTreeMap<Vec<String>, BTreeSet<&'a str>>,
+    longest: usize,
+}
+
+#[derive(Default)]
+struct Qualifier<'a> {
+    ids: BTreeSet<&'a str>,
+    width: usize,
+}
+
+impl<'a> Providers<'a> {
+    fn new(catalog: &'a [ModelOption]) -> Self {
+        let mut names: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for &(alias, id) in PROVIDER_ALIASES {
+            names.entry(words(alias)).or_default().insert(id);
+            names.entry(words(id)).or_default().insert(id);
+        }
+        for id in catalog
+            .iter()
+            .map(|o| o.provider.as_str())
+            .collect::<BTreeSet<_>>()
+        {
+            names.entry(words(id)).or_default().insert(id);
+        }
+        let longest = names.keys().map(Vec::len).max().unwrap_or_default();
+        Self { names, longest }
+    }
+
+    // Walk outwards from the matched model, never through it. In particular
+    // a provider name inside a model's full label is not a route qualifier.
+    fn adjacent(&self, tokens: &[String], side: Side, separated: bool) -> Qualifier<'a> {
+        let before = matches!(side, Side::Before);
+        let mut found = Qualifier::default();
+        let mut rest = tokens;
+        while !rest.is_empty() {
+            let edge = |n| {
+                if before {
+                    &rest[rest.len() - n..]
+                } else {
+                    &rest[..n]
+                }
+            };
+            let name = (1..=self.longest.min(rest.len()))
+                .rev()
+                .find_map(|n| self.names.get(edge(n)).map(|ids| (n, ids)));
+            let width = if let Some((n, ids)) = name {
+                // A bare name across a comma may be unrelated prose. A
+                // connector on the model side ("Atlas, via Cursor") is clear.
+                if separated && rest.len() == tokens.len() {
+                    break;
+                }
+                found.ids.extend(ids);
+                found.width = tokens.len() - rest.len() + n;
+                n
+            } else {
+                let word = edge(1)[0].as_str();
+                // "for" links a provider to a following model, but a model
+                // "for Cursor integration" describes the job, not the CLI.
+                if !(link(word, true)
+                    || before && word == "for"
+                    || found.width != 0 && matches!(word, "or" | "and"))
+                {
+                    break;
+                }
+                1
+            };
+            rest = if before {
+                &rest[..rest.len() - width]
+            } else {
+                &rest[width..]
+            };
+        }
+        found
+    }
+
+    // Partition the words between two model mentions once, after any
+    // attached effort. Keep "or" within a phrase to detect alternatives.
+    fn limits(
+        &self,
+        tokens: &[String],
+        separators: &BTreeSet<usize>,
+        end: usize,
+        next: usize,
+    ) -> (usize, usize) {
+        let gap = &tokens[end..next];
+        if let Some(offset) = gap
+            .iter()
+            .position(|s| s.is_empty() || matches!(s.as_str(), "and" | "then"))
+        {
+            return (end + offset, end + offset);
+        }
+        let mut marks = separators.range(end..=next).copied();
+        if let Some(first) = marks.next() {
+            // A comma can introduce a linked suffix. Keep that whole
+            // phrase on the left and start the next search after it.
+            if let Some(second) = marks.next()
+                && connector(&tokens[first], true)
+                && self
+                    .adjacent(&tokens[first..second], Side::After, true)
+                    .width
+                    > 0
+            {
+                return (second, second);
+            }
+            return (first, first);
+        }
+        // No list marker. Reserve a linked prefix or suffix for its
+        // model, but never pick a side for a bare "A Provider B".
+        let prefix = self.adjacent(gap, Side::Before, false).width;
+        let suffix = self.adjacent(gap, Side::After, false).width;
+        match (prefix == gap.len(), suffix == gap.len()) {
+            (true, false) => (end, end),
+            (false, true) => (next, next),
+            _ => (next - prefix, end + suffix),
+        }
+    }
+}
+
+// List punctuation is a soft separator: "Model, via Provider" is fine. Between
+// model mentions, constrain each search to its own side of the list.
+fn input(text: &str) -> (Vec<String>, BTreeSet<usize>) {
+    let mut tokens = Vec::new();
+    let mut separators = BTreeSet::new();
+    for (i, chunk) in text.split([',', '，', '、', '&', '+', '|']).enumerate() {
+        if i > 0 {
+            separators.insert(tokens.len());
+        }
+        tokens.extend(words(chunk));
+    }
+    (tokens, separators)
 }
 
 pub(super) fn matches_model(supplied: &str, grant: &Grant, option: &ModelOption) -> bool {
@@ -225,7 +352,12 @@ fn attached(after: &[String], efforts: &[String]) -> (Option<String>, usize) {
 // Recover only a complete, positive, single-model directive from this
 // exact human turn. Quoted instructions, alternatives, requests to choose,
 // additional controls and unrelated prose do not have this shape.
-fn directive(text: &str, before: &[String], after: &[String]) -> Option<Directive> {
+fn directive(
+    text: &str,
+    before: &[String],
+    after: &[String],
+    qualified: bool,
+) -> Option<Directive> {
     if text
         .chars()
         .any(|c| !c.is_alphanumeric() && !c.is_whitespace() && !"-_/.:,@+".contains(c))
@@ -238,22 +370,13 @@ fn directive(text: &str, before: &[String], after: &[String]) -> Option<Directiv
         matches!(
             *s,
             "use" | "spawn" | "delegate" | "start" | "run" | "launch"
-        )
+        ) || qualified && *s == "create"
     });
-    if !head.all(|s| provider(s) || link(s) || matches!(s, "a" | "an" | "one" | "openai")) {
+    if !head.all(|s| link(s, qualified) || s == "one") {
         return None;
     }
     let tail = after.strip_suffix(&[String::new()]).unwrap_or(after);
-    let mut tail = tail.iter().map(String::as_str).peekable();
-    if tail.peek().is_some_and(|s| link(s) || provider(s)) {
-        let mut seen = false;
-        while let Some(word) = tail.next_if(|s| link(s) || provider(s)) {
-            seen |= provider(word);
-        }
-        if !seen {
-            return None;
-        }
-    }
+    let mut tail = tail.iter().map(String::as_str);
     match (tail.next(), tail.next(), tail.next(), tail.next()) {
         (None, None, None, None) => Some(Directive::Single),
         (Some("for"), Some("task"), Some(id), None) if !id.is_empty() => {
@@ -316,7 +439,7 @@ pub(super) fn index<'a>(
     catalog: &[ModelOption],
     display: impl Fn(&ModelOption) -> Option<&'a str>,
 ) -> Vec<Grant> {
-    let tokens = words(text);
+    let (tokens, separators) = input(text);
     let names = names(catalog, &display);
     let limit = names.keys().map(Vec::len).max().unwrap_or_default().min(32);
     let mut spans = Vec::new();
@@ -334,6 +457,12 @@ pub(super) fn index<'a>(
             i += 1;
         }
     }
+    if spans.is_empty() {
+        return vec![];
+    }
+
+    let providers = Providers::new(catalog);
+    let mut prefix_start = 0;
     let mut grants = Vec::new();
     let mut boundary = 0;
     for (index, &(start, end, options)) in spans.iter().enumerate() {
@@ -351,10 +480,7 @@ pub(super) fn index<'a>(
         let span = around.join(" ");
         let label = tokens[start..end].join(" ");
         let before = &tokens[left..start];
-        let mut after = &tokens[end..right];
-        if next < tokens.len() && right == next {
-            after = &after[..after.len() - prefix(after)];
-        }
+        let after = &tokens[end..right];
         let mut efforts: Vec<_> = options
             .iter()
             .flat_map(|o| &o.efforts)
@@ -374,16 +500,26 @@ pub(super) fn index<'a>(
                 || marked(after, e)
                 || (previous <= boundary && marked(before, e))
         });
-        let qualifiers: BTreeSet<_> = before[before.len() - prefix(before)..]
-            .iter()
-            .chain(
-                after[width..]
-                    .iter()
-                    .take(6)
-                    .take_while(|s| link(s) || provider(s)),
-            )
-            .filter(|s| provider(s))
-            .collect();
+        let prefix = providers.adjacent(
+            &tokens[left.max(prefix_start)..start],
+            Side::Before,
+            separators.contains(&start),
+        );
+        let suffix_start = end + width;
+        let suffix_end = if next < tokens.len() {
+            let (limit, next_start) = providers.limits(&tokens, &separators, suffix_start, next);
+            prefix_start = next_start;
+            right.min(limit)
+        } else {
+            right
+        };
+        let suffix = providers.adjacent(
+            &tokens[suffix_start..suffix_end],
+            Side::After,
+            separators.contains(&suffix_start),
+        );
+        let mut qualifiers = prefix.ids;
+        qualifiers.extend(suffix.ids);
         // A family alias followed by an unknown version is not an
         // entitlement for the nearest available version. A complete
         // catalog model (including its variant) always wins above.
@@ -401,7 +537,7 @@ pub(super) fn index<'a>(
                 !truncated
                     && !competing
                     && (qualifiers.is_empty()
-                        || qualifiers.len() == 1 && qualifiers.contains(&o.provider))
+                        || qualifiers.len() == 1 && qualifiers.contains(o.provider.as_str()))
             })
             .map(|o| o.id.clone())
             .collect();
@@ -414,7 +550,12 @@ pub(super) fn index<'a>(
         // for automatic selection does not choose that provider by itself.
         let generic = qualifiers.is_empty() && matches!(label.as_str(), "auto" | "default");
         let direction = if spans.len() == 1 && exact && !generic {
-            directive(text, &tokens[..start], &tokens[end + width..])
+            directive(
+                text,
+                &tokens[..start - prefix.width],
+                &tokens[end + width + suffix.width..],
+                !qualifiers.is_empty(),
+            )
         } else {
             None
         };
@@ -427,7 +568,10 @@ pub(super) fn index<'a>(
             efforts,
             inline_effort,
             direction,
-            provider: qualifiers.first().map(|p| p.to_string()),
+            provider: qualifiers
+                .first()
+                .filter(|_| qualifiers.len() == 1)
+                .map(|p| p.to_string()),
             used: false,
         });
     }

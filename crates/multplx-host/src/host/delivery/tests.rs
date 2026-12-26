@@ -682,7 +682,7 @@ fn live_stop_fixture(temp: &TempDir) -> (Host, Target, String) {
 }
 
 #[test]
-fn live_stop_never_pauses_a_replacement_or_an_unsettled_turn() {
+fn live_stop_rejects_an_unsettled_turn_and_is_available_after_guidance() {
     for transition in ["steer", "uncertain", "terminal"] {
         let temp = TempDir::new().unwrap();
         let (mut host, target, ticket) = live_stop_fixture(&temp);
@@ -698,14 +698,20 @@ fn live_stop_never_pauses_a_replacement_or_an_unsettled_turn() {
             "steer" => {
                 let steer = Command::Send {
                     target: target.clone(),
-                    text: "Replace".into(),
+                    text: "Guidance".into(),
                     mode: BusyMode::Steer,
                     attachments: vec![],
                 };
                 assert!(matches!(
                     chat.apply("steer", &steer),
-                    Ok(Some(QueueEffect::Interrupt { .. }))
+                    Ok(Some(QueueEffect::Steer { .. }))
                 ));
+                assert_eq!(chat.queue.state(), "busy");
+                assert!(!chat.queue.paused());
+                host.store.commit(state).unwrap();
+                assert!(matches!(host.handle(&stop), Ok(Reply::Receipt { .. })));
+                assert!(host.store.state().chats[MAIN].queue.paused());
+                continue;
             }
             "uncertain" => {
                 chat.queue
@@ -775,5 +781,100 @@ fn live_stop_accepts_busy_and_blocked_once_and_replays_the_saved_receipt() {
             Err(Fault("stale_target", _))
         ));
         assert_eq!(host.store.cursor(), cursor);
+    }
+}
+
+#[test]
+fn saved_interruption_follow_up_is_bound_to_the_original_session_and_assignment() {
+    let temp = TempDir::new().unwrap();
+    let (host, target, ticket) = live_stop_fixture(&temp);
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    let send = Command::Send {
+        target: target.clone(),
+        mode: BusyMode::InterruptAndFollowUp,
+        text: "read this".into(),
+        attachments: vec!["pinned".into()],
+    };
+    assert!(matches!(
+        chat.apply("fallback", &send),
+        Ok(Some(QueueEffect::Interrupt { .. }))
+    ));
+    chat.queue
+        .observe(
+            &ticket,
+            TurnEvent::Terminal {
+                outcome: Outcome::Interrupted,
+            },
+        )
+        .unwrap();
+    chat.queue
+        .observe(
+            &ticket,
+            TurnEvent::Verified {
+                provider_turn_id: target.turn_id.clone().unwrap(),
+                outcome: Outcome::Interrupted,
+            },
+        )
+        .unwrap();
+    let mut idle = target.clone();
+    idle.turn_id = None;
+    chat.agent.target = idle.clone();
+    assert!(chat.queue.ready());
+    assert!(chat.queue.check_follow_up(&idle).is_ok());
+    let restored: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
+    for changed in [
+        Target {
+            session_id: None,
+            ..idle.clone()
+        },
+        Target {
+            session_id: Some("different".into()),
+            ..idle.clone()
+        },
+        Target {
+            revision: idle.revision + 1,
+            ..idle.clone()
+        },
+        Target {
+            attempt_id: "new".into(),
+            ..idle.clone()
+        },
+    ] {
+        let mut copy = restored.clone();
+        copy.agent.target = changed.clone();
+        assert!(copy.queue.hold_changed_follow_up(&changed));
+        let resume = Command::Resume {
+            target: changed,
+            account: None,
+        };
+        assert!(copy.apply("resume", &resume).is_err());
+        assert_eq!(copy.queue.release(), Ok(None));
+        let row = &copy.queue.items()[0];
+        assert_eq!(row.text, "read this");
+        assert_eq!(row.attachments, ["pinned"]);
+        copy.queue
+            .apply(
+                "hold",
+                QueueCommand::Hold {
+                    item_id: row.id.clone(),
+                },
+            )
+            .unwrap();
+        let item_id = copy.queue.items()[0].id.clone();
+        copy.queue
+            .apply(
+                "edit",
+                QueueCommand::Edit {
+                    item_id,
+                    text: "revised".into(),
+                    attachments: vec![],
+                },
+            )
+            .unwrap();
+        assert!(copy.apply("resume", &resume).is_ok());
+        assert!(
+            matches!(copy.queue.release(), Ok(Some(QueueEffect::Start { message, .. })) if message.text == "revised")
+        );
     }
 }

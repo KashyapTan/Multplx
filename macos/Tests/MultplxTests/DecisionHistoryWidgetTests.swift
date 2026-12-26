@@ -124,6 +124,32 @@ import Testing
         #expect(feed.rows.isEmpty)
     }
 
+    @Test func cursorRefreshRetainsOnlySameScopeRowsAndNeverMixesPagination() async throws {
+        let feed = DecisionHistoryWidgetFeed()
+        let first = try #require(Scope(snapshot, projectID: nil))
+        let row = decision("initial")
+        await feed.read(first, earlier: false) { _ in page([row], next: "earlier") }
+        var next = NativeHostSnapshot(ownerID: snapshot.ownerID, homeID: snapshot.homeID, cursor: snapshot.cursor + 1,
+                                      service: "foreground", readOnly: false, observedAtMs: 2)
+        next.agents = snapshot.agents
+        let second = try #require(Scope(next, projectID: nil))
+        let replacement = decision("latest")
+        await feed.read(second, earlier: true) { before in
+            #expect(before == nil)
+            #expect(second.canDisplay(feed.scope))
+            #expect(feed.scope == first && feed.rows == [row])
+            return NativeDecisionPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+                                      projectID: nil, rows: [replacement], nextBefore: "earlier")
+        }
+        #expect(feed.scope == second && feed.rows == [replacement])
+        let project = try #require(Scope(next, projectID: "shop"))
+        await feed.read(project, earlier: false) { _ in
+            #expect(feed.rows.isEmpty && feed.next == nil)
+            throw NativeHostError.stale
+        }
+        #expect(feed.rows.isEmpty)
+    }
+
     @Test func delayedPageCannotReplaceNewProject() async throws {
         let feed = DecisionHistoryWidgetFeed()
         let all = try #require(Scope(snapshot, projectID: nil))

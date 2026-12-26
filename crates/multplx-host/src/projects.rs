@@ -618,7 +618,7 @@ impl Projects {
     }
 
     fn reservation(&self, target: &Target) -> R<Option<&Reservation>> {
-        if target.task_id == "main" && target.conversation_id == "main" {
+        if target.is_main() {
             return Ok(None);
         }
         let assignment = self.assignment(target)?;

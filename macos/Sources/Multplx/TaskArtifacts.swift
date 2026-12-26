@@ -75,11 +75,11 @@ struct TaskArtifactRow: View {
                 AstraIcon(file.format.icon)
                 Text(verbatim: file.displayTitle).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer()
-                if file.isHistorical { Text("Earlier assignment").font(.caption) }
-                Text(file.format.name).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                if file.isHistorical { Text("Earlier assignment").font(.astra(.caption)) }
+                Text(file.format.name).font(.astra(size: 12)).foregroundStyle(AstraStyle.muted)
                 AstraIcon("chevron-right", size: 13)
             }
-            .font(.system(size: 14)).padding(.horizontal, 6).frame(minHeight: 41).contentShape(Rectangle())
+            .font(.astra(size: 14)).padding(.horizontal, 6).frame(minHeight: 41).contentShape(Rectangle())
         }
         .buttonStyle(.plain).astraSelection(false)
         .help(file.displayTitle)
@@ -96,15 +96,15 @@ struct ArtifactList: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let query = TaskQuery(revision: snapshot.revision, filter: TaskFilter(project: projectID, search: search), history: true)
+        let query = TaskQuery(revision: snapshot.revision, filter: TaskFilter(project: projectID, search: search))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Artifacts").font(.system(size: 16, weight: .semibold))
+                Text("Artifacts").font(.astra(size: 16, weight: .semibold))
                 Spacer()
                 WorkspaceToolbarButton(symbol: "x", label: "Close artifacts") { dismiss() }
             }
             TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search")
-            Text(project).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
+            Text(project).font(.astra(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
                 .help(project)
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -132,6 +132,7 @@ struct ArtifactList: View {
             guard !Task.isCancelled else { return }
             result = (query, empty, files)
         }
+        .font(.astra(.body))
         .padding(16).frame(width: 374, height: 356)
         .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
     }
@@ -156,7 +157,7 @@ struct ArtifactReader: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 9) {
                 AstraIcon(artifact.format.icon, size: 19)
-                Text(verbatim: artifact.displayTitle).font(.system(size: 18, weight: .semibold)).lineLimit(1)
+                Text(verbatim: artifact.displayTitle).font(.astra(size: 18, weight: .semibold)).lineLimit(1)
                     .truncationMode(.middle).help(artifact.displayTitle)
                 if let path = artifact.copyPath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
                 Spacer()
@@ -188,7 +189,7 @@ struct ArtifactReader: View {
                                         ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
                                     })
                             } else {
-                                Text(verbatim: text).font(.system(size: 14, design: .monospaced))
+                                Text(verbatim: text).font(previewFont)
                                     .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
                             }
@@ -214,7 +215,7 @@ struct ArtifactReader: View {
                     if htmlFailed {
                         AstraLabel("Preview unavailable. Showing HTML source.", icon: "circle-alert")
                     } else {
-                        Text("Static preview").font(.callout).foregroundStyle(AstraStyle.muted)
+                        Text("Static preview").font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                         AstraInfoButton("About HTML previews", detail: "Scripts and external resources are disabled.")
                     }
                 }
@@ -222,7 +223,9 @@ struct ArtifactReader: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
             }
         }
+        .font(.astra(.body))
         .padding(22).readerFrame()
+        .astraModalClose()
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         .task(id: Request(artifact: artifact, retry: retry)) {
             preview = nil
@@ -237,6 +240,12 @@ struct ArtifactReader: View {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
         }
+    }
+
+    private var previewFont: Font {
+        // Raw markup, logs and source files depend on column alignment.
+        if ["", "txt", "text"].contains(artifact.fileExtension) { return .astra(size: 14) }
+        return .system(size: 14, design: .monospaced)
     }
 
     private var isHTML: Bool { ["html", "htm"].contains(artifact.fileExtension) }

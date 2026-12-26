@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Failed submissions belong to the outbox. Only historical messages may
@@ -36,7 +37,7 @@ struct ConversationMessageActions: View {
             ChatMessageActions(message: message, unavailable: ChatReplay.unavailableReason(for: message)) {
                 try controller.replay($0, to: agent.target)
             }
-            .disabled(!controller.isReady)
+            .disabled(!controller.hasLiveSnapshot)
         }
     }
 
@@ -44,8 +45,8 @@ struct ConversationMessageActions: View {
         let drafts = controller.drafts.drafts(for: agent.target)
         return HStack(spacing: 12) {
             Button("Retry") { controller.retry(message, for: agent) }
-                .disabled(!controller.canSend(agent) || message.hasUnrestorableInput)
-                .help(message.hasUnrestorableInput ? "Edit to replace missing attachments." : "Retry this submission")
+                .disabled(!controller.canDisplaySend(agent) || message.hasUnrestorableInput)
+                .help(message.hasUnrestorableInput ? "Edit to replace missing attachments." : "Queue this message for a new turn")
                 .accessibilityIdentifier("chat-delivery-retry")
             Button("Edit") { controller.editFailed(message, for: agent) }
                 .disabled(drafts.edit != nil || drafts.draft.busy || drafts.managing)
@@ -88,7 +89,7 @@ struct ChatMessageActions: View {
             actionButton(.retry)
         }
         .preference(key: ChatRowInteraction.self, value: presentation != nil)
-        .popover(item: $presentation, arrowEdge: .bottom) { request in
+        .astraPopover(item: $presentation, arrowEdge: .bottom) { request in
             ReplayEditor(request: request) { presentation = nil }
         }
     }
@@ -136,14 +137,14 @@ struct ChatMessageActions: View {
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
                 AstraLabel(request.action.title, icon: request.action.symbol)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.astra(size: 17, weight: .semibold))
                 Text("Send a new turn and keep the original message. The provider may run the request again.")
-                    .font(.callout)
+                    .font(.astra(.callout))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if request.action == .edit {
                     TextEditor(text: $draft).astraScrollbars()
-                        .font(.system(size: textSize))
+                        .font(.astra(size: textSize))
                         .padding(5)
                         .scrollContentBackground(.hidden)
                         .astraCard()
@@ -164,7 +165,7 @@ struct ChatMessageActions: View {
                 }
                 if let error {
                     AstraLabel(error, icon: "circle-alert")
-                        .font(.callout)
+                        .font(.astra(.callout))
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -195,7 +196,7 @@ struct ChatMessageActions: View {
 
         private var retryText: some View {
             Text(verbatim: request.message.text)
-                .font(.system(size: textSize))
+                .font(.astra(size: textSize))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

@@ -46,11 +46,12 @@ struct ComposerGeometryTests {
             #expect(abs(container.containerSize.width - clip.bounds.width) < 1)
         }
         try await check("open")
-        // Both controls align with the field within one 44-point row.
+        // The first level spans the full column, above both groups of controls.
         let column = ChatReadingWidth.comfortable.maximum
-        #expect(abs(scroll.frame.width - (column - 2 * (8 + 28 + 6))) < 1)
+        #expect(abs(scroll.frame.width - (column - 2 * (8 + 6))) < 1)
         #expect(abs(scroll.frame.height - 28) < 1)
         #expect(editor.font?.pointSize == 13)
+        #expect(editor.font?.familyName == "Montserrat")
         // Recreate the stale document width reported by XCTest on first launch.
         editor.setFrameSize(NSSize(width: scroll.contentView.bounds.width + 180, height: editor.frame.height))
         try await check("oversized document proposal")
@@ -62,6 +63,7 @@ struct ComposerGeometryTests {
         editor.scrollRangeToVisible(editor.selectedRange())
         try await check("long input")
         #expect(editor.frame.height > scroll.contentView.bounds.height)
+        #expect(abs(scroll.frame.height - 108) < 1)
         let digest = String(repeating: "a", count: 64)
         draft.attachments = [ChatAttachment(reference: "skill_\(digest)_\(digest)_release_notes"),
                              ChatAttachment(reference: "att_sample")]

@@ -2,6 +2,19 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+/// Hold an actual permission read open until the hosted controls have been inspected.
+@MainActor private final class PermissionReadGate {
+    private let gate = AsyncStream<Void>.makeStream()
+    private(set) var waiting = false
+
+    func wait() async {
+        waiting = true
+        for await _ in gate.stream { break }
+    }
+
+    func release() { gate.continuation.finish() }
+}
+
 /// Two chats share a provider. The original main is restricted, the new main
 /// can choose Full access and only the worker can choose Workspace edit.
 private actor AgentPreferencePeer: NativeHostTransport {
@@ -13,6 +26,7 @@ private actor AgentPreferencePeer: NativeHostTransport {
     private var permission = "read_only"
     private var revision = 4
     private var defaultPermission = "full_access"
+    private var permissionReadGate: PermissionReadGate?
     private(set) var reads = 0
     private var newMain = false
     private var retained: String?
@@ -28,6 +42,7 @@ private actor AgentPreferencePeer: NativeHostTransport {
     func useNewMain() { newMain = true; cursor += 1 }
     private(set) var writes = 0
 
+    func holdPermissionRead(until gate: PermissionReadGate) { permissionReadGate = gate }
     func changeDefault(_ value: String) { defaultPermission = value }
     func simulate(_ value: Fault) { fault = value; cursor += 1 }
 
@@ -82,12 +97,21 @@ private actor AgentPreferencePeer: NativeHostTransport {
                                            "agents": [agent("main"), agent("worker")], "providers": [provider]]
             return try frame("snapshot", ["snapshot": snapshot])
         }
+        if op == "update" {
+            let action = try #require(request["action"] as? [String: String])
+            try #require(action == ["kind": "status"])
+            return try frame("update", ["value": ["components": []]])
+        }
         if op == "settings" {
             let action = try #require(request["action"] as? [String: String])
             let supplied = try #require(request["target"] as? NSDictionary)
             #expect(supplied.isEqual(to: target("main")))
             if action == ["kind": "permissions"] {
                 reads += 1
+                if let gate = permissionReadGate {
+                    permissionReadGate = nil
+                    await gate.wait()
+                }
                 return try frame("settings", ["value": ["permission": defaultPermission]])
             }
             try #require(action["kind"] == "save_permissions")
@@ -143,21 +167,21 @@ struct OrbitSettingsTests {
         defaults.set("steer", forKey: "busyFollowUp")
         #expect(BusyFollowUp.mode(for: main, defaults: defaults) == "steer")
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "queue")
-        let view = HostedView(FollowUpSetting(target: worker.id)
+        let view = HostedView(FollowUpSetting(target: worker.id, queuesInsteadOfSteering: true)
             .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true))
-        func showsInterruption() -> Bool {
-            view.widgetElements().contains { $0.id == "settings-busy-interruption" }
+        func showsQueueFallback() -> Bool {
+            view.widgetElements().contains { $0.id == "settings-busy-queue-fallback" }
         }
         defer { view.close() }
         view.window.displayIfNeeded()
         await Task.yield()
-        #expect(!showsInterruption())
+        #expect(!showsQueueFallback())
         try view.click(CGPoint(x: view.host.bounds.maxX - 43, y: view.host.bounds.midY))
-        try await view.wait(for: "scoped Steer") { defaults.string(forKey: key) == "steer" && showsInterruption() }
+        try await view.wait(for: "scoped Steer") { defaults.string(forKey: key) == "steer" && showsQueueFallback() }
         defaults.set("queue", forKey: "busyFollowUp")
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "steer")
         try await view.pressWidget("Queue")
-        try await view.wait(for: "scoped Queue") { defaults.string(forKey: key) == "queue" && !showsInterruption() }
+        try await view.wait(for: "scoped Queue") { defaults.string(forKey: key) == "queue" && !showsQueueFallback() }
         defaults.set("unknown", forKey: key)
         #expect(BusyFollowUp.mode(for: worker.id, defaults: defaults) == "queue")
     }
@@ -242,11 +266,17 @@ struct OrbitSettingsTests {
         #expect(!current.permits(.init(harness: .codex, model: "original"), permission: .readOnly, host: host))
         #expect(!current.permits(.init(harness: .codex, model: choice.model, effort: "low"), permission: .readOnly, host: host))
         let editor = ModelEditor(role: .current, host: host, target: current.id, defaults: .init(), review: current) { _ in }
-        let view = HostedView(editor)
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
+        // Provider/model menus became individual model buttons. Check every
+        // reviewed choice and the effort control, including the selected one.
+        let lockedIDs: Set<String> = ["models-choice-codex-original", "models-choice-codex-reviewed",
+                                      "models-effort", "models-save"]
         try await view.wait(for: "only the permission selector enabled") {
-            let menus = view.views(NSPopUpButton.self)
-            return menus.count == 4 && menus.filter(\.isEnabled).count == 1
+            let controls = view.widgetElements(scanVisibleContent: true)
+            let locked = controls.filter { lockedIDs.contains($0.id) }
+            return Set(locked.map(\.id)) == lockedIDs && locked.allSatisfy { !$0.isEnabled }
+                && controls.contains { $0.id == "models-permissions" && $0.isEnabled }
         }
         #expect(await peer.writes == 0)
         try await current.save(choice, permission: .readOnly, allowEditing: false, host: host)
@@ -273,6 +303,87 @@ struct OrbitSettingsTests {
         #expect(settings.permits(choice, permission: .fullAccess, host: host))
         #expect(!settings.permits(choice, permission: .workspaceEdit, host: host))
         #expect(await peer.writes == 0)
+    }
+
+    @Test func workspaceDefaultWaitsForReadbackWithStableControls() async throws {
+        let (peer, host, _) = try await fixture()
+        let main = try #require(host.snapshot?.main?.target)
+        let editor = SessionPermissionEditor()
+        await peer.changeDefault("read_only")
+        let initial = PermissionReadGate()
+        let confirmation = PermissionReadGate()
+        await peer.holdPermissionRead(until: initial)
+        let pane = PermissionSettings(host: host, target: main, editor: editor)
+        let view = HostedView(pane.environment(\.accessibilityEnabled, true))
+        defer {
+            initial.release()
+            confirmation.release()
+            view.close()
+        }
+        func control(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        let picker = "settings-default-permissions"
+        let save = "settings-save-permissions"
+        try await view.wait(for: "unverified permission disabled") {
+            initial.waiting && editor.busy && control("settings-check-permissions")?.isEnabled == false
+        }
+        let initialSize = try #require(control("settings-check-permissions")?.frame?.size)
+        #expect(!view.widgetElements().contains { $0.role == .progressIndicator })
+        initial.release()
+        try await view.wait(for: "initial checked default") {
+            control(picker)?.isEnabled == true && control(picker)?.value == "Read only"
+        }
+        #expect(control(picker)?.frame?.size == initialSize)
+        await peer.holdPermissionRead(until: confirmation)
+        editor.select(.fullAccess)
+        try await view.wait(for: "explicit default review") {
+            control(save)?.isEnabled == true && control(picker)?.value == "Proposed · Full access"
+        }
+        let saveSize = try #require(control(save)?.frame?.size)
+        try await view.pressWidget("Save default")
+        try await view.wait(for: "save remains disabled while awaiting permission readback") {
+            confirmation.waiting && editor.busy && control(save)?.isEnabled == false
+                && control(picker)?.isEnabled == false
+        }
+        #expect(control(save)?.label == "Save default")
+        #expect(control(save)?.frame?.size == saveSize)
+        #expect(control(picker)?.value == "Proposed · Full access")
+        #expect(editor.reviewed?.permission == .readOnly)
+        editor.select(.workspaceEdit)
+        await editor.check(host: host, target: main, saving: .fullAccess)
+        #expect(editor.proposed == .fullAccess)
+        confirmation.release()
+        try await view.wait(for: "confirmed default and unlocked menu") {
+            control(save) == nil && control(picker)?.isEnabled == true && control(picker)?.value == "Full access"
+        }
+        #expect(editor.reviewed?.permission == .fullAccess)
+        // A second queued click that reaches the main actor after confirmation is a no-op.
+        await editor.check(host: host, target: main, saving: .fullAccess)
+        #expect(!editor.busy)
+        #expect(editor.issue == nil)
+        #expect(await peer.writes == 1)
+        #expect(await peer.reads == 2)
+    }
+
+    @Test func workspaceDefaultFailureRequiresFreshReview() async throws {
+        let (peer, host, _) = try await fixture()
+        let main = try #require(host.snapshot?.main?.target)
+        let editor = SessionPermissionEditor()
+        await editor.check(host: host, target: main)
+        await peer.simulate(.unchanged)
+        editor.select(.readOnly)
+        await editor.check(host: host, target: main, saving: .readOnly)
+        #expect(!editor.busy)
+        #expect(editor.issue != nil)
+        #expect(editor.reviewed?.permission == .fullAccess)
+        await editor.check(host: host, target: main, saving: .readOnly)
+        #expect(await peer.writes == 1)
+        await editor.check(host: host, target: main)
+        #expect(editor.issue == nil)
+        #expect(editor.proposed == .fullAccess)
+        #expect(!editor.busy)
+        #expect(await peer.writes == 1)
     }
 
     @Test func workspaceDefaultRequiresAReviewedValueAndReadback() async throws {
@@ -350,10 +461,14 @@ struct OrbitSettingsTests {
         let editor = ModelEditor(role: .current, host: host, target: worker.id, defaults: .init(), review: worker) { _ in
             Issue.record("Rejected settings were accepted")
         }
-        let view = HostedView(editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "provider, model, effort and permissions") { view.views(NSPopUpButton.self).count == 4 }
-        try view.click(CGPoint(x: view.host.bounds.midX + 172, y: view.host.bounds.maxY - 38))
+        try await view.wait(for: "provider choices, effort and permissions") {
+            let identifiers = Set(view.widgetElements(scanVisibleContent: true).map(\.id))
+            return identifiers.isSuperset(of: ["models-choice-codex-original", "models-choice-codex-reviewed",
+                                                "models-effort", "models-permissions"])
+        }
+        try await view.clickButton("Save")
         try await view.wait(for: "safe settings rejection") {
             view.displayedText { $0.contains("Settings couldn’t be confirmed") } != nil
         }
@@ -374,17 +489,21 @@ struct OrbitSettingsTests {
 
     @Test func graphPauseAndCameraResetNeverAskForATurn() async throws {
         let (peer, host, _) = try await fixture()
-        let workspace = Workspace(host: host)
         let suite = "OrbitGraphSettings.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(host: host, welcomeDefaults: defaults)
         let graph = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .graph,
-                                 displayLimit: CGSize(width: 1174, height: 827))
+                                 displayLimit: CGSize(width: 1080, height: 760))
             .defaultAppStorage(defaults)
         let view = HostedView(graph.environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "pause switch") { view.views(NSSwitch.self).count == 1 }
         let toggle = try #require(view.views(NSSwitch.self).first)
+        try await view.wait(for: "legacy Graph link reveals Pause orbits") {
+            let rect = toggle.convert(toggle.bounds, to: view.host)
+            return rect.maxY < view.host.bounds.maxY - 20
+        }
         let bounds = toggle.convert(toggle.bounds, to: view.host)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             #expect(!toggle.isEnabled)
@@ -417,38 +536,32 @@ struct OrbitSettingsTests {
         for (kind, control) in zip(kinds, controls) {
             #expect(control.state == (kind == .tasks ? .on : .off))
         }
-        #expect(!workspace.companionTools.visible)
+        #expect(view.window.attachedSheet == nil)
         #expect(await peer.writes == 0)
     }
 
-    @Test func sidebarGitHubOpensOnlyTheCompanion() async throws {
+    @Test func sidebarGitHubKeepsSettingsOpenWithoutAnotherSheet() async throws {
         let (peer, host, _) = try await fixture()
-        let workspace = Workspace(host: host)
-        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .graph,
-                                           displayLimit: CGSize(width: 1174, height: 827)))
+        // Demo mode keeps the test independent of local CLI hosts and credentials.
+        let workspace = Workspace(demo: true, host: host)
+        workspace.sheet = .setup
+        let view = HostedView(RuntimeSetup(workspace: workspace, restoreStatusItem: { "" }, section: .appearance,
+                                           displayLimit: CGSize(width: 1080, height: 760),
+                                           onClose: workspace.closeSettings)
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        // The hidden scroll view exposes each navigation control's focus frame beside
-        // its document. Require a one-to-one mapping before using the live order.
-        let sections = SetupSection.navigation
-        let index = try #require(sections.firstIndex(of: .github))
-        func sidebarFrames() -> [CGRect] {
-            let scrolls = view.views(NSScrollView.self)
-            guard scrolls.count >= 2,
-                  let sidebar = scrolls.min(by: { $0.bounds.width < $1.bounds.width }) else { return [] }
-            return sidebar.contentView.subviews
-                .filter { $0 !== sidebar.documentView && !$0.bounds.isEmpty }
-                .map { $0.convert($0.bounds, to: view.host) }
-                .sorted { $0.minY < $1.minY }
+        try await view.clickButton("GitHub")
+        try await view.wait(for: "embedded GitHub pane") {
+            view.widgetElements().contains { $0.id == "pane-settings-github" }
         }
-        try await view.wait(for: "settings sidebar rows") { sidebarFrames().count == sections.count }
-        let frames = sidebarFrames()
-        try #require(frames.count == sections.count)
-        let frame = frames[index]
-        #expect(!workspace.companionTools.visible)
-        try view.click(CGPoint(x: frame.midX, y: frame.midY))
-        try await view.wait(for: "GitHub route") { workspace.companionTools.selection == .github }
-        #expect(workspace.companionTools.visible)
-        #expect(workspace.sheet?.id == WorkspaceSheet.companion.id)
+        #expect(view.window.attachedSheet == nil)
+        #expect(workspace.sheet?.id == WorkspaceSheet.setup.id)
+        try await view.clickButton("Chat appearance")
+        try await view.wait(for: "sidebar still switches pages") {
+            view.widgetElements().contains { $0.id == "pane-settings-messages-square" }
+        }
+        try await view.clickButton("Done")
+        try await view.wait(for: "close restores workspace") { workspace.sheet == nil }
         #expect(await peer.writes == 0)
     }
 }

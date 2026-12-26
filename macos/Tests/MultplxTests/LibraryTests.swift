@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -132,6 +133,13 @@ extension ExtensionSettingsTests {
         try #require(view.window.makeFirstResponder(search))
         let editor = try #require(search.currentEditor() as? NSTextView)
         let range = NSRange(location: 3, length: 0)
+        // Focus installs the field editor before SwiftUI necessarily commits
+        // its font metrics. Measure the finished native layout before scanning.
+        try await view.wait(for: "focused search field layout") {
+            view.host.layoutSubtreeIfNeeded()
+            return search.font?.familyName == "Montserrat" &&
+                search.bounds.height == search.fittingSize.height && editor.font == search.font
+        }
         editor.setSelectedRange(range)
         let initial = search.convert(search.bounds, to: view.host)
         func checkEditor() {
@@ -143,15 +151,14 @@ extension ExtensionSettingsTests {
         await model.scan(host: host)
         try await view.wait(for: "actionable refresh failure") {
             model.error != nil && view.widgetElements().contains {
-                $0.id == "library-scan" && $0.isEnabled && $0.label == "Rescan"
+                $0.id == "library-retry" && $0.isEnabled && $0.label == "Retry"
             }
         }
         checkEditor()
         await model.scan(host: host)
-        try await view.wait(for: "normal refresh action") {
-            model.current(host) && model.error == nil && view.widgetElements().contains {
-                $0.id == "library-scan" && $0.isEnabled && $0.label == "Refresh providers and local tools"
-            }
+        try await view.wait(for: "recovered search and no manual refresh") {
+            model.current(host) && model.error == nil &&
+                !view.widgetElements().contains { ["library-scan", "library-retry"].contains($0.id) }
         }
         checkEditor()
         editor.insertText("ic", replacementRange: editor.selectedRange())
@@ -171,7 +178,7 @@ extension ExtensionSettingsTests {
         let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
         let model = LibraryModel()
         let view = HostedView(LibrarySettings(workspace: workspace, model: model)
-            .padding(16).font(.system(size: 14)).astraPanel().defaultAppStorage(defaults),
+            .padding(16).font(.astra(size: 14)).astraPanel().defaultAppStorage(defaults),
             width: 720, height: 640)
         defer { view.close() }
         func field() -> NSTextField? { view.views(NSTextField.self).first(where: \.isEditable) }
@@ -185,7 +192,10 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "narrow search bar") { (field()?.bounds.width ?? 720) < 340 }
         try #require(field() === search && view.window.firstResponder === editor)
         editor.insertText("i", replacementRange: editor.selectedRange())
-        try await view.wait(for: "complete search") { model.query == "project-api" }
+        // Search is editable immediately, including during the first scan.
+        try await view.wait(for: "complete search and initial catalog") {
+            model.query == "project-api" && model.current(host) && !model.searching
+        }
         #expect(model.visible.map(\.name) == ["project-api"])
         let suffix = String(repeating: "-additional", count: 10)
         editor.insertText(suffix, replacementRange: editor.selectedRange())
@@ -215,7 +225,7 @@ extension ExtensionSettingsTests {
             let model = LibraryModel()
             let view = HostedView(LibrarySettings(workspace: workspace, model: model)
                 .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
-                .padding(16).font(.system(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
+                .padding(16).font(.astra(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
                 width: CGFloat(width), height: 680)
             defer { view.close() }
             view.window.appearance = NSAppearance(named: .darkAqua)
@@ -224,7 +234,7 @@ extension ExtensionSettingsTests {
             let candidate = try #require(model.visible.first)
             model.beginReview(of: candidate)
             #expect(model.canApply && model.startup.isEmpty)
-            try await captureLayout(view.host, name: "library-command-review-\(width)")
+            try await captureSheetLayout(view.host, name: "library-command-review-\(width)")
             #expect(!view.widgetElements().contains { $0.label.contains("/private/") || $0.value.contains("/private/") })
             let details = HostedView(WorkspacePathButton(path: path).details.astraPanel(),
                                      width: CGFloat(width), height: 180)
@@ -311,7 +321,8 @@ extension ExtensionSettingsTests {
         model.approvals.insert(item.id)
         #expect(model.canApply)
         model.back()
-        #expect(!model.reviewing && model.selected.isEmpty && model.approvals.isEmpty && model.startup.isEmpty)
+        #expect(!model.reviewing && model.selected.keys.sorted() == [item.id])
+        #expect(model.approvals.isEmpty && model.startup.isEmpty)
         #expect(await peer.kinds == ["library_scan"])
 
         model.beginReview(of: item)
@@ -495,7 +506,10 @@ extension ExtensionSettingsTests {
         await model.scan(host: host)
         model.selectCompatible()
         model.beginReview()
-        #expect(model.issue != nil && !model.reviewing)
+        #expect(model.issue != nil && model.reviewing && !model.canApply)
+        #expect(Set(model.conflicts.keys) == ["codexsame", "sharedsame"])
+        await model.apply(host: host)
+        #expect(await peer.kinds == ["library_scan"])
         let first = try #require(model.visible.first)
         model.customize(LibraryAudience(destinations: [], recipients: ["reviewer"]), item: first)
         #expect(model.issue != nil)
@@ -643,7 +657,7 @@ extension ExtensionSettingsTests {
             let model = LibraryModel()
             let view = HostedView(LibrarySettings(workspace: workspace, model: model)
                 .environment(\.accessibilityEnabled, true).buttonStyle(AstraButtonStyle())
-                .padding(16).font(.system(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
+                .padding(16).font(.astra(size: 14)).astraPanel().tint(.primary).defaultAppStorage(defaults),
                 width: CGFloat(width), height: 680)
             defer { view.close() }
             view.window.appearance = NSAppearance(named: .darkAqua)
@@ -656,7 +670,7 @@ extension ExtensionSettingsTests {
             #expect(model.canApply)
             #expect(model.commonAccess?.accessSummary == "All 3 providers · All roles")
             #expect(model.serverPermissions?.contains("Local commands") == false)
-            try await captureLayout(view.host, name: "review-\(width)")
+            try await captureSheetLayout(view.host, name: "review-\(width)")
             #expect(await peer.kinds == ["library_scan"])
             let invitation = HostedView(LibraryInvitation(workspace: workspace).padding().astraPanel(),
                                         width: CGFloat(width), height: 112)
@@ -668,10 +682,10 @@ extension ExtensionSettingsTests {
 }
 
 private func nativeLibraryRow(_ name: String = "workspace-search", kind: String = "app", saved: Bool = false,
-                              authenticated: Bool = true) -> [String: Any] {
+                              authenticated: Bool = true, selectable: Bool = false) -> [String: Any] {
     var row = libraryRow(name, kind: kind, imported: saved, enabled: saved)
     row["native"] = ["provider": "codex", "authenticated": authenticated, "enabled": true,
-                     "accessible": true, "installed": true, "selectable": false, "restricted": false,
+                     "accessible": true, "installed": true, "selectable": selectable, "restricted": false,
                      "partial": false] as [String: Any]
     return row
 }
@@ -1080,7 +1094,7 @@ extension ExtensionSettingsTests {
     @Test func libraryLargeSelectionWarnsWithoutPartialSelectionAndAllowsIndividualPages() async throws {
         var replies: [ExtensionSettingsPeer.Response] = []
         for page in 0..<9 {
-            let rows = (0..<230).map { nativeLibraryRow("service-\(page)-\($0)") }
+            let rows = (0..<230).map { nativeLibraryRow("service-\(page)-\($0)", selectable: true) }
             var payload: [String: Any] = ["warnings": [], "items": rows]
             if page < 8 { payload["native_cursor"] = "page-\(page + 1)" }
             let data = try JSONSerialization.data(withJSONObject: payload)
@@ -1620,18 +1634,10 @@ extension ExtensionSettingsTests {
 }
 
 @MainActor private extension HostedView {
-    // The scroll area's navigation children omit static text. Hit-test
-    // across the named disclosure's row and require the matching AX status.
+    // The row is now one accessible inspection button, with the live status
+    // in its value. The separate checkbox is the only selection target.
     func showsLibraryStatus(_ status: String, for name: String, in elements: [HostedWidgetElement]) -> Bool {
-        guard let frame = elements.first(where: { $0.id == "library-details-" + name })?.frame else { return false }
-        let right = window.convertToScreen(host.convert(host.bounds, to: nil)).maxX
-        for x in stride(from: frame.maxX, to: right, by: NSFont.systemFontSize / 2) {
-            let hit = host.accessibilityHitTest(CGPoint(x: x, y: frame.midY)) as AnyObject
-            guard hit.accessibilityIdentifier?() == "library-status-" + name else { continue }
-            let value = (hit.accessibilityValue?() as Any?) as? String
-            return hit.accessibilityLabel?() == status || value == status
-        }
-        return false
+        elements.contains { $0.id == "library-details-" + name && $0.role == .button && $0.value == status }
     }
 }
 
@@ -1661,29 +1667,33 @@ extension ExtensionSettingsTests {
             let elements = view.widgetElements()
             return names.allSatisfy { name in
                 view.showsLibraryStatus(status, for: name, in: elements)
-                    && elements.contains { $0.id == "library-add-" + name } == add
+                    && elements.contains { $0.id == "library-select-" + name } == add
+                    && elements.contains { $0.id == "library-available-" + name } != add
+                    && !elements.contains { $0.id == "library-add-" + name }
             }
         }
         try await view.wait(for: "initial catalog") { model.current(host) }
         view.window.setContentSize(CGSize(width: 340, height: 760))
-        func menu(_ title: String) -> HostedWidgetElement? {
-            view.widgetElements().first { $0.id == "library-filters" && $0.menuName == title }
+        func menu(_ count: String) -> HostedWidgetElement? {
+            view.widgetElements().first {
+                $0.id == "library-filters" && $0.role == .button && $0.label == "Filters" && $0.value == count
+            }
         }
-        try await view.wait(for: "compact filter menu") { menu("Filters") != nil && view.host.bounds.width == 340 }
+        try await view.wait(for: "compact filter menu") { menu("None") != nil && view.host.bounds.width == 340 }
         let field = view.views(NSTextField.self).first(where: \.isEditable)
         let search = try #require(field)
         let initial = search.convert(search.bounds, to: view.host)
         model.filters.origin = .files
-        try await view.wait(for: "local files filter") { menu("Local files") != nil }
+        try await view.wait(for: "local files filter") { menu("1 active") != nil }
         #expect(model.pageItems.count == 3)
         model.filters.type = "Skill"
         await model.refreshNative(host: host)
         try await view.wait(for: "combined filters after a provider refresh") {
-            menu("Local files, Skill") != nil
+            menu("2 active") != nil
         }
         model.filters.compatibility = .compatible
-        let longTitle = "Local files, Skill, Compatible"
-        try await view.wait(for: "full accessible title in compact menu") { menu(longTitle) != nil }
+        let longTitle = "3 active"
+        try await view.wait(for: "full accessible count in compact filter button") { menu(longTitle) != nil }
         #expect(search.convert(search.bounds, to: view.host) == initial)
         let frame = try #require(menu(longTitle)?.frame)
         #expect(view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil)).contains(frame))
@@ -1691,13 +1701,25 @@ extension ExtensionSettingsTests {
         view.window.setContentSize(CGSize(width: 820, height: 760))
         #expect(model.pageItems.map(\.name) == names)
         try await view.wait(for: "available local tools") { shows("Available", add: true) }
-        model.selectAll()
+        model.selectPage()
         model.beginReview()
-        try await view.pressWidget("Add")
+        let settings = LibrarySettings(workspace: workspace, model: model)
+        let review = HostedView(settings.review.environment(\.accessibilityEnabled, true).astraPanel(), width: 580, height: 610)
+        defer { review.close() }
+        try await review.pressWidget("Apply")
         try await view.wait(for: "enabled tools without stale Add actions") { shows("Enabled", add: false) }
-        model.selectAll()
+        model.selectPage()
+        #expect(model.selected.isEmpty)
+        model.filters.activation = .assigned
+        model.selectPage()
+        #expect(model.selected.count == 2)
         model.removingSelection = true
-        try await view.pressWidget("Remove")
+        let removal = HostedView(settings.removal(model.removals).environment(\.accessibilityEnabled, true).astraPanel(),
+                                 width: 580, height: 500)
+        defer { removal.close() }
+        try await removal.pressWidget("Remove")
+        try await view.wait(for: "removal complete") { model.removals.isEmpty && !model.busy }
+        model.filters.activation = nil
         try await view.wait(for: "available sources after removal") { shows("Available", add: true) }
         #expect(await peer.kinds == ["library_scan", "library_list", "library_apply", "library_scan",
                                      "library_remove", "library_remove", "library_scan"])
@@ -1726,7 +1748,8 @@ extension ExtensionSettingsTests {
         func shows(_ status: String, retry: Bool) -> Bool {
             let elements = view.widgetElements()
             return view.showsLibraryStatus(status, for: "lookup", in: elements)
-                && elements.contains { $0.id == "library-recheck-lookup" } == retry
+                && elements.contains { $0.id == "library-select-lookup" && !$0.isEnabled } == retry
+                && elements.contains { $0.id == "library-available-lookup" } != retry
         }
         try await view.wait(for: "authorization required") { shows("Needs sign-in", retry: true) }
         model.selectCompatible()
@@ -1736,5 +1759,248 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "authorized tool without retry") { shows("Available natively", retry: false) }
         #expect(model.selected == draft && model.held.isEmpty)
         #expect(await peer.kinds == ["library_scan", "library_list"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func librarySlowProviderKeepsPageOrderAndSelectionAcrossThousandsOfRows() async throws {
+        // Simulate a full catalog followed by a reversed refresh, during
+        // which a second provider drops out temporarily and then returns.
+        let count = 2_100
+        var previous = (0..<count).map { nativeLibraryRow("entry-\($0)", selectable: true) }
+        var delayed = nativeLibraryRow("entry-delayed", selectable: true)
+        delayed["id"] = "delayed"
+        delayed["source"] = "claude"
+        var native = try #require(delayed["native"] as? [String: Any])
+        native["provider"] = "claude"
+        delayed["native"] = native
+        let refreshed = [nativeLibraryRow("entry-new", selectable: true)] + previous.reversed()
+        previous.insert(delayed, at: 733)
+
+        func pages(_ items: [[String: Any]], state: String) throws -> [ExtensionSettingsPeer.Response] {
+            try stride(from: 0, to: items.count, by: 175).map { start in
+                var frame: [String: Any] = [
+                    "items": Array(items.dropFirst(start).prefix(175)), "warnings": [],
+                    "native_discovery": ["claude": state, "codex": "available"]
+                ]
+                if start + 175 < items.count { frame["native_cursor"] = "cursor-\(start + 175)" }
+                let data = try JSONSerialization.data(withJSONObject: frame)
+                #expect(data.count < NativeFrame.byteLimit)
+                return .catalog(String(decoding: data, as: UTF8.self))
+            }
+        }
+
+        let peer = ExtensionSettingsPeer(try pages(previous, state: "connected") +
+            pages(refreshed, state: "slow") + pages(refreshed + [delayed], state: "connected"))
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let model = host.toolDiscovery.library
+        model.query = "entry-"
+        model.filters = LibraryFilters(type: "App", origin: .native)
+        await model.scan(host: host)
+        model.movePage(12)
+        let page = model.pageItems.map(\.id)
+        try #require(page.contains("delayed"))
+        model.anchor = "delayed"
+        model.selectPage()
+        model.beginReview()
+        let selection = model.selected
+        #expect(selection.count == LibraryResults.pageSize)
+        #expect(Set(selection.keys) == Set(page))
+        #expect(model.canApply)
+
+        await model.refreshNative(host: host)
+        #expect(model.catalog?.cachedIDs == ["delayed"])
+        #expect(model.page == 12 && model.anchor == "delayed" && model.pageItems.map(\.id) == page)
+        #expect(model.query == "entry-" && model.filters == LibraryFilters(type: "App", origin: .native))
+        #expect(model.selected == selection && model.reviewing && model.canApply)
+        #expect(model.review.count == page.count - 1 && !model.canReviewHeld("delayed"))
+        #expect(model.review.map(\.item.id) == page.filter { $0 != "delayed" })
+        #expect(model.matches.rows.count == count + 2 && model.index.positions.count == count + 2)
+        #expect(model.matches.rows.last.flatMap { model.catalog?.items[$0].name } == "entry-new")
+
+        await model.refreshNative(host: host)
+        #expect(model.catalog?.cachedIDs.isEmpty == true && model.held.isEmpty)
+        #expect(model.selected == selection && model.review.map(\.item.id) == page && model.canApply)
+        #expect(model.pageItems.map(\.id) == page && model.anchor == "delayed" && model.page == 12)
+        model.back()
+        model.selectPage(false)
+        #expect(model.selected.isEmpty)
+        #expect(await peer.kinds.filter { $0 == "library_list" }.count == 2)
+    }
+
+    @Test func libraryAppliesOneSkillAndServerOnceAndNotifiesManagement() async throws {
+        let initial = try libraryScan([libraryRow("notes"), libraryRow("files", kind: "mcp")])
+        let saved = try libraryScan([libraryRow("files", kind: "mcp", imported: true, enabled: true),
+                                     libraryRow("notes", imported: true, enabled: true)])
+        let peer = ExtensionSettingsPeer([initial, .saved, saved])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let model = host.toolDiscovery.library
+        await model.scan(host: host)
+        model.selectPage()
+        model.beginReview()
+        model.back()
+        #expect(model.selected.count == 2 && host.toolDiscovery.changes == 0)
+        model.beginReview()
+        let first = Task { await model.apply(host: host) }
+        await model.apply(host: host)
+        await first.value
+        #expect(host.toolDiscovery.changes == 1 && model.selected.isEmpty)
+        #expect(model.pageItems.map(\.name) == ["notes", "files"])
+        #expect(model.pageItems.allSatisfy { model.showsCheckmark($0) })
+        model.selectPage()
+        #expect(model.selected.isEmpty)
+        #expect(await peer.kinds == ["library_scan", "library_apply", "library_scan"])
+        let calls = await peer.calls
+        let choices = try #require(try extensionAction(calls[1])["choices"] as? [[String: Any]])
+        #expect(choices.compactMap { $0["id"] as? String } == ["codexnotes", "codexfiles"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryCredentialCloseReadsEditsImmediatelyAndWaitsForBusyWork() {
+        let protection = LibraryDraftProtection()
+        #expect(protection.requestClose())
+        protection.enteringSecrets = true
+        #expect(!protection.requestClose())
+        #expect(protection.confirmDiscard && protection.unsaved)
+        protection.confirmDiscard = false
+        protection.savingSecrets = true
+        #expect(!protection.requestClose())
+        #expect(!protection.confirmDiscard && protection.enteringSecrets)
+        protection.savingSecrets = false
+        protection.enteringSecrets = false
+        protection.hasClientID = true
+        #expect(!protection.requestClose())
+        #expect(protection.confirmDiscard && protection.hasClientID)
+        protection.confirmDiscard = false
+        protection.authenticating = true
+        #expect(!protection.requestClose())
+        #expect(!protection.confirmDiscard)
+        protection.authenticating = false
+        protection.hasClientID = false
+        #expect(protection.requestClose())
+    }
+
+    @Test func libraryBackdropCancelsOnlyCredentialConfirmationAndPreservesDraft() async throws {
+        var server = libraryRow("draft", kind: "mcp", imported: true, enabled: true,
+                                environment: ["MULTPLX_TEST_ONLY_DRAFT"])
+        server["authentication"] = "Enter a value."
+        let peer = ExtensionSettingsPeer([try libraryScan([server])])
+        let host = await peer.connect()
+        let domain = "LibraryCredentials." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = host.toolDiscovery.library
+        let view = HostedView(LibrarySettings(workspace: workspace)
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel())
+        defer { view.close() }
+        view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        try await view.wait(for: "credential fixture") { model.current(host) }
+        model.revealID = "codexdraft"
+        try await view.wait(for: "server details") {
+            guard let sheet = view.window.attachedSheet, sheet.isVisible, let content = sheet.contentView else { return false }
+            content.layoutSubtreeIfNeeded()
+            return sheet.sheetParent === view.window && !content.bounds.isEmpty
+        }
+        let sheet = try #require(view.window.attachedSheet)
+        sheet.ignoresMouseEvents = true
+        sheet.alphaValue = 0
+        let content = try #require(sheet.contentView)
+        func button(_ id: String) -> AnyObject? { skillTestButton(id, in: content) }
+        try await view.wait(for: "credential entry") { button("library-credentials-draft") != nil }
+        try #require(button("library-credentials-draft")?.accessibilityPerformPress?() == true)
+        func secureField(in parent: NSView) -> NSSecureTextField? {
+            if let field = parent as? NSSecureTextField { return field }
+            for child in parent.subviews {
+                if let field = secureField(in: child) { return field }
+            }
+            return nil
+        }
+        try await view.wait(for: "draft field") { secureField(in: content) != nil }
+        let field = try #require(secureField(in: content))
+        field.stringValue = "synthetic-only"
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        try await view.wait(for: "unsent draft") { button("library-session-draft")?.isAccessibilityEnabled?() == true }
+        try await view.wait(for: "sheet protects the draft") {
+            (button("library-close")?.accessibilityValue?() as Any?) as? String == "Unsaved credentials"
+        }
+        // Measure the exposed strip beside the actual sheet, well away from
+        // the title bar. Never synthesize a click inside either modal.
+        content.layoutSubtreeIfNeeded()
+        let parent = view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil))
+        let point = CGPoint(x: (parent.minX + sheet.frame.minX) / 2, y: parent.midY)
+        try #require(parent.contains(point) && !sheet.frame.contains(point))
+        // The invisible inactive host does not own focus. Send both native
+        // events to the actual modal monitor and require it to consume each.
+        // AstraModalTests also exercises application-level monitor dispatch.
+        func clickBackdrop() throws {
+            let location = view.window.convertPoint(fromScreen: point)
+            try #require(view.host.bounds.contains(view.host.convert(location, from: nil)))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ))
+                try #require(event.window === view.window)
+                try #require(AstraModalMonitor.route(event))
+            }
+        }
+        try clickBackdrop()
+        // Keep editing and Discard have cancel and destructive roles. AppKit
+        // need not assign a default button to this kind of confirmation.
+        try await view.wait(for: "discard confirmation") { sheet.attachedSheet?.contentView != nil }
+        let confirmation = try #require(sheet.attachedSheet)
+        confirmation.ignoresMouseEvents = true
+        confirmation.alphaValue = 0
+        try #require(view.window.attachedSheet === sheet && !confirmation.frame.contains(point))
+        try clickBackdrop()
+        try await view.wait(for: "only confirmation dismissed") { sheet.attachedSheet == nil }
+        #expect(view.window.attachedSheet === sheet)
+        #expect(secureField(in: content)?.stringValue == "synthetic-only")
+        #expect(button("library-session-draft")?.isAccessibilityEnabled?() == true)
+        #expect(model.selected.isEmpty && !model.busy)
+        #expect(await peer.kinds == ["library_scan"])
+    }
+}
+
+extension ExtensionSettingsTests {
+    @Test func libraryDuplicateNamesExposeStableDistinctPrivateSourceIdentities() async throws {
+        var local = libraryRow("report")
+        local["id"] = "/private/synthetic-source/one"
+        var other = local
+        other["id"] = "/private/synthetic-source/two"
+        let otherProvider = libraryRow("report", source: "cursor")
+        let native = nativeLibraryRow("report", kind: "skill")
+        let unique = libraryRow("summary")
+        let rows = [local, other, otherProvider, native, unique]
+        let peer = ExtensionSettingsPeer([try libraryScan(rows), try libraryScan(Array(rows.reversed()))])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let model = host.toolDiscovery.library
+        await model.scan(host: host)
+        func controls() -> [String: LibraryIndex.ControlIdentity] {
+            Dictionary(uniqueKeysWithValues: model.visible.map {
+                ($0.id, model.index.controlIdentity($0, projectID: model.projectID))
+            })
+        }
+        let original = controls()
+        #expect(Set(original.values.map(\.suffix)).count == rows.count)
+        #expect(Set(original.values.map(\.label)).count == rows.count)
+        #expect(original["codexsummary"]?.suffix == "summary")
+        #expect(original["cursorreport"]?.label.contains("Cursor Agent") == true)
+        #expect(original["codexreport"]?.label.contains("Native") == true)
+        #expect(original.values.allSatisfy { !$0.suffix.contains("private") && !$0.label.contains("synthetic-source") })
+        await model.scan(host: host)
+        #expect(controls() == original)
+        model.source = "cursor"
+        #expect(controls()["cursorreport"] == original["cursorreport"])
+        #expect(await peer.kinds == ["library_scan", "library_scan"])
     }
 }

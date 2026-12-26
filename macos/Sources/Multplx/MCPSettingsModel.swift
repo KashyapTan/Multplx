@@ -99,7 +99,10 @@ struct MCPDraft {
     private(set) var screen = Screen.list
     var approveEnvironment = false
     var draft = MCPDraft()
+    private(set) var suspendedDraft: MCPDraft?
     var search = ""
+    var filters = MCPFilters()
+    private(set) var waitingForCursor = false
     var expandedID: String?
     private(set) var index: MCPIndex?
     private(set) var scope: MCPScope?
@@ -107,6 +110,7 @@ struct MCPDraft {
     private(set) var discovering = Set<String>()
     private(set) var discoveryFailures = Set<String>()
     @ObservationIgnored private var refreshPending = false
+    @ObservationIgnored private var explicitPending = false
     @ObservationIgnored var active = true
     @ObservationIgnored var milliseconds: () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }
 
@@ -121,18 +125,62 @@ struct MCPDraft {
         }
     }
 
+    var visibleRows: [MCPServerRow] {
+        guard let rows = index?.rows else { return [] }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if filters.count == 0 && query.isEmpty { return rows }
+        return rows.filter { filters.includes($0) && $0.matches(query) }
+    }
+
     var browsing: Bool {
         if case .list = screen { return !busy }
         return false
     }
 
     func editable(_ host: NativeHostStore) -> Bool {
-        !busy && inventory != nil && target != nil && target == ExtensionSettings.current(host)
+        !busy && inventory != nil && target != nil && target == ExtensionSettings.liveTarget(host)
             && scope?.library == LibraryContext(host)
+    }
+
+    private func readyTarget(_ host: NativeHostStore) async throws -> NativeTarget {
+        guard let target, let binding = scope?.library, binding == LibraryContext(host),
+              await host.readySnapshot(for: target) != nil, binding == LibraryContext(host),
+              target == ExtensionSettings.current(host), target == self.target else {
+            throw NativeHostError.stale
+        }
+        return target
+    }
+
+    // Preserve input on closing Settings, never an armed confirmation.
+    func close() {
+        active = false
+        expandedID = nil
+        guard !busy else { return }
+        switch screen {
+        case .confirmAdd, .confirmLocal: show(.add)
+        case .changeCodex, .remove: show(.list)
+        case .add, .list: break
+        }
+    }
+
+    // A Settings search result may point at a list control while the editor
+    // is mounted. Preserve the fields, never consent or a pending action.
+    func revealList() {
+        guard !busy else { return }
+        switch screen {
+        case .add, .confirmAdd, .confirmLocal: suspendedDraft = draft
+        case .list: return
+        case .changeCodex, .remove: break
+        }
+        show(.list)
     }
 
     func show(_ screen: Screen) {
         guard !busy else { return }
+        if case .add = screen, case .list = self.screen, let suspendedDraft {
+            draft = suspendedDraft
+            self.suspendedDraft = nil
+        }
         self.screen = screen
         approveEnvironment = false
         error = nil
@@ -141,13 +189,19 @@ struct MCPDraft {
     }
 
     func edit(_ server: MCPInventory.Server, host: NativeHostStore) async {
-        guard browsing, server.canEdit, editable(host), let target,
+        guard browsing, server.canEdit, editable(host),
               inventory?.servers.contains(server) == true else { return }
+        guard suspendedDraft == nil else {
+            error = "Resume or cancel your server draft before editing another server."
+            return
+        }
         busy = true
         defer { busy = false }
         result = nil
         error = nil
         do {
+            let target = try await readyTarget(host)
+            guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
             let value = try await MCPDraft.read(server, host: host, target: target)
             guard scope?.library == LibraryContext(host), inventory?.servers.contains(server) == true else {
                 throw NativeHostError.stale
@@ -183,7 +237,7 @@ struct MCPDraft {
         error = nil
         approveEnvironment = false
         do {
-            guard let target, scope?.library == LibraryContext(host), target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
+            let target = try await readyTarget(host)
             if let original = draft.editing, inventory?.servers.contains(original) != true { throw NativeHostError.stale }
             screen = .confirmLocal(try await MCPLocalReview.preview(draft, host: host, target: target))
         } catch {
@@ -225,22 +279,28 @@ struct MCPDraft {
             if draft.editing != nil { draft = MCPDraft() }
             approveEnvironment = false
         }
-        guard force || scope != current || refreshPending else { return }
+        if force { explicitPending = true }
+        guard explicitPending || scope != current || refreshPending || waitingForCursor ||
+              host.toolDiscovery.mcpFocus != nil else { return }
         guard !loading else { refreshPending = true; return }
         loading = true
         defer { loading = false }
-        var manual = force
         repeat {
+            let manual = explicitPending
+            explicitPending = false
             refreshPending = false
             let previous = scope
             let files = index?.providerFiles
             await load(host: host, refreshFiles: manual)
             let contextChanged = previous?.library != scope?.library || previous?.live != scope?.live
                 || previous?.sources != scope?.sources
+            if waitingForCursor {
+                explicitPending = manual || explicitPending
+                break
+            }
             if manual || periodic || contextChanged || files != index?.providerFiles {
                 discover(host: host, force: manual, bounded: !contextChanged && !manual)
             }
-            manual = false
         } while refreshPending && browsing
     }
 
@@ -251,11 +311,17 @@ struct MCPDraft {
             index = nil
             inventory = nil
             expandedID = nil
+            if suspendedDraft?.editing != nil { suspendedDraft = nil }
             result = nil
             discoveryFailures = []
         }
         let projectsChanged = scope?.projects != expected.projects
         scope = expected
+        waitingForCursor = false
+        if host.hasLiveSnapshot && !host.isReady {
+            waitingForCursor = true
+            return
+        }
         guard let current = ExtensionSettings.current(host) else {
             target = nil
             inventory = nil
@@ -292,6 +358,10 @@ struct MCPDraft {
             error = nil
         } catch {
             guard case .list = screen else { refreshPending = true; return }
+            if host.hasLiveSnapshot && !host.isReady && expected.library == LibraryContext(host) {
+                waitingForCursor = true
+                return
+            }
             inventory = nil
             target = nil
             self.error = ExtensionSettings.message(error, writing: false)
@@ -375,8 +445,8 @@ struct MCPDraft {
         result = nil
         error = nil
         do {
-            guard let target, scope?.library == LibraryContext(host), target == ExtensionSettings.current(host),
-                  inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
+            let target = try await readyTarget(host)
+            guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
             if server.codexEnabled == true {
                 screen = .changeCodex(server, nil)
             } else {
@@ -395,17 +465,17 @@ struct MCPDraft {
         defer { busy = false }
         error = nil
         do {
-            guard let target, scope?.library == LibraryContext(host), target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
+            let target = try await readyTarget(host)
             let change: ExtensionSettings.Change?
             let notice: String
-            var addedName, addedLibraryID: String?
+            var editedName, editedLibraryID: String?
             switch screen {
             case .list, .add: return
             case .confirmLocal(let review):
                 guard !review.requiresApproval || approveEnvironment else { return }
                 if let original = review.editing, inventory?.servers.contains(original) != true { throw NativeHostError.stale }
                 let message = try await review.add(host: host, target: target, approved: approveEnvironment)
-                addedLibraryID = review.item.id
+                if review.editing != nil { editedLibraryID = review.item.id }
                 change = nil
                 let saved = review.editing == nil ? "Added \(review.server.name) to Tool library."
                     : (review.choice.enabled ? "Updated \(review.server.name)." : "Updated \(review.server.name). It’s disabled.")
@@ -419,7 +489,7 @@ struct MCPDraft {
                     change = .addMCP(payload)
                     notice = "Added \(draft.name)."
                 }
-                addedName = draft.name
+                if draft.editing != nil { editedName = draft.name }
             case .changeCodex(let server, let review):
                 guard server.canChangeCodex, let revision = server.revision, let wasEnabled = server.codexEnabled,
                       inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
@@ -441,13 +511,14 @@ struct MCPDraft {
             // A receipt settles the edit even if the catalog read below fails.
             screen = .list
             draft = MCPDraft()
-            search = ""
+            expandedID = nil
+            host.toolDiscovery.didChange()
             result = notice
             await load(host: host)
-            if let addedName {
-                expandedID = inventory?.servers.first { $0.managed && $0.name == addedName }?.identity
-            } else if let addedLibraryID {
-                expandedID = inventory?.servers.first { $0.libraryID == addedLibraryID }?.identity
+            if let editedName {
+                expandedID = inventory?.servers.first { $0.managed && $0.name == editedName }?.identity
+            } else if let editedLibraryID {
+                expandedID = inventory?.servers.first { $0.libraryID == editedLibraryID }?.identity
             }
         } catch {
             // Unknown delivery must never leave a second confirmation armed.

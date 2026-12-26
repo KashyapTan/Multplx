@@ -1,13 +1,18 @@
 import Foundation
 
-/// The CLI owns its credentials. Only a validated GET or explicit browser login
-/// may reach the executable. Never invoke a shell, read a token or log output.
+/// The CLI owns its credentials. Discovery and GET never change the active
+/// account. Only an explicit user action may request browser login or switch.
 struct GitHubCLI: GitHubTransport {
     let site: GitHubSite
     let executable: URL
     let environment: [String: String]
 
     static func installed(_ site: GitHubSite) throws -> Self {
+        #if MULTPLX_UI_TESTS
+        // Signed UI fixtures must never discover the desktop owner's accounts.
+        guard GitHubFixture.enabled else { throw GitHubError.cliMissing }
+        return Self(site: site, executable: URL(filePath: "/dev/null"), environment: [:])
+        #else
         let profile = GitHubCLIProfile()
         let home = profile.home
         let locations = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", home.appending(path: ".local/bin/gh").path,
@@ -16,20 +21,48 @@ struct GitHubCLI: GitHubTransport {
             throw GitHubError.cliMissing
         }
         return Self(site: site, executable: URL(filePath: path).resolvingSymlinksInPath(), environment: profile.environment)
+        #endif
     }
 
     private enum Command {
         case get(GitHubSite, String)
         case login(GitHubSite)
+        case statusHelp
+        case status(json: Bool, noRefresh: Bool)
+        case activate(GitHubCLIAccount)
 
         var arguments: [String] {
             switch self {
+            case .statusHelp:
+                ["auth", "status", "--help"]
+            case .status(let json, let noRefresh):
+                ["auth", "status"] + (noRefresh ? ["--no-refresh"] : []) + (json ? ["--json", "hosts"] : [])
+            case .activate(let account):
+                ["auth", "switch", "--hostname", account.site.host, "--user", account.login]
             case .get(let site, let endpoint):
                 ["api", "--hostname", site.host, "--method", "GET", "--include", endpoint]
             case .login(let site):
                 ["auth", "login", "--hostname", site.host, "--web", "--skip-ssh-key"]
             }
         }
+    }
+
+    func accounts() async throws -> [GitHubCLIAccount] {
+        let (code, help) = try await run(.statusHelp)
+        guard code == 0 else { throw GitHubError.cliStatus }
+        let options = Set(String(decoding: help, as: UTF8.self).split(whereSeparator: \.isWhitespace))
+        let json = options.contains("--json")
+        let (status, data) = try await run(.status(json: json, noRefresh: options.contains("--no-refresh")))
+        guard status == 0 || status == 1 else { throw GitHubError.cliStatus }
+        // One invalid login can give legacy gh a nonzero exit for the entire list.
+        return try json ? GitHubCLIAccount.decode(data) : GitHubCLIAccount.legacy(data)
+    }
+
+    func activate(_ account: GitHubCLIAccount) async throws {
+        guard account.site == site, !account.active, account.state == .success,
+              GitHubCLIAccount.valid(login: account.login) else { throw GitHubError.configuration }
+        let (status, _) = try await run(.activate(account))
+        guard status == 0 else { throw GitHubError.cliSwitch }
     }
 
     func send(_ request: URLRequest) async throws -> GitHubResponse {
@@ -100,6 +133,12 @@ struct GitHubCLI: GitHubTransport {
 
     private func run(_ command: Command, show: ShowCode? = nil) async throws -> (Int32, Data) {
         try Task.checkCancellation()
+        #if MULTPLX_UI_TESTS
+        if executable.path == "/dev/null" {
+            guard GitHubFixture.enabled else { throw GitHubError.cliMissing }
+            return try await GitHubFixture.shared.result(command.arguments)
+        }
+        #endif
         let process = Process()
         let pipe = Pipe()
         let fd = pipe.fileHandleForReading.fileDescriptor
@@ -110,7 +149,10 @@ struct GitHubCLI: GitHubTransport {
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
-        if show != nil { process.standardError = pipe } else { process.standardError = FileHandle.nullDevice }
+        // Only legacy status emits account rows on stderr. Never merge CLI
+        // diagnostics into the structured response or forward them to the UI.
+        if case .status(json: false, _) = command { process.standardError = pipe }
+        else { process.standardError = show == nil ? FileHandle.nullDevice : pipe }
         do { try process.run() } catch { throw GitHubError.cliMissing }
         defer { if process.isRunning { process.terminate() } }
 

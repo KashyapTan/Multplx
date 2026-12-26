@@ -215,6 +215,10 @@ fn nested_routes_reach_actual_turns_despite_catalog_first_hints() {
         json!({"op":"settings","action":{"kind":"save_models","expected":{},
         "defaults":{"primary":route,"worker":route,"researcher":route}}}),
     );
+    let current = h.read("snapshot");
+    assert_eq!(agent(&current, "main")["preferences"]["model"], "fixture");
+    let next = sessions::create(&mut h, &current);
+    assert_eq!(agent(&next, "main")["preferences"]["model"], "compact");
     h.queue("delegate");
     let busy = h.until(|s| find(s, "leaf").is_some_and(|a| a["state"] == "busy"));
     for task in ["scope", "leaf"] {
@@ -256,8 +260,16 @@ fn changing_defaults_fences_stale_model_saves_and_keeps_current_chats() {
     };
     assert_eq!(read(&mut h), "full_access");
     h.main(save("full_access", "workspace_edit"));
+    let unchanged = h.read("snapshot");
+    let old = &agent(&unchanged, "main")["preferences"];
+    assert_eq!(old["permission"], "full_access");
+    assert_eq!(
+        old["revision"],
+        agent(&first, "main")["preferences"]["revision"]
+    );
+    assert_eq!(old["worker_permission"], "workspace_edit");
+    let current = sessions::create(&mut h, &unchanged);
     h.reject(stale);
-    let current = h.read("snapshot");
     assert_eq!(
         agent(&current, "main")["preferences"]["permission"],
         "read_only"
@@ -267,6 +279,14 @@ fn changing_defaults_fences_stale_model_saves_and_keeps_current_chats() {
     assert_eq!(h.reject(conflict)["code"], "conflict");
     h.accept(choice(&current, "main"));
     h.main(save("workspace_edit", "full_access"));
+    let retained = h.read("snapshot");
+    assert_eq!(
+        agent(&retained, "main")["preferences"]["permission"],
+        "read_only"
+    );
+    let mut explicit = choice(&retained, "main");
+    explicit["permission"] = json!("full_access");
+    h.accept(explicit);
     assert_eq!(
         agent(&h.read("snapshot"), "main")["preferences"]["permission"],
         "full_access"
@@ -342,7 +362,8 @@ fn reselecting_read_only_pins_future_delegations_without_widening_the_chat() {
     h.main(json!({"op":"connect","provider":"codex"}));
     h.until(|s| codex(s)["state"] == "connected");
     h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"workspace_edit"}}));
-    let first = h.read("snapshot");
+    let before = h.read("snapshot");
+    let first = sessions::create(&mut h, &before);
     let mut model_only = choice(&first, "main");
     model_only["id"] = json!("old-client");
     let receipt = h.accept(model_only.clone());

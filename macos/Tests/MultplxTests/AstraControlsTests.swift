@@ -1,9 +1,10 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
 
 @Test @MainActor func astraControlsHaveDistinctTintableVectors() throws {
-    let names = ["agent", "browser", "credentials", "details", "duplicate", "export", "eye", "eye-off",
+    let names = ["agent", "credentials", "details", "duplicate", "export", "eye", "eye-off",
                  "import", "info", "inspect", "keyboard", "library", "open-external", "refresh",
                  "rename", "reset", "retry", "reveal", "server", "skill", "stop", "trash"]
     for size in [12, 16, 20] {
@@ -101,7 +102,7 @@ import Testing
     let owner = HelpKeyWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
     let other = HelpKeyWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
     var dismissed = 0
-    owner.contentView = NSHostingView(rootView: AstraInfoDismissal { dismissed += 1 })
+    owner.contentView = NSHostingView(rootView: AstraModalAnchor(.popover) { dismissed += 1 })
     owner.contentView?.layoutSubtreeIfNeeded()
     func escape(in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) throws {
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,

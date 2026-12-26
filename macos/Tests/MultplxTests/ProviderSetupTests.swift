@@ -57,7 +57,8 @@ import Testing
     }
 }
 
-@MainActor @Test func providerSetupAutomaticLoginNeverOpensBrowserBeforeConsent() async throws {
+@MainActor @Test(.serialized, arguments: [false, true])
+func providerSetupAutomaticLoginNeverOpensBrowserBeforeConsent(closePanel: Bool) async throws {
     let peer = SettingsPeer("installed", loginURL: "https://auth.openai.com/authorize?state=private-token")
     await peer.supportsCLI(true)
     let host = await settingsHost(peer)
@@ -65,21 +66,44 @@ import Testing
     let connections = ProviderConnections(open: { _ in opened += 1; return true })
     connections.bind(host: host)
     var ready = false
-    let view = HostedView(ProviderSetupView(connections: connections, onSkip: { Issue.record("Unexpected skip") },
-                                            onReady: { ready = true }), width: 480, height: 620)
-    defer { view.close() }
-    try await waitForSettings { connections.setup.offers(.connect) }
+    func panel() -> HostedView<ProviderSetupView> {
+        HostedView(ProviderSetupView(connections: connections, onSkip: { Issue.record("Unexpected skip") },
+                                     onReady: { ready = true }), width: 480, height: 620)
+    }
+    var view: HostedView<ProviderSetupView>? = panel()
+    defer { view?.close() }
+    await connections.previewFinished(.codex)
+    let signIn = connections.setup
+    #expect(signIn.primary?.title == "Sign in to Codex")
+    let consent = try #require(signIn.connectionConsent)
+    #expect(consent.access.contains("CLI account"))
+    #expect(consent.billing.contains("existing billing settings"))
+    #expect(consent.workspace?.contains("AGENTS.md") == true)
+    #expect(consent.workspace?.contains("run commands and see prompts") == true)
     #expect(await peer.changes.isEmpty)
-    connections.select(.connect, from: connections.setup)
+    connections.select(.connect, from: signIn)
     try await waitForSettings { connections.browser == .ready }
     #expect(opened == 0)
     #expect(!connections.setup.detail.contains("private-token"))
     connections.select(.open, from: connections.setup)
     #expect(opened == 1)
-    await peer.finish()
-    await host.refresh()
-    try await view.wait(for: "ready account") { ready }
+    #expect(!ready)
+    if closePanel {
+        view?.close()
+        view = nil
+    }
+    await peer.publishLogin("connected")
+    try await waitForSettings { connections.active == nil }
+    #expect(connections.browser == nil)
+    #expect(connections.notice(.codex) == nil)
     #expect(connections.setup.phase == .ready)
+    #expect(connections.models(.codex) == ["base", "custom/v2"])
+    #expect(await peer.changes == ["connect"])
+    #expect(await peer.previews == 1)
+    #expect(opened == 1)
+    if closePanel { view = panel() }
+    let mounted = try #require(view)
+    try await mounted.wait(for: "ready account") { ready }
 }
 
 @Test func providerSetupDistinguishesUnknownUsageFromExplicitExecutionHold() throws {

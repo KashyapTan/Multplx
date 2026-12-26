@@ -73,7 +73,7 @@ Use the full run for cross-crate regressions, the complete behavior partition, p
 Use a trusted development checkout with Git, Bash, Python 3.9+, Ruby with Psych, stable Rust with rustfmt and Clippy, rg, jq, lsof, tmux and zsh.
 Full also requires cargo-audit 0.22.2, and Linux requires binutils (including `readelf`) and the pinned coverage tools below.
 On macOS use Xcode and Swift.
-Cargo, SwiftPM and the advisory database may download dependencies.
+Cargo may download dependencies and cargo-audit may refresh the advisory database.
 The driver reuses the checkout's Cargo and SwiftPM build caches and isolates host and instrumented builds under `target/`.
 Each run prints a private temporary directory containing logs and `report.json` with its exact source snapshot, commands, outcomes and replay commands.
 Remove that directory after diagnosis, especially after collecting UI results.
@@ -145,7 +145,7 @@ Live credential tests remain opt-in.
 ## Native Mac builds
 
 Use a Mac with current Xcode and SDK, Swift, Rust, Python 3 and the system developer tools.
-Build dependencies include the locked Swift packages and hash-checked Git source.
+The build verifies the Git source against its expected hash.
 The app's deployment target is macOS 14.
 The source build can require a newer SDK than the deployment target.
 From the checkout root, run these focused checks against disposable data.
@@ -153,7 +153,7 @@ From the checkout root, run these focused checks against disposable data.
 ```sh
 CARGO_BUILD_JOBS=2 cargo test --locked -p multplx-host
 bash crates/multplx-host/tests/host_e2e.sh
-swift build --package-path macos --jobs 2 --force-resolved-versions
+swift build --package-path macos --jobs 2
 ./macos/build.sh
 ./macos/test-bundle.sh
 ```

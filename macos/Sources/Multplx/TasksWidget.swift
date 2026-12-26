@@ -3,12 +3,18 @@ import SwiftUI
 struct TasksWidget: View {
     let context: WidgetContext
     @State private var history = false
+    @ScaledMetric private var fontSize: CGFloat = 13
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var statusColor: Color { contrast == .increased ? AstraStyle.text : AstraStyle.muted }
 
     var body: some View {
         let active = context.snapshot.active
         let past = context.snapshot.tasks.filter(\.isHistory)
         let summary = active.isEmpty && !past.isEmpty ? "\(past.count) past" : "\(active.count) active"
-        let expanded = context.size.width >= 236 && context.size.height >= 144
+        // Resizing on the graph changes only the room for status text.
+        // Keep the history filter in the separate enlarged view.
+        let expanded = context.expanded && context.size.width >= 236 && context.size.height >= 144
         if context.collapsed {
             Button(action: context.workspace.showTasks) {
                 Text(context.size.width < 52 ? String(active.isEmpty ? past.count : active.count) :
@@ -17,10 +23,10 @@ struct TasksWidget: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }.help("Show all tasks")
-            .accessibilityLabel("Tasks, \(summary), \(past.count) past" + (context.stale ? ", last known" : ""))
+            .accessibilityLabel("Tasks, \(active.count) active, \(past.count) past" + (context.stale ? ", last known" : ""))
         } else {
             VStack(alignment: .leading, spacing: 5) {
-                if context.stale { Text("Last known").font(.caption).foregroundStyle(.secondary) }
+                if context.stale { Text("Last known").font(.astra(.caption)).foregroundStyle(statusColor) }
                 if expanded {
                     Picker("Tasks", selection: $history) {
                         Text("Active · \(active.count)").tag(false)
@@ -29,11 +35,11 @@ struct TasksWidget: View {
                 }
                 let rows = expanded ? (history ? past : active) : active + past
                 if rows.isEmpty {
-                    Text(expanded && history ? "No past tasks" : "No active tasks").foregroundStyle(.secondary)
+                    Text(expanded && history ? "No past tasks" : "No active tasks").foregroundStyle(statusColor)
                 } else {
                     AstraScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(rows) { row($0, expanded: expanded).frame(minHeight: rowHeight(expanded)) }
+                            ForEach(rows) { row($0) }
                         }
                     }
                 }
@@ -41,41 +47,48 @@ struct TasksWidget: View {
         }
     }
 
-    private func rowHeight(_ expanded: Bool) -> CGFloat {
-        let available = context.size.height - (context.stale ? 20 : 0) - (expanded ? 30 : 0)
-        let normal: CGFloat = expanded ? 38 : 24
-        let slots = max(1, floor((available + 2) / (normal + 2)))
-        return max(normal, floor((available + 2) / slots) - 2)
-    }
-
-    private func row(_ task: PortfolioTask, expanded: Bool) -> some View {
+    private func row(_ task: PortfolioTask) -> some View {
+        let state = task.boardStatus
         let owner = task.nativeAgent?.name ?? task.role
-        let label = [task.title, task.project.displayName, owner, task.statusLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+        // A portfolio label can already include the board state alongside
+        // another detail, such as “Failed · Queue paused”.
+        var statuses = task.statusLabel.components(separatedBy: " · ")
+        if !statuses.contains(state.label) { statuses.append(state.label) }
+        let detail = ([task.project.displayName, owner == task.title ? "" : owner] + statuses)
+            .filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             guard context.workspace.store.snapshot?.tasks.contains(where: { $0.key == task.key }) == true else { return }
             context.workspace.showTask(task.key)
         } label: {
-            HStack(spacing: context.size.width < 106 ? 3 : 6) {
-                AstraIcon(task.decisions.contains(where: \.isOpen) ? "circle-question-mark" :
-                          task.state == "completed" ? "circle-check" : "circle", size: 14)
-                    .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: task.title).lineLimit(context.size.width < 106 ? 3 : 1)
-                    if expanded {
-                        Text(verbatim: task.project.displayName + " · " + owner).font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1)
+            HStack(spacing: 8) {
+                Image(systemName: state.symbol)
+                    .font(.system(size: fontSize))
+                    .frame(width: 18)
+                    .foregroundStyle(AstraStyle.text)
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        title(task).frame(minWidth: 13 * fontSize, idealWidth: 13 * fontSize, maxWidth: .infinity)
+                        Text(verbatim: state.label)
+                            .font(.astra(size: fontSize - 1))
+                            .foregroundStyle(statusColor)
+                            .lineLimit(1).fixedSize()
                     }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if context.size.width >= 205 {
-                    Text(verbatim: task.statusLabel).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    title(task)
                 }
             }
-            .frame(minHeight: expanded ? 38 : 24)
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(label)
-        .help(label)
+        .accessibilityLabel(Text(verbatim: task.title))
+        .accessibilityValue(Text(verbatim: detail))
+        .help(Text(verbatim: task.title + "\n" + detail))
+    }
+
+    private func title(_ task: PortfolioTask) -> some View {
+        Text(verbatim: task.title)
+            .font(.astra(size: fontSize))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

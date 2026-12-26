@@ -39,7 +39,19 @@ struct CodexPermissionReview {
         action = operation
     }
 
-    var preview: String { "Allow once in \(WorkspaceLocation.pathLabel(directory))?\n" + action }
+    // The one-line feed should show what is being requested. A command
+    // and a patch share this envelope, so never infer a type from the text.
+    var preview: String { action }
+
+    var directoryLabel: String {
+        let leaf = WorkspaceLocation.pathLabel(directory)
+        // Managed working directories often have a digest for a basename.
+        // Do not infer a project name or trust level from an opaque path.
+        if (leaf.utf8.count >= 32 && leaf.allSatisfy(\.isHexDigit)) || UUID(uuidString: leaf) != nil {
+            return "Working directory"
+        }
+        return "Working directory · " + leaf
+    }
 }
 
 struct PermissionRequestText: View {
@@ -49,18 +61,23 @@ struct PermissionRequestText: View {
     var body: some View {
         if let review, review.original.utf8.elementsEqual(text.utf8) {
             VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: review.action).font(.astra(.body))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text("Codex requires one-time confirmation for this operation.")
+                    .font(.astra(.callout)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    Text(verbatim: "Allow once in \(WorkspaceLocation.pathLabel(review.directory))?")
+                    Text(verbatim: review.directoryLabel)
+                        .fixedSize(horizontal: false, vertical: true)
                     WorkspacePathButton(path: review.directory, actionLabel: "Copy working directory path", showsReviewButton: true)
                 }
-                Text(verbatim: review.action).font(.body.monospaced())
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 AstraDisclosure("Original request") {
                     Text(verbatim: text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .font(.astra(.body))
         } else {
-            Text(verbatim: text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: text).font(.astra(.body)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

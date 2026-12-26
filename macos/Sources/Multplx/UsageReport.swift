@@ -8,6 +8,7 @@ struct UsageReport: Decodable, Sendable {
         let id: String
         let source: String
         let status: String
+        let readIncomplete: Bool?
         let note: String
         let plan: String?
         let limits: [Limit]
@@ -16,10 +17,10 @@ struct UsageReport: Decodable, Sendable {
         let daily: [Day]
         enum CodingKeys: String, CodingKey {
             case id, source, status, note, plan, limits, daily
-            case hasTokens = "has_tokens", hasTools = "has_tools"
+            case hasTokens = "has_tokens", hasTools = "has_tools", readIncomplete = "read_incomplete"
         }
 
-        var name: String { ChatHarness(rawValue: id)?.displayName ?? id }
+        var name: String { ChatHarness(rawValue: id)?.settingsName ?? id }
     }
 
     struct Limit: Decodable, Sendable {
@@ -44,6 +45,7 @@ struct UsageReport: Decodable, Sendable {
 
     struct Day: Decodable, Sendable {
         let date: String
+        let hasTokens: Bool?
         let inputTokens: Int
         let outputTokens: Int
         let cacheReadTokens: Int
@@ -56,6 +58,7 @@ struct UsageReport: Decodable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case date, tools
+            case hasTokens = "has_tokens"
             case inputTokens = "input_tokens", outputTokens = "output_tokens"
             case cacheReadTokens = "cache_read_tokens", cacheWriteTokens = "cache_write_tokens"
             case totalTokens = "total_tokens", unpricedTokens = "unpriced_tokens"
@@ -66,6 +69,9 @@ struct UsageReport: Decodable, Sendable {
         var valid: Bool {
             [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, unpricedTokens, tools]
                 .allSatisfy { (0...Int.max / 10_000).contains($0) }
+                && (hasTokens != false || totalTokens == 0)
+                && totalTokens == inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens
+                && unpricedTokens <= totalTokens
                 && [estimatedUsd, reportedUsd].compactMap { $0 }.allSatisfy { (0...1e15).contains($0) }
         }
     }
@@ -80,17 +86,23 @@ struct UsageReport: Decodable, Sendable {
     let providers: [Provider]
 
     func validate(days requested: Int) throws {
+        let invalid = WorkspaceFailure("The usage report was incomplete or invalid. Refresh to try again.")
         guard days == requested, (1...365).contains(days),
-              (0...253_402_300_799).contains(generatedSeconds),
-              Set(providers.map(\.id)).count == providers.count,
+              (0...253_402_300_799).contains(generatedSeconds) else { throw invalid }
+        let iso = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
+        let validDays = Set((0..<days).map {
+            generatedAt.addingTimeInterval(-Double($0) * 86_400).formatted(iso)
+        })
+        guard Set(providers.map(\.id)).count == providers.count,
               providers.allSatisfy({ provider in
                   ["codex", "claude", "cursor"].contains(provider.id)
                       && provider.daily.count <= days
                       && Set(provider.daily.map(\.date)).count == provider.daily.count
-                      && provider.daily.allSatisfy(\.valid)
+                      && (provider.hasTokens || provider.daily.allSatisfy { $0.totalTokens == 0 && $0.hasTokens != true })
+                      && provider.daily.allSatisfy { $0.valid && validDays.contains($0.date) }
                       && provider.limits.allSatisfy { $0.windowMinutes > 0 && (0...100).contains($0.usedPercent) }
               }) else {
-            throw WorkspaceFailure("The usage report was incomplete or invalid. Refresh to try again.")
+            throw invalid
         }
     }
 
@@ -107,6 +119,10 @@ struct UsageReport: Decodable, Sendable {
         }
         let indices = Dictionary(uniqueKeysWithValues: points.map { ($0.date.formatted(iso), $0.index) })
         var totals = UsageAmounts()
+        if sources.contains(where: { $0.readIncomplete == true }) {
+            totals.markIncomplete()
+            for i in points.indices { points[i].amounts.markIncomplete() }
+        }
         for source in sources {
             for day in source.daily {
                 guard let i = indices[day.date] else { continue }
@@ -122,6 +138,36 @@ struct UsageSeries {
     let sources: [UsageReport.Provider]
     let points: [UsagePoint]
     let totals: UsageAmounts
+
+    private var incompleteReads: [String] {
+        sources.filter { $0.readIncomplete == true }.map(\.name)
+    }
+
+    var coverage: String? {
+        let missing = sources.filter { $0.readIncomplete != true && totals.byProvider[$0.id] == nil }.map(\.name)
+        var notes = [String]()
+        if !incompleteReads.isEmpty {
+            notes.append("Couldn’t read all activity for " + incompleteReads.joined(separator: ", ") + ". Refresh local usage.")
+        }
+        if sources.contains(where: { $0.status == "partial" && $0.readIncomplete != true }) {
+            notes.append("Partial token history")
+        }
+        if totals.tokens != nil, !missing.isEmpty { notes.append("No tokens recorded for " + missing.joined(separator: ", ")) }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
+
+    var emptyMessage: String? {
+        guard totals.tokens == nil else { return nil }
+        if !incompleteReads.isEmpty { return "Token history unavailable." }
+        if totals.tools != nil { return "Tool activity recorded. Token counts unavailable." }
+        if coverage != nil { return "Token history unavailable." }
+        return "No activity recorded in the last \(points.count) days."
+    }
+
+    func dayWithoutTokens(_ point: UsagePoint) -> String {
+        if point.amounts.tools != nil { return "Token counts unavailable" }
+        return incompleteReads.isEmpty ? "No recorded activity" : "Activity unavailable"
+    }
 }
 
 struct UsagePoint: Identifiable {
@@ -129,25 +175,31 @@ struct UsagePoint: Identifiable {
     let date: Date
     var amounts = UsageAmounts()
 
-    var id: Int { index }
+    var id: Date { date }
     var label: String {
         date.formatted(Date.FormatStyle(calendar: Calendar(identifier: .gregorian), timeZone: .gmt).month(.abbreviated).day())
     }
 }
 
 struct UsageAmounts {
+    private(set) var byProvider: [String: Int] = [:]
     private(set) var tokens: Int?
     private(set) var tools: Int?
     private(set) var reported: Double?
-    private(set) var estimated: Double?
+    private(set) var missingPrice = false
     private(set) var input = 0
     private(set) var output = 0
     private(set) var cacheRead = 0
     private(set) var cacheWrite = 0
     private(set) var unpriced = 0
 
+    mutating func markIncomplete() { missingPrice = true }
+
     mutating func add(_ day: UsageReport.Day, source: UsageReport.Provider) {
-        if source.hasTokens {
+        // Legacy reports only have a provider-level flag. New reports
+        // distinguish a measured zero from a day that only records tools.
+        if source.hasTokens && (day.hasTokens ?? (day.totalTokens > 0 || day.tools == 0)) {
+            byProvider[source.id, default: 0] += day.totalTokens
             tokens = (tokens ?? 0) + day.totalTokens
             input += day.inputTokens
             output += day.outputTokens
@@ -157,33 +209,17 @@ struct UsageAmounts {
         }
         if source.hasTools { tools = (tools ?? 0) + day.tools }
         if let value = day.reportedUsd { reported = (reported ?? 0) + value }
-        if let value = day.estimatedUsd { estimated = (estimated ?? 0) + value }
+        if day.totalTokens > 0 && (source.status == "partial" || day.reportedUsd == nil
+                                 || day.unpricedTokens > 0 || day.estimatedUsd != nil) {
+            missingPrice = true
+        }
     }
 
-    // The runtime uses API estimates only for events without a reported price.
-    var cost: Double? {
-        guard reported != nil || estimated != nil else { return nil }
-        return (reported ?? 0) + (estimated ?? 0)
-    }
-
-    var costLabel: String {
-        if estimated != nil { return reported == nil ? "API estimate" : "Est. value" }
-        return reported != nil ? "Reported cost" : "Usage value"
-    }
-
-    var billingNote: String? {
-        guard cost != nil else { return nil }
-        let basis = estimated == nil ? "Values come from usage reports." :
-            reported == nil ? "Value uses API rates." : "Value includes API estimates."
-        return basis + " See your provider for billed amounts."
-    }
-
-    var costDetails: String {
-        var parts = [String]()
-        if let reported { parts.append("\(Self.usd(reported)) reported") }
-        if let estimated { parts.append("\(Self.usd(estimated)) at API rates") }
-        if unpriced > 0 { parts.append("\(unpriced.formatted()) tokens unpriced") }
-        return parts.joined(separator: "  ·  ")
+    // The CLI can show API-rate estimates. Only explicitly denominated
+    // reported amounts can be displayed as costs in the native workspace.
+    var reportedCost: String? {
+        guard let reported else { return nil }
+        return (missingPrice ? "Partial reported cost" : "Reported cost") + " · " + Self.usd(reported) + " USD"
     }
 
     static func usd(_ value: Double) -> String {
@@ -201,13 +237,23 @@ struct UsageAmounts {
         let accounts: [[String?]]
         let utcDay: Int
 
+        struct Identity: Hashable {
+            let home: URL
+            let homeID, owner: String
+            let epoch: UInt64
+            let accounts: [[String?]]
+            let utcDay: Int
+        }
+
+        var identity: Identity {
+            Identity(home: home, homeID: target.homeID, owner: target.ownerID, epoch: target.epoch, accounts: accounts, utcDay: utcDay)
+        }
+
         // A new turn invalidates a pending read, but cannot invalidate an
         // already imported daily aggregate for the same connected account.
         func sharesImport(with previous: Scope?) -> Bool {
             guard let previous else { return false }
-            return home == previous.home && target.homeID == previous.target.homeID
-                && target.ownerID == previous.target.ownerID && target.epoch == previous.target.epoch
-                && accounts == previous.accounts && utcDay == previous.utcDay
+            return identity == previous.identity
         }
 
         @MainActor init?(host: NativeHostStore, home: URL?) {
@@ -220,7 +266,7 @@ struct UsageAmounts {
                   let main = snapshot.main, !main.archived else { return nil }
             self.home = host.home
             target = main.target
-            accounts = snapshot.providers.map { [$0.id, $0.state, $0.account, $0.authSource, $0.version] }
+            accounts = snapshot.providers.sorted { $0.id < $1.id }.map { [$0.id, $0.state, $0.account, $0.authSource, $0.version] }
             utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
         }
     }
@@ -246,6 +292,9 @@ struct UsageAmounts {
 
     func clear() { cached = nil }
     func clearImport() { imported = nil }
+    func imported(for current: Scope) -> UsageReport? {
+        current.sharesImport(with: scope) ? imported : nil
+    }
 
     private func read(_ days: Int, host: NativeHostStore, scope expected: Scope, csv: URL? = nil) async throws -> UsageReport {
         guard expected == Scope(host: host, home: expected.home), (1...365).contains(days) else {

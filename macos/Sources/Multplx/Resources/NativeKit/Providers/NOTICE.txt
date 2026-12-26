@@ -1,0 +1,17 @@
+Provider marks identify third-party integrations in Multplx.
+Their owners retain all rights to the artwork and trademarks.
+Multplx is independently developed and claims no provider affiliation or endorsement.
+
+The Claude Spark and Claude Code marks belong to Anthropic.
+The original Claude Spark - Clay.svg from Anthropic's press kit identifies Claude Code.
+https://www.anthropic.com/press-kit
+https://www.anthropic.com/legal/trademark-guidelines
+
+The Blossom, Codex and ChatGPT marks belong to OpenAI.
+The standalone black and white Blossom SVGs retain their original clear space.
+https://openai.com/brand/
+
+The Cursor cube is the product mark used by Cursor and Grok Build.
+The light and dark SVGs are the original 2D cube files from the Cursor brand kit.
+https://cursor.com/brand
+https://grok.com/product/build

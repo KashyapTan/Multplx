@@ -124,6 +124,13 @@ pub enum Input {
         text: String,
         attachments: Vec<crate::attachments::Attachment>,
     },
+    Steer {
+        id: String,
+        text: String,
+        attachments: Vec<crate::attachments::Attachment>,
+        session: String,
+        turn: String,
+    },
     Interrupt {
         session: String,
         turn: String,
@@ -199,6 +206,11 @@ pub enum Event {
     Started {
         turn: String,
     },
+    Steer {
+        id: String,
+        turn: String,
+        status: SteerStatus,
+    },
     Delta {
         item: String,
         text: String,
@@ -217,11 +229,14 @@ pub enum Event {
     /// Host policy response on the matched command RPC. Provider text, tool
     /// outcomes and a human's decision cannot create this observation.
     CommandRefused(CommandRefusal),
+    /// A missing or invalid capacity supersedes an earlier measurement.
+    ContextWindow(Option<crate::protocol::ContextWindow>),
     Usage {
         input: u64,
         output: u64,
     },
     Permission {
+        reason: crate::protocol::ReviewReason,
         id: String,
         summary: String,
     },
@@ -237,6 +252,13 @@ pub enum Event {
         status: End,
     }, // verified terminal, must settle tools/permissions before new send
     Blocked(Error),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerStatus {
+    Submitted,
+    Accepted,
+    Rejected,
+    Unconfirmed,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandRefusal {
@@ -450,6 +472,25 @@ pub enum Error {
 }
 
 pub trait AdapterProtocol: Send {
+    /// Negotiated for this execution when its active turn is confirmed.
+    fn can_steer(&self) -> bool {
+        false
+    }
+
+    /// Provider cancellation and later resumption are supported on this session.
+    fn can_interrupt_and_follow_up(&self) -> bool {
+        false
+    }
+
+    fn can_follow_up_with_images(&self) -> bool {
+        false
+    }
+
+    /// Adapter deadlines while the provider has an active turn.
+    fn active_tick(&mut self, _now: std::time::Instant) -> Result<Vec<Output>, Error> {
+        Ok(vec![])
+    }
+
     /// Called during account-bound discovery and managed MCP startup, including idle reads.
     /// Partial completion still requires the normal terminal and exit checks.
     fn discovery_tick(&mut self, _now: std::time::Instant) -> Vec<Output> {

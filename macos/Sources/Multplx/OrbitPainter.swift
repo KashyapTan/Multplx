@@ -1,4 +1,5 @@
 import AppKit
+import Accelerate
 import simd
 
 struct OrbitNoise {
@@ -59,10 +60,14 @@ enum OrbitPainter {
 
     /// Split each segment at the silhouettes it crosses. This avoids allocating
     /// a transparent scratch layer the size of the entire zoomed workspace.
-    static func links(_ context: CGContext, scene: OrbitScene, points: [OrbitScene.Projection], focus: Int?) {
+    static func links(_ context: CGContext, scene: OrbitScene, points: [OrbitScene.Projection], focus: Int?,
+                      dark: Bool = true, increasedContrast: Bool = false) {
         guard points.count > 1 else { return }
         let path = focus.map { scene.path(to: $0) } ?? []
-        let normal = points.count > 31 ? 0.14 : 0.22
+        // Quiet the whole tree equally. A focused chain and its arrows
+        // remain strong, and Increase Contrast retains a distinct path.
+        let normal: CGFloat = increasedContrast ? 0.53 : (points.count > 31 ? 0.10 : 0.155)
+        let background: CGFloat = increasedContrast ? 0.16 : 0.035
         let gaps = points.enumerated().map { i, p in p.radius * (focus == i ? 1.27 : 1.12) + 1.25 }
         let lines = CGMutablePath(), highlights = CGMutablePath(), arrows = CGMutablePath()
         var cuts: [(Double, Double)] = []
@@ -114,16 +119,16 @@ enum OrbitPainter {
             }
         }
         context.saveGState()
-        context.setStrokeColor(gray: 0.94, alpha: focus == nil ? normal : 0.05)
+        context.setStrokeColor(gray: dark ? 0.94 : 0.06, alpha: focus == nil ? normal : background)
         context.setLineWidth(0.76)
         context.addPath(lines)
         context.strokePath()
         if focus != nil {
-            context.setStrokeColor(gray: 0.94, alpha: 0.74)
+            context.setStrokeColor(gray: dark ? 0.94 : 0.06, alpha: 0.74)
             context.setLineWidth(1.14)
             context.addPath(highlights)
             context.strokePath()
-            context.setFillColor(gray: 0.94, alpha: 1)
+            context.setFillColor(gray: dark ? 0.94 : 0.06, alpha: 1)
             context.addPath(arrows)
             context.fillPath()
         }
@@ -218,8 +223,48 @@ enum OrbitPainter {
         return result
     }
 
+    // Workers advance by a fraction of a pixel per refresh. Core Graphics
+    // can quantize this final transform differently in different contexts.
+    // Filter the original Survey miniature into the exact device footprint
+    // with Lanczos, then composite that tile without a second interpolation.
+    private static func sample(_ context: CGContext, source: CGImage, rect: CGRect) -> (CGImage, CGRect)? {
+        let box = rect.applying(context.ctm).integral
+        guard box.width > 0, box.height > 0, box.width <= 512, box.height <= 512,
+              source.bitsPerPixel == 32, source.bitsPerComponent == 8,
+              source.alphaInfo == .premultipliedFirst,
+              source.bitmapInfo.contains(.byteOrder32Little), let data = source.dataProvider?.data,
+              CFDataGetLength(data) >= source.bytesPerRow * source.height,
+              let bytes = CFDataGetBytePtr(data),
+              let bitmap = CGContext(data: nil, width: Int(box.width), height: Int(box.height),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: source.bitmapInfo.rawValue), let output = bitmap.data else { return nil }
+        var input = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: bytes), height: vImagePixelCount(source.height),
+                                  width: vImagePixelCount(source.width), rowBytes: source.bytesPerRow)
+        var result = vImage_Buffer(data: output, height: vImagePixelCount(bitmap.height),
+                                   width: vImagePixelCount(bitmap.width), rowBytes: bitmap.bytesPerRow)
+        var transform = context.ctm.translatedBy(x: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / CGFloat(source.width), y: rect.height / CGFloat(source.height))
+        transform.tx -= box.minX
+        transform.ty -= box.minY
+        var matrix = vImage_CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
+                                             tx: transform.tx, ty: transform.ty)
+        let back: [UInt8] = [0, 0, 0, 0]
+        let flags = vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile)
+        let error = withExtendedLifetime(data) {
+            vImageAffineWarpCG_ARGB8888(&input, &result, nil, &matrix, back, flags)
+        }
+        // The texture is premultiplied BGRA. Clamp any Lanczos overshoot
+        // before blending the filtered edge over the star field.
+        var clipped = result
+        guard error == kvImageNoError,
+              vImageClipToAlpha_RGBA8888(&result, &clipped, vImage_Flags(kvImageDoNotTile)) == kvImageNoError,
+              let image = bitmap.makeImage() else { return nil }
+        return (image, box)
+    }
+
     static func sprite(_ context: CGContext, point: OrbitScene.Projection, index: Int, camera: OrbitCamera,
-                       highlighted: Bool, question: Bool, refinement: Refinement? = nil) {
+                       highlighted: Bool, question: Bool, refinement: Refinement? = nil,
+                       turn: OrbitTurn.Frame? = nil, dark: Bool = true, staticTurn: Bool = false) {
         let r = point.radius
         context.saveGState()
         context.translateBy(x: point.center.x, y: point.center.y)
@@ -227,21 +272,45 @@ enum OrbitPainter {
         let source: CGImage?
         let rect: CGRect
         if index == 0 {
-            context.rotate(by: -0.235 + camera.roll)
-            let center = centerImage(radius: r, transform: context.ctm)
-            rect = centerRect(radius: r, image: center)
-            source = texture(index: 0, angle: 0, pixels: rect.width * scale, center: center)
+            context.rotate(by: camera.roll)
+            if let turn = turn ?? OrbitCatalog.restingTurn(dark: dark) {
+                rect = CGRect(x: -4 * r, y: -2.5 * r, width: 8 * r, height: 5 * r)
+                source = turn.image
+            } else {
+                context.rotate(by: -0.235)
+                let center = centerImage(radius: r, transform: context.ctm)
+                rect = centerRect(radius: r, image: center)
+                source = texture(index: 0, angle: 0, pixels: rect.width * scale, center: center)
+            }
         } else {
             context.rotate(by: camera.roll + camera.pitch * 0.24)
             rect = Point.zero.square(r * 1.26 * (highlighted ? 1.17 : 1))
             source = texture(index: index, angle: camera.angle, pixels: rect.width * scale, refinement: refinement)
         }
         if let source {
-            // The texture is already filtered for this backing scale. Use a
-            // bilinear pass for the last subpixel translation and rotation.
             context.interpolationQuality = .low
             context.scaleBy(x: 1, y: -1)
-            context.draw(source, in: rect)
+            let image: CGImage
+            let target: CGRect
+            if index != 0, let sample = sample(context, source: source, rect: rect) {
+                context.concatenate(context.ctm.inverted())
+                context.interpolationQuality = .none
+                (image, target) = sample
+            } else { (image, target) = (source, rect) }
+            context.draw(image, in: target)
+            if index == 0 && staticTurn {
+                // Strengthen the existing particle silhouette while it is
+                // stationary. The active cue must contrast on either palette.
+                context.setBlendMode(dark ? .screen : .multiply)
+                context.draw(source, in: rect)
+                context.draw(source, in: rect)
+            }
+            if !dark && index != 0 {
+                context.clip(to: target, mask: image)
+                context.setBlendMode(.difference)
+                context.setFillColor(gray: 0.98, alpha: 1)
+                context.fill(target)
+            }
         } else {
             context.setFillColor(gray: 0.65, alpha: 1)
             context.fillEllipse(in: Point.zero.square(r))
@@ -249,10 +318,10 @@ enum OrbitPainter {
         context.restoreGState()
         if question {
             let diameter = point.badgeDiameter
-            context.setFillColor(gray: 0.94, alpha: 1)
+            context.setFillColor(gray: dark ? 0.94 : 0.06, alpha: 1)
             context.fillEllipse(in: point.badge.square(diameter / 2))
             let badge = NSAttributedString(string: "?", attributes: [
-                .foregroundColor: NSColor.black, .font: NSFont.boldSystemFont(ofSize: diameter * 0.78)
+                .foregroundColor: dark ? NSColor.black : NSColor.white, .font: NSFont.astra(ofSize: diameter * 0.72, weight: .bold)
             ])
             badge.draw(at: (point.badge - Point(badge.size().width, badge.size().height) / 2).cg)
         }
@@ -263,7 +332,7 @@ enum OrbitPainter {
         style.lineBreakMode = .byTruncatingTail
         let labels = [title, detail, parent.map { "Reports to \($0)" }].compactMap { $0 }.enumerated().map { i, text in
             NSAttributedString(string: text.replacingOccurrences(of: "\n", with: " "), attributes: [
-                .font: NSFont.systemFont(ofSize: i == 0 ? 12 : 11, weight: i == 0 ? .semibold : .regular),
+                .font: NSFont.astra(ofSize: i == 0 ? 12 : 11, weight: i == 0 ? .semibold : .regular),
                 .foregroundColor: NSColor(white: i == 0 ? 0.96 : 0.75, alpha: 1), .paragraphStyle: style
             ])
         }

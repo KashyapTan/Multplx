@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension NativeAgent {
+    var canDisplayBlocker: Bool {
+        reportedBlocker != false && !archived && queue.isEmpty && target.turnID == nil && parentDelivered != true
+            && (state == "idle" || state == "blocked")
+    }
+}
+
 /// A report describes the assignment. The execution can separately be idle.
 /// Acknowledging an update does not mean its blocker was resolved.
 struct TaskBlockerReport: View {
@@ -7,8 +14,7 @@ struct TaskBlockerReport: View {
 
     static func latest(_ rows: [NativeEvent], for agent: NativeAgent) -> NativeEvent? {
         let target = agent.target
-        guard !agent.archived, agent.queue.isEmpty, target.turnID == nil,
-              agent.state == "idle" || agent.state == "blocked",
+        guard agent.canDisplayBlocker,
               // The host orders reports newest first. Do not search past a
               // newer progress report, failure or result for an older blocker.
               let row = rows.first(where: { $0.category == "update" || $0.category == "result" }),
@@ -21,7 +27,7 @@ struct TaskBlockerReport: View {
     }
 
     static func current(_ feed: NativeEventFeed, for agent: NativeAgent) -> NativeEvent? {
-        guard feed.isCurrent, let task = feed.task, task.target == agent.target,
+        guard feed.hasLivePage, let task = feed.task, task.target == agent.target,
               !task.verified, !task.delivered else { return nil }
         return latest(feed.rows, for: agent)
     }
@@ -30,10 +36,10 @@ struct TaskBlockerReport: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 AstraIcon("circle-alert")
-                Text("Latest report · Blocked").font(.headline)
+                Text("Latest report · Blocked").font(.astra(.headline))
                 if let date = report.agentDate {
                     Text(date, format: .dateTime.month().day().hour().minute())
-                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                        .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                 }
             }
             // A public mx_report summary is bounded to 300 characters. Show it

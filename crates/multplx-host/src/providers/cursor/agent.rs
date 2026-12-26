@@ -435,6 +435,12 @@ impl Adapter {
         Ok(out)
     }
 
+    pub(super) fn can_reopen_agent_session(&self) -> bool {
+        let sessions = &self.capabilities["sessionCapabilities"];
+        sessions["list"].is_object()
+            && (self.capabilities["loadSession"] == true || sessions["resume"].is_object())
+    }
+
     pub(super) fn catalog(&mut self, result: &Value) -> Outputs {
         let mut out = self.account_events()?;
         let models = result["models"]
@@ -513,10 +519,7 @@ impl Adapter {
                 return Err(Error::Model);
             }
             if self.config.resume.is_some() {
-                if !self.capabilities["sessionCapabilities"]["list"].is_object()
-                    || (self.capabilities["loadSession"] != true
-                        && !self.capabilities["sessionCapabilities"]["resume"].is_object())
-                {
+                if !self.can_reopen_agent_session() {
                     return Err(Error::Resume);
                 }
                 out.push(self.request(

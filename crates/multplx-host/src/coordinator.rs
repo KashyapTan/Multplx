@@ -31,6 +31,10 @@ const MAX_OPEN: usize = 4096;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tree {
     root: String,
+    /// Additional roots in immutable creation order. Admission timestamps
+    /// change on every turn and cannot be used as history cursors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    session_order: Vec<String>,
     nodes: BTreeMap<String, Node>,
     batches: BTreeMap<String, Batch>,
     events: BTreeMap<String, Wake>,
@@ -153,6 +157,7 @@ impl Tree {
         let id = root.conversation_id.clone();
         Self {
             root: id.clone(),
+            session_order: Vec::new(),
             nodes: BTreeMap::from([(id, Node::new(root.clone(), None, None, 0))]),
             batches: BTreeMap::new(),
             events: BTreeMap::new(),
@@ -160,6 +165,63 @@ impl Tree {
             artifact_order: vec![],
             scheduler: Scheduler::new(capacity, reserve),
         }
+    }
+
+    /// A session has its own top-level inbox, authority and children while
+    /// sharing the workspace scheduler. No parent link connects sessions.
+    pub(crate) fn add_session(&mut self, target: &Target, now_ms: u64) -> Result<()> {
+        target.validate()?;
+        let first = &self.nodes[&self.root].target;
+        if !target.is_main()
+            || self.nodes.contains_key(&target.conversation_id)
+            || target.home_id != first.home_id
+            || target.owner_id != first.owner_id
+            || target.epoch != first.epoch
+            || target.turn_id.is_some()
+            || target.session_id.is_some()
+        {
+            return Err("Invalid session root.".into());
+        }
+        self.session_order.push(target.conversation_id.clone());
+        self.nodes.insert(
+            target.conversation_id.clone(),
+            Node::new(target.clone(), None, None, now_ms),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn session_roots(&self) -> impl Iterator<Item = &str> {
+        self.session_order
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .chain(std::iter::once(self.root.as_str()))
+    }
+
+    pub(crate) fn session_of(&self, cid: &str) -> Option<&str> {
+        let mut node = self.nodes.get(cid)?;
+        // Bound even a damaged cycle. A missing parent cannot grant access.
+        for _ in 0..self.nodes.len() {
+            match node.parent.as_deref() {
+                Some(parent) => node = self.nodes.get(parent)?,
+                None => {
+                    return node
+                        .assignment
+                        .is_none()
+                        .then_some(&node.target.conversation_id);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn same_session(&self, a: &Target, b: &Target) -> bool {
+        self.session_of(&a.conversation_id)
+            .is_some_and(|id| self.session_of(&b.conversation_id) == Some(id))
+    }
+
+    pub(crate) fn last_admission(&self, cid: &str) -> Option<u64> {
+        Some(self.nodes.get(cid)?.accepted_ms)
     }
 
     fn node(&self, target: &Target) -> Result<&Node> {
@@ -343,7 +405,7 @@ impl Tree {
         parent.validate()?;
         check_id(request_id)?;
         let owner = self.node(parent)?;
-        let id = key("batch", &[&parent.home_id, request_id]);
+        let id = key("batch", &[parent.lease_id(), request_id]);
         let intent = key(
             "intent",
             &[
@@ -370,6 +432,10 @@ impl Tree {
         {
             return Err("empty batch or admission backlog full".into());
         }
+        let session = self
+            .session_of(&parent.conversation_id)
+            .ok_or("Missing session root")?;
+        let root_lease = self.nodes[session].target.lease_id();
         let mut names = BTreeSet::new();
         let mut pending = Vec::with_capacity(items.len());
         for (slot, item) in items.iter().enumerate() {
@@ -388,8 +454,8 @@ impl Tree {
                 artifact,
                 true,
                 parent.conversation_id.clone(),
-                self.nodes[&self.root].target.home_id.clone(),
-                parent.home_id.clone(),
+                root_lease.to_owned(),
+                parent.lease_id().to_owned(),
             );
             // The private service resolves opaque home identities through the
             // store, never through paths inferred by the legacy CLI.
@@ -425,7 +491,7 @@ impl Tree {
             let assignment = Assignment {
                 item: item.clone(),
                 task,
-                authority_home: parent.home_id.clone(),
+                authority_home: parent.lease_id().to_owned(),
                 batch: id.clone(),
             };
             pending.push(Node::new(

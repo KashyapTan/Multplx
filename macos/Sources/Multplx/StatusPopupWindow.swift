@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 @MainActor
@@ -43,6 +44,7 @@ final class StatusPopupWindow: NSPanel {
         self.anchor = anchor
         let shape = RoundedRectangle(cornerRadius: 14)
         contentViewController = NSHostingController(rootView: content()
+            .font(.astra(.body))
             .background(.regularMaterial, in: shape)
             .clipShape(shape)
             .overlay { shape.strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false) }
@@ -55,7 +57,9 @@ final class StatusPopupWindow: NSPanel {
 
         let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseDown) { [weak self, weak statusWindow] event in
-            guard let self, event.window !== self else { return event }
+            // A child popover can move focus or receive its own mouse
+            // event. Let the shared presentation handler close it first.
+            guard let self, event.window !== self, !AstraModalMonitor.hasPopover(in: self) else { return event }
             // The status button handles its own second click.
             if let statusWindow, event.window === statusWindow { return event }
             if self.anchor?.contains(NSEvent.mouseLocation) != true { self.dismiss() }
@@ -83,7 +87,9 @@ final class StatusPopupWindow: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        if anchor?.contains(NSEvent.mouseLocation) != true { dismiss() }
+        if !AstraModalMonitor.hasPopover(in: self), anchor?.contains(NSEvent.mouseLocation) != true {
+            dismiss()
+        }
     }
 
     func dismiss() {

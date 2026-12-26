@@ -38,8 +38,8 @@ impl Ledger {
             // A project-bound recipient cannot see a different project's report.
             if origin.batch != recipient.batch
                 || tree.parent(source)? != Some(parent)
-                || origin.authority_home != parent.home_id
-                || recipient.authority_home != parent.home_id
+                || origin.authority_home != parent.lease_id()
+                || recipient.authority_home != parent.lease_id()
                 || (recipient.item.project_id.is_some()
                     && origin.item.project_id.is_some()
                     && origin.item.project_id != recipient.item.project_id)

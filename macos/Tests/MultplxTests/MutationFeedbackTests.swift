@@ -23,10 +23,10 @@ private actor MutationPeer: NativeHostTransport {
             var state = AgentFixture.snapshot()
             state.providers = [NativeProviderInfo(id: "codex", state: "connected", models: ["fixture"],
                 account: "fixture", version: "1", authSource: "private", supportsPrivateLogin: true,
-                roles: TaskCreationRole.allCases.map(\.rawValue))]
+                roles: ["researcher", "implementer", "reviewer", "coordinator"])]
             let data = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state))
             return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "snapshot", "snapshot": data])
-        case "batch", "transfer", "create_group":
+        case "transfer", "create_group":
             writes.append(op)
             if writes.count == 1 { for await _ in gate { break } }
             return try JSONSerialization.data(withJSONObject: [
@@ -39,57 +39,6 @@ private actor MutationPeer: NativeHostTransport {
 
 @MainActor @Suite(.serialized)
 struct MutationFeedbackTests {
-    @Test func repeatedTaskSubmissionIsClaimedImmediatelyAndPreservedAcrossRefresh() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let (gate, release) = AsyncStream<Void>.makeStream()
-        defer { release.finish() }
-        let peer = MutationPeer(gate)
-        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
-        await host.refresh()
-        let model = TaskCreationModel()
-        model.open(host)
-        var draft = try #require(model.draft)
-        draft.items[0].text = "Review the branch"
-        model.edit(draft)
-        let first = try #require(model.startSubmission(host))
-        #expect(model.sending)
-        #expect(model.startSubmission(host) == nil)
-        try await waitForSettings { model.selectedRequest == draft.id }
-        await host.refresh()
-        #expect(model.sending && model.receipt == nil && model.displayed == draft)
-        let second = TaskCreationModel()
-        second.open(host)
-        #expect(second.displayed == draft)
-        #expect(second.startSubmission(host) == nil)
-        release.finish()
-        await first.value
-        #expect(await peer.writes == ["batch"])
-        #expect(!model.sending && model.receipt?.id == draft.id)
-    }
-
-    @Test func cancelBeforeTaskDispatchRetainsEditableDraft() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let (gate, release) = AsyncStream<Void>.makeStream()
-        release.finish()
-        let peer = MutationPeer(gate)
-        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
-        await host.refresh()
-        let model = TaskCreationModel()
-        model.open(host)
-        var draft = try #require(model.draft)
-        draft.items[0].text = "Keep this"
-        model.edit(draft)
-        let task = try #require(model.startSubmission(host))
-        task.cancel()
-        await task.value
-        #expect(!model.sending && model.pending.isEmpty && model.draft == draft)
-        #expect(model.problem?.contains("cancelled") == true)
-        #expect(await model.finish())
-        #expect(await peer.writes.isEmpty)
-    }
-
     @Test func transferIsSharedAcrossViewsAndNeedsANewAttemptAndParent() async throws {
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
@@ -217,22 +166,6 @@ struct MutationFeedbackTests {
         #expect(model.issue?.contains("reopen") == true)
         await model.save()
         #expect(await peer.instructions.writes == 1)
-    }
-
-    @Test func uncertainHistoryRemovalRequiresCheckingTheListWithoutRepeatingTheWrite() async throws {
-        let rows = #"{"folders":{},"rows":[{"digest":"one","provider":"cursor","project":"","title":"A chat"}]}"#
-        let chat = #"{"provider":"cursor","project":"","messages":[{"user":true,"text":"Example"}]}"#
-        let peer = ExtensionSettingsPeer([.catalog(rows), .catalog(chat), .uncertain, .catalog(#"{"rows":[],"folders":{}}"#)])
-        let host = await peer.connect()
-        let model = HistoryImportModel(host: host, target: try #require(ExtensionSettings.current(host)))
-        await model.refresh()
-        try #require(model.active == "one")
-        await model.remove("one")
-        #expect(model.removalNeedsCheck && model.active == "one")
-        await model.remove("one")
-        await model.refresh()
-        #expect(!model.removalNeedsCheck && model.rows.isEmpty && model.active == nil)
-        #expect(await peer.kinds == ["history_list", "history_read", "history_remove", "history_list"])
     }
 
     @Test func lostReplyAndCancelledObserverAreNotRejections() {

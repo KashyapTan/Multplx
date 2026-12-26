@@ -64,16 +64,52 @@ struct ChatMarkdownBlock: Identifiable {
     }
 }
 
+extension AttributedString {
+    /// SwiftUI's code intent substitutes a system monospace face. Mark inline
+    /// snippets with a soft background and inherit the surrounding type size.
+    /// Leave the parsed Markdown, links and other emphasis intact.
+    var chatInlineText: AttributedString {
+        var display = self
+        let inline = AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self
+        for (value, range) in runs[inline] {
+            guard let intent = value, intent.contains(.code) else { continue }
+            let remaining = intent.subtracting(.code)
+            display[range][inline] = remaining.isEmpty ? nil : remaining
+            display[range].swiftUI.backgroundColor = Color.primary.opacity(0.09)
+        }
+        return display
+    }
+}
+
+enum ChatCodeStyle {
+    /// Tabs, aligned columns, diagnostics and text diagrams need stable advances.
+    /// Plain commands and ordinary snippets follow the reader's typeface.
+    static func needsFixedColumns(_ text: String) -> Bool {
+        if text.utf8.contains(9) { return true }
+        guard text.contains(where: \.isNewline) else { return false }
+        return text.split(whereSeparator: \.isNewline).contains { line in
+            let body = line.drop(while: { $0 == " " })
+            return body.contains("  ") || body.first == "^" || body.first == "|"
+                || body.unicodeScalars.contains { (0x2500...0x257f).contains($0.value) }
+        }
+    }
+
+    static func font(for text: String, size: CGFloat) -> Font {
+        needsFixedColumns(text) ? .system(size: size, design: .monospaced) : .astra(size: size)
+    }
+}
+
 struct ChatMarkdown: View, Equatable {
     let source: String
     let size: CGFloat
+    var palette: ChatPalette? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: size * 0.80) {
             ForEach(ChatMarkdownBlock.parse(source)) { block in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     if block.indent > 0 {
-                        Text(verbatim: block.marker ?? "").foregroundStyle(.secondary)
+                        Text(verbatim: block.marker ?? "").foregroundStyle(palette?.text.color ?? Color.secondary)
                             .frame(minWidth: size, alignment: .trailing)
                     }
                     body(of: block)
@@ -84,7 +120,7 @@ struct ChatMarkdown: View, Equatable {
                 }
             }
         }
-        .font(.system(size: size, weight: .regular))
+        .font(.astra(size: size, weight: .regular))
         .lineSpacing(size * 0.32)
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
@@ -93,16 +129,17 @@ struct ChatMarkdown: View, Equatable {
     @ViewBuilder private func body(of block: ChatMarkdownBlock) -> some View {
         switch block.kind {
         case .heading(let level):
-            Text(block.text)
-                .font(.system(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
+            Text(block.text.chatInlineText)
+                .font(.astra(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
                 .padding(.top, block.id == 0 ? 0 : size * 0.48)
                 .accessibilityAddTraits(.isHeader)
         case .code:
-            Text(verbatim: String(block.text.characters).trimmingCharacters(in: .newlines))
-                .font(.system(size: max(12, size - 2), design: .monospaced))
+            let code = String(block.text.characters).trimmingCharacters(in: .newlines)
+            Text(verbatim: code)
+                .font(ChatCodeStyle.font(for: code, size: max(12, size - 2)))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
-                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .background(palette?.bubble.color ?? Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         case .divider:
             Divider()
         case .table:
@@ -121,7 +158,7 @@ struct ChatMarkdown: View, Equatable {
             }
             .padding(.vertical, 5)
         case .prose:
-            Text(block.text)
+            Text(block.text.chatInlineText)
         }
     }
 
@@ -130,7 +167,8 @@ struct ChatMarkdown: View, Equatable {
             ForEach(block.rows.indices, id: \.self) { row in
                 GridRow(alignment: .top) {
                     ForEach(block.rows[row].indices, id: \.self) { column in
-                        Text(block.rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                        Text(block.rows[row][column].chatInlineText)
+                            .font(.astra(size: size, weight: row == 0 ? .semibold : .regular))
                     }
                 }
                 if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }

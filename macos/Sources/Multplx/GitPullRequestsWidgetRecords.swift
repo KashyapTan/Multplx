@@ -15,7 +15,7 @@ struct GitWidgetScope: Hashable, Sendable {
     }
 
     @MainActor func current(_ host: NativeHostStore) -> Bool {
-        host.isReady && host.snapshot?.ownerID == target.ownerID
+        host.hasLiveSnapshot && host.snapshot?.ownerID == target.ownerID
             && host.snapshot?.agents.contains { !$0.archived && $0.target == target && $0.projectID == projectID } == true
     }
 
@@ -31,11 +31,11 @@ struct GitWidgetScope: Hashable, Sendable {
     }
 
     @MainActor func read(_ host: NativeHostStore, comparison: GitComparison, file: String? = nil) async throws -> GitObservation {
-        guard current(host) else { throw NativeHostError.stale }
+        guard current(host), await host.readySnapshot(for: target) != nil, current(host) else { throw NativeHostError.stale }
         let query = Query(target: target, project_id: projectID, comparison: comparison, file: file)
         let response: Response = try await host.request("read_changes", query)
         try Task.checkCancellation()
-        guard current(host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, current(host) else { throw NativeHostError.stale }
         let result = response.changes
         guard result.project_id == projectID, result.comparison == comparison, managed == (result.base != nil),
               !result.head.isEmpty, result.tracked >= result.files.count, result.untracked >= result.names.count,

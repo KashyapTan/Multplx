@@ -35,12 +35,13 @@ extension View {
     }
 }
 
-/// Closing the sheet only discards the local draft. The pending batch stays
+/// Closing the sheet preserves the local draft. The pending batch stays
 /// in the host snapshot and is reachable from both Chat and Inbox.
 struct ModelRequestButton: View {
     let request: NativeModelRequest
     @ObservedObject var controller: ChatController
     var compact = false
+    var inbox = false
     @Environment(\.modelSheetSelection) private var selection
     @State private var restoreIssue: String?
 
@@ -49,17 +50,18 @@ struct ModelRequestButton: View {
         if let parent = decisions.archivedParent(for: request) {
             let restoring = decisions.sending.contains(request)
             VStack(alignment: .leading, spacing: 6) {
-                Text(request.title).font(.headline)
+                Text(request.title).font(.astra(.headline))
                 Text("Restore \(parent.name) to choose models. Restoring the entry won’t start a turn.")
                 Button(restoring ? "Restoring…" : "Restore entry") {
                     guard !decisions.sending.contains(request) else { return }
                     restoreIssue = nil
                     Task { restoreIssue = await decisions.restoreParent(for: request) }
                 }
-                .disabled(!controller.isReady || restoring)
+                .disabled(!controller.hasLiveSnapshot || restoring)
                 .accessibilityIdentifier("model-restore-parent")
                 if let restoreIssue { Text(restoreIssue).foregroundStyle(.secondary) }
             }
+            .font(.astra(.body))
             .padding(12).frame(maxWidth: .infinity, alignment: .leading).astraCard()
         } else {
             chooseButton(ModelReview(request, in: controller.snapshot))
@@ -71,23 +73,29 @@ struct ModelRequestButton: View {
             selection?.wrappedValue = current
         } label: {
             HStack(spacing: 10) {
-                AstraIcon("coding-agent")
+                if inbox { Image(systemName: "questionmark.circle").accessibilityHidden(true) }
+                else { AstraIcon("coding-agent") }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(request.title).font(.system(size: 13, weight: .semibold))
+                    Text(request.title).font(.astra(size: 13, weight: .semibold))
                     if !compact {
                         Text(verbatim: ([current?.sender].compactMap { $0 } + request.items.map { request.title(for: $0) })
                             .joined(separator: " · "))
                             .foregroundStyle(.secondary).lineLimit(2)
                     }
+                    if inbox, let timestamp = request.createdAtMs {
+                        Text(Date(timeIntervalSince1970: Double(timestamp) / 1000), format: .dateTime.hour().minute())
+                            .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                    }
                 }
                 Spacer(minLength: 4)
-                AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
+                if !inbox { AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted) }
             }
+            .font(.astra(.body))
             .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 12)
             .contentShape(Rectangle()).astraCard()
         }
         .buttonStyle(.plain)
-        .disabled(current == nil || !controller.isReady)
+        .disabled(current == nil || !controller.hasLiveSnapshot)
         .accessibilityIdentifier("choose-models")
     }
 }
@@ -107,7 +115,7 @@ struct ModelRequestPicker: View {
 
     init(review: ModelReview, decisions: ModelDecisionState) {
         self.decisions = decisions
-        _drafts = State(initialValue: ModelPickerDraft(review))
+        _drafts = State(initialValue: decisions.draft(for: review))
         _activeID = State(initialValue: review.request.items.first?.id)
     }
 
@@ -125,7 +133,7 @@ struct ModelRequestPicker: View {
             if case .closed(let message) = status, !sending {
                 VStack(spacing: 16) {
                     AstraIcon("inbox", size: 32)
-                    Text(verbatim: message).font(.headline).accessibilityIdentifier("model-outcome")
+                    Text(verbatim: message).font(.astra(.headline)).accessibilityIdentifier("model-outcome")
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle())
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -143,9 +151,12 @@ struct ModelRequestPicker: View {
                     ?? updated.request.items.first?.id
             }
         }
+        .font(.astra(.body))
         .padding(20).frame(width: 488, height: 458, alignment: .top)
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         .interactiveDismissDisabled(sending)
+        .astraModalClose(disabled: sending)
+        .onDisappear { decisions.postpone(drafts) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("model-picker")
     }
@@ -154,14 +165,14 @@ struct ModelRequestPicker: View {
         let ready = self.ready
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(request.title).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(request.title).font(.astra(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text(verbatim: "From \(review.sender)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: "From \(review.sender)").font(.astra(.callout)).foregroundStyle(.secondary).lineLimit(1)
             }
             tasks
             if let reason = review.startBlocker {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(request.items.count == 1 ? "Can’t start this task" : "Can’t start these tasks").font(.headline)
+                    Text(request.items.count == 1 ? "Can’t start this task" : "Can’t start these tasks").font(.astra(.headline))
                     Text(verbatim: reason).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -169,9 +180,10 @@ struct ModelRequestPicker: View {
             } else if !request.options.contains(where: review.available) {
                 ContentUnavailableView {
                     AstraIcon("credentials", size: 32)
-                    Text("No verified models")
+                    Text("No verified models").font(.astra(.headline))
                 } description: {
                     Text("Waiting for available models. You can review your accounts in Settings.")
+                        .font(.astra(.body))
                 }
             } else {
                 results
@@ -181,7 +193,7 @@ struct ModelRequestPicker: View {
                 HStack {
                     Text(pending ? "Delivery is unconfirmed. Check before trying again."
                         : "Waiting for the workspace. Your choices are kept here.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.astra(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button(checking ? "Checking…" : (pending ? "Check delivery" : "Retry")) {
                         checking = true
                         Task {
@@ -192,7 +204,7 @@ struct ModelRequestPicker: View {
                 }
             } else if needsReview && !sending && review.startBlocker == nil {
                 Text("The request changed. Review the latest choices and try again.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.astra(.callout)).foregroundStyle(.secondary)
             }
             HStack {
                 Button(request.items.count == 1 ? "Cancel task" : "Cancel tasks", role: .destructive) {
@@ -230,7 +242,7 @@ struct ModelRequestPicker: View {
                 .onChange(of: activeID) { _, id in if let id { proxy.scrollTo(id) } }
             }
             if let reason = drafts.changes[active.id]?.prompt ?? review.prompt(for: active, choice: drafts[active.id]) {
-                Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
+                Text(verbatim: reason).font(.astra(.callout)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -250,7 +262,7 @@ struct ModelRequestPicker: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: title).fontWeight(.medium).truncationMode(.middle)
                         Text(verbatim: option.map { $0.displayName + " · " + $0.provider.capitalized } ?? review.roleAndMatch(for: item))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.astra(.caption)).foregroundStyle(.secondary)
                     }.lineLimit(1)
                     Spacer(minLength: 2)
                 }
@@ -270,7 +282,9 @@ struct ModelRequestPicker: View {
                         }
                     }
                 } label: {
-                    AstraIcon("sliders-horizontal")
+                    // AppKit extracts this image when bridging the menu.
+                    // A native symbol follows the control’s size and tint.
+                    Image(systemName: "slider.horizontal.3").imageScale(.small)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("Model options for \(title)")
@@ -286,11 +300,11 @@ struct ModelRequestPicker: View {
                         Text(ModelChoice.effortName(effort)).tag(Optional(effort))
                     }
                 }
-                .pickerStyle(.menu).fixedSize()
+                .font(.astra(.body)).pickerStyle(.menu).fixedSize()
                 .accessibilityLabel("Effort for \(title)")
             }
         }
-        .padding(.horizontal, 10).frame(height: 50)
+        .padding(.horizontal, 10).frame(minHeight: 50)
         .background(current ? AstraStyle.selection : AstraStyle.card, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(current ? AstraStyle.muted : AstraStyle.line))
     }
@@ -301,7 +315,7 @@ struct ModelRequestPicker: View {
             HStack {
                 AstraIcon("search").foregroundStyle(AstraStyle.muted)
                 TextField("Search models or providers", text: $query)
-                    .textFieldStyle(.plain).focused($searching)
+                    .font(.astra(.body)).textFieldStyle(.plain).focused($searching)
                     .accessibilityIdentifier("model-search")
                     .onAppear { searching = true }
                     .onChange(of: query) { _, _ in cursor = 0 }
@@ -342,9 +356,12 @@ struct ModelRequestPicker: View {
         let selected = drafts[active.id]?.optionID == option.id
         return Button { pick(option) } label: {
             HStack {
+                if let provider = ChatHarness(rawValue: option.provider) {
+                    ProviderMark(provider: provider)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: option.displayName).fontWeight(.medium)
-                    Text(verbatim: review.detail(option)).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: option.displayName).font(.astra(.body, weight: .medium))
+                    Text(verbatim: review.detail(option)).font(.astra(.caption)).foregroundStyle(.secondary)
                 }.fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if selected { AstraIcon("check") }

@@ -5,7 +5,7 @@ import SwiftUI
     private var store: ReviewGroupsStore { context.workspace.reviewGroups }
 
     var body: some View {
-        let ready = store.groups.filter { store.status($0)?.ready == true }.count
+        let ready = store.groups.filter { store.displayedStatus($0)?.ready == true }.count
         let offline = context.stale || store.storageKey == nil
         let summary = store.damaged ? "Unavailable" : (offline ? "Offline" : "\(ready) of \(store.groups.count) ready")
         Group {
@@ -27,7 +27,7 @@ import SwiftUI
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(store.groups) { group in
-                            groupRow(group, progress: store.status(group))
+                            groupRow(group, progress: store.displayedStatus(group))
                         }
                         Button { inspect(nil) } label: {
                             HStack(spacing: 5) {
@@ -56,7 +56,7 @@ import SwiftUI
                 }
                 HStack(spacing: 6) {
                     WidgetSymbol(ready ? .review : (progress?.unavailable == true ? .warning : .pending), label: action)
-                    Text(action).font(.callout)
+                    Text(action).font(.astra(.callout))
                 }
                 .padding(.horizontal, ready ? 8 : 0)
                 .frame(minHeight: 26)
@@ -99,19 +99,20 @@ import SwiftUI
     @State private var editing = false
     @State private var selection = Set<ReviewPin>()
     @State private var problem = false
+    @State private var updating = false
     @State private var search = ""
     private var store: ReviewGroupsStore { workspace.reviewGroups }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(group.map { "Review group " + $0.code } ?? "New review group").font(.headline)
+                Text(group.map { "Review group " + $0.code } ?? "New review group").font(.astra(.headline))
                 Spacer()
                 AstraIconButton("Close review group", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if store.storageKey != key || !store.isEnabled || workspace.store.isStale {
+                    if store.storageKey != key || !store.isEnabled || !workspace.store.hasLiveProjection {
                         Text("Reconnect to the original workspace.")
                     } else if let snapshot = workspace.host.snapshot {
                         if let group, !store.groups.contains(where: { $0.id == group.id && $0.pins == group.pins }) {
@@ -120,7 +121,7 @@ import SwiftUI
                                   store.destination(for: noticeRoute)?.id != group.id {
                             changed
                         } else if let group, !editing {
-                            if let progress = store.status(group) {
+                            if let progress = store.displayedStatus(group) {
                                 Text(progress.label).fontWeight(.semibold)
                                 ReviewComparison(workspace: workspace, group: group, progress: progress, preview: false)
                                 Text("Delivery is recorded per task. Test the results together to check integration.")
@@ -135,12 +136,17 @@ import SwiftUI
                                 AstraIconButton("Refresh group delivery status", icon: "refresh") { store.refresh() }
                                 AstraIconButton("Open Inbox", icon: "inbox") { close(); workspace.showInbox() }
                             }
-                            Button("Remove group", role: .destructive) { store.remove(group); close() }
+                            Button("Remove group", role: .destructive) {
+                                guard !workspace.store.isStale else { updating = true; return }
+                                store.remove(group)
+                                close()
+                            }
                                 .help("Remove the group and keep its tasks")
                                 .accessibilityLabel("Remove review group \(group.code)")
                         } else {
                             picker(snapshot)
                         }
+                        if updating { Text("Activity is updating. Review the group and try again.") }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -175,6 +181,8 @@ import SwiftUI
             Button("Remove unavailable selections") { selection = valid }
         }
         Button("Save group (\(valid.count))") {
+            guard !workspace.store.isStale else { updating = true; return }
+            updating = false
             let selected = options.map { ReviewPin($0.target) }.filter(valid.contains)
             if store.save(selected, replacing: group, in: key) { close() }
             else { problem = true }
@@ -223,7 +231,7 @@ import SwiftUI
                         if !preview {
                             Text(result.read ? "Read" : "Unread").foregroundStyle(.secondary)
                             Text(verbatim: result.evidenceID ?? "").textSelection(.enabled)
-                                .font(.caption.monospaced()).foregroundStyle(.secondary)
+                                .font(.astra(.caption)).foregroundStyle(.secondary)
                         }
                     }
                     if let agent {

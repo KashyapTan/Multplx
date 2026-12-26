@@ -259,7 +259,7 @@ impl State {
             _ => return Ok(()),
         };
         self.check(target).map_err(|e| e.1)?;
-        if target.conversation_id == MAIN {
+        if target.is_main() {
             return Err("Choose a child assignment in Tasks.".into());
         }
         match command {

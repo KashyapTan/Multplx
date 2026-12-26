@@ -57,9 +57,13 @@ private actor MultiPeer: NativeHostTransport {
                 if installed[index].canRetryPrivateLogin { providers[index]["can_retry_private_login"] = true }
                 providers[index]["account_display"] = installed[index].accountDisplay
                 if previewed.contains(installed[index].id) {
+                    let display: String = switch installed[index].id {
+                    case "claude": "a…@e… · Claude · team"
+                    case "codex": "c…@e… · Personal · plus"
+                    default: "b…@e…"
+                    }
                     providers[index]["preview"] = ["account": "account-1", "verified_at_ms": 1,
-                                                     "account_display": installed[index].id == "claude" ?
-                                                        "a…@e… · Claude · team" : "b…@e…"]
+                                                     "account_display": display, "organization": "Fixture Group"]
                 }
             }
             data["providers"] = providers
@@ -237,13 +241,10 @@ struct MultiProviderTests {
         let peer = MultiPeer([claude, cursor])
         let host = await start(peer)
         let snapshot = try #require(host.snapshot)
-        var item = TaskCreationItem.suggested(snapshot)
-        #expect(item.provider.isEmpty)
-        item.text = "Look for regressions"
-        item.provider = "cursor"
-        #expect(item.issue(in: snapshot) != nil)
-        item.provider = "claude"
-        #expect(item.issue(in: snapshot) == nil)
+        let eligible = snapshot.providers.filter { !$0.models(for: "researcher").isEmpty }
+        #expect(eligible.map(\.id) == ["claude"])
+        #expect(cursor.models(for: "researcher").isEmpty)
+        #expect(claude.models(for: "researcher") == ["sonnet"])
         var duplicate = snapshot
         duplicate.providers.append(unavailable)
         #expect(throws: NativeHostError.self) { try duplicate.validate() }
@@ -531,8 +532,7 @@ struct MultiProviderTests {
         let choice = try #require(current.providerOptions.first { $0.id == .cursor }?.firstChoice)
         #expect(defaults.providerOptions.compactMap(\.firstChoice) == [choice])
         #expect(review.permits(choice, permission: .readOnly, host: host))
-        let item = TaskCreationItem(text: "Check the release", provider: "cursor", model: choice.model)
-        #expect(item.issue(in: initial) == nil)
+        #expect(initial.providers.first { $0.id == "cursor" }?.models(for: "researcher").contains(choice.model) == true)
 
         let account = try #require(connections.displayedAccount(.cursor))
         await connections.changePlan(account, approved: false)
@@ -542,7 +542,7 @@ struct MultiProviderTests {
         #expect(current.providerOptions.allSatisfy { $0.firstChoice == nil })
         #expect(defaults.providerOptions.allSatisfy { $0.firstChoice == nil })
         let locked = try #require(host.snapshot)
-        #expect(item.issue(in: locked) != nil)
+        #expect(locked.providers.first { $0.id == "cursor" }?.models(for: "researcher").isEmpty == true)
         await #expect(throws: NativeHostError.self) {
             try await review.save(choice, permission: .readOnly, allowEditing: false, host: host)
         }
@@ -564,8 +564,7 @@ struct MultiProviderTests {
         let review = try #require(connections.reviewSignOut(.cursor))
         #expect(declined.models(for: "researcher").isEmpty)
         let snapshot = try #require(host.snapshot)
-        let item = TaskCreationItem(text: "Review", provider: "cursor", model: "auto")
-        #expect(item.issue(in: snapshot) != nil)
+        #expect(snapshot.providers.first { $0.id == "cursor" }?.models(for: "researcher").isEmpty == true)
         declined.account = "other"
         await peer.revise([declined])
         await host.refresh()
@@ -604,6 +603,89 @@ struct MultiProviderTests {
         await host.refresh()
         #expect(controller.canSend(main))
         #expect(await peer.changes.isEmpty)
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func multiProviderWelcomeSwitchesWithoutTransferringConsent(scheme: ColorScheme) async throws {
+        let profiles = ChatHarness.allCases.map {
+            NativeProviderInfo(id: $0.rawValue, state: "installed", version: $0.minimumRelease, supportsCLILogin: true)
+        }
+        let peer = MultiPeer(profiles, main: "claude", authenticated: true)
+        let host = await start(peer)
+        let connections = ProviderConnections(open: { _ in Issue.record("Unexpected browser"); return false })
+        connections.bind(host: host)
+        var skipped = 0
+        let pane = ProviderWelcomePane(connections: connections, onSkip: { skipped += 1 },
+                                       onReady: { Issue.record("Consent required") })
+        let view = HostedView(pane.environment(\.accessibilityEnabled, true).environment(\.colorScheme, scheme),
+                              width: scheme == .dark ? 360 : 680, height: 780)
+        defer { view.close() }
+        func button(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id && $0.isEnabled }
+        }
+        func checkProviderLabels(except primary: ChatHarness) throws {
+            for extra in ChatHarness.allCases where extra != primary {
+                let option = try #require(button("provider-add-" + extra.rawValue))
+                #expect(option.label == extra.packageName)
+                #expect(view.displayedText(connections.setup(for: extra).title) == nil)
+            }
+            let text = view.widgetElements().flatMap { [$0.label, $0.value] }
+            for privateField in ["account-1", "…@e…", "Claude Team", "Plan Plus", "Workspace Personal", "Fixture Group"] {
+                #expect(!text.contains { $0.contains(privateField) })
+            }
+        }
+        try await view.wait(for: "three reviewed accounts") {
+            ChatHarness.allCases.allSatisfy { connections.setup(for: $0).canConnectTogether } &&
+                button("provider-add-cursor") != nil
+        }
+        try checkProviderLabels(except: .claude)
+        try #require(button("provider-add-cursor")).press()
+        try await view.wait(for: "explicit batch selection") { button("provider-connect-selected") != nil }
+        try checkProviderLabels(except: .claude)
+        for provider in [ChatHarness.cursor, .codex, .claude] {
+            let selector = try #require(button("provider-select-" + provider.rawValue))
+            let frame = view.host.convert(view.window.convertFromScreen(try #require(selector.frame)), from: nil)
+            #expect(view.host.bounds.contains(frame))
+            try selector.press()
+            try await view.wait(for: "individual action for " + provider.packageName) {
+                button("chat-connect")?.label == "Connect " + provider.packageName
+            }
+            #expect(button("provider-connect-selected") == nil)
+            try checkProviderLabels(except: provider)
+        }
+        try #require(button("provider-setup-later")).press()
+        try await view.wait(for: "skip setup") { skipped == 1 }
+        #expect(await peer.changes.isEmpty)
+    }
+
+    @Test func multiProviderWelcomeReviewsFailedAccountWithoutReplayingSuccessfulConnection() async throws {
+        let profiles = [ChatHarness.claude, .cursor].map {
+            NativeProviderInfo(id: $0.rawValue, state: "installed", version: $0.minimumRelease, supportsCLILogin: true)
+        }
+        let peer = MultiPeer(profiles, main: "claude", authenticated: true)
+        let host = await start(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let view = HostedView(ProviderWelcomePane(connections: connections, onSkip: { Issue.record("Unexpected skip") },
+                                                  onReady: { Issue.record("Cursor plan is still pending") })
+            .environment(\.accessibilityEnabled, true), width: 540, height: 780)
+        defer { view.close() }
+        try await view.wait(for: "two verified accounts") {
+            connections.setup(for: .claude).canConnectTogether && connections.setup(for: .cursor).canConnectTogether
+        }
+        await peer.refuseNextCLI("Certificate unavailable")
+        connections.connectSelected([connections.setup(for: .claude), connections.setup(for: .cursor)])
+        try await view.wait(for: "failure review and separate plan decision") {
+            let ids = Set(view.widgetElements().filter(\.isEnabled).map(\.id))
+            return ids.contains("provider-review-claude") && ids.contains("provider-cursor-plan-on")
+        }
+        try #require(view.widgetElements().first { $0.id == "provider-review-claude" }).press()
+        try await view.wait(for: "back to the unconnected account") {
+            connections.reviewedProviders.isEmpty && view.widgetElements().contains { $0.id == "provider-select-claude" }
+        }
+        #expect(connections.status(.cursor) == .planReview)
+        #expect(await peer.changes == ["connect", "connect"])
+        #expect(await peer.selections == ["claude", "cursor"])
     }
 
     @Test func multiProviderWelcomeRequiresExplicitOptInAndSeparatePlanApproval() async throws {

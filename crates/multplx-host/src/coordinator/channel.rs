@@ -163,7 +163,7 @@ impl Tree {
         check_text(text)?;
         check_id(id)?;
         let source = self.node(actor)?;
-        let event_id = key("fact", &[&actor.home_id, kind, id]);
+        let event_id = key("fact", &[actor.lease_id(), kind, id]);
         if let Some(prior) = self.events.get(&event_id) {
             if !same_assignment(&prior.origin, actor)
                 || prior.envelope.summary != text
@@ -181,7 +181,7 @@ impl Tree {
             message_id: event_id.clone(),
             task_id: actor.task_id.clone(),
             task_home: task.and_then(|t| t.owner_home.clone()),
-            parent_home: parent.map(|p| p.home_id.clone()),
+            parent_home: parent.map(|p| p.lease_id().to_owned()),
             attempt: task.and_then(|t| t.attempt.clone()),
             parent_id: source.parent.clone(),
             sender: actor.conversation_id.clone(),
@@ -224,7 +224,7 @@ impl Tree {
                 }
             }
             hops.push(Receipt {
-                home: node.target.home_id.clone(),
+                home: node.target.lease_id().to_owned(),
                 cursor: node.inbox.received.len() as u64,
                 epoch: node.target.epoch,
                 disposition: if hops.is_empty() {
@@ -270,7 +270,7 @@ impl Tree {
                 if event.kind != "done"
                     || event.automatic_wake != Some(true)
                     || event.message_id
-                        != key("fact", &[&child.home_id, "done", &event.correlation_id])
+                        != key("fact", &[child.lease_id(), "done", &event.correlation_id])
                     || !same_assignment(child, &fact.origin)
                     || self.parent(child).ok()? != Some(parent)
                     || !self.delivered(child).ok()?
@@ -279,13 +279,13 @@ impl Tree {
                     || event
                         .validate_current(task, &child.conversation_id, &parent.conversation_id)
                         .is_err()
-                    || receipt.home != parent.home_id
+                    || receipt.home != parent.lease_id()
                     || node
                         .inbox
                         .received
                         .get(receipt.cursor.checked_sub(1)? as usize)?
                         != &event.message_id
-                    || *id != key("notice", &[&child.home_id, &event.correlation_id])
+                    || *id != key("notice", &[child.lease_id(), &event.correlation_id])
                     || node.inbox.waits.values().any(|w| {
                         same_assignment(&w.target, parent) && w.trigger == event.correlation_id
                     })
@@ -411,9 +411,31 @@ impl Tree {
         }
     }
 
+    /// History needs counts, never copies of a hidden question's text or
+    /// choices. The host also checks the reporting route for each origin.
+    pub(crate) fn unanswered(&self, cid: &str) -> usize {
+        let Some(node) = self
+            .nodes
+            .get(cid)
+            .filter(|node| node.live_inbox().is_some())
+        else {
+            return 0;
+        };
+        node.inbox
+            .questions
+            .values()
+            .filter(|q| q.answer.is_none() && same_assignment(&q.original, &node.target))
+            .count()
+    }
+
     pub fn questions(&self) -> Vec<Question> {
+        self.questions_matching(|_| true)
+    }
+
+    pub(crate) fn questions_matching(&self, includes: impl Fn(&Target) -> bool) -> Vec<Question> {
         self.nodes
             .values()
+            .filter(|node| !node.inbox.questions.is_empty() && includes(&node.target))
             .flat_map(|node| {
                 node.inbox
                     .questions
@@ -446,7 +468,7 @@ impl Tree {
         {
             return Err("decision already accepted".into());
         }
-        let correlation = key("answer", &[&target.home_id, question_id, request_id]);
+        let correlation = key("answer", &[target.lease_id(), question_id, request_id]);
         let result = message(
             correlation.clone(),
             format!("Decision for {question_id}. Reply using correlation {correlation}.\n{text}"),
@@ -584,7 +606,7 @@ impl Tree {
                     due.push((
                         node.target.clone(),
                         message(
-                            key("deadline", &[&node.target.home_id, id]),
+                            key("deadline", &[node.target.lease_id(), id]),
                             format!(
                                 "The wait for {} {cause}. Inspect current evidence.",
                                 wait.trigger
@@ -609,6 +631,20 @@ pub(crate) struct DecisionLinks<'a> {
 }
 
 impl Tree {
+    /// Only ordinary questions have a durable answer. Match the immutable
+    /// origin, even after the current owner or assignment has changed.
+    pub(crate) fn saved_answer(&self, asked: &Wake) -> Option<&str> {
+        let node = self.nodes.get(&asked.origin.conversation_id)?;
+        let record = node.inbox.questions.get(&asked.envelope.correlation_id)?;
+        if asked.envelope.kind != "question"
+            || asked.origin != record.original
+            || asked.envelope.summary != record.question
+        {
+            return None;
+        }
+        Some(&record.answer.as_ref()?.text)
+    }
+
     /// Look up the original immutable relay keys, including on a historical
     /// revision. A question ID alone is only unique within its task home.
     pub(crate) fn decision_links(&self, decision: &Wake) -> Option<DecisionLinks<'_>> {
@@ -619,7 +655,7 @@ impl Tree {
         let answer = record.answer.as_ref()?;
         let fact = |kind: &str, correlation: &str| {
             self.events
-                .get(&key("fact", &[&origin.home_id, kind, correlation]))
+                .get(&key("fact", &[origin.lease_id(), kind, correlation]))
                 .filter(|w| {
                     same_assignment(&w.origin, origin)
                         && w.envelope.kind == kind

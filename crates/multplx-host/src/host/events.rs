@@ -4,6 +4,7 @@ use super::*;
 mod outcomes;
 mod projection;
 mod records;
+mod tasks;
 use crate::coordinator::{Wake, key, same_assignment};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -52,6 +53,8 @@ struct Prompt {
     id: String,
     text: String,
     requested_ns: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<crate::protocol::ReviewReason>,
     #[serde(default, deserialize_with = "read_choice")]
     choice: Option<(PermissionChoice, u64)>,
     resolved_ms: Option<u64>,
@@ -88,7 +91,7 @@ fn permission_id(target: &Target, id: &str) -> String {
     key(
         "permission",
         &[
-            &target.home_id,
+            target.lease_id(),
             &target.attempt_id,
             &target.execution_id,
             target.turn_id.as_deref().unwrap_or_default(),
@@ -107,8 +110,17 @@ impl History {
 
     pub(super) fn issue(&mut self, t: &Target, id: &str, author: Reporter) {
         self.issues
-            .entry(key("issue", &[&t.home_id, id]))
+            .entry(key("issue", &[t.lease_id(), id]))
             .or_insert(author);
+    }
+
+    fn reporter(&self, fact: &Wake) -> Option<Reporter> {
+        self.issues
+            .get(&key(
+                "issue",
+                &[fact.origin.lease_id(), &fact.envelope.correlation_id],
+            ))
+            .copied()
     }
 
     pub(super) fn turn(&mut self, t: &Target, parent: Option<&str>, stage: Stage, denied: bool) {
@@ -116,7 +128,7 @@ impl History {
             Stage::Started => "start",
             Stage::Settled(_) => "end",
         };
-        let id = key(phase, &[&t.home_id, &t.attempt_id, &t.execution_id]);
+        let id = key(phase, &[t.lease_id(), &t.attempt_id, &t.execution_id]);
         self.turns.entry(id).or_insert_with(|| Turn {
             origin: t.clone(),
             parent: parent.map(str::to_owned),
@@ -127,12 +139,13 @@ impl History {
     }
 
     pub(super) fn completed_turn(&self, t: &Target) -> bool {
-        let id = key("end", &[&t.home_id, &t.attempt_id, &t.execution_id]);
+        let id = key("end", &[t.lease_id(), &t.attempt_id, &t.execution_id]);
         self.turns.get(&id).is_some_and(|turn| {
             same_assignment(&turn.origin, t)
                 && turn.origin.execution_id == t.execution_id
                 && turn.origin.session_id == t.session_id
                 && turn.origin.turn_id.is_some()
+                && (t.turn_id.is_none() || turn.origin.turn_id == t.turn_id)
                 && !turn.denied
                 && matches!(turn.stage, Stage::Settled(Some(Outcome::Completed)))
         })
@@ -153,12 +166,14 @@ impl History {
                     id: q.id.clone(),
                     text: q.text.clone(),
                     requested_ns: None,
+                    reason: None,
                     choice: None,
                     resolved_ms: None,
                 });
         }
     }
 
+    #[cfg(test)]
     pub(super) fn permission(
         &mut self,
         t: &Target,
@@ -166,9 +181,20 @@ impl History {
         text: &str,
         parent: Option<&str>,
     ) -> Result<bool, String> {
+        self.permission_with_reason(t, id, text, parent, None)
+    }
+
+    pub(super) fn permission_with_reason(
+        &mut self,
+        t: &Target,
+        id: &str,
+        text: &str,
+        parent: Option<&str>,
+        reason: Option<crate::protocol::ReviewReason>,
+    ) -> Result<bool, String> {
         let k = permission_id(t, id);
         if let Some(p) = self.permissions.get(&k) {
-            if p.origin != *t || p.text != text || p.resolved_ms.is_some() {
+            if p.origin != *t || p.text != text || p.reason != reason || p.resolved_ms.is_some() {
                 return Err("Conflicting provider permission identity.".into());
             }
             return Ok(false);
@@ -181,6 +207,7 @@ impl History {
                 id: id.into(),
                 text: text.into(),
                 requested_ns: Some(observed_ns()),
+                reason,
                 choice: None,
                 resolved_ms: None,
             },
@@ -249,11 +276,12 @@ impl History {
     }
 }
 
-fn in_scope(scope: Option<&Target>, origin: &Target) -> bool {
-    scope.is_none_or(|s| s.conversation_id == origin.conversation_id)
-}
-
 impl State {
+    fn in_scope(&self, scope: Option<&Target>, origin: &Target) -> bool {
+        self.in_selected_session(&origin.conversation_id)
+            && scope.is_none_or(|s| s.conversation_id == origin.conversation_id)
+    }
+
     fn bound(&self, origin: &Target) -> Option<&Target> {
         let t = &self.chats.get(&origin.conversation_id)?.agent.target;
         (same_assignment(t, origin) && !matches!(self.tree.state(t).ok()?, "cancelled" | "retired"))
@@ -263,14 +291,21 @@ impl State {
     // Ordinary answers require a new turn. Provider decisions instead
     // belong to an existing live turn and remain available to resolve it.
     pub(super) fn inbox_questions(&self) -> Vec<Question> {
-        let mut questions = self.tree.questions();
+        self.session_questions(self.selected_session())
+    }
+
+    pub(super) fn session_questions(&self, session: &str) -> Vec<Question> {
+        let includes = |t: &Target| self.session_of(&t.conversation_id) == Some(session);
+        let mut questions = self.tree.questions_matching(includes);
         for q in &mut questions {
             if q.status == "pending" && self.check_reporting_route(&q.target).is_err() {
                 q.status = "unavailable".into();
             }
         }
         for chat in self.chats.values() {
-            questions.extend(chat.permissions.iter().cloned());
+            if !chat.permissions.is_empty() && includes(&chat.agent.target) {
+                questions.extend(chat.permissions.iter().cloned());
+            }
         }
         questions
     }
@@ -291,10 +326,25 @@ impl State {
     // The snapshot does not build or sort the feed. The same predicates are
     // used for global, scoped and category-filtered pages.
     pub(super) fn counts(&self, scope: Option<&Target>, questions: &[Question]) -> InboxCounts {
+        self.count_matching(questions, |origin| self.in_scope(scope, origin))
+    }
+
+    // A background actor can inspect its own session while another is open.
+    pub(super) fn session_counts(&self, session: &str, questions: &[Question]) -> InboxCounts {
+        self.count_matching(questions, |origin| {
+            self.session_of(&origin.conversation_id) == Some(session)
+        })
+    }
+
+    fn count_matching(
+        &self,
+        questions: &[Question],
+        includes: impl Fn(&Target) -> bool,
+    ) -> InboxCounts {
         let mut counts = InboxCounts::default();
         for q in questions
             .iter()
-            .filter(|q| in_scope(scope, &q.target) && self.actionable(q))
+            .filter(|q| includes(&q.target) && self.actionable(q))
         {
             if q.kind == "permission" {
                 counts.approvals += 1;
@@ -304,7 +354,7 @@ impl State {
         }
         counts.approvals += self
             .pending_reviews()
-            .filter(|p| in_scope(scope, p.origin))
+            .filter(|p| includes(p.origin))
             .count();
         counts.unread_results = self
             .tree
@@ -312,7 +362,7 @@ impl State {
             .filter(|f| {
                 let e = &f.envelope;
                 e.kind == "done"
-                    && in_scope(scope, &f.origin)
+                    && includes(&f.origin)
                     && !self.history.markers.contains_key(&e.message_id)
                     && e.artifact.as_ref().is_some_and(|id| {
                         self.tree.verified(&f.origin, id)
@@ -323,6 +373,43 @@ impl State {
             })
             .count();
         counts
+    }
+
+    // Refreshes and read markers must not make a dormant session look new.
+    // Use only observed activity, including replies and background approvals.
+    pub(super) fn project_session_dates(&self, sessions: &mut BTreeMap<&str, WorkspaceSession>) {
+        // A page may cover only a small fraction of the historical roots.
+        // Avoid parsing every RFC 3339 stamp when its row cannot be shown.
+        for fact in self.tree.facts() {
+            if let Some(id) = self.session_of(&fact.origin.conversation_id)
+                && let Some(session) = sessions.get_mut(id)
+                && let Some(ms) = fact_stamp_ns(fact).and_then(timestamp_ms)
+            {
+                session.updated_at_ms = session.updated_at_ms.max(ms);
+            }
+        }
+        let mut observe = |origin: &Target, timestamp: Option<u64>| {
+            if let Some(ms) = timestamp
+                && let Some(id) = self.session_of(&origin.conversation_id)
+                && let Some(session) = sessions.get_mut(id)
+            {
+                session.updated_at_ms = session.updated_at_ms.max(ms);
+            }
+        };
+        for turn in self.history.turns.values() {
+            observe(&turn.origin, Some(turn.observed_ns / 1_000_000));
+        }
+        for prompt in self.history.permissions.values() {
+            let requested = prompt.requested_ns.map(|ns| ns / 1_000_000);
+            let decided = prompt.choice.map(|(_, ns)| ns / 1_000_000);
+            observe(
+                &prompt.origin,
+                requested.max(decided).max(prompt.resolved_ms),
+            );
+        }
+        for review in self.application_reviews() {
+            observe(review.origin, review.created_at_ms().max(review.time_ms));
+        }
     }
 
     fn task(&self, t: &Target) -> Result<EventTask, String> {
@@ -343,7 +430,13 @@ impl State {
                 .is_some_and(|id| self.tree.verified(t, id)),
             delivered: self.tree.delivered(t)?,
             evidence_id,
-            dependencies: self.tree.pinned_dependencies(t)?.to_vec(),
+            dependencies: self
+                .tree
+                .pinned_dependencies(t)?
+                .iter()
+                .filter(|pin| self.same_session(t, pin))
+                .cloned()
+                .collect(),
         })
     }
 }
@@ -368,6 +461,16 @@ struct Entry<'a> {
     stamp_ns: Option<i128>,
 }
 
+fn timestamp_ms(ns: i128) -> Option<u64> {
+    u64::try_from(ns / 1_000_000).ok()
+}
+
+fn fact_stamp_ns(fact: &Wake) -> Option<i128> {
+    OffsetDateTime::parse(&fact.envelope.created_at, &Rfc3339)
+        .ok()
+        .map(|dt| dt.unix_timestamp_nanos())
+}
+
 impl<'a> Entry<'a> {
     fn fact(f: &'a Wake) -> Self {
         use EventCategory::*;
@@ -388,15 +491,12 @@ impl<'a> Entry<'a> {
             "final-disposition" if e.summary == "Retired" => ("retirement", Activity),
             _ => ("note", Activity),
         };
-        let stamp = OffsetDateTime::parse(&e.created_at, &Rfc3339)
-            .ok()
-            .map(|dt| dt.unix_timestamp_nanos());
         Self {
             id: e.message_id.clone(),
             source: Source::Fact(f),
             kind,
             category,
-            stamp_ns: stamp,
+            stamp_ns: fact_stamp_ns(f),
         }
     }
 
@@ -416,12 +516,12 @@ impl State {
         let facts = self
             .tree
             .facts()
-            .filter(move |f| in_scope(scope, &f.origin))
+            .filter(move |f| self.in_scope(scope, &f.origin))
             .map(Entry::fact);
         let assignments = self
             .tree
             .assignments()
-            .filter(move |(t, _)| in_scope(scope, t))
+            .filter(move |(t, _)| self.in_scope(scope, t))
             .map(|(t, ms)| Entry {
                 id: key("assignment", &[&t.home_id]),
                 source: Source::Assignment(t),
@@ -433,7 +533,7 @@ impl State {
             .history
             .permissions
             .iter()
-            .filter(move |(_, p)| in_scope(scope, &p.origin))
+            .filter(move |(_, p)| self.in_scope(scope, &p.origin))
             .flat_map(|(id, p)| {
                 let request = Entry {
                     id: id.clone(),
@@ -454,7 +554,7 @@ impl State {
             .history
             .turns
             .iter()
-            .filter(move |(_, t)| in_scope(scope, &t.origin))
+            .filter(move |(_, t)| self.in_scope(scope, &t.origin))
             .map(|(id, t)| Entry {
                 id: id.clone(),
                 source: Source::Turn(t),
@@ -464,13 +564,13 @@ impl State {
             });
         let proposals = self
             .application_reviews()
-            .filter(move |review| in_scope(scope, review.origin))
+            .filter(move |review| self.in_scope(scope, review.origin))
             .map(|review| Entry {
                 id: key("application", &[review.id]),
                 source: Source::Application(review),
                 kind: "application",
                 category: EventCategory::Permission,
-                stamp_ns: review.time_ms.map(|ms| i128::from(ms) * 1_000_000),
+                stamp_ns: review.created_at_ms().map(|ms| i128::from(ms) * 1_000_000),
             });
         facts
             .chain(assignments)
@@ -500,7 +600,10 @@ impl State {
             limit,
             selected,
         } = window;
-        if !scoped && target.conversation_id != MAIN {
+        if !self.in_selected_session(&target.conversation_id) {
+            return Err(Fault("stale_target", "Reload the event list.".into()));
+        }
+        if !scoped && target.conversation_id != self.selected_session() {
             return Err(Fault(
                 "invalid_state",
                 "Global events require the main conversation.".into(),
@@ -513,7 +616,11 @@ impl State {
         let questions = self.inbox_questions();
         let mut page = EventPage {
             owner_id: target.owner_id.clone(),
-            home_id: self.chats[MAIN].agent.target.home_id.clone(),
+            home_id: self.chats[self.selected_session()]
+                .agent
+                .target
+                .home_id
+                .clone(),
             cursor,
             counts: self.counts(scope, &questions),
             events: Vec::new(),
@@ -525,29 +632,19 @@ impl State {
             .entries(scope)
             .filter(|e| category.is_none_or(|c| c == e.category))
             .collect();
-        // An older approval, including an untimed legacy request, must
-        // remain reachable ahead of a stream of progress and turn events.
-        let pending: std::collections::BTreeSet<_> = questions
-            .iter()
-            .filter(|q| q.kind == "permission" && self.actionable(q))
-            .map(|q| permission_id(&q.target, &q.id))
-            .collect();
-        let priority = |e: &Entry<'_>| match e.source {
-            Source::Application(review) => review.pending(),
-            Source::Permission(_) => pending.contains(&e.id),
-            _ => false,
-        };
-        entries.sort_unstable_by(|a, b| {
-            priority(b)
-                .cmp(&priority(a))
-                .then_with(|| b.stamp_ns.cmp(&a.stamp_ns))
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        // Keep chronological order across categories and approval state changes.
+        // Legacy events with unknown times sort last and remain addressable.
+        entries.sort_unstable_by(|a, b| b.stamp_ns.cmp(&a.stamp_ns).then_with(|| b.id.cmp(&a.id)));
         let prefix = key(
             "page",
             &[
                 &page.home_id,
-                if scoped { &target.home_id } else { "global" },
+                self.selected_session(),
+                if scoped {
+                    &target.conversation_id
+                } else {
+                    "global"
+                },
                 &format!("{category:?}"),
             ],
         );
@@ -673,7 +770,7 @@ impl Host {
                 marker,
                 ..
             } => {
-                if target.conversation_id != MAIN {
+                if target.conversation_id != state.selected_session() {
                     return Err(Fault(
                         "invalid_state",
                         "Use the main conversation to mark events.".into(),

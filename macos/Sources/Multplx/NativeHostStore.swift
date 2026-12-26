@@ -11,9 +11,29 @@ import HostBridge
     let graphVisibility = AgentGraphVisibility()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
-    private(set) var snapshot: NativeHostSnapshot?
-    private(set) var problem: NativeHostError?
-    private(set) var draining = false
+    private(set) var snapshot: NativeHostSnapshot? {
+        didSet {
+            // Keep controls which only need liveness off the broad snapshot
+            // dependency. Re-evaluate once at publication, not per button.
+            let projection: HostControlState
+            if let snapshot, snapshot.readOnly {
+                projection = .readOnly
+            } else if let snapshot, snapshot.main != nil,
+                      snapshot.service == "foreground" || snapshot.service == "background" {
+                projection = .ready
+            } else {
+                projection = .unavailable
+            }
+            if projection != projectionState { projectionState = projection }
+            #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+            RenderTrace.event("Snapshot published", value: snapshot?.cursor ?? 0)
+            traceReadiness()
+            #endif
+        }
+    }
+    private var projectionState: HostControlState = .unavailable
+    private(set) var problem: NativeHostError? { didSet { traceReadiness() } }
+    private(set) var draining = false { didSet { traceReadiness() } }
     private(set) var connectionState: HostConnectionState = .starting
     private(set) var lastObservation: Date?
     private(set) var diagnostics: [HostDiagnostic] = []
@@ -28,9 +48,17 @@ import HostBridge
     @ObservationIgnored private var wake = UUID()
     @ObservationIgnored private var needsProjection = false
     @ObservationIgnored private var openingCursor: (owner: String, cursor: UInt64)?
-    private var expectedCursor: UInt64 = 0
-    private var connected = false
-    private var revalidating = false
+    private var expectedCursor: UInt64 = 0 {
+        didSet {
+            #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+            guard oldValue != expectedCursor else { return }
+            RenderTrace.event("Expected cursor", value: expectedCursor)
+            traceReadiness()
+            #endif
+        }
+    }
+    private var connected = false { didSet { traceReadiness() } }
+    private var revalidating = false { didSet { traceReadiness() } }
     private let cache: NativeHostCache?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var conversationRecovery = ConversationRecovery()
@@ -179,15 +207,78 @@ import HostBridge
 
     /// The last accepted projection remains displayable while a newer cursor
     /// is in flight. Only an exact live turn can be stopped during cursor lag.
-    var hasLiveSnapshot: Bool {
-        guard let snapshot, connected, !draining, !revalidating, problem == nil,
-              !snapshot.readOnly, snapshot.main != nil else { return false }
-        return snapshot.service == "foreground" || snapshot.service == "background"
+    var hasLiveSnapshot: Bool { displayState.isEnabled }
+
+    private var displayState: HostControlState {
+        guard connected else { return .disconnected }
+        guard !draining, !revalidating, problem == nil else { return .unavailable }
+        return projectionState
     }
 
     var isReady: Bool {
         guard hasLiveSnapshot, let snapshot else { return false }
         return snapshot.cursor >= expectedCursor
+    }
+
+    /// Prefer hasLiveSnapshot for views that don't show a synchronization
+    /// indicator. Only those needing the distinction need to observe the cursor.
+    func controlState(available: Bool = true, readOnly: Bool = false,
+                      busy: Bool = false, pending: Bool = false) -> HostControlState {
+        let state = displayState
+        guard state == .ready else { return state }
+        let phase: HostControlState = isReady ? .ready : .synchronizing
+        return phase.applying(available: available, readOnly: readOnly, busy: busy, pending: pending)
+    }
+
+    /// A click may briefly wait for the already scheduled projection. Never
+    /// replay a write or follow a new target. The caller must also re-check
+    /// domain permissions and reviewed data after the wait.
+    func readySnapshot(for target: NativeTarget) async -> NativeHostSnapshot? {
+        guard !Task.isCancelled, hasLiveSnapshot, let reviewed = snapshot,
+              target.ownerID == reviewed.ownerID,
+              reviewed.agents.contains(where: { $0.target == target }) else { return nil }
+        let session = generation
+        let activation = wake
+        if !isReady {
+            guard await waitForProjection() else { return nil }
+        }
+        guard !Task.isCancelled, session == generation, activation == wake,
+              isReady, let current = snapshot, current.homeID == reviewed.homeID,
+              current.main?.id == reviewed.main?.id,
+              current.agents.contains(where: { $0.target == target }) else { return nil }
+        return current
+    }
+
+    /// Every cursor advance schedules a host read. Share its publication
+    /// signal instead of polling or launching one more read for every click.
+    /// A slow transport must not keep an old user intent alive indefinitely.
+    private func waitForProjection() async -> Bool {
+        let token = UUID()
+        let changes = eventChanges(token)
+        let timeout = Task {
+            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
+            stopEventChanges(token)
+        }
+        defer {
+            timeout.cancel()
+            stopEventChanges(token)
+        }
+        for await _ in changes {
+            guard hasLiveSnapshot, !Task.isCancelled else { return false }
+            if isReady { return true }
+        }
+        return false
+    }
+
+    #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+    @ObservationIgnored private var tracedReady: Bool?
+    #endif
+    private func traceReadiness() {
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        guard RenderTrace.active, tracedReady != isReady else { return }
+        tracedReady = isReady
+        RenderTrace.event("Readiness", value: isReady ? 1 : 0)
+        #endif
     }
 
     func recoveredTarget(for original: NativeTarget) -> NativeTarget? {
@@ -273,6 +364,14 @@ import HostBridge
 
     private func readProjection(floor: UInt64) async throws {
         let requestedAfterWake = wake
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        if connected, let delay = RenderTrace.snapshotDelayMS {
+            let session = generation
+            RenderTrace.event("Snapshot delay ms", value: UInt64(delay))
+            try await Task.sleep(for: .milliseconds(delay))
+            guard generation == session, !draining, requestedAfterWake == wake else { return }
+        }
+        #endif
         let id = UUID().uuidString
         let data = try NativeRequest(id: id, operation: connected ? "snapshot" : "hello", payload: NativeEmpty()).bytes()
         let (frame, _) = try await exchange(data, id: id)
@@ -412,6 +511,7 @@ import HostBridge
         case "read_performance": "performance"
         case "read_dependencies": "dependencies"
         case "read_decisions": "decisions"
+        case "read_workspace_sessions": "settings"
         default: nil
         }
         let reading = readType != nil
@@ -484,7 +584,7 @@ import HostBridge
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         let expectedType = readType ?? "receipt"
         let decoded: Reply?
-        if settingsRead && decodeInBackground {
+        if decodeInBackground && (settingsRead || readType == "settings") {
             decoded = await Task.detached(priority: .userInitiated) {
                 try? JSONDecoder().decode(Reply.self, from: response)
             }.value
@@ -541,6 +641,9 @@ import HostBridge
                 guard let self, self.generation == nonce, !self.draining else { return }
                 switch change {
                 case .changed(let owner, let cursor):
+                    #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+                    RenderTrace.event("Host event", value: cursor)
+                    #endif
                     if !self.connected {
                         if self.openingCursor?.owner != owner || cursor > (self.openingCursor?.cursor ?? 0) {
                             self.openingCursor = (owner, cursor)

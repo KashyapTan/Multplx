@@ -69,7 +69,8 @@ struct SettingsSurfaceTests {
 
     private func models(_ host: NativeHostStore, connections: ProviderConnections) -> HostedView<some View> {
         connections.bind(host: host)
-        return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle()),
+        return HostedView(ModelsPane(host: host, connections: connections).buttonStyle(AstraButtonStyle())
+            .environment(\.accessibilityEnabled, true),
                           width: 1080, height: 760)
     }
 
@@ -110,7 +111,7 @@ struct SettingsSurfaceTests {
         let failure = "Couldn’t load model defaults. Check again to retry."
         try await view.wait(for: "model read failure") { view.displayedText(failure) != nil }
         #expect(view.displayedText { $0.contains("private-account") } == nil)
-        try view.click(CGPoint(x: view.host.bounds.maxX - 14, y: 14))
+        try await view.clickButton("Check again")
         try await view.wait(for: "refreshed model list") { view.displayedText(failure) == nil }
         #expect(await peer.operations == ["models", "models"])
         #expect(await peer.workspace.changes.isEmpty)
@@ -129,9 +130,9 @@ struct SettingsSurfaceTests {
         let view = models(host, connections: connections)
         defer { view.close() }
         try await view.wait(for: "providers") { connections.setup.primary != nil && !view.views(NSScrollView.self).isEmpty }
-        let scroll = try #require(view.views(NSScrollView.self).first)
-        let area = scroll.convert(scroll.bounds, to: view.host)
-        try view.click(CGPoint(x: area.maxX - 55, y: area.minY + 58))
+        let guide = try #require(connections.setup.primary)
+        #expect(guide.action == .guide)
+        try await view.clickButton(guide.title)
         try await view.wait(for: "declined consent") { prompts == 1 && connections.active == nil }
         #expect(await peer.changes.isEmpty)
         #expect(connections.status(.codex) == .missing)
@@ -144,12 +145,12 @@ struct SettingsSurfaceTests {
         let view = models(host, connections: connections)
         defer { view.close() }
         try await view.wait(for: "connected provider") { !view.views(NSScrollView.self).isEmpty }
-        let scroll = try #require(view.views(NSScrollView.self).first)
-        let area = scroll.convert(scroll.bounds, to: view.host)
-        // Open details, then use the independent Verify action on the same row.
-        try view.click(CGPoint(x: area.minX + 50, y: area.minY + 60))
-        await Task.yield()
-        try view.click(CGPoint(x: area.maxX - 48, y: area.minY + 60))
+        let account = try #require(view.widgetElements().first { $0.id == "models-details-codex" })
+        #expect(account.value.contains("Connected"))
+        #expect(!account.value.contains("Plan") && !account.value.contains("@"))
+        #expect(!view.widgetElements().contains { $0.id == "models-provider-codex" })
+        try await view.clickButton("Codex account details")
+        try await view.clickButton("Verify Codex")
         try await view.wait(for: "verified usage") { host.snapshot?.providers.first?.usage?.primary == 40 }
         #expect(await peer.changes == ["refresh_usage"])
         #expect(connections.status(.codex) == .connected)
@@ -162,10 +163,14 @@ struct SettingsSurfaceTests {
         let target = try #require(host.snapshot?.main?.target)
         var confirmation: ModelDefaults?
         let editor = ModelEditor(role: .current, host: host, target: target, defaults: ModelDefaults()) { confirmation = $0 }
-        let view = HostedView(editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "model and provider menus") { view.views(NSPopUpButton.self).count >= 2 }
-        try view.click(CGPoint(x: view.host.bounds.midX + 172, y: view.host.bounds.maxY - 38))
+        try await view.wait(for: "verified models grouped by provider") {
+            view.widgetElements().contains { $0.id == "models-choice-codex-base" } &&
+                view.widgetElements().contains { $0.id == "models-choice-codex-custom/v2" }
+        }
+        #expect(!view.widgetElements().contains { $0.id == "models-automatic" })
+        try await view.clickButton("Save")
         try await view.wait(for: "confirmed selection") { confirmation != nil }
         #expect(confirmation == ModelDefaults())
         #expect(await peer.changes == ["set_model"])
@@ -180,10 +185,13 @@ struct SettingsSurfaceTests {
         let editor = ModelEditor(role: .worker, host: host, target: target, defaults: reviewed) { _ in
             Issue.record("Unconfirmed defaults accepted")
         }
-        let view = HostedView(editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom))
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "effort menu") { view.views(NSPopUpButton.self).count >= 3 }
-        try view.click(CGPoint(x: view.host.bounds.midX + 172, y: view.host.bounds.maxY - 38))
+        try await view.wait(for: "effort menu and inherited choice") {
+            view.widgetElements().contains { $0.id == "models-effort" } &&
+                view.widgetElements().contains { $0.id == "models-automatic" }
+        }
+        try await view.clickButton("Save")
         try await view.wait(for: "visible conflict") { view.displayedText("Settings changed.") != nil }
         #expect(await peer.changes.isEmpty)
     }
@@ -241,12 +249,14 @@ struct SettingsSurfaceTests {
             return attempts == 2
         }, add: { _ in Issue.record("Unexpected delivery") }, remove: { _ in })
         let notices = Notices(defaults: defaults, delivery: delivery)
-        let view = HostedView(NotificationOptions(notices: notices))
+        let view = HostedView(NotificationOptions(notices: notices).environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "notification switch") { !view.views(NSSwitch.self).isEmpty }
+        func desktopToggle() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "notification-preference" }
+        }
+        try await view.wait(for: "notification switch") { desktopToggle()?.frame != nil }
         func toggle() throws {
-            let control = try #require(view.views(NSSwitch.self).first)
-            let rect = control.convert(control.bounds, to: view.host)
+            let rect = view.host.convert(view.window.convertFromScreen(try #require(desktopToggle()?.frame)), from: nil)
             try view.click(CGPoint(x: rect.midX, y: rect.midY))
         }
         try toggle()

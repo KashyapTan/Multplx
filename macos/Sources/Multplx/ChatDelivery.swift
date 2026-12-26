@@ -1,9 +1,26 @@
 import Foundation
 
+/// The send receipt acknowledges storage. Only the host's user row records
+/// what happened to the guidance in the provider's existing turn.
+enum SteerStatus: String {
+    case pending = "steer_pending", submitted = "steer_submitted"
+    case accepted = "steer_accepted", rejected = "steer_rejected", unconfirmed = "steer_unconfirmed"
+
+    var settled: Bool { self == .accepted || self == .rejected }
+    var label: String? {
+        switch self {
+        case .pending, .submitted, .accepted: nil
+        case .rejected: "Guidance rejected"
+        case .unconfirmed: "Guidance unconfirmed"
+        }
+    }
+}
+
 extension NativeMessage {
     /// The host records “sent” at provider handoff, before the turn settles.
     var settlesSubmission: Bool {
-        role == "user" && ["completed", "failed", "interrupted"].contains(status)
+        role == "user" && (["completed", "failed", "interrupted"].contains(status)
+            || SteerStatus(rawValue: status)?.settled == true)
     }
 }
 

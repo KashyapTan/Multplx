@@ -117,6 +117,58 @@ fn running_in(c: &Config, session_id: &str) -> cursor::Adapter {
     a
 }
 
+#[path = "cursor_agent/follow_up.rs"]
+mod follow_up;
+
+#[test]
+fn cursor_agent_acp_declines_steering_without_replacing_the_running_prompt() {
+    let mut a = running(&config());
+    let chunk = || {
+        Input::Frame(json!({
+            "jsonrpc":"2.0", "method":"session/update",
+            "params":{"sessionId":"saved","update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"work"}
+            }}
+        }))
+    };
+    assert!(matches!(
+        a.handle(chunk()).unwrap().first(),
+        Some(Output::Event(Event::Started { turn })) if turn == "prompt"
+    ));
+    assert!(!a.can_steer());
+    for (session, turn) in [("saved", "prompt"), ("other", "prompt"), ("saved", "old")] {
+        assert_eq!(
+            a.handle(Input::Steer {
+                id: "guide".into(),
+                session: session.into(),
+                turn: turn.into(),
+                text: "Follow-up".into(),
+                attachments: vec![],
+            }),
+            Ok(vec![Output::Event(Event::Steer {
+                id: "guide".into(),
+                turn: turn.into(),
+                status: SteerStatus::Rejected,
+            })])
+        );
+    }
+    assert_eq!(
+        a.handle(chunk()).unwrap(),
+        [Output::Event(Event::Delta {
+            item: "prompt".into(),
+            text: "work".into(),
+        })]
+    );
+    assert_eq!(
+        a.handle(reply("prompt", json!({"stopReason":"end_turn"})))
+            .unwrap(),
+        [Output::Event(Event::Ended {
+            turn: "prompt".into(),
+            status: End::Completed,
+        })]
+    );
+}
+
 #[test]
 fn newer_native_cursor_requires_the_same_capabilities_and_exact_wire_identity() {
     for v in ["2026.12.15-99da7c2", "2031.01.29-abc"] {
@@ -652,6 +704,9 @@ fn extensions_do_not_open_other_sessions_or_grant_native_authority() {
     }
 }
 
+#[path = "cursor_agent/consent.rs"]
+mod consent;
+
 #[path = "cursor_agent/questions.rs"]
 mod questions;
 
@@ -692,7 +747,7 @@ fn full_access_requests_agent_without_trusting_or_answering_for_the_user() {
       "params":{"sessionId":"saved","toolCall":{"toolCallId":"decision-1","title":"Edit README","kind":"edit"},
        "options":[{"optionId":"one","name":"Only once","kind":"allow_once"},
         {"optionId":"no","name":"Reject","kind":"reject_once"}]}}))).unwrap();
-    let Some(Output::Event(Event::Permission { id, summary })) = events.last() else {
+    let Some(Output::Event(Event::Permission { id, summary, .. })) = events.last() else {
         panic!()
     };
     assert!(summary.contains("Full Access") && summary.contains("Cursor requires"));
@@ -1006,7 +1061,7 @@ fn native_fetch_and_workspace_diff_preserve_individual_tool_approval() {
                        {"kind":"allow_once","optionId":"ok","name":"Only once"},
                        {"kind":"reject_once","optionId":"no","name":"Deny"}]}
         }))).unwrap();
-        let Some(Output::Event(Event::Permission { id, summary })) = out.last() else {
+        let Some(Output::Event(Event::Permission { id, summary, .. })) = out.last() else {
             panic!()
         };
         assert!(summary.contains(expected));

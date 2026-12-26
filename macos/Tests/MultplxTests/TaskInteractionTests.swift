@@ -5,43 +5,17 @@ import Testing
 
 @MainActor
 extension NativeSessionTests {
-    @Test func failedAnswerKeepsDraftAndBlocksDuplicateSubmission() async throws {
-        let question = try #require(PortfolioSnapshot.preview.attention.first { $0.kind == .question })
-        var calls = [String]()
-        var release: CheckedContinuation<Void, Never>?
-        let view = HostedView(ReplySheet(item: question) { item, text in
-            #expect(item.id == question.id)
-            calls.append(text)
-            if calls.count == 1 {
-                await withCheckedContinuation { release = $0 }
-                throw WorkspaceFailure("Question closed")
-            }
-        })
-        defer { release?.resume(); view.close() }
-        try await view.wait(for: "answer field") { view.views(NSTextField.self).contains(where: \.isEditable) }
-        let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
-        func send() throws {
-            // The primary action sits at the trailing edge of the sheet footer.
-            let bounds = view.host.bounds
-            try view.click(CGPoint(x: bounds.maxX - 90, y: bounds.maxY - 40))
+    @Test func taskSearchKeepsMontserratAtTheOriginalTextSize() async throws {
+        let field = TaskSearchField(prompt: "Search tasks", text: .constant("Review"), id: "task-search")
+        let view = HostedView(field, width: 240, height: 34)
+        defer { view.close() }
+        try await view.wait(for: "editable task search") {
+            view.views(NSTextField.self).contains { $0.isEditable && $0.stringValue == "Review" }
         }
-        try send()
-        await Task.yield()
-        #expect(calls.isEmpty)
-        field.stringValue = "Retain invoicing"
-        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
-        await Task.yield()
-        try send()
-        try await view.wait(for: "sending disables edits") { release != nil && !field.isEnabled }
-        try send()
-        release?.resume()
-        release = nil
-        try await view.wait(for: "failed send re-enables draft") { field.isEnabled }
-        #expect(calls == ["Retain invoicing"])
-        #expect(field.stringValue == "Retain invoicing")
-        try send()
-        try await view.wait(for: "retry") { calls.count == 2 }
-        #expect(calls == ["Retain invoicing", "Retain invoicing"])
+        let input = try #require(view.views(NSTextField.self).first { $0.isEditable })
+        #expect(input.font?.familyName == "Montserrat")
+        #expect(input.font?.pointSize == 13)
+        #expect(input.fittingSize.height <= view.host.bounds.height)
     }
 
     @Test func closedOrReroutedQuestionsCannotReuseAnAnswer() async throws {
@@ -58,23 +32,26 @@ extension NativeSessionTests {
         await #expect(throws: WorkspaceFailure.self) { try await workspace.send("Approve", to: .orchestrator, attachments: []) }
     }
 
-    @Test func taskDetailsTrackArchiveFilteringAndNewSearches() async throws {
+    @Test func taskCardsTrackArchiveFilteringAndNewSearches() async throws {
         @Bindable var workspace = Workspace(demo: true)
         let snapshot = try #require(workspace.store.snapshot)
         let view = HostedView(TaskBrowser(
-            snapshot: snapshot, store: workspace.store, readOnly: true, selected: $workspace.selected,
-            filter: $workspace.filter, history: $workspace.history, sidebarVisible: .constant(true),
-            extendsTitlebar: false, answer: workspace.answer, send: workspace.send,
-            showAgent: { _ in Issue.record("Unexpected navigation") }, showTask: workspace.showTask
-        ))
+            snapshot: snapshot, store: workspace.store, selected: $workspace.selected,
+            filter: $workspace.filter, showAgent: { _ in Issue.record("Unexpected navigation") }
+        ).environment(\.accessibilityEnabled, true), width: 1220, height: 600)
         defer { view.close() }
         func visible(_ text: String) -> Bool {
-            view.displayedText(text) != nil
+            guard let task = snapshot.tasks.first(where: { $0.title == text }) else { return false }
+            guard let row = view.inboxButton("task-row-" + task.id) else { return false }
+            return (row.accessibilityLabel?() ?? row.accessibilityTitle?()) == text
         }
         try await view.wait(for: "open question") { visible("Add invoice payment to checkout") }
         workspace.showTask("/sample/Multplx#task:docs")
-        try await view.wait(for: "requested archived task") { visible("Document local setup") }
-        #expect(!visible("Add invoice payment to checkout"))
+        try await view.wait(for: "requested completion expands without hiding other lanes") {
+            visible("Document local setup") && view.inboxButton("task-view-agent") != nil
+        }
+        #expect(visible("Add invoice payment to checkout"))
+        #expect(workspace.selected == "/sample/Multplx#task:docs")
 
         // A superseded query must never restore a hidden project's task.
         workspace.filter = TaskFilter(project: "studio")

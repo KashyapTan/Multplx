@@ -5,7 +5,7 @@ use super::*;
 /// The main conversation stores the mutable default project, never the
 /// historical owner of its questions. Only child assignments have a binding.
 fn record_project(chat: &Chat) -> Option<&str> {
-    if chat.agent.target.conversation_id == MAIN {
+    if chat.agent.target.is_main() {
         None
     } else {
         chat.agent.project_id.as_deref()
@@ -28,7 +28,7 @@ impl<'a> Read<'a> {
         limit: u16,
         cursor: u64,
     ) -> Result<Self, Fault> {
-        if target.conversation_id != MAIN || !(1..=40).contains(&limit) {
+        if !target.is_main() || !(1..=40).contains(&limit) {
             return Err(Fault(
                 "invalid_request",
                 "Choose the current workspace and a valid page size.".into(),
@@ -43,8 +43,9 @@ impl<'a> Read<'a> {
         })
     }
 
-    fn includes(&self, chat: &Chat) -> bool {
-        self.project.is_none() || record_project(chat) == self.project
+    fn includes(&self, state: &State, chat: &Chat) -> bool {
+        state.same_session(self.target, &chat.agent.target)
+            && (self.project.is_none() || record_project(chat) == self.project)
     }
 
     fn page<T: Serialize, S>(
@@ -66,6 +67,7 @@ impl<'a> Read<'a> {
             &[
                 &page.owner_id,
                 &page.home_id,
+                &self.target.conversation_id,
                 &self.cursor.to_string(),
                 kind,
                 self.project.unwrap_or(""),
@@ -108,7 +110,7 @@ impl<'a> Read<'a> {
 impl State {
     fn dependency(&self, read: &Read<'_>, pin: &Target) -> Dependency {
         let Some(chat) = self.chats.get(&pin.conversation_id).filter(|c| {
-            read.includes(c)
+            read.includes(self, c)
                 && c.agent.target.home_id == pin.home_id
                 && c.agent.target.task_id == pin.task_id
         }) else {
@@ -142,7 +144,7 @@ impl State {
     ) -> Result<RecordPage<DependencyRow>, Fault> {
         let assignments = self.chats.iter().filter_map(|(id, chat)| {
             let target = &chat.agent.target;
-            if !read.includes(chat)
+            if !read.includes(self, chat)
                 || chat.agent.archived
                 || !matches!(self.tree.state(target), Ok("idle" | "blocked"))
                 || self
@@ -177,7 +179,7 @@ impl State {
             .filter_map(|fact| {
                 let chat = self.chats.get(&fact.origin.conversation_id)?;
                 let target = &chat.agent.target;
-                (read.includes(chat)
+                (read.includes(self, chat)
                     && target.home_id == fact.origin.home_id
                     && target.task_id == fact.origin.task_id)
                     .then(|| (Entry::fact(fact), fact, chat))

@@ -23,7 +23,7 @@ struct ServiceCredentials: Encodable, Sendable, CustomStringConvertible, CustomD
     }
 
     @MainActor func send(to host: NativeHostStore) async throws {
-        guard target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, target == ExtensionSettings.current(host) else { throw NativeHostError.stale }
         let reply: Reply = try await host.request("settings", self)
         guard reply.value.supplied == (action.values != nil) else { throw NativeHostError.invalidFrame }
     }
@@ -48,9 +48,10 @@ struct LibraryServiceSecrets: View {
     let item: LibraryItem
     let rescan: @MainActor () -> Void
     var model: LibraryModel? = nil
+    let protection: LibraryDraftProtection
 
     var body: some View {
-        ServiceEntry(host: workspace.host, item: item, rescan: rescan, model: model)
+        ServiceEntry(host: workspace.host, item: item, rescan: rescan, model: model, protection: protection)
             .id(item.revision)
     }
 }
@@ -60,8 +61,7 @@ private struct ServiceEntry: View {
     let item: LibraryItem
     let rescan: @MainActor () -> Void
     let model: LibraryModel?
-    @State private var editing = false
-    @State private var busy = false
+    let protection: LibraryDraftProtection
     @State private var values: [String: String] = [:]
     @State private var automatic: Set<String> = []
     @State private var files: [String: LibraryValueFile] = [:]
@@ -75,7 +75,7 @@ private struct ServiceEntry: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if editing {
+            if protection.enteringSecrets {
                 ToolDetail(item: item)
                 Text("Only continue if you trust this server. It receives the values when it starts or connects.")
                 ForEach(item.environment, id: \.self) { key in
@@ -103,7 +103,7 @@ private struct ServiceEntry: View {
                             Button("Choose file…") { chooseFile(for: key) }
                                 .accessibilityIdentifier("library-file-" + key)
                         }
-                    } label: { Text(verbatim: key).font(.system(.callout, design: .monospaced)) }
+                    } label: { Text(verbatim: key).font(.astra(.callout)) }
                 }
                 if let key = required.first(where: { key in
                     guard let value = values[key], !value.isEmpty else { return false }
@@ -123,12 +123,12 @@ private struct ServiceEntry: View {
                 }
                 if !files.isEmpty {
                     Text("Multplx remembers the selected file paths for this server. If a file changes, choose it again.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.astra(.callout)).foregroundStyle(.secondary)
                 }
                 Text(LibraryKeychain.available
                     ? "A session lasts until the host stops. Keychain saves only the values you type for this approval on this Mac."
                     : "This build can use approved app variables. Typed values stay in memory until you forget them or the host stops.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.astra(.callout)).foregroundStyle(.secondary)
             } else {
                 if item.authentication == nil {
                     Text(source.map { "Using \($0)." } ?? "Using credentials for this session.")
@@ -146,19 +146,20 @@ private struct ServiceEntry: View {
                             files = LibraryBindings.shared.files(home: home, item: item)
                         }
                         automatic = Set(LibraryBindings.environment(item, excluding: Set(files.keys)).keys)
-                        editing = true
+                        protection.enteringSecrets = true
                     }
                     .accessibilityIdentifier("library-credentials-" + item.name)
                 }
                 if source != nil {
                     Text("Forgetting credentials, editing access or disabling this server clears its Keychain values and unlinks files. Your original files stay in place.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.astra(.callout)).foregroundStyle(.secondary)
                 }
             }
-            if busy { ProgressView("Updating service access…").controlSize(.small) }
+            if protection.savingSecrets { ProgressView("Updating service access…").controlSize(.small) }
             if let failure { Text(failure).foregroundStyle(.orange) }
         }
-        .disabled(busy)
+        .font(.astra(.body))
+        .disabled(protection.savingSecrets)
         .onDisappear { reset() }
     }
 
@@ -166,7 +167,7 @@ private struct ServiceEntry: View {
         values.removeAll()
         automatic.removeAll()
         files.removeAll()
-        editing = false
+        protection.enteringSecrets = false
         failure = nil
     }
 
@@ -188,11 +189,11 @@ private struct ServiceEntry: View {
     }
 
     private func retry() {
-        guard !busy, let target = ExtensionSettings.current(host) else { return }
-        busy = true
+        guard !protection.savingSecrets, let target = ExtensionSettings.liveTarget(host) else { return }
+        protection.savingSecrets = true
         Task {
-            defer { busy = false }
-            if (try? await LibraryBindings.shared.restore(host: host, target: target, item: item)) == true {
+            defer { protection.savingSecrets = false }
+            if await host.readySnapshot(for: target) != nil, (try? await LibraryBindings.shared.restore(host: host, target: target, item: item)) == true {
                 rescan()
             } else {
                 failure = "Check the requested variables and unlock your Mac. If a linked file changed or is unavailable, choose it again."
@@ -209,19 +210,24 @@ private struct ServiceEntry: View {
             failure = "A linked file changed or is unavailable. Choose a private file with a single UTF-8 line again."
             return
         }
-        guard !busy, let target = ExtensionSettings.current(host),
+        guard !protection.savingSecrets, let target = ExtensionSettings.liveTarget(host),
               let request = ServiceCredentials(target: target, item: item, values: inputs) else {
             reset()
             failure = "Check the requested variables and rescan before trying again."
             return
         }
-        reset()
-        busy = true
+        protection.savingSecrets = true
         Task {
-            defer { busy = false }
+            defer { protection.savingSecrets = false }
+            guard await host.readySnapshot(for: target) != nil, target == ExtensionSettings.current(host),
+                  model?.current(host) != false else {
+                failure = "Check the connection and try again."
+                return
+            }
+            reset()
             let store = LibraryBindings.shared
             do {
-                // Withdraw automatic access before the first suspension. A
+                // Withdraw automatic access before the service request. A
                 // pending Keychain lookup must not rebind after Forget.
                 if forget {
                     var removalError: Error?
@@ -236,6 +242,7 @@ private struct ServiceEntry: View {
                 if !forget && (remember || !linked.isEmpty) {
                     try await store.remember(home: target.homeID, item: item, values: remember ? typed : [:], files: linked)
                 }
+                model?.notifyChange(host)
                 rescan()
             } catch is LibraryKeychain.Failure {
                 let notice = forget

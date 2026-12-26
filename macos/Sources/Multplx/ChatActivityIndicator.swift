@@ -3,6 +3,15 @@ import ImageIO
 import QuartzCore
 import SwiftUI
 
+extension NativeAgent {
+    // A reserved turn is starting before the provider assigns its ID.
+    // Runtime timers can also project "busy", but have no provider turn.
+    var hasActiveTurn: Bool {
+        !paused && !archived && (state == "starting" ||
+            (target.turnID?.isEmpty == false && (state == "busy" || state == "blocked")))
+    }
+}
+
 struct ChatActivityIndicator: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -23,16 +32,14 @@ struct ChatActivityIndicator: View {
 /// A named loading state that remains visible to VoiceOver and with Reduce Motion.
 struct WorkspaceLoading: View {
     let label: String
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ label: String) { self.label = label }
 
     var body: some View {
         HStack(spacing: 10) {
-            ReservoirView(theme: colorScheme == .dark ? .dark : .light, still: reduceMotion)
-                .frame(width: ReservoirArtwork.pointSize.width, height: ReservoirArtwork.pointSize.height)
-            Text(label).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+            if !reduceMotion { ProgressView().controlSize(.small) }
+            Text(label).font(.astra(size: 13)).foregroundStyle(AstraStyle.muted)
         }
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
@@ -167,8 +174,10 @@ private final class ReservoirHostView: NSView {
 
     init() {
         super.init(frame: .zero)
+        // Host the playback layer directly. AppKit can replace a layer-backed
+        // view's backing layer when SwiftUI reparents it during a transition.
+        layer = playback.layer
         wantsLayer = true
-        layer?.addSublayer(playback.layer)
     }
 
     @available(*, unavailable)
@@ -183,10 +192,6 @@ private final class ReservoirHostView: NSView {
 
     override func layout() {
         super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        playback.layer.frame = bounds
-        CATransaction.commit()
         updatePlayback()
     }
 
@@ -195,8 +200,10 @@ private final class ReservoirHostView: NSView {
         let center = NotificationCenter.default
         center.removeObserver(self)
         if let window {
-            center.addObserver(self, selector: #selector(visibilityChanged(_:)),
-                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            for event in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                          NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+                center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: event, object: window)
+            }
             center.addObserver(self, selector: #selector(visibilityChanged(_:)),
                                name: NSApplication.didHideNotification, object: nil)
             center.addObserver(self, selector: #selector(visibilityChanged(_:)),
@@ -226,13 +233,15 @@ private final class ReservoirHostView: NSView {
     }
 
     private func updatePlayback() {
-        guard configured, let window, window.isVisible, !window.isMiniaturized,
-              window.occlusionState.contains(.visible), !NSApplication.shared.isHidden,
-              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty
+        guard configured, let window, !window.isMiniaturized,
+              !NSApplication.shared.isHidden, !isHiddenOrHasHiddenAncestor
         else {
             playback.show(.hidden)
             return
         }
-        playback.show(still ? .still(theme) : .animated(theme))
+        // The modal can lay out before its window reports visibility. Keep
+        // the first frame on screen through occlusion and resume on reveal.
+        let animate = !still && window.isVisible && window.occlusionState.contains(.visible)
+        playback.show(animate ? .animated(theme) : .still(theme))
     }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use crate::protocol::BusyMode as Mode;
-use crate::protocol::QueueItem;
+use crate::protocol::{QueueItem, Target};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -51,6 +51,12 @@ pub enum QueueCommand {
 pub enum QueueEffect {
     Start {
         turn_id: String,
+        message: Message,
+    },
+    /// Additional input on this ticket only. Never an entry for release().
+    Steer {
+        turn_id: String,
+        provider_turn_id: String,
         message: Message,
     },
     Interrupt {
@@ -106,6 +112,10 @@ struct Pending {
     mode: Mode,
     revision: u64,
     held: bool,
+    // Never send an interruption follow-up into an unrelated session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<Box<Target>>,
+    // Persisted replacement drafts from earlier versions retain their position.
     replaces: Option<String>,
 }
 
@@ -132,6 +142,8 @@ pub struct ActiveTurn {
     pub message: Message,
     mode: Mode,
     revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<Box<Target>>,
     stopping: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     permission_denied: bool,
@@ -275,6 +287,34 @@ impl QueueState {
             && self.requests.contains_key(&format!("routed:{id}"))
     }
 
+    pub(crate) fn bind_follow_up(&mut self, target: &Target) {
+        let pending = self.pending.front_mut().expect("accepted follow-up");
+        debug_assert_eq!(pending.mode, Mode::InterruptAndFollowUp);
+        pending.follow_up = Some(Box::new(target.clone()));
+    }
+
+    pub(crate) fn check_follow_up(&self, target: &Target) -> Result<(), String> {
+        if let Some(bound) = self.pending.front().and_then(|p| p.follow_up.as_ref())
+            && (!crate::coordinator::same_assignment(bound, target)
+                || bound.session_id.is_none()
+                || bound.session_id != target.session_id)
+        {
+            return Err(
+                "The original session changed. Edit or delete the saved follow-up before resuming."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn hold_changed_follow_up(&mut self, target: &Target) -> bool {
+        if let Err(reason) = self.check_follow_up(target) {
+            self.pause(false, reason);
+            return true;
+        }
+        false
+    }
+
     pub fn ready(&self) -> bool {
         self.active.is_none() && !self.paused() && self.pending.front().is_some_and(|p| !p.held)
     }
@@ -304,6 +344,17 @@ impl QueueState {
     pub(crate) fn outstanding(&self, id: &str) -> bool {
         self.active.as_ref().is_some_and(|a| a.message.id == id)
             || self.pending.iter().any(|p| p.message.id == id)
+    }
+
+    /// Preview only direct composer input. Avoid copying a background queue
+    /// (including routed briefs and answers) for a session's history title.
+    pub(crate) fn first_direct_message(&self) -> Option<&str> {
+        self.active
+            .iter()
+            .map(|a| &a.message)
+            .chain(self.pending.iter().map(|p| &p.message))
+            .find(|message| self.routed(&message.id) == Some(false))
+            .map(|message| message.text.as_str())
     }
 
     pub fn items(&self) -> Vec<QueueItem> {
@@ -501,6 +552,7 @@ impl QueueState {
                 Pending {
                     message: active.message.clone(),
                     mode: active.mode,
+                    follow_up: active.follow_up.clone(),
                     revision: advance(active.revision)?,
                     held: false,
                     replaces: None,
@@ -620,25 +672,46 @@ impl QueueState {
                     return Err("Queue is full".into());
                 }
                 self.validate_message(&message)?;
-                let steer = mode == Mode::Steer && self.active.is_some();
-                if steer && (self.paused() || self.active.as_ref().is_some_and(|a| a.stopping)) {
-                    return Err("Stop already pending. Keep the draft until it is resolved".into());
+                if mode != Mode::Queue {
+                    let Some(active) = self
+                        .active
+                        .as_ref()
+                        .filter(|_| !self.paused() && self.state() == "busy")
+                    else {
+                        return Err(
+                            "Steer needs a running turn. Review this draft before sending.".into(),
+                        );
+                    };
+                    let provider_turn_id = expected_turn.ok_or("Missing provider turn")?;
+                    self.message_ids.insert(message.id.clone());
+                    if mode == Mode::InterruptAndFollowUp {
+                        self.pending.push_front(Pending {
+                            message,
+                            mode,
+                            revision: 1,
+                            held: false,
+                            follow_up: None,
+                            replaces: Some(active.turn_id.clone()),
+                        });
+                        let active = self.active.as_mut().expect("busy turn");
+                        active.stopping = true;
+                        return Ok(active.interrupt());
+                    }
+                    return Ok(Some(QueueEffect::Steer {
+                        turn_id: active.turn_id.clone(),
+                        provider_turn_id,
+                        message,
+                    }));
                 }
                 self.message_ids.insert(message.id.clone());
-                let mut entry = Pending {
+                self.pending.push_back(Pending {
+                    follow_up: None,
                     message,
                     mode,
                     revision: 1,
                     held: false,
                     replaces: None,
-                };
-                if let Some(a) = self.active.as_mut().filter(|_| steer) {
-                    entry.replaces = Some(a.turn_id.clone());
-                    self.pending.push_front(entry);
-                    a.stopping = true;
-                    return Ok(a.interrupt());
-                }
-                self.pending.push_back(entry);
+                });
             }
             Hold { item_id } => {
                 let index = self.position(&item_id)?;
@@ -667,6 +740,14 @@ impl QueueState {
                 self.validate_message(&message)?;
                 let p = &mut self.pending[index];
                 p.revision = advance(p.revision)?;
+                // Saving an edit on a recovered, paused conversation is a
+                // fresh user instruction for that conversation. CancelEdit
+                // never changes the original recipient.
+                if self.active.is_none() && p.follow_up.is_some() {
+                    p.follow_up = None;
+                    p.replaces = None;
+                    p.mode = Mode::Queue;
+                }
                 p.message = message;
                 p.held = false;
             }
@@ -725,6 +806,7 @@ impl QueueState {
             message: p.message.clone(),
             revision: p.revision,
             mode: p.mode,
+            follow_up: p.follow_up,
             stopping: false,
             permission_denied: false,
             interrupt_issued: false,
@@ -753,6 +835,9 @@ impl QueueState {
             .as_mut()
             .filter(|a| a.turn_id == turn_id)
             .ok_or("Observation does not match the active ticket")?;
+        let follow_up = self.pending.front().is_some_and(|p| {
+            p.mode == Mode::InterruptAndFollowUp && p.replaces.as_deref() == Some(turn_id)
+        });
         let reconciled = matches!(event, Reconciled { .. });
         match event {
             Started { provider_turn_id } => {
@@ -769,7 +854,15 @@ impl QueueState {
             Blocked { reason } => a.blocked = Some(reason),
             Unblocked => a.blocked = None,
             PermissionDenied => a.permission_denied = true,
-            Uncertain { reason } => a.uncertain = Some(reason),
+            Uncertain { reason } => {
+                a.uncertain = Some(reason);
+                if follow_up {
+                    self.pause(
+                        false,
+                        "Cancellation unconfirmed. Review the saved follow-up before resuming.",
+                    );
+                }
+            }
             Terminal { outcome } => {
                 if a.terminal.is_some_and(|old| old != outcome) {
                     a.conflict = true;
@@ -797,9 +890,19 @@ impl QueueState {
                 }
                 let stopping = a.stopping;
                 let denied = a.denied();
+                let confirmed = stopping
+                    && a.interrupt_issued
+                    && !a.permission_denied
+                    && outcome == Outcome::Interrupted
+                    && a.uncontested_terminal(Outcome::Interrupted);
                 self.active = None;
                 if outcome == Outcome::Failed {
                     self.pause(true, "Turn failed. Check the result before resuming");
+                } else if follow_up && !confirmed {
+                    self.pause(
+                        false,
+                        "Cancellation unconfirmed. Review the saved follow-up before resuming.",
+                    );
                 } else if outcome == Outcome::Interrupted && !stopping {
                     self.pause(
                         false,
@@ -827,6 +930,7 @@ impl QueueState {
                     Pending {
                         message: a.message,
                         mode: a.mode,
+                        follow_up: a.follow_up,
                         revision,
                         held: false,
                         replaces: None,

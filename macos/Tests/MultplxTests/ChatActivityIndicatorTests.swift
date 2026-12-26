@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import QuartzCore
 import Testing
@@ -95,4 +96,22 @@ import Testing
     #expect(!ChatActivityIndicator.shouldShow(active: true, primaryVisible: false, reduceMotion: false))
     #expect(!ChatActivityIndicator.shouldShow(active: false, primaryVisible: true, reduceMotion: false))
     #expect(ChatActivityIndicator.shouldShow(active: true, primaryVisible: true, reduceMotion: false))
+}
+
+@MainActor
+@Test func mountedReservoirKeepsArtworkWhileWindowVisibilitySettles() async throws {
+    let view = HostedView(ChatActivityIndicator(), width: 160, height: 40)
+    defer { view.close() }
+    func hasFrame(_ current: NSView) -> Bool {
+        if current.bounds.size == ReservoirArtwork.pointSize,
+           let layer = current.layer, let artwork = layer.contents,
+           CFGetTypeID(artwork as CFTypeRef) == CGImage.typeID {
+            return true
+        }
+        return current.subviews.contains { hasFrame($0) }
+    }
+    try await view.wait(for: "working indicator artwork in its visible host") {
+        view.host.layoutSubtreeIfNeeded()
+        return hasFrame(view.host)
+    }
 }

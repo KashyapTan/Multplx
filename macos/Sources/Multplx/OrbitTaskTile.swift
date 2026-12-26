@@ -32,8 +32,11 @@ struct TaskTilePlacement: Codable, Equatable {
         (try? JSONDecoder().decode(Self.self, from: data)) ?? Self()
     }
 
+    var dimensions: String { "\(Int(width)) × \(Int(height))" }
+    var spokenDimensions: String { "\(Int(width)) by \(Int(height)) points" }
+
     var description: String {
-        "\(right ? "Right" : "Left"), \(Int(width)) by \(Int(height)) points"
+        "\(right ? "Right" : "Left"), \(spokenDimensions)"
     }
 
     var visibleRows: Int { max(0, Int((height - 48) / 26)) }
@@ -55,6 +58,12 @@ struct TaskTileArea {
     init(overlay size: CGSize) {
         self.size = size
         width = 96
+    }
+
+    // Use the fitted maximum footprint itself so grid and gestures share
+    // exactly the same edge insets, center exclusion and width cap.
+    func rail(right: Bool) -> CGRect {
+        frame(fitted(TaskTilePlacement(right: right, inset: 12, bottom: 12, width: width, height: size.height)))
     }
 
     func fitted(_ value: TaskTilePlacement, collapsed: Bool = false) -> TaskTilePlacement {
@@ -95,40 +104,86 @@ struct TaskTileArea {
 /// Convert both points into the same local coordinate space on every event
 /// so movement of the tile and workspace zoom never distort the drag.
 struct TaskTileHandle: NSViewRepresentable {
+    struct Scope: Equatable {
+        let size: CGSize
+        let placement: TaskTilePlacement
+        let enabled: Bool
+    }
+
+    enum Change {
+        case preview(CGSize)
+        case commit(CGSize)
+        case cancel
+    }
+
     let cursor: NSCursor
-    let change: (CGSize, Bool) -> Void
+    let scope: Scope
+    let change: (Change) -> Void
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
     func updateNSView(_ view: Surface, context: Context) {
+        if view.scope != scope { view.stopTracking() }
+        view.scope = scope
         view.cursor = cursor
         view.change = change
+    }
+
+    static func dismantleNSView(_ view: Surface, coordinator: ()) {
+        view.stopTracking()
+        view.change = nil
     }
 
     final class Surface: NSView {
         var cursor = NSCursor.openHand {
             didSet { if oldValue != cursor { window?.invalidateCursorRects(for: self) } }
         }
-        var change: ((CGSize, Bool) -> Void)?
+        var scope: Scope?
+        var change: ((Change) -> Void)?
         private var start: CGPoint?
+        private var monitor: Any?
         override var isFlipped: Bool { true }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func resetCursorRects() { addCursorRect(bounds, cursor: cursor) }
-        override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+        override func mouseDown(with event: NSEvent) {
+            guard scope?.enabled == true, let window else { return }
+            cancelOperation(nil)
+            start = event.locationInWindow
+            // The composer may still own keyboard focus. Consume Escape only
+            // during this drag, without changing first responder.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.start != nil, event.window === self.window,
+                      event.keyCode == 53 else { return event }
+                self.cancelOperation(nil)
+                return nil
+            }
+            NotificationCenter.default.addObserver(self, selector: #selector(cancelOperation(_:)),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+        }
+
         override func mouseDragged(with event: NSEvent) { update(event, ended: false) }
         override func mouseUp(with event: NSEvent) { update(event, ended: true) }
         override func cancelOperation(_ sender: Any?) {
+            guard start != nil else { return }
+            stopTracking()
+            change?(.cancel)
+        }
+
+        func stopTracking() {
             start = nil
-            change?(.zero, true)
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         }
 
         private func update(_ event: NSEvent, ended: Bool) {
             guard let start else { return }
             let a = convert(start, from: nil)
             let b = convert(event.locationInWindow, from: nil)
-            if ended { self.start = nil }
-            change?(CGSize(width: b.x - a.x, height: b.y - a.y), ended)
+            let delta = CGSize(width: b.x - a.x, height: b.y - a.y)
+            if ended { stopTracking() }
+            change?(ended ? .commit(delta) : .preview(delta))
         }
     }
 }

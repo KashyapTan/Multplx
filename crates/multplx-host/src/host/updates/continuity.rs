@@ -112,7 +112,10 @@ impl Host {
                 .upgrades
                 .prior_installation(provider)
                 .ok_or(UNSAFE.to_owned())?;
-            let lease = self.store.home_lease(&t.home_id).ok_or(UNSAFE.to_owned())?;
+            let lease = self
+                .store
+                .home_lease(t.lease_id())
+                .ok_or(UNSAFE.to_owned())?;
             let account = chat.account.as_ref().ok_or(UNSAFE.to_owned())?;
             let execution = state.upgrades.session_execution(t);
             let native = account.starts_with("cli:");
@@ -317,7 +320,7 @@ impl Host {
         let agent = &chat.agent;
         let lease = self
             .store
-            .home_lease(&target.home_id)
+            .home_lease(target.lease_id())
             .ok_or(UNSAFE.to_owned())?;
         let (cwd, checkout) = self.saved_workspace(state, original)?;
         let writable = chat.workspace_edit() && checkout.is_some();

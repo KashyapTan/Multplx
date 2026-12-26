@@ -28,7 +28,7 @@ impl Host {
     ) -> Result<(), Fault> {
         state.check(target)?;
         let parent = state.tree.parent(target)?;
-        let lease = self.store.home_lease(&target.home_id).ok_or_else(|| {
+        let lease = self.store.home_lease(target.lease_id()).ok_or_else(|| {
             Fault(
                 "stale_target",
                 "The home lease is no longer current.".into(),
@@ -38,7 +38,7 @@ impl Host {
         if lease.owner_id != target.owner_id
             || lease.epoch != target.epoch
             || lease.home.generation != target.generation
-            || lease.home.parent.as_ref() != parent.map(|p| &p.home_id)
+            || lease.home.parent.as_deref() != target.lease_parent(parent)
             || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
         {
             return Err(Fault(
@@ -126,6 +126,7 @@ impl Host {
                 }
                 let provider = &state.chats[&target.conversation_id].agent.provider;
                 state.upgrades.isolate_check(provider, target)?;
+                state.retain_thread(target);
                 // Retain the account pin even when disconnected. This local
                 // operation never authorizes a provider change or a send.
                 let chat = state.chat(target)?;
@@ -134,6 +135,7 @@ impl Host {
                 chat.agent.target.execution_id = format!("replaced:{}", target.execution_id);
                 chat.agent.actual_model = None;
                 chat.agent.usage = None;
+                chat.agent.context_window = None;
                 chat.agent.messages.push(Message {
                     timestamp_ms: Some(now()),
                     actual_model: None,
@@ -173,7 +175,7 @@ impl Host {
                 }
                 self.lifecycle_ready(state, previous)?;
                 self.lifecycle_ready(state, parent)?;
-                if parent.conversation_id != MAIN
+                if !parent.is_main()
                     && !matches!(
                         state.tree.item(parent)?.map(|item| item.role.as_str()),
                         Some("coordinator" | "sub-orchestrator")
@@ -205,11 +207,13 @@ impl Host {
                 // No provider input is issued, even for a failed assignment.
                 let successor = state.tree.replace(target, parent, &req.id, true)?;
                 state.projects.transfer(target, &successor)?;
+                state.retain_thread(target);
                 let chat = state.chat(target)?;
                 chat.agent.parent_id = Some(parent.conversation_id.clone());
                 chat.agent.target = successor;
                 chat.agent.actual_model = None;
                 chat.agent.usage = None;
+                chat.agent.context_window = None;
                 chat.agent.reason = Some("Transferred. Send an instruction to continue.".into());
             }
             _ => {

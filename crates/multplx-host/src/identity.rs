@@ -41,6 +41,7 @@ pub struct ExecutionBinding {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Action {
     Send,
+    Steer,
     Attach,
     /// Interrupt just the bound turn. This does not stop any other execution.
     Interrupt,
@@ -149,13 +150,16 @@ impl<C> Custody<C> {
         self.verify(ticket, current)?;
         match action {
             Action::Send if ticket.0.target.turn_id.is_some() => Err(Denied::Busy),
-            Action::Interrupt if ticket.0.target.turn_id.is_none() => Err(Denied::Idle),
+            Action::Interrupt | Action::Steer if ticket.0.target.turn_id.is_none() => {
+                Err(Denied::Idle)
+            }
             Action::Cleanup | Action::Retire | Action::Replace => Err(Denied::Retained),
             Action::Stop => {
                 self.fence();
                 Ok(execute(&mut self.capability))
             }
             Action::Send
+            | Action::Steer
             | Action::Attach
             | Action::Interrupt
             | Action::Observe
@@ -244,6 +248,10 @@ mod tests {
             custody.dispatch(&idle, Some(&binding), Action::Interrupt, |_| ()),
             Err(Denied::Idle)
         );
+        assert_eq!(
+            custody.dispatch(&idle, Some(&binding), Action::Steer, |_| ()),
+            Err(Denied::Idle)
+        );
         assert!(matches!(
             custody.observe_turn(&idle, &binding, Some("".into())),
             Err(Denied::Unverified)
@@ -256,6 +264,10 @@ mod tests {
             custody.dispatch(&active, Some(&binding), Action::Send, |_| ()),
             Err(Denied::Busy)
         );
+        assert_eq!(
+            custody.dispatch(&active, Some(&binding), Action::Steer, |_| ()),
+            Ok(())
+        );
         assert!(matches!(
             custody.observe_turn(&active, &binding, Some("two".into())),
             Err(Denied::Busy)
@@ -266,6 +278,10 @@ mod tests {
         let next = custody.observe_turn(&repeated, &binding, None).unwrap();
         binding.target.turn_id = None;
         for old in [idle, active] {
+            assert_eq!(
+                custody.dispatch(&old, Some(&binding), Action::Steer, |_| ()),
+                Err(Denied::Changed)
+            );
             assert_eq!(
                 custody.dispatch(&old, Some(&binding), Action::Send, |_| ()),
                 Err(Denied::Changed)

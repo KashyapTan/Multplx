@@ -43,7 +43,6 @@ struct NativeBoundaryTests {
     }
 
     // Cover all branches, including unavailable-provider and upgrade error paths.
-    // The optional user terminal is its own target, reached only from the companion UI.
     private static func forbidden(in source: String, path: String) -> [String] {
         var patterns = [
             #"\b(?:SwiftTerm|TerminalView|LocalProcessTerminalView|openpty|forkpty|posix_openpt|posix_spawnp?|NSTask|NSAppleScript)\b"#,
@@ -55,8 +54,10 @@ struct NativeBoundaryTests {
             #"\.(?:codex|claude|cursor)/(?:sessions|projects|chats|history|auth|credentials)"#,
             #"\b(?:ChatRuntime|ChatRPC|WorkspaceCommand|EmbeddedConsole|ProviderConsole|ConsolePane|ProviderNativeSession|CodexTUIInventory|ManagedSlashPane|PrimarySlashPane)\b"#,
         ]
-        if !path.hasPrefix("Multplx/Companion") {
-            patterns.append(#"\bPersonalShell(?:Tabs|View)?\b"#)
+        patterns.append(#"\b(?:PersonalShell\w*|CompanionBrowser\w*|CompanionTool\w*)\b"#)
+        // The offline artifact reader is the only permitted WebKit surface.
+        if path != "Multplx/ArtifactHTML.swift" {
+            patterns.append(#"\b(?:WebKit|WKWebView|WKWebViewConfiguration)\b"#)
         }
         if launches[path] == nil {
             patterns.append(#"\bProcess\b"#)
@@ -133,6 +134,7 @@ struct NativeBoundaryTests {
     @Test(arguments: [
         "catch { let fallback = Process() }", "import SwiftTerm", "forkpty(&fd, nil, nil, nil)",
         "PersonalShellView(directory: home)", "ChatRuntime.command(executable, [])",
+        "CompanionBrowserTabs()", "import WebKit", "WKWebView(frame: .zero)",
         #"let launch = "/bin/bash""#, #"let recovery = "tmux capture-pane""#,
         #"let session = home.appending(path: ".codex/sessions")"#,
         #"let tool = environment["PATH"]"#, #"let error = "Open Terminal to reconnect.""#,
@@ -152,7 +154,7 @@ struct NativeBoundaryTests {
             #expect(hostRequestTimeout("connect", ordinary: ordinary, request: install) == 180)
             #expect(hostRequestTimeout("verify_account", ordinary: ordinary) == 120)
             #expect(hostRequestTimeout("refresh_usage", ordinary: ordinary) == 120)
-            for kind in ["library_list", "library_scan", "mcp", "mcp_page", "native_page", "history_import"] {
+            for kind in ["library_list", "library_scan", "mcp", "mcp_page", "native_page", "library_apply"] {
                 let request = Data(#"{"op":"settings","action":{"kind":"\#(kind)"}}"#.utf8)
                 #expect(hostRequestTimeout("settings", ordinary: ordinary, request: request) == 90)
             }

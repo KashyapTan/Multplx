@@ -48,6 +48,15 @@ struct ResumePoint: Codable, Equatable, Identifiable {
         return recordedTab(in: agent)
     }
 
+    // Display legacy positions with the same destination that opens on click.
+    var destinationTab: AgentWorkspaceTab? {
+        switch tab {
+        case "Transcript", "Details", "Browser": .transcript
+        case "Activity", "Results": .timeline
+        default: AgentWorkspaceTab(rawValue: tab)
+        }
+    }
+
     // A displayed pair already has an exact binding from points(in:defaults:).
     // Only the action needs to resolve that binding again against live data.
     func recordedTab(in agent: NativeAgent) -> AgentWorkspaceTab? {
@@ -57,7 +66,7 @@ struct ResumePoint: Codable, Equatable, Identifiable {
             guard agent.messages.filter({ $0.id == message }).count <= 1,
                   ChatTranscript.rows(for: agent).filter({ $0.id == message }).count == 1 else { return nil }
         }
-        return AgentWorkspaceTab(rawValue: tab)
+        return destinationTab
     }
 }
 
@@ -119,12 +128,15 @@ struct ResumePoint: Codable, Equatable, Identifiable {
 // Retain the last observed row across tab switches without writing to disk
 // on each scroll. Only the selected agent workspace installs these hooks.
 @MainActor final class ResumePointsVisit {
+    enum Source { case widget, result }
+    let source: Source
     let id: String
     var message: String?
     private(set) var restoredMessage: String?
     private(set) var destination: String?
 
-    init(id: String, message: String? = nil) {
+    init(id: String, message: String? = nil, source: Source = .widget) {
+        self.source = source
         self.id = id
         self.message = message
         restoredMessage = message
@@ -173,6 +185,12 @@ struct ChatReaderLayout: Equatable {
     let viewport: CGSize
     let atEnd: Bool
     var endOrigin: CGFloat { max(0, document - viewport.height) }
+
+    // SwiftUI measures fractional lines. AppKit aligns the clip to the
+    // display. Use the same end threshold before and after native resizing.
+    static func reaches(_ end: CGFloat, from position: CGFloat) -> Bool {
+        end - position < 1
+    }
 }
 
 private extension ChatReaderLayout {
@@ -180,7 +198,7 @@ private extension ChatReaderLayout {
         guard let bounds = geometry.bounds(of: .scrollView), bounds.height > 0 else { return nil }
         document = geometry.size.height
         viewport = bounds.size
-        atEnd = document < bounds.maxY + 1
+        atEnd = Self.reaches(document, from: bounds.maxY)
     }
 }
 
@@ -225,6 +243,13 @@ private struct ChatReaderEnd: NSViewRepresentable {
         if let resizing {
             // A larger viewport can clamp the origin upward before a reply grows.
             resizing.minimumOrigin = min(resizing.minimumOrigin, layout.endOrigin)
+            // Reflow can also shorten the native document before AppKit
+            // adopts SwiftUI's smaller viewport. Track that actual scroll
+            // limit so a clamped origin is not mistaken for reading history.
+            if let scroll = end?.enclosingScrollView, let document = scroll.documentView {
+                let nativeEnd = max(0, document.frame.maxY - scroll.contentView.bounds.height)
+                resizing.minimumOrigin = min(resizing.minimumOrigin, nativeEnd)
+            }
         }
         if layout.atEnd {
             following = true
@@ -247,7 +272,7 @@ private struct ChatReaderEnd: NSViewRepresentable {
 
     @objc private func readerScrolled(_ notification: Notification) {
         guard let scroll = notification.object as? NSScrollView, let document = scroll.documentView else { return }
-        if document.frame.maxY - scroll.contentView.bounds.maxY >= 1 { following = false }
+        if !ChatReaderLayout.reaches(document.frame.maxY, from: scroll.contentView.bounds.maxY) { following = false }
     }
 
     private func settleResize(_ end: NSView, from origin: CGFloat) {
@@ -265,9 +290,9 @@ private struct ChatReaderEnd: NSViewRepresentable {
             guard let end, following, self.end === end, end.window != nil,
                   let scroll = end.enclosingScrollView, let document = scroll.documentView else { return }
             let clip = scroll.contentView
-            guard document.frame.maxY - clip.bounds.maxY >= 1 else { return }
+            guard !ChatReaderLayout.reaches(document.frame.maxY, from: clip.bounds.maxY) else { return }
             // Respect a reader who moved up while this correction was pending.
-            guard clip.bounds.minY >= request.minimumOrigin else {
+            guard ChatReaderLayout.reaches(request.minimumOrigin, from: clip.bounds.minY) else {
                 following = false
                 return
             }
@@ -340,8 +365,10 @@ struct ChatSubmissionAnchor: Equatable {
 
 extension GraphAgentSelection {
     @MainActor func visit(in workspace: Workspace, agent: NativeAgent) -> ResumePointsVisit? {
-        guard workspace.resumePointsEnabled, let state = workspace.host.snapshot,
-              state.agents.contains(agent) else { return nil }
+        // A direct result link is a one-time reading destination even if
+        // the user hasn't opted into saving positions via Resume Points.
+        guard workspace.resumePointsEnabled || resumeVisit?.source == .result,
+              let state = workspace.host.snapshot, state.agents.contains(agent) else { return nil }
         let key = ResumePoint.key(agent, in: state)
         // A selected tab can outlive a change of default project or account.
         // Never apply its pending transcript jump to the new binding.

@@ -243,3 +243,36 @@ fn explicit_limits_override_an_available_enterprise_budget_without_signing_out()
         lab.no_children();
     }
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn enterprise_activity_survives_missing_quota_and_restart_without_reading_cli_logs() {
+    let lab = Lab::new();
+    let mut host = enterprise(&lab);
+    let read = |host: &mut Host| {
+        let report = extensions::read(host, json!({"kind":"usage","days":14}));
+        let provider = &report["providers"][0];
+        assert_eq!(provider["id"], "codex");
+        assert!(provider["limits"].as_array().unwrap().is_empty());
+        provider["daily"].clone()
+    };
+    assert_eq!(read(&mut host), json!([]));
+    host.queue("private turn");
+    let snapshot = host.idle();
+    lab.mark("quota-other");
+    host.reject(refresh(&snapshot, "mismatched-reading"));
+    assert!(codex(&host.read("snapshot"))["usage"].is_null());
+    let before = lab.events().len();
+    let daily = read(&mut host);
+    assert_eq!(daily.as_array().unwrap().len(), 1);
+    assert_eq!(daily[0]["total_tokens"], 15);
+    assert!(daily[0]["reported_usd"].is_null());
+    assert!(!daily.to_string().contains("private turn"));
+    assert_eq!(lab.events().len(), before);
+    host.quit();
+    let mut restarted = lab.launch();
+    restarted.read("hello");
+    assert_eq!(read(&mut restarted), daily);
+    restarted.quit();
+    lab.no_children();
+}

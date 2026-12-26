@@ -63,7 +63,7 @@ private actor SettingsCursorPeer: NativeHostTransport {
 
 @MainActor
 struct SettingsCursorTests {
-    @Test func liveCursorGapDisablesUsageAndVerificationWithoutClaimingSuccess() async throws {
+    @Test func liveCursorGapKeepsActionsVisibleButRequiresFreshAuthority() async throws {
         for action in [ProviderSetup.Action.verifyAccount, .refreshUsage] {
             let peer = SettingsCursorPeer()
             let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -84,6 +84,7 @@ struct SettingsCursorTests {
             await peer.announce()
             try await waitForSettings { !host.isReady }
             #expect(host.hasLiveSnapshot)
+            #expect(connections.showsAction(action, from: review))
             #expect(!connections.canSelect(action, from: review))
             connections.select(action, from: review)
             await Task.yield()
@@ -131,6 +132,8 @@ struct SettingsCursorTests {
             #expect(projects.input == "Typed group name")
 
             #expect(projects.target == nil && UsageCache.Scope(host: host, home: host.home) == nil)
+            #expect(connections.showsRefreshUsage(.codex))
+            #expect(!connections.canRefreshUsage(.codex))
             #expect(connections.reviewSignOut() == nil)
             #expect(!review.permits(choice, permission: .readOnly, host: host))
             await connections.signOut(account)

@@ -284,6 +284,13 @@ impl Adapter {
             self.identity.preserve_scope(expected)?;
         }
         let binding = self.identity.binding()?;
+        match self.login_check.take() {
+            Some(LoginCheck::Invalidated) => return Ok(self.recheck_login(Some(binding))),
+            Some(LoginCheck::Rechecking(Some(first))) if first != binding => {
+                return Err(Error::AccountChanged);
+            }
+            _ => {}
+        }
         if self
             .config
             .account
@@ -363,6 +370,9 @@ impl Adapter {
                 if !mcp::effective(&self.config, &v["config"]) {
                     return self.mcp_changed();
                 }
+                if !self.config.probe {
+                    self.registrations.capture(&v["config"]);
+                }
                 self.request(Rpc::Requirements, json!({}))
             }
             Rpc::Requirements => {
@@ -394,6 +404,7 @@ impl Adapter {
                             .collect(),
                     );
                 }
+                self.registrations.requirements(r);
                 self.hooks.requirements(r)?;
                 if self.hooks.enabled {
                     self.request(Rpc::Hooks, json!({"cwds":[self.config.cwd]}))
@@ -408,6 +419,12 @@ impl Adapter {
             Rpc::Account if v.get("account") == Some(&Value::Null) && !self.config.logout => {
                 if self.config.existing_codex.is_some() && v["requiresOpenaiAuth"] == false {
                     return Err(Error::AccountMetadata);
+                }
+                if matches!(self.login_check, Some(LoginCheck::Invalidated)) {
+                    return Ok(self.recheck_login(None));
+                }
+                if self.login_check.is_some() {
+                    return Err(Error::Auth);
                 }
                 if self.config.usage_only
                     || self.config.existing_codex.is_some()
@@ -434,6 +451,9 @@ impl Adapter {
                 return Ok(vec![event(Event::LoggedOut)]);
             }
             Rpc::Account => {
+                if self.login_check.is_some() && v["account"]["type"] != "chatgpt" {
+                    return Err(Error::Auth);
+                }
                 if self.login_methods.as_ref().is_some_and(|methods| {
                     !methods.iter().any(|m| {
                         v["account"]["type"] == *m || m == "api" && v["account"]["type"] == "apiKey"
@@ -552,9 +572,21 @@ impl Adapter {
         }
         self.login = None;
         self.phase = Phase::Opening;
+        if self.config.native_login
+            && self.config.existing_codex.is_some()
+            && self.config.probe
+            && self.config.account.is_none()
+        {
+            self.login_check = Some(LoginCheck::Initial);
+        }
         Ok(vec![
             self.request(Rpc::Account, json!({"refreshToken":false})),
         ])
+    }
+
+    fn recheck_login(&mut self, first: Option<String>) -> Vec<Output> {
+        self.login_check = Some(LoginCheck::Rechecking(first));
+        vec![self.request(Rpc::Account, json!({"refreshToken":false}))]
     }
 
     fn models(&mut self, v: &Value) -> Outputs {

@@ -22,7 +22,7 @@ struct CalendarWidgetDay: View {
             Text(day.start, format: .dateTime.month().day()).fixedSize()
             Text(day.start, format: .dateTime.month(.twoDigits).day())
         }
-        .font(compact ? .callout.weight(.medium) : .headline)
+        .font(compact ? .astra(.callout, weight: .medium) : .astra(.headline))
         .frame(maxWidth: .infinity)
         .accessibilityLabel(Text(day.start, style: .date))
     }
@@ -110,7 +110,7 @@ struct CalendarWidgetDay: View {
                     Text("Busy until midnight")
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.astra(.caption)).foregroundStyle(.secondary)
             .help("Availability excludes all-day events and events marked free.")
         }
     }
@@ -125,13 +125,13 @@ struct CalendarWidgetDay: View {
             VStack(alignment: .leading, spacing: compact ? 0 : 3) {
                 let when = event.allDay ? "All day" : range(event)
                 Text((timing.isEmpty ? "" : timing + "  ") + when + (event.free ? " (free)" : ""))
-                    .font(compact ? .caption : .body)
+                    .font(compact ? .astra(.caption) : .astra(.body))
                     .monospacedDigit().fontWeight(timing.isEmpty ? .regular : .semibold)
                 if showingTitles {
                     let title = event.title ?? ""
                     let display = title.isEmpty ? "Untitled event" : title
                     Text(verbatim: display)
-                        .font(compact ? .callout.weight(.medium) : .body)
+                        .font(compact ? .astra(.callout, weight: .medium) : .astra(.body))
                         .foregroundStyle(compact ? .primary : .secondary)
                         .lineLimit(compact ? 1 : nil)
                         .help(Text(verbatim: display))

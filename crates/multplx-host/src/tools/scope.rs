@@ -78,8 +78,9 @@ impl<'a> Scope<'a> {
         }
         if cursor.role != "orchestrator"
             || cursor.target.home_id != current.home_id
-            || cursor.target.task_id != "main"
-            || cursor.target.conversation_id != "main"
+            || !cursor.target.is_main()
+            || cursor.target.conversation_id
+                != current.workspace_session_id.as_deref().unwrap_or("main")
             || !super::schema::known_role(&caller.role)
         {
             return Err("unverified assignment role".into());

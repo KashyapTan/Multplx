@@ -273,7 +273,7 @@ impl Host {
                     )
                 })?
                 .authorize(&self.home, tool, schema_digest)?;
-            let Some(preview) =
+            let Some((reason, preview)) =
                 access.review(&state.chat(target)?.agent.name, server, tool, arguments)?
             else {
                 // Authorization comes from this execution's effective grant.
@@ -283,7 +283,7 @@ impl Host {
                 return self.run_library(target, call, action, Some(grant));
             };
             let prompt = format!("{PREFIX}{id}");
-            if !state.request_permission(Question {
+            if !state.request_permission_with_reason(Question {
                 id: prompt.clone(),
                 target: target.clone(),
                 kind: "permission".into(),
@@ -292,13 +292,13 @@ impl Host {
                     "One MCP tool call through Multplx. Arguments are available only during review."
                         .into(),
                 status: "pending".into(),
-            })? {
+            }, Some(reason))? {
                 return Err(Fault(
                     "duplicate",
                     "This request is already pending.".into(),
                 ));
             }
-            state.check_space()?;
+            state.check_space_for(&target.conversation_id)?;
             self.store.accept(&key, intent, state, "library", "")?;
             self.bridge.reviews.insert(
                 prompt,

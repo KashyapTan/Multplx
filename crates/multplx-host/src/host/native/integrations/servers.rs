@@ -124,6 +124,7 @@ fn library(row: &Value, agents: &Agents) -> Value {
         "plugin":row["plugin"].as_str().filter(|s|public(s)),
         "kind":"mcp","providers":row["providers"],"roles":row["roles"],"managed":false,
         "revision":row["revision"],"transport":transport,"harnesses":harnesses,
+        "configuration":row["configuration"],"enabled":row["enabled"],"autostart":row["autostart"],
         "authenticated":auth,"effective":agents.assigned(row,false),"tools":[]})
 }
 
@@ -202,6 +203,7 @@ impl Native<'_> {
             "conversation_id":saved.and_then(|s|s.conversation_id.as_ref()),
             "harnesses":[access],"effective":effective,
             "authenticated":if stale {None} else {item.authenticated},
+            "enabled":if stale || preview {None} else {item.enabled},
             "excludable":item.excludable,"observed_at":scan.filter(|_| !preview).map(|s|s.observed),
             "tool_count":tools.map(BTreeSet::len),"tools":names})
     }

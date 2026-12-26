@@ -203,18 +203,18 @@ fn concurrency_request(target: &Target, id: &str, action: SettingsAction) -> Req
 }
 
 #[test]
-fn concurrency_wire_requires_bounded_main_settings() {
+fn concurrency_wire_requires_positive_representable_main_settings() {
     let tmp = TempDir::new().unwrap();
     let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
     let mut target = connect(&mut host).target;
-    let save = |target: &Target, expected: u16, limit: u16| {
+    let save = |target: &Target, expected: usize, limit: usize| {
         concurrency_request(
             target,
             "change",
             SettingsAction::SaveConcurrency { expected, limit },
         )
     };
-    let req = save(&target, 8, 20);
+    let req = save(&target, 8, usize::MAX);
     let mut wire = serde_json::to_value(&req).unwrap();
     assert_eq!(wire["action"]["kind"], "save_concurrency");
     assert_eq!(
@@ -225,13 +225,24 @@ fn concurrency_wire_requires_bounded_main_settings() {
     for value in [
         serde_json::json!(0),
         serde_json::json!(-1),
-        serde_json::json!(21),
+        serde_json::json!(""),
         serde_json::json!(3.5),
         serde_json::json!("8"),
         serde_json::json!(null),
     ] {
         wire["action"]["limit"] = value;
         assert!(Request::decode(&serde_json::to_vec(&wire).unwrap()).is_err());
+    }
+    for field in ["expected", "limit"] {
+        let mut invalid = serde_json::to_value(&req).unwrap();
+        invalid["action"][field] = serde_json::json!("overflow");
+        let overflow = invalid
+            .to_string()
+            .replace("\"overflow\"", &format!("{}0", usize::MAX));
+        assert_eq!(
+            Request::decode(overflow.as_bytes()).unwrap_err(),
+            INVALID_CONCURRENCY
+        );
     }
     assert!(save(&target, 0, 1).validate().is_err());
     assert!(host.handle(&save(&target, 8, 0)).is_err());
@@ -257,17 +268,14 @@ fn concurrency_receipt_and_limit_survive_restart_without_resubmission() {
     let Ok(Reply::Settings { value, .. }) = host.handle(&read(&target)) else {
         panic!()
     };
-    assert_eq!(
-        value,
-        serde_json::json!({"min":1,"max":20,"limit":8,"active":0})
-    );
+    assert_eq!(value, serde_json::json!({"min":1,"limit":8,"active":0}));
     assert_eq!(host.store.cursor(), before);
     let saved = concurrency_request(
         &target,
         "change",
         SettingsAction::SaveConcurrency {
             expected: 8,
-            limit: 1,
+            limit: 100_000,
         },
     );
     let Ok(receipt) = host.handle(&saved) else {
@@ -286,7 +294,7 @@ fn concurrency_receipt_and_limit_survive_restart_without_resubmission() {
             &current,
             "change",
             SettingsAction::SaveConcurrency {
-                expected: 1,
+                expected: 100_000,
                 limit: 2
             }
         )),
@@ -306,12 +314,12 @@ fn concurrency_receipt_and_limit_survive_restart_without_resubmission() {
     let Ok(Reply::Settings { value, .. }) = host.handle(&read(&current)) else {
         panic!()
     };
-    assert_eq!(value["limit"], 1);
+    assert_eq!(value["limit"], 100_000);
     assert_eq!(host.store.cursor(), before);
 }
 
 #[test]
-fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_reload() {
+fn concurrency_default_keeps_chat_available_after_eight_stalled_workers_and_reload() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("workspace");
     let mut host = Host::open(&home).unwrap();
@@ -327,7 +335,7 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
             ..Default::default()
         },
     );
-    let items: Vec<_> = (0..8)
+    let items: Vec<_> = (0..9)
         .map(|i| BatchItem {
             id: format!("worker{i}"),
             name: format!("Worker {i}"),
@@ -340,7 +348,7 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
         })
         .collect();
     let children = state.batch(&host.home, &target, "batch", &items).unwrap();
-    for child in &children[..7] {
+    for child in &children[..8] {
         assert!(state.tree.admit(child, 1).unwrap());
         let chat = state.chat(child).unwrap();
         let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release().unwrap() else {
@@ -359,7 +367,7 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
             .startup(child, "missing", "uncertain", "Session lost")
             .unwrap();
     }
-    let waiting = &children[7];
+    let waiting = &children[8];
     let queue = state.chats[&waiting.conversation_id].queue.items();
     assert!(!state.tree.admit(waiting, 1).unwrap());
     assert!(state.tree.next(&children, 1).is_none());
@@ -372,7 +380,7 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
     assert!(host.handle(&queued(&current, "What is blocked?")).is_ok());
     let mut state = host.store.state().clone();
     let queued_worker = state.chats[&waiting.conversation_id].agent.target.clone();
-    assert_eq!(state.tree.active(), 7);
+    assert_eq!(state.tree.active(), 8);
     assert!(!state.tree.admit(&queued_worker, 2).unwrap());
     assert_eq!(
         state
@@ -385,10 +393,11 @@ fn concurrency_default_keeps_chat_available_after_seven_stalled_workers_and_relo
         matches!(state.chat(&current).unwrap().queue.release().unwrap(),
         Some(QueueEffect::Start { message, .. }) if message.text == "What is blocked?")
     );
-    assert_eq!(state.tree.active(), 8);
+    assert_eq!(state.tree.active(), 9);
+    assert_eq!(state.concurrency_settings()["active"], 8);
     assert!(!state.tree.admit(&queued_worker, 3).unwrap());
     assert_eq!(state.chats[&waiting.conversation_id].queue.items(), queue);
-    for child in &children[..7] {
+    for child in &children[..8] {
         assert_eq!(
             state.chats[&child.conversation_id].queue.state(),
             "uncertain"
@@ -440,7 +449,7 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
     assert_eq!(expected.len(), 1);
     expected[0].routed = Some(true);
     assert_eq!(projection.queue, expected);
-    assert!(projection.reason.unwrap().contains("active turn slot"));
+    assert!(projection.reason.unwrap().contains("background agent slot"));
     host.store.commit(state).unwrap();
     let save = |t: &Target, id: &str, expected, limit| {
         concurrency_request(t, id, SettingsAction::SaveConcurrency { expected, limit })
@@ -450,21 +459,10 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
     assert!(host.handle(&save(&target, "raise", 1, 2)).is_ok());
     assert!(host.schedule);
     let state = host.store.state();
-    assert_eq!(state.tree.next(ready, 2), None);
     assert_eq!(
         state.tree.next(&[waiting.clone(), target.clone()], 2),
         Some(target.clone())
     );
-    let blocked = state.chats[&waiting.conversation_id].project(state);
-    assert_eq!(
-        blocked.reason.as_deref(),
-        Some("Waiting for an active turn slot. One slot is reserved for main Chat.")
-    );
-    assert_eq!(blocked.queue, projection.queue);
-    host.schedule = false;
-    assert!(host.handle(&save(&target, "add-worker", 2, 3)).is_ok());
-    assert!(host.schedule);
-    let state = host.store.state();
     assert_eq!(state.tree.next(ready, 2), Some(waiting.clone()));
     let eligible = &state.chats[&waiting.conversation_id];
     assert_eq!(eligible.queue.items(), pending);
@@ -478,7 +476,7 @@ fn concurrency_increase_schedules_queued_worker_without_releasing_uncertainty() 
         panic!()
     };
     assert_eq!(value["active"], 1);
-    assert!(host.handle(&save(&target, "lower", 3, 1)).is_ok());
+    assert!(host.handle(&save(&target, "lower", 2, 1)).is_ok());
     let state = host.store.state();
     assert_eq!(state.tree.next(ready, 3), None);
     assert_eq!(state.tree.active(), 1);

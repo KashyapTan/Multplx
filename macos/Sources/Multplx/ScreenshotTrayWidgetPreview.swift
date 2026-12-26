@@ -62,7 +62,7 @@ struct CopyTrayPreview: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(item.label).font(.headline)
+                Text(item.label).font(.astra(.headline))
                 Spacer()
                 CopyTrayButton(tray: tray, item: item).buttonStyle(.plain)
                 Button(role: .destructive) { confirming = true } label: {
@@ -73,7 +73,7 @@ struct CopyTrayPreview: View {
                     .help("Remove this \(item.kind.rawValue) from Copy Tray")
                     .accessibilityLabel("Remove from Copy Tray")
                     .accessibilityValue(item.label)
-                    .confirmationDialog("Remove this item from Copy Tray?", isPresented: $confirming,
+                    .astraConfirmationDialog("Remove this item from Copy Tray?", isPresented: $confirming,
                                         titleVisibility: .visible) {
                         Button("Remove", role: .destructive) { tray.confirmRemoval(item) }
                         Button("Cancel", role: .cancel) {}
@@ -85,9 +85,11 @@ struct CopyTrayPreview: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .buttonStyle(.bordered)
+        .font(.astra(.body))
         .padding(16)
         .frame(minWidth: 480, idealWidth: 760, minHeight: 300, idealHeight: 540)
         .copyTrayProblem(tray, inPreview: true)
+        .astraModalClose { tray.preview = nil }
     }
 }
 
@@ -126,13 +128,13 @@ private struct CopyTrayMedia: View {
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
                 } else {
-                    Text(verbatim: text).font(.callout).multilineTextAlignment(.leading)
+                    Text(verbatim: text).font(.astra(.callout)).multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(.leading, 8).padding(.vertical, 7).padding(.trailing, 33)
                 }
             case nil:
                 if failed {
-                    AstraLabel("Unavailable", icon: "triangle-alert").font(.caption)
+                    AstraLabel("Unavailable", icon: "triangle-alert").font(.astra(.caption))
                 } else {
                     ProgressView().controlSize(.small)
                 }

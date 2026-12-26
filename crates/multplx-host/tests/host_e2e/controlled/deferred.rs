@@ -167,3 +167,82 @@ fn withdrawing_the_last_input_leaves_a_passive_notice_across_restart() {
     assert_eq!(lab.inputs().len(), 4);
     assert_eq!(lab.inputs()[2], "worker status only");
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn nested_researcher_delivers_queued_follow_up_once_after_deferred_done() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("delegate");
+    let active = host.until(|s| {
+        find(s, "leaf").is_some_and(|a| a["state"] == "busy" && a["target"]["turn_id"].is_string())
+    });
+    let target = &agent(&active, "leaf")["target"];
+    let session = &target["session_id"];
+    assert!(session.is_string());
+    lab.mark("finish-main");
+    host.idle();
+
+    // Identical text is intentional. Only the second input is user-authored.
+    let request = json!({"op":"send","mode":"queue","target":target,
+        "text":"investigate","id":"nested-follow-up"});
+    let saved = host.accept(request.clone());
+    let queued = host.read("snapshot");
+    let pending = &agent(&queued, "leaf")["queue"];
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["client_message_id"], request["id"]);
+    assert_eq!(pending[0]["text"], request["text"]);
+    assert_eq!(lab.inputs(), ["delegate", "coordinate", "investigate"]);
+
+    lab.mark("finish-leaf");
+    lab.mark("finish-scope");
+    let settled = host.until(|s| {
+        let leaf = agent(s, "leaf");
+        if leaf["turn_verification"] == "unverified" || leaf["state"] == "failed" {
+            return true;
+        }
+        leaf["state"] == "completed"
+            && agent(s, "scope")["state"] == "idle"
+            && agent(s, "scope")["queue"] == json!([])
+    });
+    let leaf = agent(&settled, "leaf");
+    assert_eq!(leaf["state"], "completed", "{leaf}");
+    assert_eq!(leaf["target"]["session_id"], *session);
+    assert_eq!(leaf["queue"], json!([]));
+    assert_ne!(leaf["paused"], true);
+    assert_eq!(host.accept(request.clone()), saved);
+    let messages: Vec<_> = leaf["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["id"] == request["id"])
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[0]["text"], request["text"]);
+    assert_eq!(messages[0]["status"], "completed");
+    host.quit();
+    lab.no_children();
+
+    let events = lab.events();
+    let by_event = |name: &str| {
+        events
+            .iter()
+            .filter(|e| e["session"] == *session && e["event"] == name)
+            .collect::<Vec<_>>()
+    };
+    let denied = by_event("completion-deferred");
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0]["turn"], target["turn_id"]);
+    let starts = by_event("input");
+    let terminals = by_event("terminal");
+    assert_eq!(starts.len(), 2);
+    assert_eq!(terminals.len(), 2);
+    assert_eq!(starts[0]["turn"], target["turn_id"]);
+    assert_ne!(starts[1]["turn"], target["turn_id"]);
+    for (start, terminal) in starts.iter().zip(terminals) {
+        assert_eq!(start["data"], request["text"]);
+        assert_eq!(start["turn"], terminal["turn"]);
+        assert_eq!(terminal["data"], "completed");
+    }
+}

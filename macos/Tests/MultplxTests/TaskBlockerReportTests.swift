@@ -13,6 +13,11 @@ import Testing
                                status: "reported", text: "Blocked earlier", actor: "agent", actorID: agent.id)
     #expect(agent.state == "idle")
     #expect(TaskBlockerReport.latest([report, progress], for: agent)?.text == text)
+    var refreshed = agent
+    refreshed.reportedBlocker = false
+    #expect(TaskBlockerReport.latest([report], for: refreshed) == nil)
+    refreshed.reportedBlocker = true
+    #expect(TaskBlockerReport.latest([report], for: refreshed)?.text == text)
     #expect(TaskBlockerReport.latest([progress, report], for: agent) == nil)
     #expect(TaskBlockerReport.latest([progress], for: agent) == nil)
     #expect(TaskBlockerReport.latest([report], for: AgentFixture.snapshot().agents[2]) == nil)

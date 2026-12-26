@@ -64,6 +64,14 @@ pub struct InboxEvent {
     pub parent_id: Option<String>,
     pub correlation_id: Option<String>,
     pub question_id: Option<String>,
+    /// Saved human response for the exact ordinary question. Provider forms
+    /// and approval choices never populate this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// Last completed assistant message in the result's original execution.
+    /// Older histories, timers and results without a transcript omit the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_message_id: Option<String>,
     pub evidence_id: Option<String>,
     pub verified: bool,
     pub delivered: bool,
@@ -77,10 +85,25 @@ pub struct InboxEvent {
     pub application_action: Option<ApplicationAction>,
 }
 
+/// The gate that still needs a human decision. Legacy events have no reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewReason {
+    Multplx,
+    User,
+    Provider,
+    Organization,
+    Source,
+    Authentication,
+    Input,
+}
+
 /// A human decision and closure of its request are separate observations.
 /// Neither establishes that the provider executed the operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionAudit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ReviewReason>,
     pub choice: Option<PermissionChoice>,
     pub decided_at_ms: Option<u64>,
     pub closed_at_ms: Option<u64>,

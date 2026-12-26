@@ -74,6 +74,11 @@ enum ExtensionSettings {
     }
     private struct Reply<Value: Decodable & Sendable>: Decodable, Sendable { let value: Value }
 
+    @MainActor static func liveTarget(_ host: NativeHostStore) -> NativeTarget? {
+        guard host.hasLiveSnapshot, let main = host.snapshot?.main, !main.archived else { return nil }
+        return main.target
+    }
+
     @MainActor static func current(_ host: NativeHostStore) -> NativeTarget? {
         guard host.isReady, let main = host.snapshot?.main, !main.archived else { return nil }
         return main.target
@@ -88,8 +93,27 @@ enum ExtensionSettings {
         let action = List(kind: cursor == nil ? kind : "mcp_page",
                           name: review?.name, revision: review?.revision, cursor: cursor)
         let reply: Reply<Value> = try await host.request("settings", Request(target: target, action: action),
-                                                         decodeInBackground: catalog != .skills)
+                                                         decodeInBackground: true)
+        if catalog == .skills, liveTarget(host) == target, !host.isReady {
+            _ = await host.readySnapshot(for: target)
+        }
         guard current(host) == target else { throw NativeHostError.stale }
+        return reply.value
+    }
+
+    struct Preview: Encodable, Sendable {
+        let kind = "view_skill"
+        let skillID: String
+        let revision: String?
+        let library: Bool
+        let projectID: String?
+    }
+
+    @MainActor static func viewSkill(_ action: Preview, host: NativeHostStore, target: NativeTarget) async throws -> SkillPreview {
+        guard await host.readySnapshot(for: target) != nil, current(host) == target else { throw NativeHostError.stale }
+        let reply: Reply<SkillPreview> = try await host.request("settings", Request(target: target, action: action),
+                                                               decodeInBackground: true)
+        guard liveTarget(host) == target else { throw NativeHostError.stale }
         return reply.value
     }
 

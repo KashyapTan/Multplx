@@ -30,7 +30,8 @@ impl State {
         let subjects: BTreeMap<_, _> = crate::tools::outcome_targets(snapshot, actor)?
             .into_iter()
             .filter(|(_, t)| {
-                self.bound(t) == Some(*t)
+                self.same_session(actor, t)
+                    && self.bound(t) == Some(*t)
                     && (*t == actor || self.tree.parent(t).ok().flatten() == Some(actor))
             })
             .map(|(index, target)| (target.conversation_id.as_str(), (index, target)))

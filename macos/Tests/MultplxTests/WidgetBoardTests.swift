@@ -3,6 +3,31 @@ import Testing
 @testable import Multplx
 
 @MainActor struct WidgetBoardTests {
+    @Test func onlyBackgroundIsTranslucentAndAccessibilityOverridesIt() {
+        for scheme in [ColorScheme.light, .dark] {
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            let normal = WidgetFrameMetrics.background(reduceTransparency: false, contrast: .standard)
+            #expect(abs(normal.resolve(in: environment).opacity - 0.42) < 0.001)
+            #expect(AstraStyle.text.resolve(in: environment).opacity == 1)
+            #expect(AstraStyle.muted.resolve(in: environment).opacity == 1)
+            for (reduce, contrast) in [(true, ColorSchemeContrast.standard), (false, .increased), (true, .increased)] {
+                let accessible = WidgetFrameMetrics.background(reduceTransparency: reduce, contrast: contrast)
+                #expect(accessible.resolve(in: environment).opacity == 1)
+            }
+        }
+    }
+
+    @Test func timerDialFitsTwoMontserratDigitsAndFieldEditorAcrossRailSizes() {
+        for width in stride(from: CGFloat(82), through: 480, by: 1) {
+            let metrics = StayAwakeDialMetrics(width: width, preferred: 70)
+            let controls: CGFloat = metrics.showsArrows ? 48 : 2
+            let used = controls + 2 * metrics.fieldWidth + 0.35 * metrics.font
+            #expect(used <= width + 0.001)
+            #expect(metrics.fieldWidth >= 1.4 * metrics.font + 6)
+        }
+    }
+
     @Test func everyGridStepKeepsContentPositiveAndGrowthMonotonic() throws {
         let area = try #require(TaskTileArea(CGSize(width: 1440, height: 780)))
         var previousWidth = CGFloat.zero

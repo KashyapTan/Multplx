@@ -272,9 +272,8 @@ extension NativeSessionTests {
     @Test @MainActor func orbitGraphFinderActivatesOnlyTheChosenRowAndKeepsFiltersLocal() async throws {
         let model = GraphModel(try AgentFixture.portfolio())
         var presented = true
-        var filters = OrbitFilters()
         var opened = [GraphNode]()
-        let finder = OrbitFinder(model: model, filters: Binding(get: { filters }, set: { filters = $0 }),
+        let finder = OrbitFinder(model: model,
                                   presented: Binding(get: { presented }, set: { presented = $0 })) {
             opened.append($0)
         }
@@ -285,12 +284,13 @@ extension NativeSessionTests {
         let rect = scroll.convert(scroll.bounds, to: view.host)
         #expect(rect.height >= 170)
         let row = try #require(model.nodes.firstIndex { $0.hostAgent?.target == AgentFixture.target("leaf") })
-        let point = CGPoint(x: rect.midX, y: rect.minY + CGFloat(row * 44 + 20))
+        // Even the trailing status, previously outside the row's action,
+        // opens this exact conversation.
+        let point = CGPoint(x: rect.maxX - 44, y: rect.minY + CGFloat(row * 44 + 20))
         try view.click(point)
         try await view.wait(for: "agent selected") { !opened.isEmpty }
         #expect(opened.map { $0.hostAgent?.target } == [AgentFixture.target("leaf")])
         #expect(!presented)
-        #expect(filters.scope == nil && filters.collapsed.isEmpty)
     }
 
     @Test @MainActor func orbitGraphPreservesPixelDetailAtRetinaAndZoomedScales() throws {

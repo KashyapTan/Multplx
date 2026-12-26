@@ -1,3 +1,4 @@
+import ScrollChrome
 import AppKit
 import Observation
 
@@ -47,7 +48,7 @@ import Observation
         alert.informativeText = "Keep Multplx open to copy your text or try again. Quitting will lose unsaved changes."
         alert.addButton(withTitle: "Cancel Quit")
         alert.addButton(withTitle: "Quit Without Saving")
-        return alert.runModal() == .alertSecondButtonReturn
+        return alert.runModal(outsideCancel: .alertFirstButtonReturn) == .alertSecondButtonReturn
     }
 }
 

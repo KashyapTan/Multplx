@@ -27,6 +27,8 @@ struct ModelEditor: View {
     @State private var access: ChatPermissionDraft
     private var permission: AgentPermission? { access.permission }
     @State private var confirmEdit = false
+    @State private var confirmDiscard = false
+    @State private var original: ModelChoice?
     private var scoped: Bool { review?.preferences != nil }
     private var reductionOnly: Bool { review?.reductionOnly == true }
 
@@ -45,9 +47,10 @@ struct ModelEditor: View {
             initial = review?.choice
         } else if role == .current, let current = snapshot?.main,
                   let harness = ChatHarness(rawValue: current.provider),
-                  let model = current.requestedModel ?? ProviderAccount(snapshot?.providers.first { $0.id == current.provider }).models.first {
+                  let model = current.requestedModel {
             initial = ModelChoice(harness: harness, model: model)
         }
+        _original = State(initialValue: initial)
         _choice = State(initialValue: initial)
         _access = State(initialValue: ChatPermissionDraft(review))
         _provider = State(initialValue: review?.provider ?? snapshot?.providers.first { $0.id == initial?.harness.rawValue })
@@ -57,11 +60,13 @@ struct ModelEditor: View {
         let id: ChatHarness
         let info: NativeProviderInfo?
         let models: [String]
+        let unavailable: String
 
-        init(_ harness: ChatHarness, info: NativeProviderInfo?) {
+        init(_ harness: ChatHarness, info: NativeProviderInfo?, unavailable: String = "Unavailable") {
             id = harness
             self.info = info
             models = ProviderAccount(info).models
+            self.unavailable = unavailable
         }
 
         var firstChoice: ModelChoice? {
@@ -69,9 +74,8 @@ struct ModelEditor: View {
         }
     }
 
-    // Build the menu from the observed snapshot before SwiftUI constructs
-    // its native items. A default with no selection has no appearance-time
-    // state change to invalidate a menu initially built with an empty list.
+    // Resolve each row against the same reviewed target. A matching model ID
+    // on another account or an unsupported role must not enable that row.
     var providerOptions: [ProviderOption] {
         let snapshot = host.snapshot
         let current = scoped ? snapshot?.settingsAgent(target) : snapshot?.main
@@ -87,60 +91,112 @@ struct ModelEditor: View {
                 supported = !info.models(for: role.assignmentRole).isEmpty &&
                     (role != .current || snapshot?.main?.provider == harness.rawValue)
             }
-            return ProviderOption(harness, info: supported ? info : nil)
+            if supported { return ProviderOption(harness, info: info) }
+            let unavailable: String
+            if info.executionHold?.installationHold == true {
+                unavailable = info.recoveryExpected?.isEmpty == false ? "Recover installation" : "Recheck installation"
+            } else if info.executionBlocked {
+                unavailable = "Review connection in Models & accounts"
+            } else {
+                switch ProviderAccount(info).status {
+                case .connected: unavailable = role == .current ? "Unavailable for this chat" : "Unavailable for this role"
+                case .verificationRequired: unavailable = "Verify account"
+                case .planReview: unavailable = "Review plan access"
+                case .signedOut: unavailable = "Sign in"
+                default: unavailable = ProviderAccount(info).status.label
+                }
+            }
+            return ProviderOption(harness, info: nil, unavailable: unavailable)
         }
     }
 
+    private var changed: Bool {
+        original != choice || permission != review?.permission || access.pinReadOnly
+    }
+
+    private func close() {
+        guard !saving else { return }
+        if changed { confirmDiscard = true } else { dismiss() }
+    }
+
     var body: some View {
-        let options = providerOptions
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                AstraLabel(review?.name ?? role.title, icon: role.settingsIcon)
-                    .lineLimit(2).font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                Text(role.detail).font(.callout).foregroundStyle(AstraStyle.muted).multilineTextAlignment(.trailing)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(role.title + " model").font(SettingsLayout.sectionFont).accessibilityAddTraits(.isHeader)
+                Spacer()
+                AstraIconButton("Close", icon: "x") { close() }.disabled(saving)
             }
-            if let provider, ProviderAccount(provider).status == .connected {
-                Text(verbatim: ProviderAccount(provider).display)
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
-            }
-            if !scoped, let choice, choice.changedAccount(provider) {
-                Text("The saved account or team changed. Save to use the account shown above for future assignments.")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-                GridRow {
-                    AstraLabel("Provider", icon: "user")
-                    selector("Provider", value: choice?.harness.displayName ?? role.automatic) {
-                        if role != .current {
-                            Button(role.automatic) {
-                                choice = nil
-                                provider = nil
-                            }
-                            Divider()
-                        }
-                        ForEach(options) { option in
-                            Button(option.id.displayName) {
-                                guard let selected = option.firstChoice else { return }
-                                // Keep the reviewed account fixed through Save,
-                                // even if the host refreshes the list meanwhile.
-                                provider = option.info
-                                choice = selected
-                            }.disabled(option.firstChoice == nil)
-                        }
+            .padding(.horizontal, 24).frame(minHeight: 62)
+            Divider()
+            AstraScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: role == .current ? (review?.name ?? "Current chat") + " · " + role.detail : role.detail)
+                        .foregroundStyle(AstraStyle.muted)
+                    ModelChoiceGroups(role: role, options: providerOptions, choice: choice) { selected, reviewed in
+                        choice = selected
+                        provider = reviewed
                     }
-                    .id(target)
-                    .disabled(reductionOnly)
+                    .disabled(reductionOnly || saving)
+                    if !scoped, let provider, original?.harness == choice?.harness, original?.changedAccount(provider) == true {
+                        Text("The saved account changed. Saving uses this account for future assignments.")
+                        Text(verbatim: ProviderAccount(provider).display).textSelection(.enabled)
+                    }
+                    editorControls
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24).padding(.vertical, 14)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: scoped ? 432 : 362)
+            Divider()
+            if let error {
+                Text(verbatim: error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24).padding(.top, 12)
+                    .accessibilityIdentifier("models-save-error")
+            } else if !saving && !validChoice && !(reductionOnly && permission == .fullAccess) {
+                Text("Choose a model from a connected account. If the chat changed, reopen this editor.")
+                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 24).padding(.top, 12)
+            }
+            HStack {
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("models-cancel")
+                Spacer()
+                Button(saving ? "Saving…" : "Save") {
+                    if permission?.expands(review?.permission) == true { confirmEdit = true }
+                    else { Task { await save() } }
+                }
+                    .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
+                    .disabled(!host.hasLiveSnapshot || !validChoice || submission == .uncertain)
+                    .accessibilityLabel(saving ? "Saving…" : "Save")
+                    .accessibilityIdentifier("models-save")
+            }
+            .padding(.horizontal, 24).padding(.vertical, 16).disabled(saving)
+        }
+        .frame(width: 480)
+        .font(.astra(.body))
+        .astraPanel()
+        .buttonStyle(AstraButtonStyle())
+        .interactiveDismissDisabled(saving || changed)
+        .astraModalClose(disabled: saving) { close() }
+        .astraAlert("Discard changes?", isPresented: $confirmDiscard) {
+            Button("Keep editing", role: .cancel) {}
+            Button("Discard changes", role: .destructive) { dismiss() }
+        }
+        .astraAlert(permission == .fullAccess ? "Allow full access?" : "Allow workspace edits?", isPresented: $confirmEdit) {
+            Button("Cancel", role: .cancel) {}
+            Button(permission == .fullAccess ? "Allow full access and save" : "Allow edits and save") {
+                Task { await save(allowEditing: true) }
+            }
+        } message: {
+            Text("\(review?.name ?? "This agent") · Future turns\n\n\(permission?.detail ?? "")")
+        }
+    }
+
+    private var editorControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 if let choice {
-                    GridRow {
-                        AstraLabel("Model", icon: "coding-agent")
-                        selector("Model", value: choice.model) {
-                            ForEach(ProviderAccount(provider).models, id: \.self) { id in
-                                Button(id) { self.choice = ModelChoice(harness: choice.harness, model: id) }
-                            }
-                        }.disabled(reductionOnly)
-                    }
                     if role != .current || scoped, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
                         GridRow {
                             AstraLabel("Reasoning effort", icon: "sliders-horizontal")
@@ -171,7 +227,7 @@ struct ModelEditor: View {
                     optionRows(controls, selection: choice)
                         .disabled(reductionOnly || saving)
                     Text("Model options can affect usage and cost.")
-                        .font(.callout).foregroundStyle(AstraStyle.muted)
+                        .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                 }
                 if !choice.supportsOptions(in: provider) {
                     Button("Reset unavailable options to provider defaults") {
@@ -194,83 +250,55 @@ struct ModelEditor: View {
                             .accessibilityIdentifier("models-limit-workers")
                     }
                     if let notice = review?.permissionNotice { Text(notice).foregroundStyle(AstraStyle.muted) }
-                }.font(.callout).fixedSize(horizontal: false, vertical: true)
+                }.font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
                 Text(saveDetail).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
             if choice?.harness == .cursor || choice?.harness == .claude {
                 Text(choice?.harness == .cursor ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
             }
-            if !saving && !validChoice && !(reductionOnly && permission == .fullAccess) {
-                Text("Choose a model from a connected account. If the chat changed, reopen this editor.")
-                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            if let error {
-                Text(verbatim: error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("models-save-error")
-            }
-            HStack {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("models-cancel")
-                Spacer()
-                Button(saving ? "Saving…" : "Save") {
-                    if permission?.expands(review?.permission) == true { confirmEdit = true }
-                    else { Task { await save() } }
-                }
-                    .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
-                    .disabled(!host.isReady || !validChoice || submission == .uncertain)
-                    .accessibilityIdentifier("models-save")
-            }.disabled(saving)
-        }
-        .frame(width: 406).padding(22).astraPanel()
-        .buttonStyle(AstraButtonStyle())
-        .interactiveDismissDisabled(saving)
-        .alert(permission == .fullAccess ? "Allow full access?" : "Allow workspace edits?", isPresented: $confirmEdit) {
-            Button("Cancel", role: .cancel) {}
-            Button(permission == .fullAccess ? "Allow full access and save" : "Allow edits and save") {
-                Task { await save(allowEditing: true) }
-            }
-        } message: {
-            Text("\(review?.name ?? "This agent") · Future turns\n\n\(permission?.detail ?? "")")
         }
     }
 
     private func optionRows(_ controls: [ModelControl], selection: ModelChoice) -> some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                ForEach(controls) { control in
-                    HStack {
-                        Text(verbatim: control.name).lineLimit(2).frame(width: 148, alignment: .leading)
-                        if control.values.isEmpty {
-                            Text("Provider default · editing unavailable")
-                                .font(.callout).foregroundStyle(AstraStyle.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            let value = selection.options?[control.id]
-                            selector(control.name, value: value.map(control.title) ?? control.defaultLabel,
-                                     identifier: "models-option-" + control.id) {
-                                ModelOptionItems(control: control, selection: value) { updated in
-                                    self.choice?.setOption(control.id, updated)
-                                }
+        VStack(spacing: 8) {
+            ForEach(controls) { control in
+                HStack {
+                    Text(verbatim: control.name).fixedSize(horizontal: false, vertical: true)
+                        .frame(width: 148, alignment: .leading)
+                    if control.values.isEmpty {
+                        Text("Provider default · editing unavailable")
+                            .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        let value = selection.options?[control.id]
+                        selector(control.name, value: value.map(control.title) ?? control.defaultLabel,
+                                 identifier: "models-option-" + control.id) {
+                            ModelOptionItems(control: control, selection: value) { updated in
+                                self.choice?.setOption(control.id, updated)
                             }
                         }
                     }
                 }
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: CGFloat(min(controls.count, 3)) * 44)
     }
 
     private func selector<Content: View>(_ title: String, value: String, identifier: String? = nil,
                                         @ViewBuilder content: () -> Content) -> some View {
         Menu(content: content) {
-            Text(verbatim: value).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 8) {
+                Text(verbatim: value).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                AstraIcon("chevron-down", size: 12)
+            }
+            .padding(.horizontal, 10).frame(minHeight: 34)
+            .astraCard(radius: 9)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
         }
-        .menuStyle(.borderlessButton)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10).frame(height: 34)
-        .astraCard(radius: 9)
+        .font(.astra(.body))
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .accessibilityLabel(title).accessibilityValue(value).help(value)
         .accessibilityIdentifier(identifier ?? "models-" + title.lowercased())
     }
@@ -297,10 +325,15 @@ struct ModelEditor: View {
     }
 
     private func save(allowEditing: Bool = false) async {
-        guard !saving, submission != .uncertain, host.isReady, validChoice else { return }
+        guard !saving, submission != .uncertain, host.hasLiveSnapshot, validChoice else { return }
         guard !Task.isCancelled else { submission = .cancelled; error = "Save cancelled."; return }
         submission = .pending
         error = nil
+        guard await host.readySnapshot(for: target) != nil, validChoice else {
+            submission = .cancelled
+            error = "The workspace changed. Review your selection before trying again."
+            return
+        }
         do {
             if scoped, let choice, let permission, let review {
                 try await review.save(choice, permission: permission, allowEditing: allowEditing,
@@ -314,7 +347,7 @@ struct ModelEditor: View {
         } catch {
             submission = MutationOutcome.afterDispatch(error)
             if submission == .uncertain {
-                self.error = "Save unconfirmed. Close and reopen this editor to check the saved choices."
+                self.error = "Save unconfirmed. Close this editor and refresh Settings to check your choices."
             } else if scoped {
                 self.error = "Settings couldn’t be confirmed. Reopen this conversation to check the account and current choices."
             } else { self.error = error.localizedDescription }
@@ -337,7 +370,7 @@ struct ModelOptionItems: View {
                 ForEach(control.values, id: \.self) { value in
                     Text(verbatim: control.title(value)).tag(Optional(value))
                 }
-            }.pickerStyle(.inline)
+            }.font(.astra(.body)).pickerStyle(.inline)
         }
     }
 }

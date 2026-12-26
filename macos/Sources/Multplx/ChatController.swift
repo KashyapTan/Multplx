@@ -59,6 +59,9 @@ struct ChatActionScope: Hashable {
     @Published private var outcomes: [String: (NativeTarget, String)] = [:]
     private var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
+    let workspaceSelection = WorkspaceSessionSelection()
+    var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty }
+
     private struct ReplyKey: Hashable {
         let id: String
         let target: NativeTarget
@@ -66,10 +69,15 @@ struct ChatActionScope: Hashable {
     private var replies: [ReplyKey: String] = [:]
 
     func replyDraft(for question: NativeQuestion) -> String {
-        replies[ReplyKey(id: question.id, target: question.target)] ?? ""
+        if snapshot?.workspaceSessionID != nil { return drafts.answerDraft(for: question)?.text ?? "" }
+        return replies[ReplyKey(id: question.id, target: question.target)] ?? ""
     }
 
     func saveReplyDraft(_ text: String, for question: NativeQuestion) {
+        if snapshot?.workspaceSessionID != nil {
+            drafts.answerDraft(for: question)?.text = text
+            return
+        }
         let key = ReplyKey(id: question.id, target: question.target)
         replies[key] = text.isEmpty ? nil : text
     }
@@ -94,7 +102,8 @@ struct ChatActionScope: Hashable {
             // Always advance the authoritative cursor. A clock tick, unrelated
             // project or evidence update alone does not invalidate every chat.
             let before = self.snapshot
-            let changed = before?.agents != snapshot.agents || before?.questions != snapshot.questions
+            let changed = before?.workspaceSessionID != snapshot.workspaceSessionID
+                || before?.agents != snapshot.agents || before?.questions != snapshot.questions
                 || before?.providers != snapshot.providers || before?.modelRequests != snapshot.modelRequests
                 || before?.service != snapshot.service || before?.readOnly != snapshot.readOnly
                 || before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
@@ -179,7 +188,7 @@ struct ChatActionScope: Hashable {
     }
 
     func accountReview(for target: NativeTarget) -> ChatHarness? {
-        guard isReady, target.turnID == nil, let agent = queueAgent(target),
+        guard hasLiveSnapshot, target.turnID == nil, let agent = queueAgent(target),
               agent.canResumeQueue, agent.allowsConversation, !agent.queue.isEmpty,
               let info = provider(agent), info.accountSource == .cli,
               ProviderAccount(info).status == .verificationRequired || info.executionHold?.installationHold == true ||
@@ -218,12 +227,24 @@ struct ChatActionScope: Hashable {
         return agent.allowsConversation || agent.state == "stopping"
     }
 
+    func canDisplayQueueManagement(_ target: NativeTarget) -> Bool {
+        sending[target.conversationID] == nil && canDisplayQueue(target)
+    }
+
     func canManageQueue(_ target: NativeTarget) -> Bool {
-        sending[target.conversationID] == nil && isReady && canDisplayQueue(target)
+        isReady && canDisplayQueueManagement(target)
+    }
+
+    func prepareChatAction(_ target: NativeTarget) async throws {
+        guard await host?.readySnapshot(for: target) != nil else { throw NativeHostError.stale }
     }
 
     func canReplaceSession(_ target: NativeTarget) -> Bool {
-        guard canManageQueue(target), let current = queueAgent(target), target.sessionID != nil,
+        isReady && canDisplayReplacement(target)
+    }
+
+    func canDisplayReplacement(_ target: NativeTarget) -> Bool {
+        guard canDisplayQueueManagement(target), let current = queueAgent(target), target.sessionID != nil,
               target.turnID == nil, current.queue.isEmpty || current.paused else { return false }
         return ["idle", "interrupted", "failed", "completed"].contains(current.state)
     }
@@ -244,7 +265,11 @@ struct ChatActionScope: Hashable {
     }
 
     func canReconcile(_ target: NativeTarget) -> Bool {
-        isReady && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
+        isReady && canDisplayRecovery(target)
+    }
+
+    func canDisplayRecovery(_ target: NativeTarget) -> Bool {
+        hasLiveSnapshot && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
     }
 
     /// The host alone verifies that the previous execution is gone. This
@@ -297,28 +322,6 @@ struct ChatActionScope: Hashable {
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }
 
-    /// Explicit browser handoff only. Preserve the body literally, without
-    /// transferring page content or writing to a held or uncertain message.
-    func appendLink(_ url: URL, to target: NativeTarget) throws {
-        guard main?.target == target, target.taskID == "main", canManageQueue(target) else {
-            throw NativeHostError.stale
-        }
-        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
-              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil else {
-            throw ChatFailure.unavailable("Choose an HTTP or HTTPS link without credentials, a query or a fragment.")
-        }
-        let saved = drafts.drafts(for: target)
-        let draft = saved.draft
-        guard saved.edit == nil, !saved.managing, !draft.busy, !draft.unconfirmed else {
-            throw ChatFailure.unavailable("Finish editing or check delivery in the orchestrator conversation first.")
-        }
-        if let issue = saved.storageProblem { throw ChatFailure.unavailable(issue) }
-        let separator = draft.text.isEmpty || draft.text.hasSuffix("\n") ? "" : "\n"
-        draft.text += separator + url.absoluteString
-    }
-
     func send(_ text: String, attachments: [ChatAttachment]) async throws {
         guard let main else { throw NativeHostError.stale }
         try await send(text, attachments: attachments, target: main.target, mode: BusyFollowUp.mode(for: main.target))
@@ -332,7 +335,8 @@ struct ChatActionScope: Hashable {
     func send(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
               id: String = UUID().uuidString) async throws {
         guard isReady else { throw NativeHostError.stale }
-        try await enqueue(text, attachments: attachments, target: target, mode: mode, id: id).value
+        let effective = BusyFollowUp.effectiveMode(for: agent(for: target), preference: mode)
+        try await enqueue(text, attachments: attachments, target: target, mode: effective, id: id).value
     }
 
     /// Capture and publish synchronously. Each recipient drains in submission
@@ -346,7 +350,9 @@ struct ChatActionScope: Hashable {
               !agent.messages.contains(where: { $0.id == id }),
               !agent.queue.contains(where: { $0.clientMessageID == id }) else { throw NativeHostError.stale }
         try validate(text, attachments: attachments)
-        let effective = mode == "steer" && agent.canInterrupt ? "steer" : "queue"
+        // The composer already showed the effective action. If the capability
+        // changed, keep the draft instead of silently switching actions.
+        guard BusyFollowUp.isCurrent(mode, for: agent) else { throw NativeHostError.stale }
         let local = drafts.drafts(for: target)
         let delivery = ChatDelivery(id: id, text: text, attachments: attachments, timestamp: .now)
         try local.stage(delivery, from: source, replacing: failedID)
@@ -359,8 +365,12 @@ struct ChatActionScope: Hashable {
             do {
                 guard self.agent(for: target) != nil else { throw NativeHostError.stale }
                 try await local.beginSend(id)
-                if !isReady && hasLiveSnapshot { await refresh() }
-                try await dispatch(delivery, to: target, mode: effective, account: account)
+                if mode != "queue" {
+                    try await prepareChatAction(target)
+                } else if !isReady && hasLiveSnapshot {
+                    await refresh()
+                }
+                try await dispatch(delivery, to: target, mode: mode, account: account)
                 local.transition(id, from: [.sending], to: .accepted)
             } catch {
                 let uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
@@ -376,9 +386,10 @@ struct ChatActionScope: Hashable {
     private func dispatch(_ delivery: ChatDelivery, to target: NativeTarget, mode: String,
                           account: NativeProviderInfo) async throws {
         // A queued follow-up can span a turn boundary in this assignment.
-        // A steer can stop exactly the turn that was visible when submitted.
+        // Both Steer variants require the exact turn visible at submission.
         for attempt in 0...1 {
             guard let current = agent(for: target), canSend(current),
+                  BusyFollowUp.isCurrent(mode, for: current),
                   current.target == target || (mode == "queue" && current.target.ownerID == target.ownerID
                     && current.target.epoch == target.epoch && !current.target.executionID.hasPrefix("replaced:")
                     && !current.target.executionID.hasPrefix("recovered-")
@@ -404,7 +415,7 @@ struct ChatActionScope: Hashable {
         guard let input = local.deliveries.first(where: { $0.id == message.id && $0.state == .failed }),
               !input.missingAttachment else { return }
         do {
-            // Never turn a failed steer into an interruption of a different turn.
+            // Retry explicitly queues a new request, never guidance for a later turn.
             try enqueue(input.text, attachments: input.attachments, target: agent.target,
                         mode: "queue", replacing: input.id)
         } catch {
@@ -519,8 +530,9 @@ struct ChatActionScope: Hashable {
         guard let agent = agent(for: target), agent.target == target,
               agent.messages.contains(where: { $0.id == replay.original.id }),
               transcript(for: agent).contains(where: replay.matches) else { throw NativeHostError.stale }
+        // The replay confirmation explicitly promises a new turn.
         try enqueue(replay.validatedContent(), attachments: replay.original.attachments,
-                    target: target, mode: BusyFollowUp.mode(for: target))
+                    target: target, mode: "queue")
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {
@@ -571,21 +583,28 @@ struct ChatActionScope: Hashable {
     /// A stream invalidation arrives before each new character. Keep Stop
     /// available on a healthy projection and verify the exact turn on click.
     func canDisplayStop(_ target: NativeTarget) -> Bool {
-        guard sending[target.conversationID] == nil, canDisplayQueue(target),
-              let current = agent(for: target), current.canInterrupt else { return false }
-        if target.turnID == nil { return true }
+        guard canDisplayQueue(target), let current = agent(for: target), current.canInterrupt else { return false }
+        if target.turnID == nil { return sending[target.conversationID] == nil }
         return target.turnID?.isEmpty == false && !target.executionID.isEmpty
             && (current.state == "busy" || current.state == "blocked")
     }
 
     func stop(_ target: NativeTarget) async throws {
         guard canDisplayStop(target) else { throw NativeHostError.stale }
+        // Keep Stop available during submission without interleaving writes.
+        // If the follow-up ended this turn, never stop its successor.
+        if let prior = sending[target.conversationID] {
+            _ = await prior.task.result
+            guard !Task.isCancelled, sending[target.conversationID] == nil, canDisplayStop(target) else {
+                throw NativeHostError.stale
+            }
+        }
         if !isReady { await refresh() }
         // A stream can overtake even the second read. Only the typed Stop
         // can use that live projection, with the same captured provider turn.
         // Starts and timers without provider turn IDs still require readiness.
         let turn = target.turnID?.isEmpty == false && !target.executionID.isEmpty
-        guard canDisplayStop(target) else { throw NativeHostError.stale }
+        guard sending[target.conversationID] == nil, canDisplayStop(target) else { throw NativeHostError.stale }
         try await perform(target, stoppingTurn: turn) { host in
             if turn { return try await host.stopCurrentTurn(target) }
             return try await host.request("stop", NativeTargetPayload(target: target))
@@ -683,6 +702,11 @@ struct ChatActionScope: Hashable {
                     guard self.agent(for: target)?.queue.contains(item) == true else { throw NativeHostError.stale }
                     return try await host.request("edit", Edit(target: target, itemID: item.id,
                                                                text: text, attachments: references), id: id)
+                }
+                // Attachment registration can also change live input support.
+                guard let recipient = self.agent(for: target), recipient.target == target, self.canSend(recipient),
+                      BusyFollowUp.isCurrent(mode, for: recipient) else {
+                    throw NativeHostError.stale
                 }
                 return try await host.request("send", Send(target: target, text: text, mode: mode,
                                                            attachments: references), id: id)

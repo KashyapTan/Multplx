@@ -10,6 +10,9 @@ actor UsageFixture: NativeHostTransport {
     private let verified: Bool
     private var reading: [String: Any]?
     private var denyQuota = false
+    private var metadataOnly = false
+    enum History: Sendable { case available, empty, unreadable, denied }
+    private var history = History.available
     private(set) var checks = 0
     private var waiting: CheckedContinuation<Void, Never>?
     private var held = false
@@ -20,6 +23,8 @@ actor UsageFixture: NativeHostTransport {
     func nextTurn() { turn = "next" }
     init(verified: Bool = false) { self.verified = verified }
     func failQuota() { denyQuota = true }
+    func omitLimits() { metadataOnly = true }
+    func setHistory(_ history: History) { self.history = history }
     func changeAccount() { account = "other"; reading = nil }
     func disconnect() { recovery = true }
     func hold() { held = true }
@@ -69,6 +74,10 @@ actor UsageFixture: NativeHostTransport {
             reading = ["observed_at_ms": Int(Date.now.timeIntervalSince1970 * 1_000), "allowed": true,
                        "primary": 17, "primary_minutes": 45, "primary_reset_at": Int(today.timeIntervalSince1970) + 900,
                        "secondary": 34, "secondary_minutes": 2880]
+            if metadataOnly {
+                reading = ["observed_at_ms": Int(Date.now.timeIntervalSince1970 * 1_000),
+                           "details": ["subscription": "enterprise"]]
+            }
             return try JSONSerialization.data(withJSONObject: [
                 "v": 1, "type": "receipt", "id": id, "cursor": 1, "status": "saved", "message": "Saved"
             ])
@@ -121,7 +130,22 @@ actor UsageFixture: NativeHostTransport {
             value = path == "/fixture/valid.csv" ? cursor : json.replacingOccurrences(of: "DAY_COUNT", with: "90")
         } else {
             queries.append(count)
-            value = json.replacingOccurrences(of: "DAY_COUNT", with: String(count))
+            switch history {
+            case .denied:
+                return try JSONSerialization.data(withJSONObject: [
+                    "v": 1, "type": "error", "id": id, "code": "denied", "message": "private-history-binding"
+                ])
+            case .unreadable:
+                value = """
+                {"generated_at":\(now),"days":\(count),"providers":[
+                {"id":"codex","status":"unavailable","read_incomplete":true,"has_tokens":false,"has_tools":false,
+                 "source":"fixture","note":"","limits":[],"daily":[]}]}
+                """
+            case .empty:
+                value = #"{"generated_at":\#(now),"days":\#(count),"providers":[]}"#
+            case .available:
+                value = json.replacingOccurrences(of: "DAY_COUNT", with: String(count))
+            }
         }
         return Data("{\"v\":1,\"type\":\"settings\",\"id\":\"\(id)\",\"value\":\(value)}".utf8)
     }
@@ -157,8 +181,8 @@ actor UsageFixture: NativeHostTransport {
         let series = report.series(providerID: "cursor", period: 7, cursor: cache.imported?.providers.first)
         #expect(series.totals.tokens == 90_000)
         #expect(series.totals.reported == 0.4)
-        #expect(UsageMetric.cost.title(series.totals) == "Reported cost")
-        #expect(series.totals.billingNote == "Values come from usage reports. See your provider for billed amounts.")
+        #expect(series.totals.reportedCost == "Reported cost · $0.40 USD")
+        #expect(!series.totals.missingPrice)
         #expect(series.totals.tools == nil)
         await fixture.nextTurn()
         await host.refresh()
@@ -186,23 +210,30 @@ actor UsageFixture: NativeHostTransport {
         #expect(month.points[29].amounts.tools == 86)
         #expect(month.totals.reported == 0.4)
         #expect(month.totals.unpriced == 50_000)
-        #expect(UsageMetric.cost.title(month.totals) == "Est. value")
-        #expect(month.totals.billingNote == "Value includes API estimates. See your provider for billed amounts.")
+        #expect(month.totals.reportedCost == "Partial reported cost · $0.40 USD")
+        #expect(month.points[29].amounts.byProvider == ["codex": 430_000, "claude": 50_000])
+        #expect(month.coverage?.contains("Partial token history") == true)
+        #expect(month.coverage?.contains("Cursor") == true)
+        #expect(UsageFilters.periods == [7, 14, 30])
+        let fortnight = report.series(providerID: nil, period: 14)
+        #expect(fortnight.points.count == 14)
+        #expect(fortnight.points.first?.date == month.points[16].date)
+        #expect(fortnight.totals.tokens == fortnight.totals.byProvider.values.reduce(0, +))
         let codex = report.series(providerID: "codex", period: 7)
         #expect(codex.points.count == 7)
         #expect(codex.totals.tokens == 3_870_000)
         #expect(codex.totals.reported == nil)
-        #expect(UsageMetric.cost.title(codex.totals) == "API estimate")
-        #expect(codex.totals.billingNote == "Value uses API rates. See your provider for billed amounts.")
-        #expect(codex.totals.estimated == codex.totals.cost)
+        #expect(codex.totals.reportedCost == nil)
+        #expect(codex.totals.missingPrice)
+        #expect(codex.totals.byProvider == ["codex": 3_870_000])
         #expect(codex.sources.first?.limits.map(\.window) == ["5-hour", "7-day"])
         let week = report.series(providerID: nil, period: 7)
-        #expect(week.totals.cost == (codex.totals.estimated ?? 0) + 0.4)
+        #expect(week.totals.reportedCost == "Partial reported cost · $0.40 USD")
         let claude = report.series(providerID: "claude", period: 1)
         #expect(claude.totals.tools == nil)
-        #expect(claude.totals.cost == nil)
-        #expect(claude.totals.billingNote == nil)
-        #expect(UsageMetric.cost.formatted(claude.totals) == "Unavailable")
+        #expect(claude.totals.reportedCost == nil)
+        #expect(claude.totals.missingPrice)
+        #expect(claude.totals.unpriced == 50_000)
         #expect(UsageAmounts.usd(0.001) == "<$0.01")
         let cursor = report.series(providerID: "cursor", period: 90)
         #expect(cursor.totals.tokens == nil)
@@ -215,7 +246,7 @@ actor UsageFixture: NativeHostTransport {
         workspace.home = host.home
         let filters = UsageFilters()
         let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
-            .font(.system(size: 14)).padding(20).astraPanel()
+            .font(SettingsLayout.rowFont).padding(20).astraPanel().environment(\.accessibilityEnabled, true)
         let view = HostedView(page, width: 1010, height: 810)
         defer { view.close() }
         try await view.wait(for: "local usage") {
@@ -231,29 +262,30 @@ actor UsageFixture: NativeHostTransport {
             !compact.views(NSScrollView.self).isEmpty
         }
         try await captureUsage("usage-compact", host: compact.host)
-        #expect(!filters.chartExpanded && !filters.sourcesExpanded)
-        filters.chartExpanded = true
-        filters.sourcesExpanded = true
-        try await view.wait(for: "expanded activity and sources") {
-            view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 720 }
+        #expect(!filters.chartExpanded)
+        try await view.clickButton("Tokens")
+        try await view.wait(for: "expanded activity") {
+            filters.chartExpanded && view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 720 }
         }
+        try await view.clickButton("14 days")
+        try await view.wait(for: "fortnight") { filters.period == 14 }
         filters.period = 7
         let report = try #require(workspace.usageCache.cached?.report)
         let week = report.series(providerID: nil, period: filters.period)
         // Host the plot directly so its click target is independent of limit
-        // card height, locale, and whether the Sources list is scrolled.
+        // card height, locale and scroll position.
         let selection = Binding(get: { filters.day }, set: { filters.day = $0 })
         let chart = HostedView(UsageChart(series: week, pinned: selection, expanded: .constant(true)), width: 760, height: 390)
         defer { chart.close() }
         chart.window.displayIfNeeded()
         await Task.yield()
-        try chart.click(CGPoint(x: chart.host.bounds.midX, y: chart.host.bounds.midY))
+        try chart.click(CGPoint(x: chart.host.bounds.midX, y: 105))
         try await chart.wait(for: "pinned fourth day") { filters.day == 3 }
         #expect(week.totals.tokens == 4_010_000)
         #expect(week.points[3].amounts.tokens == 580_000)
         try await captureUsage("usage-week", host: view.host)
         #expect(await fixture.queries == [30])
-        try view.click(CGPoint(x: view.host.bounds.maxX - 40, y: 36))
+        try await view.clickButton("Refresh local usage")
         try await view.wait(for: "explicit local refresh") { workspace.usageCache.cached != nil }
         await fixture.disconnect()
         await host.refresh()
@@ -269,7 +301,7 @@ actor UsageFixture: NativeHostTransport {
         workspace.home = host.home
         let filters = UsageFilters()
         let page = UsageSettings(workspace: workspace, filters: filters).buttonStyle(AstraButtonStyle())
-            .font(.system(size: 14)).padding(20).astraPanel()
+            .font(SettingsLayout.rowFont).padding(20).astraPanel().environment(\.accessibilityEnabled, true)
         let view = HostedView(page, width: 760, height: 760)
         defer { view.close() }
         func quota() -> UsageQuota {
@@ -282,11 +314,10 @@ actor UsageFixture: NativeHostTransport {
             workspace.usageCache.cached != nil && quota().status == .unavailable
         }
         try await captureUsage("quota-unavailable", host: view.host)
-        filters.period = 90
-        try await view.wait(for: "expanded local history") { workspace.usageCache.cached?.report.days == 90 }
+        try await view.clickButton("14 days")
+        try await view.wait(for: "fortnight") { filters.period == 14 }
         #expect(await fixture.checks == 0)
-        let refresh = CGPoint(x: view.host.bounds.maxX - 40, y: 36)
-        try view.click(refresh)
+        try await view.clickButton("Refresh Codex limits")
         try await view.wait(for: "current Codex usage") {
             quota().status == .observed(true) && workspace.usageCache.cached != nil
         }
@@ -303,16 +334,110 @@ actor UsageFixture: NativeHostTransport {
         filters.quotaExpanded[.codex] = true
         try await captureUsage("quota-expanded", host: view.host)
         await fixture.failQuota()
-        try view.click(refresh)
+        try await view.clickButton("Refresh Codex limits")
         try await view.wait(for: "stale Codex usage") { quota().status == .stale }
         #expect(workspace.providerConnections.usageMessage(.codex)?.contains("private-test-binding") == false)
         try await captureUsage("quota-stale", host: view.host)
+        #expect(await fixture.queries == [30])
         await fixture.changeAccount()
         await host.refresh()
         try await view.wait(for: "new account without a previous reading") {
             quota().status == .unavailable && quota().windows.isEmpty
         }
         #expect(await fixture.checks == 2)
+    }
+
+    @Test func limitsCanSucceedWithNoLocalHistoryAndWithoutQueryingItAgain() async throws {
+        let fixture = UsageFixture(verified: true)
+        await fixture.setHistory(.empty)
+        let host = await fixture.store()
+        let scope = try #require(UsageCache.Scope(host: host, home: host.home))
+        let cache = UsageCache()
+        let local = try await cache.load(host: host, scope: scope, period: 14)
+        #expect(local.series(providerID: nil, period: 14).totals.tokens == nil)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let account = try #require(connections.displayedAccount(.codex))
+        await connections.refreshDisplayedUsage(account)
+        #expect(connections.info(.codex)?.usage?.primary == 17)
+        #expect(connections.usageMessage(.codex) == nil)
+        #expect(await fixture.checks == 1)
+        #expect(await fixture.queries == [30])
+        #expect(cache.cached?.report.providers.isEmpty == true)
+    }
+
+    @Test func failedIngestionDoesNotShowAnEmptyHistoryOrPreventQuotaRefresh() async throws {
+        let fixture = UsageFixture(verified: true)
+        await fixture.setHistory(.unreadable)
+        let host = await fixture.store()
+        let workspace = Workspace(demo: false, host: host)
+        workspace.home = host.home
+        let page = UsageSettings(workspace: workspace).buttonStyle(AstraButtonStyle())
+            .font(SettingsLayout.rowFont).padding(20).astraPanel().environment(\.accessibilityEnabled, true)
+        let view = HostedView(page, width: 760, height: 760)
+        defer { view.close() }
+        func shows(_ text: String) -> Bool {
+            view.displayedText(text) != nil
+                || view.widgetElements(scanVisibleContent: true).contains { $0.label == text || $0.value == text }
+        }
+        let status = "Token history unavailable."
+        let recovery = "Couldn’t read all activity for Codex. Refresh local usage."
+        let empty = "No activity recorded in the last 30 days."
+        try await view.wait(for: "history report") { workspace.usageCache.cached != nil }
+        let report = try #require(workspace.usageCache.cached?.report)
+        let series = report.series(providerID: nil, period: 30)
+        #expect(series.emptyMessage == status)
+        #expect(series.coverage == recovery)
+        try await captureUsage("usage-unreadable", host: view.host)
+        try await view.wait(for: status) { shows(status) }
+        try await view.wait(for: recovery) { shows(recovery) }
+        #expect(!shows(empty))
+        try await view.clickButton("Refresh Codex limits")
+        try await view.wait(for: "independent limits") { workspace.providerConnections.info(.codex)?.usage?.primary == 17 }
+        #expect(shows(status))
+        #expect(shows(recovery))
+        #expect(!shows(empty))
+        #expect(await fixture.queries == [30])
+        #expect(await fixture.checks == 1)
+
+        // A rejected retry must only claim earlier activity when a chart remains visible.
+        await fixture.setHistory(.denied)
+        try await view.clickButton("Refresh local usage")
+        try await view.wait(for: "failed refresh after unavailable history") {
+            shows("Couldn’t read local activity. Refresh local usage to try again.")
+        }
+        #expect(!shows(empty))
+        #expect(!shows("private-history-binding"))
+        await fixture.setHistory(.available)
+        try await view.clickButton("Refresh local usage")
+        try await view.wait(for: "restored activity") {
+            workspace.usageCache.cached != nil && view.widgetElements().contains { $0.label == "Tokens" && $0.isEnabled }
+        }
+        let recovered = try #require(workspace.usageCache.cached?.report)
+        let tokens = try #require(recovered.series(providerID: nil, period: 30).totals.tokens)
+        await fixture.setHistory(.denied)
+        try await view.clickButton("Refresh local usage")
+        try await view.wait(for: "failed refresh with retained activity") {
+            shows("Showing earlier activity. Refresh local usage to try again.")
+        }
+        #expect(view.widgetElements().contains { $0.label == "Tokens" && $0.value == tokens.formatted() })
+        #expect(workspace.providerConnections.info(.codex)?.usage?.primary == 17)
+        #expect(await fixture.queries == [30, 30, 30, 30])
+        #expect(await fixture.checks == 1)
+    }
+
+    @Test func verifiedPlanWithoutTelemetryDoesNotClaimLiveQuota() async throws {
+        let fixture = UsageFixture(verified: true)
+        await fixture.omitLimits()
+        let host = await fixture.store()
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        let account = try #require(connections.displayedAccount(.codex))
+        await connections.refreshDisplayedUsage(account)
+        #expect(connections.usageMessage(.codex) != nil)
+        #expect(connections.status(.codex) == .connected)
+        #expect(await fixture.checks == 1)
+        #expect(await fixture.queries.isEmpty)
     }
 
     private func captureUsage(_ name: String, host: NSView) async throws {

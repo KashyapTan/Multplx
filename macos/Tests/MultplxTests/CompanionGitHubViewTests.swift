@@ -193,6 +193,31 @@ private extension HostedView {
 
 @MainActor @Suite(.serialized)
 struct CompanionGitHubViewTests {
+    @Test func sessionSwitchDropsLatePullResultsWithoutDroppingAccount() async throws {
+        let fixture = try await PanelFixture()
+        defer { fixture.close() }
+        try await fixture.restore()
+        let reader = fixture.reader
+        let account = try #require(reader.connection)
+        fixture.workspace.displayedSessionID = "previous"
+        reader.selected = fixture.pull
+        reader.refresh(fixture.pull)
+        let read = try #require(reader.operation)
+        fixture.workspace.displayedSessionID = "next"
+        await read.value
+        #expect(reader.selected == nil && reader.snapshot(fixture.pull) == nil && reader.connection == account)
+        await fixture.peer.configure(status: 503)
+        reader.refresh(fixture.pull)
+        fixture.workspace.displayedSessionID = "last"
+        await reader.operation?.value
+        #expect(reader.issue == nil && reader.connection == account)
+        await fixture.peer.configure(status: 401)
+        reader.refresh(fixture.pull)
+        fixture.workspace.displayedSessionID = "current"
+        await reader.operation?.value
+        #expect(reader.issue == .signIn && reader.connection == nil)
+    }
+
     @Test func invalidClientAndDemoCannotStartAuthorization() async throws {
         let fixture = try await PanelFixture()
         let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
@@ -213,11 +238,28 @@ struct CompanionGitHubViewTests {
         let fixture = try await PanelFixture(demo: false)
         let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
         defer { view.close(); fixture.close() }
-        try await view.see("Reuse the active GitHub CLI account")
+        try await view.see("Check GitHub CLI for an existing account")
         #expect(view.actions.first?.enabled == true)
         #expect(!view.includes("Read from https://api.github.com"))
         view.actions.first?.invoke?()
         try await view.see("Install GitHub CLI")
+        #expect(!view.includes("Check GitHub CLI for an existing account"))
+        #expect(await fixture.peer.requests.isEmpty)
+    }
+
+    @Test func initialMissingCLIScanStillOffersManualAppRegistration() async throws {
+        let fixture = try await PanelFixture(demo: false)
+        fixture.reader.refreshAccounts()
+        await fixture.reader.accountScan?.value
+        let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
+        defer { view.close(); fixture.close() }
+        try await view.see("Install GitHub CLI")
+        #expect(!view.includes("Check GitHub CLI for an existing account"))
+        view.actions.last?.invoke?()
+        try await view.see("Enter the public client ID")
+        try await view.enter(fixture.registration.client, in: "Read-only app client ID")
+        try await view.see("Read from https://api.github.com")
+        #expect(fixture.reader.device == nil && fixture.reader.connection == nil)
         #expect(await fixture.peer.requests.isEmpty)
     }
 
@@ -243,6 +285,8 @@ struct CompanionGitHubViewTests {
         let view = mountGitHub(CompanionGitHubView(workspace: fixture.workspace))
         defer { view.close(); fixture.close() }
         try await view.enter("#8", in: "PR URL or owner/repo#123")
+        let input = try #require(view.views(NSTextField.self).first { $0.placeholderString == "PR URL or owner/repo#123" })
+        #expect(input.font?.familyName == "Montserrat")
         try await view.see("Include the host, owner and repository")
         try await view.enter("org/demo#8", in: "PR URL or owner/repo#123")
         try await view.wait(for: "show PR action") { view.actions.count == 3 && view.actions.last?.enabled == true }
@@ -260,8 +304,8 @@ struct CompanionGitHubViewTests {
         defer { chat.close(); fixture.close() }
         try await chat.wait(for: "repository prompt") { chat.host.fittingSize.width > 0 }
         try chat.click(CGPoint(x: chat.host.bounds.midX, y: chat.host.bounds.midY))
-        try await chat.wait(for: "repository selection") { workspace.companionTools.visible }
-        #expect(workspace.companionTools.selection == .github)
+        try await chat.wait(for: "repository selection") { workspace.sheet?.id == WorkspaceSheet.githubSetup.id }
+        #expect(workspace.sheet?.isNativeSheet == false)
         #expect(fixture.reader.selected == nil)
 
         agent.messages = [NativeMessage(id: "1", role: "assistant", text: "org/demo#8 and \(fixture.pull.url)", status: "completed")]
@@ -338,7 +382,7 @@ struct CompanionGitHubViewTests {
         #expect(routes.count == 1)
         workspace.openNotice(task: routes.first)
         #expect(workspace.tab == .chat)
-        #expect(workspace.companionTools.selection == .github && workspace.companionTools.visible)
+        #expect(workspace.sheet?.id == WorkspaceSheet.githubSetup.id && workspace.sheet?.isNativeSheet == false)
         #expect(reader.notified == reader.snapshot(fixture.pull)?.key)
         let panel = mountGitHub(CompanionGitHubView(workspace: workspace))
         defer { panel.close() }

@@ -350,7 +350,12 @@ fn private_agent_login_recheck_interrupt_resume_and_changed_user() {
                 [Event::Tool { active: true, .. }]
             ));
             let ask = poll(&mut d);
-            let [Event::Permission { id: key, summary }] = ask.as_slice() else {
+            let [
+                Event::Permission {
+                    id: key, summary, ..
+                },
+            ] = ask.as_slice()
+            else {
                 panic!("permission absent")
             };
             assert!(summary.contains("Read README"));

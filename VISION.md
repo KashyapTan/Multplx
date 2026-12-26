@@ -26,7 +26,7 @@ Make model choice, account access and permission scope visible to the user.
 Provider limits and availability can still block a turn.
 
 Native sessions use the app's private host and do not require a terminal or Herdr.
-The standalone Terminal and Browser are optional tools.
+Web links from chat open in the default browser.
 The compatibility CLI has separate configuration, state and backend requirements.
 Background continuity depends on the installation and verified host state.
 See [Multplx for Mac](docs/mac-app.md) for current capabilities and limits.

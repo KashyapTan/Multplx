@@ -10,7 +10,7 @@ import SwiftUI
     private var repository: GitHubRepository? { origin.flatMap(GitHubRepository.init) }
     private var mentions: [GitHubPull] {
         GitWidgetMentions.links(agent: agent, evidence: workspace.host.snapshot?.evidence ?? [],
-                                site: repository?.site ?? (try? GitHubSite("github.com")))
+                                site: repository?.site ?? reader.connection?.account.registration.site ?? (try? GitHubSite("github.com")))
     }
 
     private var list: GitHubOpenPulls? {
@@ -27,9 +27,14 @@ import SwiftUI
                 Button("@\(connection.identity.user.login) on \(connection.account.registration.site.host)") {
                     workspace.showGitHubPanel()
                 }
-                .buttonStyle(.link).help("Open GitHub reader")
+                .buttonStyle(.link).help("Open GitHub settings")
                 if let repository, connection.account.registration.site == repository.site {
-                    discovery(repository, mentions: links)
+                    if connection.account.registration.usesCLI && !reader.allowed.contains(repository) {
+                        Button("Select \(repository.name) in GitHub settings…") { workspace.showGitHubPanel() }
+                            .buttonStyle(.link)
+                    } else {
+                        discovery(repository, mentions: links)
+                    }
                 } else {
                     Text("Choose a checkout on this GitHub host to load open pull requests.").foregroundStyle(.secondary)
                 }
@@ -40,24 +45,30 @@ import SwiftUI
             if let issue = reader.issue { Text(issue.localizedDescription).foregroundStyle(.orange) }
             if !otherLinks.isEmpty {
                 Divider()
-                Text("Mentioned in conversation").font(.headline)
+                Text("Mentioned in conversation").font(.astra(.headline))
                     .help("Recent messages and verified summaries. A mention doesn’t establish a branch link.")
                 ForEach(otherLinks, id: \.self) { pull in
                     card(pull, title: nil, mentioned: false)
                 }
             }
-            if agent.historyTruncated { Text("Earlier history unavailable.").font(.caption) }
+            if agent.historyTruncated { Text("Earlier history unavailable.").font(.astra(.caption)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: reader.connection?.account) { _, _ in expanded = nil }
     }
 
     @ViewBuilder private func discovery(_ repo: GitHubRepository, mentions: [GitHubPull]) -> some View {
         let label = list == nil ? "Load open pull requests" : "Refresh open pull requests"
-        Button { reader.discover(repo) } label: {
+        let reviewed = reader.connection
+        let session = workspace.displayedSessionID
+        Button {
+            guard workspace.displayedSessionID == session, reader.connection == reviewed else { return }
+            reader.discover(repo)
+        } label: {
             HStack {
                 WidgetSymbol(list == nil ? .pullRequest : .retry, label: label)
                 VStack(alignment: .leading, spacing: 3) {
-                    if list == nil { Text("Load open pull requests").font(.callout.weight(.medium)) }
+                    if list == nil { Text("Load open pull requests").font(.astra(.callout, weight: .medium)) }
                     Text(repo.name).lineLimit(1).truncationMode(.middle)
                 }
             }
@@ -69,7 +80,7 @@ import SwiftUI
             TimelineView(.periodic(from: list.observed, by: 60)) { time in
                 let stale = time.date.timeIntervalSince(list.observed) > 180 || reader.issue != nil
                 Text("\(stale ? "Stale. Checked" : "Checked") \(list.observed.formatted())")
-                    .font(.caption).foregroundStyle(stale ? Color.orange : Color.secondary)
+                    .font(.astra(.caption)).foregroundStyle(stale ? Color.orange : Color.secondary)
             }
             if list.items.isEmpty { Text("No open pull requests.").foregroundStyle(.secondary) }
             if list.more { Text("First \(list.items.count) shown.").foregroundStyle(.secondary) }
@@ -81,16 +92,18 @@ import SwiftUI
 
     private func card(_ pull: GitHubPull, title: String?, mentioned: Bool) -> some View {
         let snapshot = reader.snapshot(pull)
+        let session = workspace.displayedSessionID
         let isOpen = expanded == pull && snapshot != nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Link(destination: pull.url) {
-                    Text(verbatim: pull.label).font(.callout.weight(.medium)).foregroundStyle(.tint)
+                    Text(verbatim: pull.label).font(.astra(.callout, weight: .medium)).foregroundStyle(.tint)
                 }.accessibilityLabel("Open \(pull.label) on GitHub")
                     .help("Open this pull request on GitHub")
                 Spacer(minLength: 0)
-                if reader.connection?.account.registration.site == pull.site {
+                if let connection = reader.connection, connection.account.registration.site == pull.site {
                     Button {
+                        guard workspace.displayedSessionID == session, connection == reader.connection else { return }
                         expanded = pull
                         reader.refresh(pull)
                     } label: {
@@ -105,10 +118,10 @@ import SwiftUI
                 }
             }
             if !isOpen, let title { Text(verbatim: title).lineLimit(3) }
-            if mentioned { Text("Mentioned in conversation").font(.caption).foregroundStyle(.secondary) }
+            if mentioned { Text("Mentioned in conversation").font(.astra(.caption)).foregroundStyle(.secondary) }
             if let snapshot {
                 if !isOpen {
-                    Text("Checked \(snapshot.observed.formatted())").font(.caption).foregroundStyle(.secondary)
+                    Text("Checked \(snapshot.observed.formatted())").font(.astra(.caption)).foregroundStyle(.secondary)
                 }
                 DisclosureGroup(isOpen ? "Details" : snapshot.state, isExpanded: Binding(get: {
                     expanded == pull

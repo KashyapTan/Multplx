@@ -1,0 +1,261 @@
+//! Exercise native session switches while a provider continues in its own tree.
+use super::*;
+
+fn handle(host: &mut Host, id: &str, command: Command) {
+    host.handle(&Request {
+        v: VERSION,
+        id: id.into(),
+        command,
+    })
+    .unwrap_or_else(|e| panic!("{id}: {}", e.1));
+}
+
+fn navigate(host: &mut Host, id: &str, destination: Option<&str>) -> Target {
+    let state = host.store.state();
+    let expected_workspace_session_id = state.selected_session().to_owned();
+    let target = state.chats[&expected_workspace_session_id]
+        .agent
+        .target
+        .clone();
+    let command = match destination {
+        Some(cid) => Command::SelectWorkspaceSession {
+            target,
+            expected_workspace_session_id,
+            workspace_session_id: cid.into(),
+        },
+        None => Command::CreateWorkspaceSession {
+            target,
+            expected_workspace_session_id,
+        },
+    };
+    handle(host, id, command);
+    let state = host.store.state();
+    state.chats[state.selected_session()].agent.target.clone()
+}
+
+#[test]
+fn background_review_only_accepts_decisions_after_returning_to_its_graph() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "assign",
+        "mx_delegate",
+        json!({"items":[{"id":"reader","name":"Reader","role":"researcher","text":"Read"}]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let fresh = navigate(&mut host, "new", None);
+    let inspect = json!({"action":"inspect","operation":"agents"});
+    let background = agent(&mut host, &main, "background", inspect.clone());
+    assert_eq!(background["agents"].as_array().unwrap().len(), 2);
+    assert_eq!(background["agents"][0]["id"], MAIN);
+    let Ok(Reply::Settings { value: current, .. }) = app(&mut host, "current", inspect) else {
+        panic!("missing current session");
+    };
+    assert_eq!(current["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(current["agents"][0]["id"], fresh.conversation_id);
+
+    let hide = json!({"action":"invoke","operation":"hide_from_graph",
+        "arguments":{"conversation_id":child.conversation_id}});
+    let pending = agent(&mut host, &main, "hide", hide.clone());
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(read(&mut host)["pending"], json!([]));
+    let before = host.store.cursor();
+    assert!(app(&mut host, "foreign", hide).is_err());
+    for allow in [true, false] {
+        let decision = json!({"action":"decide","allow":allow,"id":pending["id"]});
+        assert!(app(&mut host, "wrong-root", decision).is_err());
+    }
+    assert_eq!(host.store.cursor(), before);
+    let state = host.store.state();
+    assert_eq!(state.pending_reviews().count(), 1);
+    assert!(!state.chats[&child.conversation_id].agent.graph_hidden);
+    assert_eq!(state.chats[MAIN].queue.state(), "busy");
+    assert_eq!(navigate(&mut host, "back", Some(MAIN)), main);
+    let review = read(&mut host)["pending"][0].clone();
+    assert_eq!(review["id"], pending["id"]);
+    assert_eq!(review["conversation_id"], child.conversation_id);
+    assert!(review["validation"].is_null());
+    let decision = json!({"action":"decide","allow":true,"id":pending["id"]});
+    app(&mut host, "approve", decision.clone()).unwrap();
+    let cursor = host.store.cursor();
+    app(&mut host, "approve", decision).unwrap();
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(
+        host.store.state().chats[&child.conversation_id]
+            .agent
+            .graph_hidden
+    );
+    assert_eq!(read(&mut host)["history"][0]["status"], "approved");
+    navigate(&mut host, "again", Some(&fresh.conversation_id));
+    assert_eq!(read(&mut host)["history"], json!([]));
+}
+
+#[test]
+fn additional_root_keeps_authority_without_observing_foreign_assignment_state() {
+    let (_tmp, mut host, main) = fixture();
+    let fresh = navigate(&mut host, "new", None);
+    handle(
+        &mut host,
+        "send",
+        Command::Send {
+            target: fresh.clone(),
+            text: "Review".into(),
+            attachments: vec![],
+            mode: BusyMode::Queue,
+        },
+    );
+    let actor = start(&mut host, fresh);
+    let discovery = agent(&mut host, &actor, "schema", json!({"action":"discover"}));
+    assert_eq!(discovery["permissions"]["scope"], "workspace");
+    for operation in ["review_session", "hide_from_graph", "resume"] {
+        denied(
+            &mut host,
+            &actor,
+            operation,
+            json!({"action":"invoke","operation":operation,
+                "arguments":{"conversation_id":main.conversation_id}}),
+        );
+    }
+    let proposal = agent(
+        &mut host,
+        &actor,
+        "review",
+        json!({
+            "action":"invoke","operation":"recenter_graph","arguments":{}
+        }),
+    );
+    assert_eq!(
+        read(&mut host)["pending"][0]["conversation_id"],
+        actor.conversation_id
+    );
+    navigate(&mut host, "back", Some(MAIN));
+    assert_eq!(read(&mut host)["pending"], json!([]));
+    let pending = agent(&mut host, &actor, "pending", json!({"action":"read"}));
+    assert_eq!(pending["pending"][0]["id"], proposal["id"]);
+    navigate(&mut host, "return", Some(&actor.conversation_id));
+    app(
+        &mut host,
+        "decline",
+        json!({"action":"decide","id":proposal["id"],"allow":false}),
+    )
+    .unwrap();
+    assert_eq!(read(&mut host)["history"][0]["status"], "denied");
+}
+
+#[test]
+fn old_audit_edits_share_current_values_but_cannot_be_undone_from_another_session() {
+    let (_tmp, mut host, _main) = fixture();
+    register(&mut host);
+    app(
+        &mut host,
+        "change",
+        json!({"action":"set","revision":1,"values":{"chat.text_size":18}}),
+    )
+    .unwrap();
+    let mut state = host.store.state().clone();
+    let mut legacy = json!(state.application);
+    legacy["history"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("session");
+    state.application = serde_json::from_value(legacy).unwrap();
+    host.store.commit(state).unwrap();
+    navigate(&mut host, "new", None);
+    let current = read(&mut host);
+    assert_eq!(current["history"], json!([]));
+    assert_eq!(current["values"]["chat.text_size"], 18);
+    let undo = json!({"action":"undo","revision":current["revision"],"id":"app:change"});
+    assert!(app(&mut host, "wrong", undo.clone()).is_err());
+    navigate(&mut host, "back", Some(MAIN));
+    app(&mut host, "undo", undo).unwrap();
+    assert_eq!(read(&mut host)["values"]["chat.text_size"], 16);
+}
+
+#[test]
+fn foreground_inspection_expires_on_switch_while_agent_read_keeps_its_route() {
+    let (_tmp, mut host, main) = fixture();
+    let inspect = json!({"action":"inspect","operation":"library_list"});
+    assert!(matches!(
+        app(&mut host, "foreground", inspect.clone()),
+        Ok(Reply::Receipt { status, .. }) if status == "pending"
+    ));
+    let Update::Inspection(id, mcp, result) =
+        host.inbox.recv_timeout(Duration::from_secs(10)).unwrap()
+    else {
+        panic!("missing desktop inspection");
+    };
+    assert!(matches!(
+        host.call(
+            &main,
+            "agent",
+            "mx_application",
+            json!({"request":inspect.to_string()})
+        ),
+        Ok(None)
+    ));
+    let (pending, reply) = receive_read(&mut host, &main, "agent");
+    let fresh = navigate(&mut host, "new", None);
+    host.finish_inspection(id, mcp, result)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(matches!(&host.results[..], [Reply::Error { id, .. }] if id == "foreground"));
+    assert!(pending.validate(&host, &fresh).is_err());
+    let value = pending
+        .accept(&mut host, &main, reply)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(value["items"].is_array());
+}
+
+#[test]
+fn global_tool_change_cannot_replace_another_sessions_chat_selection() {
+    let (_tmp, mut host, main) = fixture();
+    let mut state = host.store.state().clone();
+    crate::host::native::record(
+        &mut state.native,
+        "codex",
+        &state.providers["codex"],
+        vec![NativeCapability {
+            name: "Notes".into(),
+            id: "app:notes".into(),
+            kind: "app".into(),
+            selectable: true,
+            enabled: Some(true),
+            accessible: Some(true),
+            installed: Some(true),
+            ..Default::default()
+        }],
+    );
+    host.store.commit(state).unwrap();
+    let inspect = json!({"action":"inspect","operation":"library_list"});
+    let inventory = agent(&mut host, &main, "list", inspect.clone());
+    fn notes(inventory: &Value) -> &Value {
+        inventory["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Notes")
+            .unwrap()
+    }
+    let row = notes(&inventory);
+    let mut choice = json!({"id":row["id"],"revision":row["revision"],"enabled":true,
+        "providers":["codex"],"roles":["orchestrator"],"conversation_id":MAIN});
+    approve(
+        &mut host,
+        &main,
+        "assign",
+        "native_apply",
+        json!({"choices":[choice]}),
+    );
+    navigate(&mut host, "new", None);
+    let saved = agent(&mut host, &main, "saved", inspect);
+    let row = notes(&saved);
+    assert_eq!(row["conversation_id"], MAIN);
+    choice["revision"] = row["revision"].clone();
+    for chat in [json!(MAIN), Value::Null] {
+        choice["conversation_id"] = chat;
+        let request = json!({"action":"invoke","operation":"native_apply",
+            "arguments":{"choices":[choice]}});
+        assert!(app(&mut host, "replace", request).is_err());
+    }
+    assert_eq!(host.store.state().pending_reviews().count(), 0);
+}

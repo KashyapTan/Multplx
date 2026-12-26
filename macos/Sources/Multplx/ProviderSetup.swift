@@ -91,7 +91,7 @@ struct ProviderSetup: Equatable {
     enum Phase { case checking, package, account, signingIn, ready, unavailable }
 
     let harness: ChatHarness
-    private let target: NativeTarget?
+    let target: NativeTarget?
     private let version, request, reviewedAccount: String?
     private let reviewedPreview: NativeAccountPreview?
     private let hold: ProviderBlock?
@@ -112,6 +112,10 @@ struct ProviderSetup: Equatable {
     private(set) var phase: Phase = .checking
     private(set) var title: String
     private(set) var detail = ""
+    // Ready rows on first launch keep warnings without repeating the
+    // account, plan or workspace shown in Models & accounts.
+    private(set) var readyNotices = ""
+    private(set) var connectionConsent: Consent?
     private(set) var diagnostics: [String] = []
     private(set) var skippedPackages: [String] = []
     private(set) var profileDetails: String?
@@ -127,6 +131,15 @@ struct ProviderSetup: Equatable {
     private(set) var alternatives: [Option] = []
     private(set) var cancel: Option?
     private(set) var working = false
+    // The compact row is not consent. Show the installation, account or
+    // billing terms in full before presenting the committing action.
+    var requiresReview: Bool {
+        switch primary?.action {
+        case .review, .install, .connect, .approvePlan: true
+        default: false
+        }
+    }
+
     var otherInstallations: [ProviderCandidate] {
         alternatives.compactMap { option in
             if case .review(let copy) = option.action { return copy }
@@ -147,6 +160,29 @@ struct ProviderSetup: Equatable {
     }
 
     static let hookNotice = "Managed Codex hooks can run local commands for all agents, see prompts and tool activity, and change or block actions."
+
+    /// The first-run consent card omits account identity. Keep sign-in,
+    /// verification and recovery instructions available in their own states.
+    var hasConnectionPreview: Bool {
+        connectionConsent != nil && reviewedPreview?.account.isEmpty == false
+    }
+
+    /// Keep pre-login and migration instructions intact. Full terms remain
+    /// available alongside the concise first-run access and billing rows.
+    struct Consent: Equatable {
+        let introduction: String
+        let access = "Agents use your CLI account, settings and integrations."
+        let billing: String
+        let workspace: String?
+
+        init(_ harness: ChatHarness, introduction: String) {
+            self.introduction = introduction.trimmingCharacters(in: .whitespacesAndNewlines)
+            billing = harness == .cursor ? "Review Cursor plan access separately after sign-in." :
+                "Your existing billing settings, fees and org policies apply."
+            workspace = harness == .codex ?
+                "Agents share this workspace and personal AGENTS.md. Trusted hooks can run commands and see prompts." : nil
+        }
+    }
 
     static func consent(_ harness: ChatHarness) -> String {
         let access = "Connecting lets agents use your CLI account, settings and native integrations. "
@@ -220,7 +256,7 @@ struct ProviderSetup: Equatable {
             if provider.executionBlocked {
                 phase = .unavailable
                 title = name + " signed in · Action required"
-                detail = notice ?? provider.reason ?? "Review provider diagnostics in Models & accounts."
+                detail = notice ?? provider.reason ?? "Review provider diagnostics in Updates & recovery."
                 if hold == .usageLimit {
                     primary = Option("Refresh usage", .refreshUsage)
                 } else {
@@ -230,7 +266,9 @@ struct ProviderSetup: Equatable {
             }
             phase = .ready
             title = name + ((provider.approvalWarning ?? provider.reason) == nil ? " ready" : " ready with limits")
-            detail = [account.display, notice, provider.approvalWarning, provider.reason].compactMap { $0 }.joined(separator: "\n")
+            let notices = [notice, provider.approvalWarning, provider.reason].compactMap { $0 }
+            readyNotices = notices.joined(separator: "\n")
+            detail = ([account.display] + notices).joined(separator: "\n")
             return
         }
         guard provider.supportsSetup, provider.state != "unavailable" else {
@@ -319,6 +357,7 @@ struct ProviderSetup: Equatable {
         }
         let verb = provider.needsMigration ? "Reconnect " : provider.preview == nil ? "Sign in to " : "Connect "
         primary = Option(verb + name, .connect)
+        connectionConsent = Consent(harness, introduction: detail)
         detail += Self.consent(harness)
         profileDetails = "The CLI may refresh your login and save chats in its history. It can load native skills, plugins, MCP servers and hooks. Full Access can also enable project settings. Hooks can see prompts and tool activity, run local commands or change actions. Multplx shows only its own conversations. Connecting a different account preserves previous chats. They can only resume with their original account."
         alternatives.append(Option("Check again", .check))

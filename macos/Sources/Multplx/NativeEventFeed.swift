@@ -49,6 +49,7 @@ private struct EventMark: Encodable, Sendable {
     private struct Selection {
         let key: EventKey
         let owner, home, category: String
+        let workspaceSessionID: String?
         let recipient: Recipient?
     }
 
@@ -83,6 +84,7 @@ private struct EventMark: Encodable, Sendable {
     private var selection: Selection?
     private var category: String?
     private var head: NativeEventPage?
+    private var headSessionID: String?
     private var loaded: [NativeEvent] = []
     private var next: String?
     private(set) var isLoading = false
@@ -102,7 +104,7 @@ private struct EventMark: Encodable, Sendable {
         }
         selection = Selection(key: EventKey(id: row.id, origin: row.origin),
                               owner: head.ownerID, home: head.homeID, category: row.category,
-                              recipient: Recipient(row, snapshot: host?.snapshot))
+                              workspaceSessionID: headSessionID, recipient: Recipient(row, snapshot: host?.snapshot))
     }
 
     func matchesPinnedRecipient(_ row: NativeEvent) -> Bool {
@@ -116,6 +118,7 @@ private struct EventMark: Encodable, Sendable {
     /// must still resolve the event through detail and isCurrent.
     var displayedDetail: NativeEvent? {
         guard sameScope, let selection, let head,
+              selection.workspaceSessionID == headSessionID,
               selection.owner == head.ownerID, selection.home == head.homeID else { return nil }
         if let projected = head.selected, selection.key.matches(projected) { return projected }
         return loaded.first(where: selection.key.matches)
@@ -127,6 +130,18 @@ private struct EventMark: Encodable, Sendable {
 
     var following: Bool { subscription != nil }
     var hasPage: Bool { sameScope }
+    /// Display eligibility through cursor lag. A visible row alone never grants an action.
+    var hasLivePage: Bool { sameScope && host?.hasLiveSnapshot == true && problem == nil }
+    func readyPage(for row: NativeEvent) async -> Bool {
+        if current(row) { return true }
+        guard hasLivePage, let host, let subject = target ?? host.snapshot?.main?.target,
+              loaded.contains(row) || displayedDetail == row else { return false }
+        let reviewedCategory = category
+        guard await host.readySnapshot(for: subject) != nil, sameScope,
+              category == reviewedCategory else { return false }
+        if !isCurrent { await refresh(category: reviewedCategory) }
+        return category == reviewedCategory && current(row)
+    }
     var rows: [NativeEvent] { sameScope ? loaded : [] }
     var task: NativeEventTask? { sameScope ? head?.task : nil }
     var hasMore: Bool { next != nil && isCurrent }
@@ -138,7 +153,8 @@ private struct EventMark: Encodable, Sendable {
 
     private var sameScope: Bool {
         guard let head, let snapshot = host?.snapshot,
-              head.ownerID == snapshot.ownerID, head.homeID == snapshot.homeID else { return false }
+              head.ownerID == snapshot.ownerID, head.homeID == snapshot.homeID,
+              headSessionID == snapshot.workspaceSessionID else { return false }
         guard let target else { return true }
         return snapshot.agents.contains { $0.target == target }
     }
@@ -193,6 +209,7 @@ private struct EventMark: Encodable, Sendable {
                 if isCurrent && self.category == category { continue }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 guard subscription == token else { return }
+                if isCurrent && self.category == category { continue }
             }
             first = false
             await refresh(category: category)
@@ -203,6 +220,7 @@ private struct EventMark: Encodable, Sendable {
 
     func refresh(category: String? = nil) async {
         if let selection, selection.owner != host?.snapshot?.ownerID || selection.home != host?.snapshot?.homeID
+            || selection.workspaceSessionID != host?.snapshot?.workspaceSessionID
             || (category != nil && selection.category != category) {
             self.selection = nil
         }
@@ -210,6 +228,7 @@ private struct EventMark: Encodable, Sendable {
             self.category = category
             loaded = []
             head = nil
+            headSessionID = nil
             next = nil
         }
         await read(before: nil)
@@ -218,6 +237,75 @@ private struct EventMark: Encodable, Sendable {
     func loadMore() async {
         guard !isLoading, hasMore, let next else { return }
         await read(before: next)
+    }
+
+    /// Capture what the user saw at the button. A continuation token is
+    /// valid only at its original cursor, so never carry one across a refresh.
+    struct EarlierActivity: Equatable {
+        fileprivate let subject: NativeTarget
+        fileprivate let session, category: String?
+        fileprivate let subscription: UUID?
+        fileprivate let tail: EventKey
+        fileprivate let depth: Int
+        fileprivate let cursor: UInt64
+
+        func needsScrollRestore(at current: UInt64?) -> Bool {
+            depth > 100 && cursor != current
+        }
+    }
+
+    func earlierActivity(category filter: String?) -> EarlierActivity? {
+        guard hasEarlierPage, hasLivePage, category == filter, let head, let last = loaded.last,
+              let subject = target ?? host?.snapshot?.main?.target else { return nil }
+        return EarlierActivity(subject: subject, session: headSessionID, category: category,
+                               subscription: subscription, tail: EventKey(id: last.id, origin: last.origin),
+                               depth: loaded.count, cursor: head.cursor)
+    }
+
+    /// Join an in-flight read instead of overtaking it. Observe one completion
+    /// with a deadline, even when the transport is unresponsive.
+    private func finishPendingRead() async -> Bool {
+        guard isLoading else { return true }
+        let (changes, signal) = AsyncStream<Void>.makeStream()
+        withObservationTracking { _ = isLoading } onChange: { signal.finish() }
+        let timeout = Task {
+            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
+            signal.finish()
+        }
+        defer { timeout.cancel() }
+        for await _ in changes {}
+        return !isLoading && !Task.isCancelled
+    }
+
+    /// Reconcile the original tail against the checked page. A concurrent
+    /// append counts once. A capped head may need its previous depth restored.
+    func loadEarlierActivity(_ intent: EarlierActivity) async -> Bool {
+        guard let host else { return false }
+        func matches() -> Bool {
+            !Task.isCancelled && hasLivePage && subscription == intent.subscription
+                && category == intent.category && headSessionID == intent.session
+                && (target ?? host.snapshot?.main?.target) == intent.subject
+        }
+        guard matches(), await finishPendingRead(), matches(),
+              await host.readySnapshot(for: intent.subject) != nil, matches(),
+              await finishPendingRead(), matches() else { return false }
+        if !isCurrent { await refresh(category: intent.category) }
+        // At most one normal append plus the pages displaced by a head
+        // refresh and one page of new activity. Never scan arbitrary history.
+        let deadline = ContinuousClock.now + .seconds(2)
+        let displaced = max(0, intent.depth - 100)
+        let maxPages = 2 + (displaced + 39) / 40
+        for _ in 0..<maxPages {
+            guard matches(), isCurrent, ContinuousClock.now < deadline else { return false }
+            if let index = loaded.firstIndex(where: intent.tail.matches) {
+                if index < loaded.count - 1 || next == nil { return true }
+            } else if head?.cursor == intent.cursor || next == nil {
+                return false
+            }
+            await loadMore()
+        }
+        guard matches(), isCurrent, let index = loaded.firstIndex(where: intent.tail.matches) else { return false }
+        return index < loaded.count - 1 || next == nil
     }
 
     // A visible first page may have no head yet. Only defer to the buffered
@@ -267,6 +355,7 @@ private struct EventMark: Encodable, Sendable {
                current.cursor > page.cursor || !host.isReady { return }
             guard host.isReady, let current = host.snapshot, current.cursor == page.cursor,
                   current.ownerID == page.ownerID, current.homeID == page.homeID,
+                  current.workspaceSessionID == snapshot.workspaceSessionID,
                   current.agents.contains(where: { $0.target == subject }),
                   before == nil || head?.cursor == page.cursor else { throw NativeHostError.stale }
             try page.validate(for: request, in: current)
@@ -286,6 +375,7 @@ private struct EventMark: Encodable, Sendable {
                     await read(before: nil, retrySelection: false)
                     return
                 }
+                headSessionID = current.workspaceSessionID
                 head = page
                 visited.removeAll()
                 loaded = page.events

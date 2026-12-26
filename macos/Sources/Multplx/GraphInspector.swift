@@ -41,15 +41,15 @@ struct GraphInlineAnswer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             AstraLabel("Answer needed", icon: "message-alert")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.astra(size: 11, weight: .semibold))
             Text(item.text)
-                .font(.system(size: 12))
+                .font(.astra(size: 12))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
             if submissions.status[key] == .submitted {
                 AstraLabel("Answer saved", icon: "circle-check")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.astra(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
                 GraphTextInput(text: draft, placeholder: "Write an answer…")
@@ -57,7 +57,7 @@ struct GraphInlineAnswer: View {
                     .disabled(sending)
 
                 if case .failed(let error) = submissions.status[key] {
-                    Text(error).font(.caption).textSelection(.enabled)
+                    Text(error).font(.astra(.caption)).textSelection(.enabled)
                 }
 
                 HStack {
@@ -85,32 +85,20 @@ struct GraphInlineAnswer: View {
     }
 }
 
-enum GraphComposeMode {
-    case message, task
-}
-
-struct GraphComposeRequest: Identifiable {
-    let id = UUID()
-    let mode: GraphComposeMode
-    let recipient: ChatRecipient
-    let title: String
-    let symbol: String
-}
-
 private struct GraphTextInput: View {
     @Binding var text: String
     let placeholder: String
 
     var body: some View {
         TextEditor(text: $text).astraScrollbars()
-            .font(.system(size: 12))
+            .font(.astra(size: 12))
             .scrollContentBackground(.hidden)
             .padding(5)
             .background(.background, in: RoundedRectangle(cornerRadius: 6))
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: 12))
+                        .font(.astra(size: 12))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 10)
                         .padding(.top, 6)

@@ -72,9 +72,9 @@ An unavailable attachment route is reported rather than replaced with another ma
 Use `mx app` in an interactive terminal on the same Mac as an open [Multplx workspace](mac-app.md#ask-an-agent-to-change-settings).
 Keep standard error connected to your terminal for the one-time code.
 
-1. Enable **Workspace settings → User Preferences → Agent changes → Command line access**.
+1. Enable **Settings → Preferences → Agents → Command line access**.
 2. Start one of the commands below.
-   Within 90 seconds paste the code from your own command into **Agent changes** and choose **Connect**.
+   Within 90 seconds paste the code from your own command into **One-time code** and choose **Connect**.
    Keep the pane open during the session.
 3. Choose **Open Inbox** in Settings to review each proposed change without closing the session.
    Select **Allow once** or **Decline** in the review.

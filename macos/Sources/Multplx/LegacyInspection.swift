@@ -21,7 +21,7 @@ struct LegacyInspection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if (preview.blockers.prefix(6) + preview.records.prefix(20)).contains(where: { $0.contains("/") }) {
                         Text("Copied entries include the locations in the report. Export the report to review them together.")
-                            .foregroundStyle(AstraStyle.muted).font(.callout)
+                            .foregroundStyle(AstraStyle.muted).font(.astra(.callout))
                     }
                     entries(preview.blockers.prefix(6), issue: true)
                     entries(preview.records.prefix(20), issue: false)

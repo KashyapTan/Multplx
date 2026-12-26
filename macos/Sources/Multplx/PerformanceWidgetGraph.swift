@@ -36,13 +36,13 @@ struct PerformanceWidgetGraph: View {
                     .foregroundStyle(.secondary).monospacedDigit()
                 }
             }
-            .font(.caption)
+            .font(.astra(.caption))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Recent \(metric.rawValue) samples, oldest first")
             .accessibilityValue(plot.description(metric))
         } else {
             Text(app.points.isEmpty && runtime.points.isEmpty ? "Waiting for samples" : "Measuring " + metric.rawValue + "…")
-                .foregroundStyle(.secondary).font(.callout)
+                .foregroundStyle(.secondary).font(.astra(.callout))
                 .help(metric.explanation)
         }
     }
@@ -70,7 +70,7 @@ struct PerformanceWidgetGraph: View {
                 }
             }
         }
-        .font(.callout)
+        .font(.astra(.callout))
         .help((time.map { "Sampled at " + $0 + ". " } ?? "") + metric.explanation)
     }
 

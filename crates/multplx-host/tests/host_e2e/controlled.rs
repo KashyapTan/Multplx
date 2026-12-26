@@ -4,6 +4,9 @@ use std::fs::File;
 #[path = "controlled/accounts.rs"]
 mod accounts;
 
+#[path = "controlled/cursor_follow_up.rs"]
+mod cursor_follow_up;
+
 #[path = "controlled/workflow.rs"]
 mod workflow;
 
@@ -21,6 +24,9 @@ mod continuity;
 
 #[path = "controlled/history.rs"]
 mod history;
+
+#[path = "controlled/sessions.rs"]
+mod sessions;
 
 #[path = "controlled/deferred.rs"]
 mod deferred;
@@ -420,17 +426,20 @@ fn crash_after_input_before_ack_holds_pending_work_and_never_replays() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn lost_interrupt_holds_replacement_and_queue() {
+fn lost_interrupt_after_live_steer_holds_only_the_queue() {
     let lab = Lab::new();
     let mut host = lab.connected();
     host.queue("ignore-stop");
     host.busy();
     host.queue("pending");
-    host.main(json!({"op":"send","mode":"steer","text":"replacement"}));
+    let guidance = host.main(json!({"op":"send","mode":"steer","text":"guidance"}));
+    host.until(|s| steer_status(s, &guidance, "steer_accepted"));
+    host.main(json!({"op":"stop"}));
     let held = host.until(|s| agent(s, "main")["state"] == "uncertain");
     let row = agent(&held, "main");
-    assert_eq!(row["queue"][0]["text"], "replacement");
-    assert_eq!(row["queue"][1]["text"], "pending");
+    assert_eq!(row["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(row["queue"][0]["text"], "pending");
+    assert!(steer_status(&held, &guidance, "steer_accepted"));
     assert!(row["reason"].is_string());
     assert_eq!(lab.inputs(), ["ignore-stop"]);
     // Failure can precede the driver's separate, matching exit receipt.
@@ -456,7 +465,7 @@ fn lost_interrupt_holds_replacement_and_queue() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
-fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
+fn live_steer_preserves_exact_turn_and_edit_blocks_fifo_until_saved() {
     let lab = Lab::new();
     let mut host = lab.connected();
     host.queue("wait");
@@ -467,20 +476,31 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
     let queue = agent(&host.read("snapshot"), "main")["queue"].clone();
     host.main(json!({"op":"hold","item_id":queue[0]["id"]}));
     host.reject(json!({"op":"edit","target":original,"item_id":queue[0]["id"],"text":"stale"}));
-    let steer = host.main(json!({"op":"send","mode":"steer","text":"Stop and rename"}));
+    assert_eq!(agent(&before, "main")["can_steer"], true);
+    assert_ne!(agent(&before, "main")["can_interrupt_and_follow_up"], true);
+    host.reject(json!({"op":"send", "mode":"interrupt_and_follow_up", "target":original, "text":"wrong mode"}));
+    let request = json!({"op":"send","target":original,"id":"guide-once","mode":"steer","text":"Use short names"});
+    let steer = host.accept(request.clone());
+    assert_eq!(host.accept(request.clone()), steer);
+    let running = host.until(|s| steer_status(s, &steer, "steer_accepted"));
+    assert_eq!(main_target(&running), original);
+    assert_eq!(agent(&running, "main")["state"], "busy");
+    assert_eq!(agent(&running, "main")["queue"][0]["held"], true);
+    assert_eq!(lab.inputs(), ["wait"]);
+    lab.mark("finish-wait");
     let editing = host.until(|s| {
-        // The peer records input before turn/started, when the turn ID is still null.
         let main = agent(s, "main");
         main["state"] == "idle"
             && main_target(s)["turn_id"].is_null()
             && main["queue"][0]["held"] == true
             && main["messages"].as_array().unwrap().iter().any(|m| {
-                m["role"] == "user" && m["id"] == steer["id"] && m["status"] == "completed"
+                m["role"] == "user" && m["id"] == steer["id"] && m["status"] == "steer_accepted"
             })
     });
     let held = &agent(&editing, "main")["queue"][0];
     assert_eq!(held["text"], "old");
-    assert_eq!(lab.inputs(), ["wait", "Stop and rename"]);
+    assert_eq!(host.accept(request), steer);
+    assert_eq!(lab.inputs(), ["wait"]);
     stale_actions(&mut host, original);
     host.accept(
         json!({"op":"edit","target":main_target(&editing),"item_id":held["id"],"text":"revised"}),
@@ -493,7 +513,7 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
             .iter()
             .any(|m| m["role"] == "assistant" && m["text"] == "Received: last")
     );
-    assert_eq!(lab.inputs(), ["wait", "Stop and rename", "revised", "last"]);
+    assert_eq!(lab.inputs(), ["wait", "revised", "last"]);
     let trace = lab.events();
     let inputs: Vec<_> = trace.iter().filter(|e| e["event"] == "input").collect();
     assert_eq!(inputs[0]["turn"], original["turn_id"]);
@@ -517,9 +537,7 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
         actions,
         [
             "input",
-            "turn/interrupt",
-            "terminal",
-            "input",
+            "turn/steer",
             "terminal",
             "input",
             "terminal",
@@ -530,10 +548,105 @@ fn steer_interrupts_exact_turn_and_edit_blocks_fifo_until_saved() {
     assert!(
         trace
             .iter()
-            .any(|e| e["turn"] == original["turn_id"] && e["data"] == "interrupted")
+            .any(|e| e["turn"] == original["turn_id"] && e["data"] == "completed")
     );
     host.quit();
     lab.no_children();
+}
+
+fn steer_status(snapshot: &Value, receipt: &Value, status: &str) -> bool {
+    agent(snapshot, "main")["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "user" && m["id"] == receipt["id"] && m["status"] == status)
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn steer_rejection_and_lost_reply_never_interrupt_or_retry_as_a_new_turn() {
+    for (flag, active, settled) in [
+        ("lose-steer-reply", "steer_submitted", "steer_unconfirmed"),
+        ("reject-steer", "steer_rejected", "steer_rejected"),
+    ] {
+        let lab = Lab::new();
+        lab.mark(flag);
+        let mut host = lab.connected();
+        host.queue("wait");
+        let running = host.busy();
+        let target = main_target(&running);
+        let request =
+            json!({"id":"once", "target":target, "op":"send","mode":"steer","text":"guidance"});
+        let receipt = host.accept(request.clone());
+        let unchanged = host.until(|s| steer_status(s, &receipt, active));
+        assert_eq!(target, main_target(&unchanged));
+        assert_eq!(agent(&unchanged, "main")["queue"], json!([]));
+        lab.mark("finish-wait");
+        let ended = host.idle();
+        assert!(steer_status(&ended, &receipt, settled));
+        assert_eq!(host.accept(request), receipt);
+        host.reject(json!({"op":"send","target":target,"mode":"steer","text":"late"}));
+        host.reject(json!({"op":"send","target":main_target(&ended),"mode":"steer","text":"idle"}));
+        let inspection = host.main(json!({"op":"inspect_send","request_id":"once"}));
+        assert_eq!(
+            inspection["submission_state"],
+            if settled == "steer_rejected" {
+                "settled"
+            } else {
+                "uncertain"
+            }
+        );
+        host.quit();
+        lab.no_children();
+        assert_eq!(lab.inputs(), ["wait"]);
+        let events = lab.events();
+        assert_eq!(
+            events.iter().filter(|e| e["event"] == "turn/steer").count(),
+            1
+        );
+        assert!(!events.iter().any(|e| e["event"] == "turn/interrupt"));
+    }
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn crash_after_steer_submission_keeps_guidance_unconfirmed_without_replay() {
+    let lab = Lab::new();
+    lab.mark("lose-steer-reply");
+    let mut host = lab.connected();
+    host.queue("wait");
+    let active = host.busy();
+    let request = json!({"id":"guidance", "op":"send", "mode":"steer", "target":main_target(&active), "text":"look here"});
+    let receipt = host.accept(request.clone());
+    host.until(|s| {
+        steer_status(s, &receipt, "steer_submitted")
+            && lab.events().iter().any(|e| e["event"] == "turn/steer")
+    });
+    host.queue("keep me");
+    host.child.kill().unwrap();
+    assert!(!host.exit().success());
+    lab.no_children();
+    let mut next = lab.launch();
+    let recovered = next.read("hello");
+    let main = agent(&recovered, "main");
+    assert_ne!(main["can_steer"], true);
+    assert_eq!(main["state"], "uncertain");
+    assert_eq!(main["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(main["queue"][0]["text"], "keep me");
+    assert!(steer_status(&recovered, &receipt, "steer_unconfirmed"));
+    assert_eq!(next.accept(request), receipt);
+    let inspected = next.main(json!({"op":"inspect_send","request_id":"guidance"}));
+    assert_eq!(inspected["submission_state"], "uncertain");
+    next.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "turn/steer")
+            .count(),
+        1
+    );
 }
 
 fn assert_descendants(snapshot: &Value, original: &Value) {
@@ -582,32 +695,29 @@ fn stopping_and_steering_main_leave_nested_children_running_until_their_own_outc
         main_target(&waiting)["turn_id"],
         main_target(&active)["turn_id"]
     );
-    host.main(json!({"op":"send","mode":"steer","text":"new main turn"}));
+    let steer = host.main(json!({"op":"send","mode":"steer","text":"new guidance"}));
+    let guided = host.until(|s| steer_status(s, &steer, "steer_accepted"));
+    assert_eq!(main_target(&guided), main_target(&waiting));
+    assert_descendants(&guided, &active);
+    lab.mark("finish-wait");
     let completed = host.idle();
     assert_descendants(&completed, &active);
-    assert_eq!(
-        lab.inputs(),
-        [
-            "delegate",
-            "coordinate",
-            "investigate",
-            "wait",
-            "new main turn"
-        ]
-    );
+    // The steer updates "wait" in place. Only turn/start records an input.
+    let before_outcome = ["delegate", "coordinate", "investigate", "wait"];
+    assert_eq!(lab.inputs(), before_outcome);
     let events = lab.events();
     let interrupted: Vec<_> = events
         .iter()
         .filter(|e| e["event"] == "turn/interrupt")
         .map(|e| &e["turn"])
         .collect();
-    assert_eq!(
-        interrupted,
-        [
-            &main_target(&active)["turn_id"],
-            &main_target(&waiting)["turn_id"]
-        ]
-    );
+    assert_eq!(interrupted, [&main_target(&active)["turn_id"]]);
+    let steered: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "turn/steer")
+        .map(|e| &e["turn"])
+        .collect();
+    assert_eq!(steered, [&main_target(&waiting)["turn_id"]]);
     lab.mark("finish-leaf");
     let outcome = host.until(|s| {
         agent(s, "leaf")["state"] == "completed"
@@ -628,15 +738,34 @@ fn stopping_and_steering_main_leave_nested_children_running_until_their_own_outc
         report["text"], "Research complete\n\nVerified leaf report",
         "{report}"
     );
+    let busy = agent(&outcome, "scope");
+    assert_eq!(busy["state"], "busy");
+    assert_eq!(busy["target"], scope["target"]);
+    assert_eq!(busy["queue"].as_array().unwrap().len(), 1);
+    let notice = busy["queue"][0]["text"].as_str().unwrap();
     assert_eq!(
-        lab.inputs().len(),
-        5,
+        lab.inputs(),
+        before_outcome,
         "outcome injected into a busy coordinator"
     );
     lab.mark("finish-scope");
-    host.until(|s| lab.inputs().len() >= 6 && agent(s, "scope")["state"] == "idle");
-    assert_eq!(lab.inputs().len(), 6);
-    assert!(lab.inputs()[5].contains("Research complete"));
+    let settled = host.until(|s| {
+        let coordinator = agent(s, "scope");
+        coordinator["state"] == "idle" && coordinator["queue"] == json!([])
+    });
+    assert_eq!(agent(&settled, "leaf")["state"], "completed");
+    assert_eq!(agent(&settled, "main")["queue"], json!([]));
+    let mut expected = before_outcome.to_vec();
+    expected.push(notice);
+    assert_eq!(
+        lab.inputs(),
+        expected,
+        "expected one delivery of the queued outcome"
+    );
+    let events = lab.events();
+    let delivered = events.iter().rfind(|e| e["event"] == "input").unwrap();
+    assert_eq!(delivered["session"], scope["target"]["session_id"]);
+    assert_ne!(delivered["turn"], scope["target"]["turn_id"]);
     host.quit();
     lab.no_children();
 }
@@ -750,6 +879,12 @@ fn permissions_require_a_current_writable_target_and_a_scoped_decision() {
     let path = project(&lab);
     let mut host = lab.connected();
     host.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"workspace_edit"}}));
+    let before = host.read("snapshot");
+    let fresh = sessions::create(&mut host, &before);
+    assert_eq!(
+        agent(&fresh, "main")["preferences"]["permission"],
+        "read_only"
+    );
     host.queue("permission");
     host.idle();
     let decisions = || {

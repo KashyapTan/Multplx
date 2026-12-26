@@ -337,9 +337,16 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
                 ]}
             })))
             .unwrap();
-        let Some(Output::Event(Event::Permission { id, summary })) = out.last() else {
+        let Some(Output::Event(Event::Permission {
+            id,
+            summary,
+            reason,
+        })) = out.last()
+        else {
             panic!()
         };
+        assert_eq!(*reason, crate::protocol::ReviewReason::Provider);
+        assert!(summary.contains("one-time confirmation"));
         assert!(summary.contains(transport));
         let out = a
             .handle(Input::Decide {

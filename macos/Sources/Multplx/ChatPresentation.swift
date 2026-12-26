@@ -374,7 +374,7 @@ struct ChatMessageRows<Actions: View>: View {
         if group.first.role == .recovery, group.first.status == "interrupted" {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 AstraIcon("circle-alert", size: 14).foregroundStyle(.orange).accessibilityHidden(true)
-                Text(verbatim: group.first.text).font(.callout).textSelection(.enabled)
+                Text(verbatim: group.first.text).font(.astra(.callout)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .contain)

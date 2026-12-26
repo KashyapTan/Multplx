@@ -126,12 +126,6 @@ fn burst(host: &mut Host, requests: &[Value]) -> Vec<f64> {
     samples
 }
 
-fn background_slots(cap: usize) -> usize {
-    // At one the primary and workers take turns. Otherwise the last slot
-    // belongs to Chat and still counts against the same global limit.
-    (cap - 1).max(1)
-}
-
 fn parent_answered(s: &Value) -> bool {
     agent(s, "main")["messages"]
         .as_array()
@@ -157,7 +151,7 @@ fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, star
         if e["event"] == "input" {
             assert!(live.insert(session), "overlapping execution: {e}");
             peak = peak.max(live.len());
-            assert!(peak <= cap, "controlled active turns exceed shared cap");
+            assert!(peak <= cap + 1, "too many controlled turns");
             if Some(session) == main {
                 let text = e["data"].as_str().unwrap();
                 if text.starts_with("Task ") {
@@ -165,10 +159,7 @@ fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, star
                 }
             } else {
                 workers += 1;
-                assert!(
-                    workers <= background_slots(cap),
-                    "worker consumed Chat's slot"
-                );
+                assert!(workers <= cap, "background agents exceeded capacity");
                 worker_peak = worker_peak.max(workers);
                 assert!(
                     input.insert(session, (turn, &e["data"])).is_none(),
@@ -273,8 +264,12 @@ fn measurements(lab: &Lab, s: &Value, scenario: &str, n: usize, cap: usize, star
         );
     }
     if matches!(scenario, "active" | "burst" | "idle") {
-        assert_eq!(worker_peak, background_slots(cap));
-        assert_eq!(peak, cap, "Chat and workers never filled the shared limit");
+        assert_eq!(worker_peak, cap);
+        assert_eq!(
+            peak,
+            cap + 1,
+            "Chat did not overlap with the full worker pool"
+        );
     }
     json!({"peak_turns":peak,"peak_worker_turns":worker_peak,"unique_worker_inputs":input.len(),
         "worker_terminals":terminals.len(),"parent_reports":main_notices.len(),
@@ -367,10 +362,13 @@ fn probe() {
         "active" if matches!(n, 1 | 2 | 5 | 10 | 20) => n,
         "independent" | "chain" if matches!(n, 1 | 5 | 10 | 20) => 8,
         "idle" | "burst" if n == 50 => 4,
-        // One unacknowledged input, one healthy worker and the Chat reserve.
-        "faults" if n == 5 => 3,
+        // One unacknowledged input and one healthy worker.
+        "faults" if n == 5 => 2,
         _ => panic!("unknown workload or tier"),
     };
+    // Include a queued worker beyond each active tier, even at one.
+    let tier = n;
+    let n = n + usize::from(scenario == "active");
     let lab = Lab::new();
     let mut host = lab.connected();
     configure(&mut host, cap);
@@ -433,11 +431,7 @@ fn probe() {
     assert_eq!(conflict["code"], "conflict");
     let accepted = sample(&mut host, &mut snapshots, |s| rows(s).len() == n + 1);
     let accepted_ms = elapsed(start);
-    let expected = if chain || fault {
-        1
-    } else {
-        background_slots(cap).min(n)
-    };
+    let expected = if chain || fault { 1 } else { cap.min(n) };
     let peak = sample(&mut host, &mut snapshots, |s| {
         let workers = rows(s)
             .iter()
@@ -457,25 +451,25 @@ fn probe() {
     assert_eq!(rows(&accepted).len(), n + 1);
     let reservations = limit(&mut host, &peak);
     assert_eq!(reservations["active"], expected + usize::from(fault));
-    if !chain && cap > 1 && n > background_slots(cap) {
+    if !chain && n > cap {
         let waiting = rows(&peak)
             .iter()
             .filter(|a| !a["queue"].as_array().unwrap().is_empty())
             .collect::<Vec<_>>();
-        assert_eq!(waiting.len(), n - background_slots(cap));
+        assert_eq!(waiting.len(), n - cap);
         for worker in waiting {
             assert_eq!(worker["state"], "blocked");
             assert!(
                 worker["reason"]
                     .as_str()
-                    .is_some_and(|r| r.contains("reserved for main Chat")),
+                    .is_some_and(|r| r.contains("background agent slot")),
                 "missing capacity explanation: {worker}"
             );
         }
     }
     println!(
         "MX_CAPACITY_PLATEAU {}",
-        json!({"scenario":scenario,"tier":n,"reservations":reservations,"groups":plateau})
+        json!({"scenario":scenario,"tier":tier,"reservations":reservations,"groups":plateau})
     );
     let mut stale = agent(&peak, "r0")["target"].clone();
     stale["owner_id"] = json!("stale");
@@ -488,19 +482,7 @@ fn probe() {
         let saved = host.accept(send.clone());
         queue_ms = json!(elapsed(started));
         assert_eq!(host.accept(send), saved);
-        if cap == 1 {
-            let snapshot = host.read("snapshot");
-            let main = agent(&snapshot, "main");
-            assert_eq!(main["state"], "blocked");
-            assert_eq!(main["queue"][0]["text"], "check parent");
-            assert!(
-                main["reason"]
-                    .as_str()
-                    .is_some_and(|r| r.contains("Waiting for an active turn slot"))
-            );
-            assert_eq!(limit(&mut host, &snapshot)["active"], 1);
-            assert!(!parent_answered(&snapshot));
-        } else if expected == background_slots(cap) {
+        if expected == cap {
             // Never unlock the workers to help the primary succeed. The
             // answer must arrive while the same background turns are held.
             sample(&mut host, &mut snapshots, |s| {

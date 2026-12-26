@@ -1,3 +1,4 @@
+import ScrollChrome
 import AppKit
 import SwiftUI
 
@@ -57,21 +58,94 @@ struct MacAppUpdateView: View {
             (try? MacAppRelease.installation(Bundle.main.bundleURL)) != nil
     }
 
+    @AppStorage(MacPreference.automaticUpdateChecks.rawValue) private var automatic = false
+    @Environment(\.settingsPageActive) private var active
+
+    private var tap: HomebrewUpdateCheck? {
+        workspace.demo ? nil : HomebrewUpdateCheck.current
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            AstraSettingRow(title: "Update Multplx",
-                detail: supported ? "Choose a downloaded app. Your workspace stays in place. Multplx keeps the previous build for recovery."
-                                  : UpdateIssue.unsupported.localizedDescription, icon: "download") {
-                Button("Choose Update…") { choose() }
-                    .disabled(!supported || busy || workspace.widgets.quitting || !workspace.host.isReady)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
+                    .scaledToFit().frame(width: 20, height: 16).foregroundStyle(AstraStyle.muted)
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { nameAndBuild }
+                    VStack(alignment: .leading, spacing: 4) { nameAndBuild }
+                }
+                Spacer(minLength: 0)
+                AstraRefreshIndicator(refreshing: busy, label: "Checking updates")
+                if let tap {
+                    Button("Check for updates") { Task { await check(tap) } }
+                        .disabled(busy || workspace.widgets.quitting)
+                        .accessibilityIdentifier("settings-check-for-updates")
+                } else if supported {
+                    Button("Choose Update…") { choose() }
+                        .disabled(busy || workspace.widgets.quitting || !workspace.host.hasLiveSnapshot)
+                        .accessibilityIdentifier("settings-choose-update")
+                }
             }
-            if busy { ProgressView().controlSize(.small) }
-            if let message { Text(verbatim: message).textSelection(.enabled) }
+            .frame(minHeight: SettingsLayout.rowHeight)
+            .settingsTarget("tools.updates")
+            if let message {
+                Text(verbatim: message).textSelection(.enabled)
+                    .font(SettingsLayout.secondaryFont).padding(.bottom, 14)
+            } else if tap == nil {
+                Text(verbatim: explanation).font(SettingsLayout.secondaryFont)
+                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 14)
+            }
+            if tap != nil {
+                Divider()
+                PreferenceSwitch(title: "Automatic checks",
+                                 detail: "Compare the installed version with the public \(HomebrewUpdateCheck.channelName) formula on GitHub when you open this page. Updates stay manual.",
+                                 identifier: "settings-automatic-updates", isOn: $automatic)
+                    .settingsTarget("tools.automatic")
+            }
         }
-        .task {
-            guard requested else { return }
+        .task(id: active && automatic) {
+            guard active, automatic, let tap else { return }
+            await check(tap)
+        }
+        .onChange(of: requested, initial: true) { _, value in
+            guard value else { return }
             requested = false
-            if supported, workspace.host.isReady, !busy { choose() }
+            if supported, workspace.host.hasLiveSnapshot, !busy { choose() }
+        }
+    }
+
+    @ViewBuilder private var nameAndBuild: some View {
+        Text("Multplx")
+        Text(verbatim: tap.map { "\(HomebrewUpdateCheck.channelName) · Build \($0.installed)" } ?? RuntimeSetup.version)
+            .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+    }
+
+    private var explanation: String {
+        if supported {
+            return workspace.host.hasLiveSnapshot
+                ? "Choose a downloaded release to verify it before installing."
+                : "Reconnect the workspace to verify a downloaded release."
+        }
+        if Bundle.main.infoDictionary?["MultplxChannel"] as? String == HomebrewUpdateCheck.channel {
+            return "\(HomebrewUpdateCheck.channelName) build unavailable. Open the installed app with multplx --app to check for updates."
+        }
+        return UpdateIssue.unsupported.localizedDescription
+    }
+
+    private func check(_ tap: HomebrewUpdateCheck) async {
+        guard !busy, !workspace.widgets.quitting, !Task.isCancelled else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await tap.latest()
+            guard !Task.isCancelled else { return }
+            message = tap.status(latest)
+        } catch {
+            if !Task.isCancelled {
+                message = "Couldn’t verify the \(HomebrewUpdateCheck.channelName) formula. Check your connection and try again."
+            }
         }
     }
 
@@ -113,7 +187,7 @@ struct MacAppUpdateView: View {
             prompt.addButton(withTitle: "Install and Reopen")
             prompt.addButton(withTitle: "Later")
             message = nil
-            guard prompt.runModal() == .alertFirstButtonReturn else { return }
+            guard prompt.runModal(outsideCancel: .alertSecondButtonReturn) == .alertFirstButtonReturn else { return }
             let record = MacAppUpdateTransaction(id: UUID(), app: app, current: current, candidate: candidate,
                                                  target: scope.target, cursor: scope.cursor, parent: getpid())
             message = "Preparing the verified app…"
@@ -133,11 +207,6 @@ struct MacAppUpdateView: View {
                     guard workspace.widgetNotes.finishSaving() else {
                         try record.archiveRecord()
                         message = "Update deferred. Save or copy your unsaved Notes before reopening Multplx."
-                        return false
-                    }
-                    guard workspace.companionTools.confirmClosingShells() else {
-                        try record.archiveRecord()
-                        message = "Update deferred."
                         return false
                     }
                     if workspace.widgets.awake.needsCleanup {

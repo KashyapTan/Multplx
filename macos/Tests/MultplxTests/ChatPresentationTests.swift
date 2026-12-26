@@ -73,6 +73,31 @@ import Testing
     #expect(blocks.contains { $0.kind == .code && String($0.text.characters).contains("*code*") })
 }
 
+@Test func chatInlineCodeInheritsTheReaderFontWithoutChangingSourceOrLinks() throws {
+    let source = "Keep [`file.swift`](https://example.invalid) and **`42`** *emphasis* with `count + 1`."
+    let original = try #require(ChatMarkdownBlock.parse(source).first?.text)
+    let visible = original.chatInlineText
+    let inline = AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self
+    let link = AttributeScopes.FoundationAttributes.LinkAttribute.self
+    #expect(String(visible.characters) == String(original.characters))
+    #expect(original.runs.contains { $0[inline]?.contains(.code) == true })
+    #expect(!visible.runs.contains { $0[inline]?.contains(.code) == true })
+    #expect(visible.runs.contains { $0[inline]?.contains(.stronglyEmphasized) == true })
+    #expect(visible.runs.contains { $0[inline]?.contains(.emphasized) == true })
+    #expect(visible.runs.contains { $0[link]?.absoluteString == "https://example.invalid" })
+    let message = ChatMessage(id: "reply", role: .assistant, text: source)
+    #expect(ChatMessageGroup(first: message).copyText == source)
+}
+
+@Test func chatCodeUsesReaderTypographyExceptWhenColumnAlignmentMatters() {
+    for snippet in ["swift test", "func count() {\n    return 3\n}", "λ", ""] {
+        #expect(!ChatCodeStyle.needsFixedColumns(snippet))
+    }
+    for aligned in ["foo\tbar", "total  bytes\n   12    248", "line\n    ^ error", "| a |\n| b |", "┌──┐\n└──┘"] {
+        #expect(ChatCodeStyle.needsFixedColumns(aligned))
+    }
+}
+
 @Test func chatWorkingStatusCoversQuietTurnsWithoutDuplicatingWork() throws {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     func display(_ rows: [ChatMessage], active: Bool = true, waiting: Bool = false) -> [ChatMessage] {

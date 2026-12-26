@@ -9,6 +9,10 @@ struct WidgetFrameMetrics {
     static let grip: CGFloat = 22
     static let control: CGFloat = 22
 
+    static func background(reduceTransparency: Bool, contrast: ColorSchemeContrast) -> Color {
+        AstraStyle.base.opacity(reduceTransparency || contrast == .increased ? 1 : 0.42)
+    }
+
     init(_ size: TaskTilePlacement, collapsed: Bool, warning: Bool = false) {
         horizontal = collapsed ? 6 : min(12, 7 + max(0, size.width - 96) / 16)
         vertical = collapsed ? 6 : min(12, 7 + max(0, size.height - 72) / 12)
@@ -25,16 +29,22 @@ struct WidgetFrame<Content: View>: View {
     let area: TaskTileArea
     let workspace: Workspace
     let update: (WidgetItem, Bool) -> Void
+    @Binding var resizing: WidgetKind?
     var expanded = false
     var toggleExpansion: (() -> Void)?
     @ViewBuilder let content: (CGSize) -> Content
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var count: WidgetCount?
     @State private var preview: TaskTilePlacement?
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var kind: WidgetKind { slot.id }
+    private var resizeActive: Bool { resizing == kind && preview != nil }
+    private var scope: TaskTileHandle.Scope {
+        .init(size: area.size, placement: slot.placement, enabled: enabled && !expanded)
+    }
     private var collapsed: Bool { !expanded && slot.item.collapsed }
     private var size: TaskTilePlacement {
         expanded ? WidgetBoardPlan.enlargement(in: area.size) : preview ?? slot.placement
@@ -47,9 +57,11 @@ struct WidgetFrame<Content: View>: View {
         let rect = area.frame(size)
         let available = metrics.available
         let shape = RoundedRectangle(cornerRadius: narrow ? 12 : 17, style: .continuous)
+        let fill = WidgetFrameMetrics.background(reduceTransparency: opaque, contrast: contrast)
         ZStack(alignment: .topLeading) {
             header
             content(available)
+                .scrollContentBackground(.hidden)
                 .onPreferenceChange(WidgetCountPreference.self) { count = $0 }
                 .lineLimit(collapsed ? 1 : nil)
                 .minimumScaleFactor(collapsed ? 0.8 : 1)
@@ -61,23 +73,33 @@ struct WidgetFrame<Content: View>: View {
         .padding(.horizontal, metrics.horizontal)
         .padding(.vertical, metrics.vertical)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .font(.system(size: min(16, max(11, size.width / 16)) * textScale))
+        .font(.astra(size: min(16, max(11, size.width / 16)) * textScale))
         .buttonStyle(.plain)
-        .background(Color(white: 0.09).opacity(opaque ? 1 : 0.76), in: shape)
-        .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.5 : 0.15)))
+        .foregroundStyle(AstraStyle.text, contrast == .increased ? AstraStyle.text : AstraStyle.muted)
+        .background(fill, in: shape)
+        .overlay(shape.strokeBorder(AstraStyle.text.opacity(resizeActive ? 0.85 : contrast == .increased ? 0.5 : 0.18)))
+        .overlay(alignment: .top) {
+            if resizeActive { WidgetSizeLabel(placement: size) }
+        }
+        .onChange(of: scope) { clearPreview() }
+        .onDisappear { clearPreview() }
         .contextMenu { actions }
-        .overlay {
-            ForEach(expanded ? [] : TaskTileCorner.allCases, id: \.self) { corner in
+        .overlay { resizeHandles }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit." + kind.rawValue)
+        .position(x: rect.midX, y: rect.midY)
+        .zIndex(expanded ? 3 : preview == nil ? 0 : 1)
+    }
+
+    @ViewBuilder private var resizeHandles: some View {
+        if !expanded {
+            ForEach(TaskTileCorner.allCases, id: \.self) { corner in
                 handle(corner)
                     .frame(width: 14, height: 14)
                     .help("Drag to resize " + kind.title)
                     .position(x: corner.left ? 7 : size.width - 7, y: corner.top ? 7 : size.height - 7)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("orbit." + kind.rawValue)
-        .position(x: rect.midX, y: rect.midY)
-        .zIndex(expanded ? 3 : preview == nil ? 0 : 1)
     }
 
     private var title: some View {
@@ -96,7 +118,7 @@ struct WidgetFrame<Content: View>: View {
                         }.lineLimit(1).fixedSize()
                     }
                     Text(kind.title).fontWeight(.semibold).lineLimit(1).fixedSize()
-                    Text(kind.briefTitle).font(.caption.weight(.medium)).lineLimit(1).fixedSize()
+                    Text(kind.briefTitle).font(.astra(.caption, weight: .medium)).lineLimit(1).fixedSize()
                     Color.clear.frame(width: 1)
                 }
             }
@@ -219,11 +241,24 @@ struct WidgetFrame<Content: View>: View {
     }
 
     private func handle(_ corner: TaskTileCorner?) -> some View {
-        TaskTileHandle(cursor: corner?.cursor ?? .openHand) { delta, ended in
-            let next = edit(delta, corner)
-            preview = ended ? nil : next
-            if ended && next != slot.placement { commit(next, resizing: corner != nil) }
+        TaskTileHandle(cursor: corner?.cursor ?? .openHand, scope: scope) { change in
+            switch change {
+            case .preview(let delta):
+                preview = edit(delta, corner)
+                if corner != nil && resizing != kind { resizing = kind }
+            case .commit(let delta):
+                let next = edit(delta, corner)
+                clearPreview()
+                if next != slot.placement { commit(next, resizing: corner != nil) }
+            case .cancel:
+                clearPreview()
+            }
         }.accessibilityHidden(true)
+    }
+
+    private func clearPreview() {
+        preview = nil
+        if resizing == kind { resizing = nil }
     }
 
     private func fold() {

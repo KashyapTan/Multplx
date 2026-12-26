@@ -5,11 +5,11 @@ struct SkillsSettings: View {
 
     var body: some View {
         if !workspace.demo, workspace.home == workspace.host.home {
-            SkillsSettingsPane(host: workspace.host, useInChat: { name, invocation, target in
-                try workspace.useSkillInChat(name: name, invocation: invocation, expected: target)
-            }).id(workspace.host.home)
+            SkillsSettingsPane(host: workspace.host).id(workspace.host.home)
         } else {
-            Text("Connect a workspace to manage skills.").foregroundStyle(AstraStyle.muted)
+            SettingsPage(.skills) {
+                Text("Connect a workspace to manage skills.").foregroundStyle(AstraStyle.muted)
+            }
         }
     }
 }
@@ -19,11 +19,19 @@ struct SkillsSettingsPane: View {
     @State var model = SkillsSettingsModel()
     var pasteboard: NSPasteboard = .general
     var chooseSkill: (@MainActor () -> URL?)?
-    var useInChat: (@MainActor (String, String, NativeTarget) throws -> Void)?
+    @Environment(\.settingsPageActive) private var active
+    @State private var selected: SkillCatalog.Skill?
+    @FocusState private var focusedSkill: String?
+    @FocusState private var searchFocused: Bool
+    @State private var returnFocus: String?
     @State private var panel: NSOpenPanel?
+    private struct ReadKey: Equatable {
+        let target: NativeTarget?
+        let active: Bool
+    }
 
     private var editable: Bool {
-        !model.busy && model.target != nil && model.target == ExtensionSettings.current(host)
+        !model.busy && model.target != nil && model.target == ExtensionSettings.liveTarget(host)
     }
 
     private func addSkill() {
@@ -55,170 +63,186 @@ struct SkillsSettingsPane: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let review = model.review {
-                SkillReviewView(review: review, model: model, host: host)
-            } else {
-                inventory
+        let key = ReadKey(target: ExtensionSettings.liveTarget(host), active: active)
+        SettingsPage(.skills) {
+            GeometryReader { bounds in
+                VStack(alignment: .leading, spacing: 14) {
+                    controls(compact: bounds.size.width < 530)
+                    if let message = model.error {
+                        HStack {
+                            AstraLabel(message, icon: "circle-alert")
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel(message).accessibilityIdentifier("skills-error")
+                            Button("Retry") { Task { await model.refresh(host: host) } }
+                                .disabled(model.busy || model.refreshing).accessibilityIdentifier("skills-retry")
+                        }.font(SettingsLayout.secondaryFont)
+                    } else if let result = model.result {
+                        AstraLabel(result, icon: "circle-check").font(.astra(.callout))
+                            .accessibilityIdentifier("skills-result")
+                    }
+                    if let catalog = model.catalog {
+                        inventory(catalog)
+                    } else if model.refreshing {
+                        ProgressView("Loading skills…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        } actions: {
+            AstraRefreshIndicator(refreshing: model.busy && model.pendingSwitch == nil, label: "Updating skills")
+            Button(action: addSkill) { AstraLabel("Add skill", icon: "plus") }
+                .buttonStyle(AstraButtonStyle(primary: true))
+                .fixedSize().accessibilityIdentifier("skills-add")
+                .help("Import a local SKILL.md file or skill folder")
+                .disabled(!editable || panel != nil)
+                .settingsTarget("skills.add")
+        }
+        // Keep this local to the inventory. Other editors, including the
+        // sidebar and the skill sheet, must still accept a literal slash.
+        .onKeyPress(keys: ["/"], phases: .down) { key in
+            guard key.modifiers.isEmpty, active, !searchFocused, selected == nil, panel == nil else { return .ignored }
+            searchFocused = true
+            return .handled
+        }
+        .task(id: key) {
+            guard key.active else { dismissPicker(); return }
+            if model.target != key.target { dismissPicker() }
+            await model.refresh(host: host)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard panel == nil, selected == nil, model.error == nil else { continue }
+                await model.refresh(host: host)
             }
         }
-        .task(id: host.snapshot?.main?.target) {
-            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
-            guard !Task.isCancelled else { return }
-            dismissPicker()
-            await model.refresh(host: host)
+        .onChange(of: host.toolDiscovery.changes) { _, generation in
+            guard active, generation != model.mutationGeneration else { return }
+            Task { await model.refresh(host: host) }
         }
         .onDisappear(perform: dismissPicker)
-    }
-
-    private var inventory: some View {
-        GeometryReader { bounds in
-            let compact = bounds.size.height < 470
-            VStack(alignment: .leading, spacing: compact ? 8 : 14) {
-                header
-                if let catalog = model.catalog { filters(catalog, narrow: bounds.size.width < 460) }
-                if let message = model.error {
-                    AstraLabel(message, icon: "circle-alert")
-                        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(message).accessibilityIdentifier("skills-error")
-                        .help(message).padding(12).astraCard()
-                } else if let result = model.result {
-                    AstraLabel(result, icon: "circle-check").font(.callout)
-                        .accessibilityIdentifier("skills-result")
-                }
-                if let catalog = model.catalog {
-                    AstraScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) { rows(catalog) }.astraCard()
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                } else {
-                    Spacer()
-                }
-            }
+        .sheet(item: $selected, onDismiss: { focusedSkill = returnFocus }) { skill in
+            SkillViewer(host: host, skill: skill, model: model, pasteboard: pasteboard)
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Text("Skills").font(.system(size: 22, weight: .semibold)).fixedSize()
-                .accessibilityAddTraits(.isHeader)
-            if let catalog = model.catalog {
-                scope(catalog)
-                ViewThatFits(in: .horizontal) {
-                    Text("\(catalog.enabledCount) of \(catalog.skills.count) enabled").fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
-                }.font(.callout).foregroundStyle(AstraStyle.muted).monospacedDigit()
-            }
-            Spacer()
-            AstraRefreshIndicator(refreshing: model.busy, label: "Updating skills")
-            AstraIconButton("Refresh skills", icon: "refresh") {
-                Task { await model.refresh(host: host) }
-            }
-                .accessibilityIdentifier("skills-refresh")
-                .disabled(panel != nil || model.busy)
-            Button(action: addSkill) { AstraLabel("Add skill", icon: "plus") }
-            .buttonStyle(AstraButtonStyle(primary: true))
-            .fixedSize().accessibilityIdentifier("skills-add")
-            .help("Import a local SKILL.md file or skill folder")
-            .disabled(!editable || panel != nil)
-        }
-    }
-
-    private func scope(_ catalog: SkillCatalog) -> some View {
-        AstraInfoButton("How skills are discovered and shared") {
-            if !catalog.notice.isEmpty { Text(verbatim: catalog.notice) }
-            Text("Turning off a skill keeps its files. Providers can still discover it independently.")
-        }
-    }
-
-    private func filters(_ catalog: SkillCatalog, narrow: Bool) -> some View {
-        let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+    private func controls(compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            HStack(spacing: 8) {
-                AstraIcon("search").foregroundStyle(AstraStyle.muted)
-                TextField("Search skills", text: $model.search).textFieldStyle(.plain)
-                    .accessibilityIdentifier("skills-search")
-                if !model.search.isEmpty {
-                    AstraIconButton("Clear skill search", icon: "circle-x") { model.search = "" }
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    AstraIcon("search").foregroundStyle(AstraStyle.muted)
+                    TextField("Search skills…", text: $model.search).font(SettingsLayout.rowFont).textFieldStyle(.plain)
+                        .focused($searchFocused).accessibilityIdentifier("skills-search")
+                    if !model.search.isEmpty {
+                        AstraIconButton("Clear skill search", icon: "circle-x") {
+                            model.search = ""
+                            searchFocused = true
+                        }
+                    } else if !searchFocused {
+                        Button("/") { searchFocused = true }
+                            .buttonStyle(.plain).font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                            .frame(width: 18, height: 18)
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+                            .accessibilityLabel("Focus skill search").accessibilityIdentifier("skills-focus-search")
+                    }
                 }
-            }.padding(.horizontal, 10).frame(height: 36).astraCard(radius: 9)
-            HStack(spacing: 8) {
-                Picker("Source", selection: $model.source) {
-                    Text("All sources").tag(String?.none)
-                    ForEach(catalog.sources, id: \.self) { source in
-                        Text(verbatim: source).tag(Optional(source))
-                    }
-                }.labelsHidden().accessibilityIdentifier("skills-source").frame(width: 126)
-                Picker("Availability", selection: $model.filter) {
-                    ForEach(SkillsSettingsModel.Filter.allCases, id: \.self) { filter in
-                        Text(filter.rawValue).tag(filter)
-                    }
-                }.labelsHidden().accessibilityIdentifier("skills-availability").frame(width: 120)
+                .padding(.horizontal, 10).frame(maxWidth: 380, minHeight: 36)
+                .astraCard(radius: 9).settingsTarget("skills.search")
+                filters
             }
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                if let catalog = model.catalog {
+                    AstraInfoButton("How skills work") {
+                        if !catalog.notice.isEmpty { Text(verbatim: catalog.notice) }
+                        Text("Turning off a skill keeps its files.")
+                    }
+                }
+                let total = model.visible.count
+                Text(total == 0 ? "0 results" : "\(model.pageStart + 1)–\(model.pageStart + model.pageRows.count) of \(total) results")
+                    .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted).monospacedDigit().fixedSize()
+                AstraIconButton("Previous skills", icon: "chevron-left") { model.move(-1) }
+                    .disabled(model.page == 0).accessibilityIdentifier("skills-previous")
+                AstraIconButton("Next skills", icon: "chevron-right") { model.move(1) }
+                    .disabled(model.page == model.lastPage).accessibilityIdentifier("skills-next")
+            }.settingsTarget("skills.page")
         }
     }
 
-    @ViewBuilder private func rows(_ catalog: SkillCatalog) -> some View {
-        if !catalog.warnings.isEmpty {
-            AstraDisclosure(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
-                ForEach(AstraStringItem.rows(catalog.warnings)) { warning in
-                    ToolNotice(message: warning.text, pasteboard: pasteboard)
+    private var filters: some View {
+        let sources = Set((model.catalog?.sources ?? []) + [model.source].compactMap { $0 })
+        return ToolFilterButton(count: (model.source == nil ? 0 : 1) + (model.filter == .all ? 0 : 1)) {
+            model.source = nil
+            model.filter = .all
+        } content: {
+            ToolFilterGroup("Source") {
+                ForEach(sources.sorted(), id: \.self) { source in
+                    ToolFilterChip(source, selected: model.source == source) {
+                        model.source = model.source == source ? nil : source
+                    }
                 }
-            }.padding(14)
-            Divider()
-        }
-        let skills = model.visible
-        if skills.isEmpty {
-            VStack(spacing: 12) {
-                if catalog.skills.isEmpty {
-                    AstraIcon("skill", size: 26)
-                    Text("No skills found").fontWeight(.medium)
-                    Text("Add a SKILL.md file or skill folder.").font(.callout)
-                } else {
-                    Text("No skills match these filters.")
-                    Button("Clear filters") { model.resetFilters() }
-                }
-            }.foregroundStyle(AstraStyle.muted).padding(22).frame(maxWidth: .infinity)
-        }
-        let expected = model.target
-        ForEach(skills) { skill in
-            SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id], pasteboard: pasteboard,
-                             busy: !editable || panel != nil, pending: model.proposedEnabled(for: skill),
-                             canUse: skill.source != "library" || skill.providers.contains(host.snapshot?.main?.provider ?? ""),
-                             manage: { action, copy in
-                Task { await model.begin(action, skill: copy, host: host, expected: expected) }
-            }, useInChat: {
-                if let useInChat {
-                    model.use(skill, host: host, expected: expected, place: useInChat)
-                }
-            }) { enabled in
-                Task { await model.update(.setSkill(skill.id, enabled), host: host, expected: expected) }
             }
-            if skill.id != skills.last?.id { Divider().padding(.horizontal, 14) }
+            ToolFilterGroup("Status") {
+                ForEach(SkillsSettingsModel.Filter.allCases.filter { $0 != .all }, id: \.self) { option in
+                    ToolFilterChip(option.rawValue, selected: model.filter == option) {
+                        model.filter = model.filter == option ? .all : option
+                    }
+                }
+            }
         }
+        .fixedSize().accessibilityIdentifier("skills-filters").settingsTarget("skills.filters")
+    }
+
+    private func inventory(_ catalog: SkillCatalog) -> some View {
+        ScrollViewReader { proxy in
+            AstraScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id("skills-top")
+                    if !catalog.warnings.isEmpty {
+                        AstraDisclosure(catalog.warnings.count == 1 ? "1 discovery warning" : "\(catalog.warnings.count) discovery warnings") {
+                            ForEach(AstraStringItem.rows(catalog.warnings)) { warning in
+                                ToolNotice(message: warning.text, pasteboard: pasteboard)
+                            }
+                        }.padding(.vertical, 8)
+                    }
+                    if model.visible.isEmpty {
+                        VStack(spacing: 12) {
+                            if catalog.skills.isEmpty {
+                                AstraIcon("skill", size: 26)
+                                Text("No skills found").fontWeight(.medium)
+                                Text("Add a SKILL.md file or skill folder.").font(.astra(.callout))
+                            } else {
+                                Text("No skills match these filters.")
+                                Button("Clear filters") { model.resetFilters() }
+                            }
+                        }.foregroundStyle(AstraStyle.muted).padding(22).frame(maxWidth: .infinity)
+                    }
+                    let expected = model.target
+                    ForEach(model.pageRows) { skill in
+                        SkillSettingsRow(skill: skill, checkout: model.checkoutLabels[skill.id],
+                                         busy: !editable || panel != nil, pending: model.proposedEnabled(for: skill),
+                                         inspect: { returnFocus = skill.id; selected = skill }) { enabled in
+                            Task { await model.update(.setSkill(skill.id, enabled), host: host, expected: expected) }
+                        }
+                        .focused($focusedSkill, equals: skill.id)
+                        .overlay(alignment: .bottom) { Divider() }
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: model.page) { proxy.scrollTo("skills-top", anchor: .top) }
+        }
+        .settingsTarget("skills.results")
     }
 }
 
 struct SkillSettingsRow: View {
     let skill: SkillCatalog.Skill
     let checkout: String?
-    let pasteboard: NSPasteboard
     let busy: Bool
     var pending: Bool? = nil
-    var canUse = true
-    var manage: @MainActor (SkillsSettingsModel.Action, ManagedSkill) -> Void = { _, _ in }
-    let useInChat: @MainActor () -> Void
+    let inspect: @MainActor () -> Void
     let setEnabled: @MainActor @Sendable (Bool) -> Void
-    @State var expanded = false
     private var title: String { checkout.map { skill.name + " · " + $0 } ?? skill.name }
-
-    private var status: String? {
-        if let pending { return pending ? "Enabling…" : "Disabling…" }
-        if !skill.available { return "Unavailable" }
-        if !skill.reason.isEmpty { return "Review" }
-        return skill.explicitOnly == true ? "On request" : nil
-    }
 
     var rowLabel: String {
         ["\(title) from \(skill.sourceLabel).", pending.map { $0 ? "Enabling." : "Disabling." }
@@ -229,182 +253,31 @@ struct SkillSettingsRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                ExtensionDisclosure(name: title, status: status, attention: !skill.available || !skill.reason.isEmpty,
-                                    expanded: expanded) { expanded.toggle() }
-                    .accessibilityIdentifier("skills-row-" + skill.controlID)
-                    .accessibilityLabel(rowLabel)
-                if skill.source == "library" {
-                    Text(skill.enabled ? "Enabled" : "Disabled").font(.callout).foregroundStyle(AstraStyle.muted)
-                } else {
-                    Toggle("Enable \(title)", isOn: Binding(get: { (pending ?? skill.enabled) && skill.available }, set: { setEnabled($0) }))
-                        .labelsHidden().toggleStyle(SkillSwitchStyle()).disabled(!skill.available || busy)
-                        .accessibilityIdentifier("skills-toggle-" + skill.controlID)
-                        .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
-                        .help(skill.available ? "Offer \(title) on eligible assignments at next launch" : "Expand for details")
-                }
-            }
-            if expanded { details.padding(.leading, 29).padding(.bottom, 8) }
-        }.padding(.leading, 8).padding(.trailing, 16).padding(.vertical, 6)
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !skill.reason.isEmpty {
-                HStack {
-                    AstraIcon("circle-alert")
-                    ToolNotice(message: skill.reason, pasteboard: pasteboard)
-                }.foregroundStyle(AstraStyle.text)
-            }
-            if skill.explicitOnly == true && (!skill.available || !skill.reason.isEmpty) {
-                Text("Requires an explicit request.")
-            }
-            if let copy = ManagedSkill(skill) {
-                ViewThatFits(in: .horizontal) {
-                    HStack { useButton; management(copy) }.fixedSize()
-                    VStack(alignment: .leading) { useButton; management(copy) }
-                }.disabled(busy)
-            } else {
-                useButton.disabled(busy)
-                if skill.source == "library" {
-                    Text("Choose a chat or manage access to this skill and its supporting files in Tool library.")
-                    if let project = skill.project {
-                        HStack(spacing: 6) {
-                            Text("Project · " + WorkspaceLocation.label(project))
-                            if WorkspaceLocation.label(project) != project {
-                                WorkspacePathButton(path: project, actionLabel: "Copy project path", pasteboard: pasteboard)
-                            }
-                        }
+        HStack(spacing: 10) {
+            Button(action: inspect) {
+                HStack(spacing: 12) {
+                    AstraIcon("skill", size: 17).frame(width: 30, height: 30).astraCard(radius: 8)
+                    Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if !skill.available || !skill.reason.isEmpty {
+                        AstraIcon("circle-alert", size: 15).help(skill.reason)
                     }
-                } else if skill.source == "custom" {
-                    Text("Only verified imports can be edited or removed here.")
                 }
+                .frame(minHeight: SettingsLayout.rowHeight).contentShape(Rectangle())
             }
-            if !skill.description.isEmpty {
-                ExtensionDetailText(text: skill.description, subject: "description")
-            }
-            HStack {
-                Text(verbatim: skill.sourceLabel)
-                if !skill.path.isEmpty {
-                    WorkspacePathButton(path: skill.path, actionLabel: "Copy \(title) path", pasteboard: pasteboard)
-                }
-            }
-            if skill.available && !skill.providers.isEmpty {
-                AstraLabel("For " + skill.providerNames, icon: "network")
-            }
-            if !skill.nativeProviders.isEmpty {
-                Text("\(skill.nativeProviderNames) may also discover this skill independently.")
-            }
-            if skill.source == "project" {
-                if let project = skill.project, let checkout {
-                    HStack {
-                        Text("Only agents in the \(checkout) checkout can use this skill. Edit it there.")
-                        if project.hasPrefix("/") {
-                            WorkspacePathButton(path: project, actionLabel: "Copy \(checkout) checkout path", pasteboard: pasteboard)
-                        }
-                    }
-                } else {
-                    Text("This skill applies only to this checkout. Edit it in the project.")
-                }
-            }
-            ForEach(Array(AstraStringItem.rows(skill.aliases).enumerated()), id: \.element) { index, alias in
-                HStack {
-                    Text("Linked location \(index + 1)")
-                    WorkspacePathButton(path: alias.text, actionLabel: "Copy linked path \(index + 1)",
-                                        pasteboard: pasteboard)
-                }
-            }
-        }.font(.callout).foregroundStyle(AstraStyle.muted)
-    }
-
-    @ViewBuilder private var useButton: some View {
-        if canUse && skill.usableInvocation != nil {
-            Button("Use in main chat", action: useInChat)
-                .help("Add this skill to your main chat draft without sending it")
-                .accessibilityIdentifier("skills-use-" + skill.controlID)
-                .accessibilityHint("Adds this skill to the main chat draft. You can remove it before sending.")
-        }
-    }
-
-    private func management(_ copy: ManagedSkill) -> some View {
-        HStack {
-            AstraIconButton("Edit \(title)", icon: "pencil") { manage(.edit, copy) }
-                .accessibilityIdentifier("skills-edit-" + skill.controlID)
-            AstraIconButton("Remove imported copy of \(title)", icon: "trash") { manage(.remove, copy) }
-                .accessibilityIdentifier("skills-remove-" + skill.controlID)
-        }
-    }
-}
-
-private struct SkillReviewView: View {
-    let review: SkillsSettingsModel.Review
-    @Bindable var model: SkillsSettingsModel
-    let host: NativeHostStore
-
-    private var stale: Bool {
-        !model.busy && (review.target != ExtensionSettings.current(host) || model.target != review.target)
-    }
-
-    private var editing: Bool { review.action == .edit }
-
-    var body: some View {
-        if editing {
-            content
-        } else {
-            AstraScrollView {
-                content.frame(maxWidth: 480).frame(maxWidth: .infinity, alignment: .leading)
-            }.scrollBounceBehavior(.basedOnSize)
-        }
-    }
-
-    private var content: some View {
-        let problem = review.original?.problem(model.draft)
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(editing ? "Edit skill" : "Remove skill?")
-                .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            if editing {
-                Text(verbatim: review.skill.name).fontWeight(.semibold).lineLimit(2)
-                    .truncationMode(.middle).help(review.skill.name)
-                Text("Changes affect only the imported copy.")
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
-                TextEditor(text: $model.draft).astraScrollbars().autocorrectionDisabled()
-                    .font(.system(size: 13, design: .monospaced))
-                    .scrollContentBackground(.hidden).padding(8).astraCard()
-                    .accessibilityLabel("Skill instructions").accessibilityIdentifier("skills-instructions")
-                    .disabled(model.busy)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: review.skill.name).fontWeight(.semibold)
-                    Text("Multplx archives the imported copy and supporting files. The original stays in place.")
-                        .font(.callout).foregroundStyle(AstraStyle.muted)
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(16).astraCard()
-            }
-            if let issue = model.error ?? (stale ? "The workspace changed. Refresh to review the latest skills." : problem) {
-                AstraLabel(issue, icon: "circle-alert").font(.callout).accessibilityIdentifier("skills-error")
-            }
-            HStack {
-                Button(stale ? (editing ? "Discard and refresh" : "Refresh") : "Cancel") {
-                    let reload = stale
-                    model.cancel()
-                    if reload {
-                        Task {
-                            if !host.isReady { await host.refresh() }
-                            await model.refresh(host: host)
-                        }
-                    }
-                }.accessibilityIdentifier("skills-cancel")
-                Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-                if !stale {
-                    Button(editing ? "Save" : "Remove", role: editing ? nil : .destructive) {
-                        Task { await model.confirm(review, host: host) }
-                    }
-                    .buttonStyle(AstraButtonStyle(primary: true))
-                    .disabled(problem != nil || review.original?.instructions.utf8.elementsEqual(model.draft.utf8) == true)
-                    .accessibilityIdentifier(editing ? "skills-save" : "skills-confirm-remove")
-                }
-            }.disabled(model.busy)
+            .buttonStyle(.plain).astraSelection(false).focusable()
+            .onKeyPress(.return) { inspect(); return .handled }
+            .accessibilityIdentifier("skills-row-" + skill.controlID)
+            .accessibilityLabel(rowLabel).help("View \(title) · \(skill.sourceLabel)")
+            Toggle("Enable \(title)", isOn: Binding(get: { (pending ?? skill.enabled) && skill.available }, set: { setEnabled($0) }))
+                .labelsHidden().toggleStyle(SkillSwitchStyle())
+                .disabled(!skill.available || busy || skill.source == "library")
+                .accessibilityIdentifier("skills-toggle-" + skill.controlID)
+                .accessibilityLabel("Enable \(title) from \(skill.sourceLabel)")
+                .help(skill.source == "library" ? "Manage access in Tool library" :
+                        skill.available ? "Offer \(title) on eligible assignments at next launch" : "View details to check availability")
+            AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
+                .accessibilityHidden(true).onTapGesture(perform: inspect)
         }
     }
 }

@@ -105,20 +105,22 @@ struct MacAppRecoveryViewTests {
     }
 
     private func panel(_ host: NativeHostStore) -> HostedView<some View> {
-        let content = UpdateSettings(host: host)
+        let content = UpdateSettings(host: host).environment(\.accessibilityEnabled, true)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         return HostedView(content, width: 1080, height: 760)
     }
 
-    /// Only one action is offered in each fixture. Anchor its click to the
-    /// actual reason directly above it, independent of heading layout.
+    /// The layout may wrap at narrow widths. Target the exact component’s
+    /// offered action, including when it must reject a stale pointer click.
     private func clickOffer(_ view: HostedView<some View>) async throws {
-        try await view.wait(for: "the selected version's recovery reason") {
-            view.displayedText(RecoveryPeer.reason) != nil
+        func action() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.role == .button && $0.id.hasPrefix("settings-update-codex-") }
         }
-        let label = try #require(view.displayedText(RecoveryPeer.reason))
-        let frame = label.convert(label.bounds, to: view.host)
-        try view.click(CGPoint(x: frame.minX + 24, y: frame.maxY + 19))
+        try await view.wait(for: "the selected version's recovery reason and action") {
+            view.displayedText(RecoveryPeer.reason) != nil && action()?.frame != nil
+        }
+        let frame = view.host.convert(view.window.convertFromScreen(try #require(action()?.frame)), from: nil)
+        try view.click(CGPoint(x: frame.midX, y: frame.midY))
     }
 
     @Test func unsupportedAppExplainsWhyInstallationIsUnavailable() async throws {
@@ -144,7 +146,7 @@ struct MacAppRecoveryViewTests {
         let view = panel(host)
         defer { view.close() }
         try await view.wait(for: "version review") { view.displayedText(RecoveryPeer.reason) != nil }
-        try view.click(CGPoint(x: view.host.bounds.maxX - 14, y: 31))
+        try await view.clickButton("Run checks")
         try await view.wait(for: "recheck receipt") { view.displayedText("Recorded recheck for Codex.") != nil }
         #expect(await peer.actions == ["status", "recheck", "status"])
         #expect(host.snapshot?.main?.queue.first?.held == true)

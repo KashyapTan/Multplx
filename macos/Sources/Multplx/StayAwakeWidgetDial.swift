@@ -30,18 +30,18 @@ private struct StayAwakeArc: View {
                 guard hypot(center.x - x, center.y - y) > radius + 6 else { continue }
                 let diameter = i.isMultiple(of: 3) ? 1.7 : 1
                 context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: diameter, height: diameter)),
-                             with: .color(.white.opacity(0.32)))
+                             with: .color(AstraStyle.text.opacity(0.32)))
             }
             let rim = arc(start + sweep)
             let sheen = GraphicsContext.Shading.linearGradient(
-                Gradient(colors: [.white.opacity(0.95), .white.opacity(0.04)]),
+                Gradient(colors: [AstraStyle.text.opacity(0.95), AstraStyle.text.opacity(0.04)]),
                 startPoint: CGPoint(x: center.x, y: center.y - radius), endPoint: center)
             context.drawLayer { glow in
                 glow.addFilter(.blur(radius: 8 * unit))
                 glow.opacity = 0.17
                 glow.stroke(rim, with: sheen, lineWidth: 14 * unit)
             }
-            context.stroke(rim, with: fraction == nil ? sheen : .color(.white.opacity(0.18)), lineWidth: 1)
+            context.stroke(rim, with: fraction == nil ? sheen : .color(AstraStyle.text.opacity(0.18)), lineWidth: 1)
             let ticks = fraction == nil ? 50 : 60
             for i in 0...ticks {
                 let angle = start + sweep * Double(i) / Double(ticks)
@@ -50,19 +50,35 @@ private struct StayAwakeArc: View {
                     path.move(to: point(angle, inset: 6))
                     path.addLine(to: point(angle, inset: major ? 12 : 9))
                 }
-                context.stroke(tick, with: .color(.white.opacity(major ? 0.3 : 0.14)), lineWidth: 0.65)
+                context.stroke(tick, with: .color(AstraStyle.text.opacity(major ? 0.3 : 0.14)), lineWidth: 0.65)
             }
             if fraction != nil {
-                context.stroke(arc(tip), with: .color(.white.opacity(0.92)), lineWidth: 1.5)
+                context.stroke(arc(tip), with: .color(AstraStyle.text.opacity(0.92)), lineWidth: 1.5)
             }
             let pin = point(tip)
             let halo = CGRect(origin: pin, size: .zero).insetBy(dx: -16 * unit, dy: -16 * unit)
             context.fill(Path(ellipseIn: halo), with: .radialGradient(
-                Gradient(colors: [.white.opacity(0.65), .clear]), center: pin, startRadius: 0, endRadius: 16 * unit))
+                Gradient(colors: [AstraStyle.text.opacity(0.65), .clear]), center: pin, startRadius: 0, endRadius: 16 * unit))
             let dot = CGRect(origin: pin, size: .zero).insetBy(dx: -3 * unit, dy: -3 * unit)
-            context.fill(Path(ellipseIn: dot), with: .color(.white))
+            context.fill(Path(ellipseIn: dot), with: .color(AstraStyle.text))
         }
         .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Montserrat's tabular digit advance is 0.7 em. Reserve both digits plus
+/// padding for the AppKit field editor, arrow buttons, gaps and colon.
+struct StayAwakeDialMetrics {
+    let font: CGFloat
+    let fieldWidth: CGFloat
+    let showsArrows: Bool
+
+    init(width: CGFloat, preferred: CGFloat) {
+        showsArrows = width >= 145
+        let controls: CGFloat = showsArrows ? 44 + 4 : 2
+        let available = width - controls - 2 * (6 + 1)
+        font = min(preferred, max(1, available / 3.15))
+        fieldWidth = ceil(1.4 * font) + 6
     }
 }
 
@@ -77,14 +93,16 @@ struct StayAwakeDial: View {
 
     var body: some View {
         let diameterFits = size.width >= 156 && size.height >= 225
-        let font = diameterFits ? 50 * scale : min(size.height < 156 ? 25 : 34, size.width / 5.3)
+        let preferred = diameterFits ? 50 * scale : min(size.height < 156 ? 25 : 34, size.width / 5.3)
+        let metrics = StayAwakeDialMetrics(width: size.width, preferred: preferred)
+        let font = metrics.font
         HStack(alignment: .top, spacing: 1) {
-            if size.width >= 145 { arrows($hours, unit: "hours", limit: 23, font: font) }
-            field($hours, label: "Hours", caption: "HRS", font: font)
-            Text(":").font(.system(size: font * 0.7, weight: .medium))
+            if metrics.showsArrows { arrows($hours, unit: "hours", limit: 23, font: font) }
+            field($hours, label: "Hours", caption: "HRS", metrics: metrics)
+            Text(":").font(.astra(size: font * 0.7, weight: .medium))
                 .foregroundStyle(.secondary).frame(height: font * 1.17)
-            field($minutes, label: "Minutes", caption: "MIN", font: font)
-            if size.width >= 145 { arrows($minutes, unit: "minutes", limit: 59, font: font) }
+            field($minutes, label: "Minutes", caption: "MIN", metrics: metrics)
+            if metrics.showsArrows { arrows($minutes, unit: "minutes", limit: 59, font: font) }
         }
         .padding(.top, diameterFits ? 38 * scale : 0)
         .frame(maxWidth: .infinity)
@@ -92,15 +110,16 @@ struct StayAwakeDial: View {
         .background { if diameterFits { StayAwakeArc(fraction: nil) } }
     }
 
-    private func field(_ value: Binding<String>, label: String, caption: String, font: CGFloat) -> some View {
-        VStack(spacing: 0) {
+    private func field(_ value: Binding<String>, label: String, caption: String, metrics: StayAwakeDialMetrics) -> some View {
+        let font = metrics.font
+        return VStack(spacing: 0) {
             TextField("00", text: value)
                 .textFieldStyle(.plain).multilineTextAlignment(.center)
-                .font(.system(size: font, weight: .medium).monospacedDigit())
-                .frame(width: font * 1.4)
+                .font(.astra(size: font, weight: .medium).monospacedDigit())
+                .frame(width: metrics.fieldWidth)
                 .help("Enter timer " + label.lowercased())
                 .accessibilityLabel(label).accessibilityIdentifier("awake." + label.lowercased())
-            Text(caption).font(.system(size: max(8, font * 0.18), weight: .semibold))
+            Text(caption).font(.astra(size: max(8, font * 0.18), weight: .semibold))
                 .tracking(1.2).foregroundStyle(.secondary).accessibilityHidden(true)
         }
     }
@@ -133,23 +152,23 @@ struct StayAwakeCountdown: View {
         let time = StayAwakeDuration.countdown(remaining)
         let end = Date.now.addingTimeInterval(Double(remaining))
         VStack(spacing: max(6, 9 * scale)) {
-            Text("REMAINING").font(.system(size: max(8, 9 * scale), weight: .semibold))
+            Text("REMAINING").font(.astra(size: max(8, 9 * scale), weight: .semibold))
                 .tracking(1.35).foregroundStyle(.secondary)
             HStack(spacing: 0) {
                 ForEach(0..<3, id: \.self) { i in
                     if i > 0 {
-                        Text(":").foregroundStyle(.secondary).font(.system(size: 31 * scale))
+                        Text(":").foregroundStyle(.secondary).font(.astra(size: 31 * scale))
                     }
                     let digits = remaining / [3600, 60, 1][i] % 60
                     Text(String(format: "%02d", digits))
                 }
             }
-            .font(.system(size: 39 * scale, weight: .medium).monospacedDigit())
+            .font(.astra(size: 39 * scale, weight: .medium).monospacedDigit())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Stay Awake, \(time) remaining")
             .accessibilityIdentifier("awake.remaining")
             Text("Ends at " + end.formatted(date: .omitted, time: .shortened))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(.secondary)
         }
         .padding(.top, 20 * scale)
         .frame(maxWidth: .infinity)

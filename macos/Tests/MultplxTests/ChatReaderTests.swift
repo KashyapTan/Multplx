@@ -186,13 +186,25 @@ struct ChatReaderTests {
         let origin = document.frame.height - clip.bounds.height
         clip.scroll(to: CGPoint(x: 0, y: origin))
         func layout(atEnd: Bool) -> ChatReaderLayout {
-            ChatReaderLayout(document: document.frame.height, viewport: clip.bounds.size, atEnd: atEnd)
+            // Simulate fractional SwiftUI line heights in a pixel-aligned clip.
+            let height = document.frame.height + (move == .rounded ? 0.25 : 0)
+            return ChatReaderLayout(document: height, viewport: clip.bounds.size, atEnd: atEnd)
         }
         #expect(!position.shouldFollow(layout(atEnd: true)))
         let shrink = clip.bounds.height / 4
         func resize(_ delta: CGFloat) {
             scroll.setFrameSize(CGSize(width: scroll.frame.width, height: scroll.frame.height + delta))
             scroll.tile()
+        }
+        if move == .reflow || move == .reflowHistory {
+            // SwiftUI has the new viewport while the native clip still has
+            // the old height. Reflow temporarily shortens the document.
+            let original = document.frame.size
+            document.setFrameSize(CGSize(width: original.width, height: original.height - 4))
+            let smaller = CGSize(width: clip.bounds.width, height: clip.bounds.height - shrink)
+            let interim = ChatReaderLayout(document: document.frame.height, viewport: smaller, atEnd: true)
+            #expect(!position.shouldFollow(interim))
+            document.setFrameSize(original)
         }
         resize(move == .growth ? shrink : -shrink)
         // The viewport changed before AppKit finished moving the origin.
@@ -209,6 +221,14 @@ struct ChatReaderTests {
             resize(-shrink)
             #expect(!position.shouldFollow(layout(atEnd: true)))
             offset = origin + shrink / 2
+        case .rounded:
+            offset = origin
+        case .reflow, .reflowHistory:
+            // AppKit clamps to the temporary limit. A further one-point
+            // move toward history should still pause following.
+            offset = origin - 4 - (move == .reflowHistory ? 1 : 0)
+        case .justAbove:
+            offset = origin - 1
         case .history:
             offset = origin / 2
         case .top:
@@ -226,7 +246,7 @@ struct ChatReaderTests {
             NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
         }
         try await afterLayout(view)
-        let follows = move == .partial || move == .growth
+        let follows = move == .partial || move == .growth || move == .rounded || move == .reflow
         let expected = follows ? document.frame.height - clip.bounds.height : offset
         #expect(clip.bounds.minY == expected)
         #expect(position.following == follows)
@@ -248,7 +268,7 @@ struct ChatReaderTests {
     }
 
     enum ResizeMove: CaseIterable, Sendable {
-        case partial, history, destination, liveScroll, rearmed, growth, top
+        case partial, rounded, justAbove, reflow, reflowHistory, history, destination, liveScroll, rearmed, growth, top
     }
 
     @Test func explicitDestinationWinsOverFollowing() async throws {

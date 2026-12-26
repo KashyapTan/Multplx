@@ -19,15 +19,19 @@ struct ProjectWorkSnapshot {
     let truncated: Bool
 
     @MainActor static func current(_ target: NativeTarget, host: NativeHostStore) -> Bool {
-        host.isReady && target.ownerID == host.snapshot?.ownerID && target.taskID != "main"
+        host.hasLiveSnapshot && target.ownerID == host.snapshot?.ownerID && target.taskID != "main"
             && host.snapshot?.agents.contains { $0.target == target && (!$0.archived || $0.state == "retired") && $0.projectID != nil } == true
     }
 
     @MainActor static func read(_ target: NativeTarget, host: NativeHostStore) async throws -> Self {
-        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, current(target, host: host) else {
+            throw NativeHostError.stale
+        }
         let reply: Artifact = try await host.request("read_work", NativeTargetPayload(target: target))
         try Task.checkCancellation()
-        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, current(target, host: host) else {
+            throw NativeHostError.stale
+        }
         let parts = reply.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         guard reply.evidenceID == "work", parts.count == 2, parts[1].hasPrefix("Branch "),
               parts[0].hasPrefix("/"), parts[0].count > 1,
@@ -35,7 +39,9 @@ struct ProjectWorkSnapshot {
         let path = String(parts[0])
         let directory = try await verifiedDirectory(path)
         try Task.checkCancellation()
-        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, current(target, host: host) else {
+            throw NativeHostError.stale
+        }
         // A retired worktree receipt repeats the recovery path as its final line.
         // Keep the exact first line for copying. Live Git output stays verbatim.
         var summary = String(parts[1])
@@ -85,9 +91,13 @@ struct ProjectWorkSnapshot {
     }
 
     @MainActor static func reviewCleanup(_ target: NativeTarget, host: NativeHostStore) async throws -> String {
-        guard canReviewCleanup(target, host: host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, canReviewCleanup(target, host: host) else {
+            throw NativeHostError.stale
+        }
         let reply: NativeReceipt = try await host.request("cleanup", NativeTargetPayload(target: target))
-        guard current(target, host: host) else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, current(target, host: host) else {
+            throw NativeHostError.stale
+        }
         guard reply.status == "saved" else { throw WorkspaceFailure(reply.message) }
         return reply.message
     }
@@ -100,6 +110,7 @@ struct ProjectWorkReview: View {
 
     var body: some View {
         Button("Review work") { selected = target }
+            .font(.astra(.body))
             .disabled(!ProjectWorkSnapshot.current(target, host: host))
             .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
                 if let selected {
@@ -125,9 +136,9 @@ private struct ProjectWorkSheet: View {
         let current = ProjectWorkSnapshot.current(target, host: host)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Review work").font(.headline)
+                Text("Review work").font(.astra(.headline))
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                AstraRefreshIndicator(refreshing: busy, label: "Checking work")
                 AstraIconButton("Refresh", icon: "refresh") { Task { await load() } }.disabled(!current || busy)
                 Button("Keep") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -136,7 +147,7 @@ private struct ProjectWorkSheet: View {
             } else {
                 if let work {
                     HStack {
-                        Text(retired ? "Recovery folder" : "Worktree").fontWeight(.medium)
+                        Text(retired ? "Recovery folder" : "Worktree").font(.astra(.body, weight: .medium))
                         WorkspacePathButton(path: work.path, actionLabel: retired ? "Copy recovery folder path" : "Copy worktree path")
                         Spacer()
                         AstraIconButton("Reveal work in Finder", icon: "reveal") { Task { await load(reveal: true) } }
@@ -155,15 +166,17 @@ private struct ProjectWorkSheet: View {
                         AstraLabel("Partial diff. Reveal the folder in Finder for all changes.", icon: "circle-alert")
                     }
                     AstraScrollView([.horizontal, .vertical]) {
-                        Text(verbatim: work.summary).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(verbatim: work.summary).font(.astra(.body)).textSelection(.enabled)
                             .fixedSize().padding(12)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity).astraCard()
                 }
                 if let message { Text(verbatim: message).textSelection(.enabled) }
             }
         }
+        .font(.astra(.body))
         .padding(20).frame(minWidth: 490, idealWidth: 700, minHeight: 280, idealHeight: 500)
         .astraPanel().task { await load() }
+        .astraModalClose()
     }
 
     private func load(reveal: Bool = false) async {

@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Some providers return repeated strings without separate row identifiers.
@@ -61,6 +62,7 @@ struct AstraIconButton: View {
         }
         .buttonStyle(.plain)
         .astraSelection(selected)
+        .astraRenderTrace(.icon)
         .focusable(enabled)
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard enabled, press.modifiers.isEmpty else { return .ignored }
@@ -91,22 +93,15 @@ struct AstraInfoButton<Content: View>: View {
     var body: some View {
         AstraIconButton(title, icon: "info", selected: presented) { presented.toggle() }
             .accessibilityHint("Opens information")
-            .background {
-                if presented {
-                    AstraInfoDismissal { presented = false }.allowsHitTesting(false)
-                }
-            }
-            .popover(isPresented: $presented) {
-                information.onExitCommand { presented = false }
-            }
+            .astraPopover(isPresented: $presented) { information }
     }
 
     var information: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.astra(.headline)).accessibilityAddTraits(.isHeader)
             // Keep short guidance compact while allowing long notices to scroll.
             let detail = VStack(alignment: .leading, spacing: 8) { content() }
-                .font(.callout).textSelection(.enabled)
+                .font(.astra(.callout)).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .vertical) {
                 detail
@@ -118,36 +113,6 @@ struct AstraInfoButton<Content: View>: View {
         .multilineTextAlignment(.leading)
         .frame(width: 280, alignment: .leading)
         .padding(16)
-    }
-}
-
-/// AppKit can deliver Escape to the presenting sheet's Cancel shortcut while
-/// the popover is open. Consume that key only in this help button's window.
-struct AstraInfoDismissal: NSViewRepresentable {
-    let dismiss: () -> Void
-
-    final class Coordinator {
-        var monitor: Any?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let anchor = NSView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak anchor] event in
-            guard event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                  let window = anchor?.window, event.window === window, window.attachedSheet == nil
-            else { return event }
-            dismiss()
-            return nil
-        }
-        return anchor
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 
@@ -176,7 +141,7 @@ struct AstraDisclosure<Content: View>: View {
                 HStack(spacing: 6) {
                     AstraIcon(expanded ? "chevron-down" : forward, size: 13)
                         .foregroundStyle(AstraStyle.muted)
-                    Text(verbatim: title).font(.callout.weight(.medium))
+                    Text(verbatim: title).font(.astra(.callout, weight: .medium))
                         .multilineTextAlignment(.leading)
                 }
                 .padding(.horizontal, 5)
@@ -223,6 +188,7 @@ extension NSWindow {
 /// Leave the key-view loop and focus indicators intact for subsequent navigation.
 struct AstraPresentationFocus: NSViewRepresentable {
     var activation: NSEvent.EventType?
+    var onMount: (NSView) -> Void = { _ in }
 
     final class Anchor: NSView {
         var activation: NSEvent.EventType?
@@ -249,9 +215,16 @@ struct AstraPresentationFocus: NSViewRepresentable {
         }
     }
 
+    // Only window attachment matters. A full-size native background
+    // can hide SwiftUI scroll content from accessibility hit testing.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Anchor, context: Context) -> CGSize? {
+        .zero
+    }
+
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
         anchor.activation = activation
+        onMount(anchor)
         return anchor
     }
 

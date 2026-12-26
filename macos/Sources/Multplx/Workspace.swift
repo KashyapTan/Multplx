@@ -6,22 +6,24 @@ import Combine
 enum SectionTab { case chat, agents, tasks }
 
 enum WorkspaceSheet: Identifiable {
-    case setup, modelSetup, librarySetup, activity, conversations(ChatHarness)
-    case accountReview(ChatHarness)
-    case tasks, companion, agent(GraphAgentSelection)
+    case setup, modelSetup, librarySetup, githubSetup, activity, newSession, conversations(ChatHarness)
+    case approvedSettings, accountReview(ChatHarness)
+    case tasks, agent(GraphAgentSelection)
     case reviewGroup(ReviewGroup, String, String)
 
     var id: String {
         switch self {
         case .setup: "workspace-setup"
+        case .approvedSettings: "approved-settings"
         case .modelSetup: "model-setup"
         case .accountReview(let provider): "account-review-\(provider.rawValue)"
         case .librarySetup: "library-setup"
         case .activity: "workspace-activity"
+        case .newSession: "workspace-new-session"
+        case .githubSetup: "github-setup"
         case .reviewGroup(_, _, let route): route
         case .conversations(let harness): "conversations-\(harness.rawValue)"
         case .tasks: "workspace-tasks"
-        case .companion: "workspace-companion"
         case .agent(let selection): selection.id.uuidString
         }
     }
@@ -31,9 +33,11 @@ enum WorkspaceSheet: Identifiable {
         return nil
     }
 
+    var isNativeSheet: Bool { !isSettings && agent == nil }
+
     var isSettings: Bool {
         switch self {
-        case .setup, .modelSetup, .accountReview, .librarySetup: true
+        case .setup, .approvedSettings, .modelSetup, .accountReview, .librarySetup, .githubSetup: true
         default: false
         }
     }
@@ -53,7 +57,9 @@ extension PortfolioSnapshot {
     let demo: Bool
     let store: PortfolioStore
     let host: NativeHostStore
-    let companionTools = CompanionToolsState()
+    // A notification or an Inbox link may replace Settings without closing
+    // its editor first. Keep the reviewed profile and draft together in memory.
+    let personalInstructions: PersonalInstructions
     let inbox = InboxSession()
     let widgets: WorkspaceWidgets
     let github: CompanionGitHubReader
@@ -63,6 +69,11 @@ extension PortfolioSnapshot {
     @ObservationIgnored private let welcomeDefaults: UserDefaults
     @ObservationIgnored private var welcomeSettled = false
     private(set) var setupHomeID: String?
+    var providerReviewTarget: NativeTarget? {
+        willSet {
+            if newValue != nil && providerReviewTarget == nil { overlayFocus.remember() }
+        }
+    }
     @ObservationIgnored private var awaitingConnection: String?
     private(set) var offeringLibrary = false
     let chat: ChatController
@@ -79,25 +90,106 @@ extension PortfolioSnapshot {
     var selected: String?
     var filter = TaskFilter()
     var history = false
-    var findingAgent = false
+    @ObservationIgnored let overlayFocus = WorkspaceOverlayFocus()
+    var findingAgent = false {
+        willSet {
+            if newValue && !findingAgent && sheet == nil { overlayFocus.remember() }
+        }
+    }
+    var orbitFilters = OrbitFilters() {
+        didSet {
+            if oldValue != orbitFilters { saveSessionVisibility(defaults: welcomeDefaults) }
+        }
+    }
+    var displayedSessionID: String? {
+        didSet {
+            guard displayedSessionID != oldValue else { return }
+            overlayFocus.clear()
+            providerReviewTarget = nil
+            orbitFilters = sessionVisibility(defaults: welcomeDefaults)
+            // A new host session must not restore a previous chat or Inbox.
+            settingsOrigin = nil
+            if oldValue != nil {
+                expireSettingsHandoff()
+                github.sessionChanged()
+            }
+        }
+    }
     var navigationProblem: String?
     private(set) var resetSequence = 0
     private(set) var graphFocus: GraphFocusRequest?
     private(set) var settingsTarget: NativeTarget?
     let submissions = GraphAnswerSubmissions()
     private var answers: [GraphAgentSelection] = []
+    // Retain the mounted chat, including its scroll position and disclosures.
+    private var settingsOrigin: GraphAgentSelection?
+    var mountedAgent: GraphAgentSelection? { sheet?.agent ?? settingsOrigin }
+
+    struct SettingsHandoff: Identifiable {
+        let id = UUID()
+        let action: ApplicationHandoff
+    }
+
+    private(set) var settingsHandoff: SettingsHandoff?
+    private(set) var settingsReturnsToInbox = false
+
+    /// Deliver a verified Inbox handoff exactly once, including when Inbox
+    /// was opened by an already mounted Preferences page.
+    func showApprovedSettings(_ action: ApplicationHandoff) {
+        guard !demo, action != .unavailable, settingsHandoff == nil else { return }
+        if case .activity = sheet {
+            sheet = .approvedSettings
+            settingsReturnsToInbox = true
+        } else if sheet?.isSettings != true {
+            return
+        }
+        settingsHandoff = SettingsHandoff(action: action)
+    }
+
+    func takeSettingsHandoff() -> ApplicationHandoff? {
+        guard sheet?.isSettings == true, let handoff = settingsHandoff else { return nil }
+        settingsHandoff = nil
+        return handoff.action
+    }
+
+    private func expireSettingsHandoff() {
+        settingsHandoff = nil
+        if settingsReturnsToInbox {
+            inbox.cancelSettingsReturn()
+            settingsReturnsToInbox = false
+        }
+    }
+
+    func closeSettings() {
+        guard sheet?.isSettings == true else { return }
+        if settingsReturnsToInbox {
+            // Explicitly returning keeps Inbox's saved search and read depth.
+            settingsReturnsToInbox = false
+            sheet = .activity
+        } else {
+            sheet = settingsOrigin.map(WorkspaceSheet.agent)
+        }
+    }
 
     var sheet: WorkspaceSheet? {
+        willSet {
+            if sheet == nil, newValue?.isNativeSheet == false { overlayFocus.remember() }
+        }
         didSet {
-            if sheet != nil { findingAgent = false }
-            if case .companion = oldValue, case .companion = sheet {
-                return
+            if sheet != nil {
+                findingAgent = false
+                providerReviewTarget = nil
             }
-            if case .companion = oldValue { companionTools.visible = false }
             if sheet?.isSettings != true {
+                expireSettingsHandoff()
+                settingsOrigin = nil
                 settingsTarget = nil
             } else if oldValue?.isSettings != true {
-                settingsTarget = oldValue?.agent.flatMap(settingsRecipient)
+                settingsOrigin = oldValue?.agent
+                settingsTarget = settingsOrigin.flatMap(settingsRecipient)
+            } else if settingsHandoff != nil {
+                // Superseding navigation must not run a previously queued action.
+                expireSettingsHandoff()
             }
         }
     }
@@ -140,6 +232,7 @@ extension PortfolioSnapshot {
         widgets = WorkspaceWidgets(defaults: welcomeDefaults, awake: awake)
         let host = host ?? NativeHostStore()
         self.host = host
+        personalInstructions = PersonalInstructions(host: host, demo: demo)
         self.github = github ?? CompanionGitHubReader()
         self.settingsEnvironment = settingsEnvironment
         chat = ChatController()
@@ -159,6 +252,7 @@ extension PortfolioSnapshot {
             host.addObserver { [weak self] snapshot in
                 guard let self else { return }
                 if self.home != self.host.home { self.home = self.host.home }
+                self.reconcileWorkspaceSession(snapshot)
                 self.updateWidgets(in: snapshot.homeID)
                 self.reviewWelcome(snapshot)
                 self.reviewLibraryOffer(snapshot)
@@ -233,7 +327,7 @@ extension PortfolioSnapshot {
         started = true
         promptSubscription = chat.$pendingPrompts.sink { [weak self] pending in
             guard let self else { return }
-            prompts = host.isReady ? pending.map { WorkspaceNotice.prompt($0, home: self.home) } : []
+            prompts = host.hasLiveSnapshot ? pending.map { WorkspaceNotice.prompt($0, home: self.home) } : []
             notices.update((store.snapshot?.attention.map(WorkspaceNotice.attention) ?? []) + prompts)
         }
         store.onSnapshot = { [weak self] snapshot in
@@ -245,11 +339,7 @@ extension PortfolioSnapshot {
 
     func showInbox() { sheet = .activity }
 
-    func showTool(_ tool: CompanionToolsState.Tool) {
-        guard !demo || tool == .github else { return }
-        companionTools.open(tool)
-        sheet = .companion
-    }
+    func showGitHubPanel() { sheet = .githubSetup }
 
     var missingTask: Bool {
         guard let selected, let snapshot = store.snapshot else { return false }
@@ -281,6 +371,20 @@ extension PortfolioSnapshot {
         }
     }
 
+    func showNewSession() {
+        guard !demo, setupHomeID == nil, host.hasLiveSnapshot else { return }
+        sheet = .newSession
+    }
+
+    /// History reads the host's session directory independently of the graph.
+    /// A rejected portfolio must leave a route back to a healthy session.
+    var canOpenHistory: Bool {
+        guard !demo, home == host.home, setupHomeID == nil, !findingAgent, sheet == nil else { return false }
+        if store.counts != nil { return true }
+        guard let snapshot = host.snapshot, snapshot.workspaceSessionID != nil else { return false }
+        return snapshot.validSessionDirectory
+    }
+
     func showHistory() {
         resumeConversation(in: chat.primaryProvider ?? chat.suggestedHarness ?? .codex)
     }
@@ -308,6 +412,25 @@ extension PortfolioSnapshot {
         return showConversation(WorkerChatTarget(task: task, statePath: snapshot.statePath))
     }
 
+    // Search is a conversation picker. Recheck the exact assignment instead
+    // of following a reused row key or changing the graph to reveal it.
+    func openSearchResult(_ node: GraphNode, in snapshot: PortfolioSnapshot) {
+        guard let current = store.snapshot,
+              let match = GraphModel(current).byID[node.id],
+              match.hostAgent?.target == node.hostAgent?.target,
+              GraphAgentSelection(node: node).matches(match) else { return }
+        if let target = node.hostAgent?.target, !demo, chat.agent(for: target)?.target != target { return }
+        showAgent(node, in: snapshot)
+    }
+
+    // Don't route a click from an outgoing session into its replacement.
+    // Within the same session, AgentModal still validates the exact assignment.
+    func showAgent(_ node: GraphNode, in snapshot: PortfolioSnapshot) {
+        guard let current = store.snapshot, snapshot.home == current.home,
+              snapshot.primary?.nativeTarget?.conversationID == current.primary?.nativeTarget?.conversationID else { return }
+        showAgent(node)
+    }
+
     func showAgent(_ node: GraphNode) {
         // Keep the clicked identity even if a refresh overtook the click.
         // AgentModal compares this selection with the live projection.
@@ -329,6 +452,8 @@ extension PortfolioSnapshot {
         answers.removeAll { !$0.hasDraft }
         navigationProblem = nil
         if let saved = answers.first(where: { $0.matches(node) }) {
+            saved.workspaceTab = .transcript
+            saved.resumeVisit = nil
             sheet = .agent(saved)
         } else {
             let selection = GraphAgentSelection(node: node)
@@ -406,10 +531,13 @@ struct MultplxApp: App {
     @NSApplicationDelegateAdaptor private var statusMenu: StatusMenu
     private var workspace: Workspace { statusMenu.workspace }
 
+    init() { AstraTypography.install() }
+
     var body: some Scene {
         WindowGroup("Multplx", id: "workspace", for: WorkspaceWindow.self) { _ in
             WorkspaceView(workspace: workspace, registerWindow: statusMenu.register,
                           restoreStatusItem: statusMenu.restoreStatusItem)
+                .font(.astra(.body))
         } defaultValue: {
             .main
         }
@@ -422,7 +550,7 @@ struct MultplxApp: App {
                     workspace.sheet = .setup
                 }
                 .keyboardShortcut(",")
-                .disabled(workspace.demo || (workspace.sheet != nil && workspace.sheet?.agent == nil))
+                .disabled(workspace.demo || workspace.findingAgent || (workspace.sheet != nil && workspace.sheet?.agent == nil))
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Workspace", action: statusMenu.showWorkspace).keyboardShortcut("n")
@@ -445,13 +573,14 @@ struct MultplxApp: App {
                     Button("Orchestrator", action: workspace.showPrimaryChat)
                         .keyboardShortcut("1")
                     Button("Tasks", action: workspace.showTasks).keyboardShortcut("3")
-                    Button("Find Agent") { workspace.findingAgent = true }.keyboardShortcut("f")
+                    Button("Search agents") { workspace.findingAgent = true }.keyboardShortcut("f")
                     Button("Recenter", action: workspace.recenter)
                         .keyboardShortcut("0", modifiers: [.option, .command])
-                    Button("Conversation history", action: workspace.showHistory)
-                        .keyboardShortcut("h", modifiers: [.command, .shift])
-                        .disabled(workspace.home == nil || workspace.demo)
-                }.disabled(workspace.setupHomeID != nil || workspace.sheet != nil || workspace.store.counts == nil)
+                }.disabled(workspace.setupHomeID != nil || workspace.sheet != nil || workspace.providerReviewTarget != nil ||
+                           workspace.findingAgent || workspace.store.counts == nil)
+                Button("Chat history", action: workspace.showHistory)
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+                    .disabled(!workspace.canOpenHistory)
                 Divider()
                 Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)
                     .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -476,18 +605,18 @@ struct WorkspaceView: View {
     @State private var expandedWidget: WidgetKind?
     @State private var widgetInspector: WidgetInspector?
     @AppStorage(MacPreference.workspaceTheme.rawValue) private var theme = WorkspaceTheme.orbit
-    @AppStorage(MacPreference.privateChatLinks.rawValue) private var privateLinks = false
     @AppStorage(MacPreference.chatReadingWidth.rawValue) private var chatReadingWidth = ChatReadingWidth.comfortable
     @AppStorage(MacPreference.chatTextSize.rawValue) private var chatTextSize = ChatLayout.defaultTextSize
 
     var body: some View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
-        let covered = workspace.sheet != nil || widgetInspector != nil
+        let covered = workspace.sheet != nil || widgetInspector != nil || workspace.findingAgent ||
+            workspace.providerReviewTarget != nil
         VStack(spacing: 0) {
             Group {
                 OrbitHeader(workspace: workspace)
                 connectionStatus
-                if workspace.offeringLibrary, workspace.setupHomeID == nil, workspace.host.isReady {
+                if workspace.offeringLibrary, workspace.setupHomeID == nil, workspace.host.hasLiveSnapshot {
                     LibraryInvitation(workspace: workspace)
                 }
             }
@@ -503,9 +632,17 @@ struct WorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(covered)
         .allowsHitTesting(!covered)
+        // Group the native graph with Home before hiding it. Otherwise
+        // AppKit can route a search result's accessibility hit to the graph.
+        .accessibilityElement(children: covered ? .ignore : .contain)
         .accessibilityHidden(covered)
         .overlay { WidgetInspectorOverlay(selection: $widgetInspector) }
         .onChange(of: workspace.sheet?.id) { _, id in if id != nil { widgetInspector = nil } }
+        .onChange(of: workspace.displayedSessionID) {
+            widgetInspector = nil
+            expandedWidget = nil
+            workspace.findingAgent = false
+        }
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -529,16 +666,31 @@ struct WorkspaceView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(AstraPresentationFocus().allowsHitTesting(false))
+        .background(AstraPresentationFocus(onMount: { workspace.overlayFocus.anchor = $0 }).allowsHitTesting(false))
+        .onChange(of: covered) {
+            if !covered { workspace.overlayFocus.restore() }
+        }
         .onAppear { registerWindow(open) }
-        // A single attached sheet can move between destinations without an
-        // intermediate dismissal that reactivates the underlying composer.
-        .sheet(isPresented: Binding(get: { workspace.sheet != nil }, set: { presented in
-            if !presented { workspace.sheet = nil }
+        .overlay {
+            if let target = workspace.providerReviewTarget {
+                HomeProviderReview(workspace: workspace, connections: workspace.providerConnections,
+                                   controller: workspace.chat, target: target)
+                    .workspaceScale(workspace.zoom.scale)
+            } else if workspace.findingAgent {
+                agentFinder
+            } else if workspace.sheet?.isNativeSheet == false {
+                presentation(in: viewport ?? minimum)
+            }
+        }
+        // An attached sheet can navigate directly to an in-window chat.
+        // A late dismissal must never clear that new destination.
+        .sheet(isPresented: Binding(get: { workspace.sheet?.isNativeSheet == true }, set: { presented in
+            if !presented, workspace.sheet?.isNativeSheet == true { workspace.sheet = nil }
         })) {
-            OrbitSheet(workspace: workspace, viewport: viewport ?? minimum,
-                       hasDraft: hasChatDraft || workspace.chatSelection.hasWorkerDraft,
-                       restoreStatusItem: restoreStatusItem)
+            if workspace.sheet?.isNativeSheet == true {
+                presentation(in: viewport ?? minimum)
+                    .font(.astra(.body))
+            }
         }
         .environment(workspace)
         .environment(workspace.host)
@@ -546,37 +698,37 @@ struct WorkspaceView: View {
         .environmentObject(workspace.chat)
         .environment(\.openModelSettings, { workspace.sheet = .modelSetup })
         .readerViewport(scale: workspace.zoom.scale)
-        .environment(\.openChatLink, { url in
-            guard privateLinks, !workspace.demo, CompanionBrowserLink.allows(url) else { return false }
-            workspace.openBrowserLink(url)
-            return true
-        })
         .environment(\.chatReadingWidth, chatReadingWidth)
         .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(theme == .orbit ? nil : .dark)
         .tint(.primary)
     }
 
-    private func welcome(_ homeID: String) -> some View {
-        GeometryReader { bounds in
-            AstraScrollView {
-                ProviderSetupView(connections: workspace.providerConnections,
-                                  onSkip: { workspace.finishWelcome(homeID: homeID) },
-                                  onReady: { workspace.finishWelcome(homeID: homeID) })
-                    .padding(26)
-                    .frame(maxWidth: 498, alignment: .leading)
-                    .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 22))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 22).strokeBorder(AstraStyle.line)
-                            .allowsHitTesting(false)
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("workspace-first-setup")
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12).padding(.bottom, 48)
-                    .frame(maxWidth: .infinity, minHeight: bounds.size.height)
-            }.scrollBounceBehavior(.basedOnSize)
+    private func presentation(in size: CGSize) -> some View {
+        OrbitSheet(workspace: workspace, viewport: size,
+                   hasDraft: hasChatDraft || workspace.chatSelection.hasWorkerDraft,
+                   restoreStatusItem: restoreStatusItem)
+    }
+
+    private var agentFinder: some View {
+        ZStack {
+            AstraModalBackdrop { workspace.findingAgent = false }
+            if let snapshot = workspace.store.snapshot {
+                OrbitFinder(model: GraphModel(snapshot, visibility: workspace.host.graphVisibility.pending),
+                            presented: $workspace.findingAgent,
+                            open: { workspace.openSearchResult($0, in: snapshot) })
+                    .frame(maxWidth: 530)
+                    .workspaceDialog("orbit-agent-finder")
+                    .workspaceScale(workspace.zoom.scale)
+                    .padding(20)
+            }
         }
+    }
+
+    private func welcome(_ homeID: String) -> some View {
+        ProviderWelcomePane(connections: workspace.providerConnections,
+                            onSkip: { workspace.finishWelcome(homeID: homeID) },
+                            onReady: { workspace.finishWelcome(homeID: homeID) })
     }
 
     @ViewBuilder private var connectionStatus: some View {
@@ -587,7 +739,7 @@ struct WorkspaceView: View {
             }.buttonStyle(AstraButtonStyle())
         }
         if workspace.demo {
-            Text("Sample workspace · Read only").font(.caption).padding(5)
+            Text("Sample workspace · Read only").font(.astra(.caption)).padding(5)
         }
         if let error = workspace.displayedStartupError ?? workspace.store.error {
             HStack {
@@ -598,6 +750,21 @@ struct WorkspaceView: View {
                     .disabled(workspace.opening)
             }.buttonStyle(AstraButtonStyle()).padding(12).background(AstraStyle.card)
         }
+    }
+}
+
+/// Only the window can resize the orbit. Banners, queue changes and incoming
+/// messages share a bounded dock instead of moving the projection or camera.
+struct WorkspaceDockLayout {
+    let inset: CGFloat
+    let gutter: CGFloat
+    var height: CGFloat { inset - gutter }
+
+    init(availableHeight: CGFloat, demo: Bool) {
+        // At the minimum window size, leave 327 pt of graph below the header.
+        // Give the full editor priority over the bottom margin on short displays.
+        inset = demo ? 0 : min(320, max(0, floor(availableHeight * 0.32)))
+        gutter = min(24, max(0, inset - 144))
     }
 }
 
@@ -612,15 +779,22 @@ private struct WorkspacePortfolio: View {
 
     var body: some View {
         if let snapshot = workspace.store.snapshot {
-            VStack(spacing: 0) {
+            GeometryReader { viewport in
+                let dock = WorkspaceDockLayout(availableHeight: viewport.size.height, demo: workspace.demo)
                 OrbitGraph(snapshot: snapshot, paused: covered || expandedWidget != nil || phase != .active,
-                           findAgent: $workspace.findingAgent, focus: workspace.graphFocus,
-                           resetSequence: workspace.resetSequence, onOpen: workspace.showAgent)
-                if !workspace.demo {
-                    OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft)
-                        .padding(.bottom, 24)
-                        .layoutPriority(1)
-                }
+                           findAgent: $workspace.findingAgent, filters: $workspace.orbitFilters,
+                           focus: workspace.graphFocus,
+                           resetSequence: workspace.resetSequence, hasLiveProjection: workspace.store.hasLiveProjection,
+                           onOpen: { workspace.showAgent($0, in: snapshot) })
+                    .padding(.bottom, dock.inset)
+                    .overlay(alignment: .bottom) {
+                        if !workspace.demo {
+                            OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft,
+                                          maximumHeight: dock.height)
+                                .frame(maxHeight: dock.height, alignment: .bottom)
+                                .padding(.bottom, dock.gutter)
+                        }
+                    }
             }
             .disabled(expandedWidget != nil)
             .allowsHitTesting(expandedWidget == nil)
@@ -630,15 +804,16 @@ private struct WorkspacePortfolio: View {
                     .disabled(workspace.widgets.quitting)
             }
             .id(snapshot.home)
+            .id(workspace.displayedSessionID)
         } else if workspace.displayedStartupError == nil && workspace.store.error == nil {
             WorkspaceLoading("Opening workspace…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView {
                 AstraIcon("network", size: 34)
-                Text("Workspace unavailable")
+                Text("Workspace unavailable").font(.astra(.headline))
             } description: {
-                Text("Check the connection in Settings.")
+                Text("Check the connection in Settings.").font(.astra(.body))
             }
         }
     }
@@ -648,72 +823,43 @@ struct OrbitHeader: View {
     let workspace: Workspace
 
     var body: some View {
-        ZStack {
+        OrbitHeaderLayout {
             HStack(spacing: 8) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
                     .scaledToFit().frame(width: 31, height: 23).accessibilityHidden(true)
-                Text("Multplx").font(.system(size: 16, weight: .medium)).tracking(-0.25)
-                Divider().frame(height: 15).padding(.horizontal, 8)
-                if workspace.setupHomeID == nil, let counts = workspace.store.counts {
-                    navigation(counts)
-                    WorkspaceToolbarButton(symbol: "search", label: "Find Agent", help: "Find Agent (⌘F)") {
-                        workspace.findingAgent = true
-                    }.accessibilityIdentifier("workspace-find-agent")
-                }
-                Spacer(minLength: 0)
-                actions
+                Text("Multplx").font(.astra(size: 16, weight: .medium)).tracking(-0.25)
             }
             OrbitInboxButton(workspace: workspace)
+            actions
         }
         .padding(.horizontal, 28)
         .frame(height: 60)
     }
 
-    static func agentCount(_ snapshot: PortfolioSnapshot) -> String {
-        PortfolioCounts(snapshot).label
-    }
-
-    private func navigation(_ counts: PortfolioCounts) -> some View {
-        let hint = workspace.demo ? "Open the orchestrator or tasks" : "Open the orchestrator, tasks or conversation history"
-        return HStack(spacing: 5) {
-            // Native menus reinterpret template images as untinted menu art.
-            AstraIcon("workflow", size: 14)
-            Menu(counts.label) {
-                if let total = counts.total, total > counts.current {
-                    Text("\(counts.current) on graph · \(total) in Tasks")
-                    Divider()
-                }
-                Button("Orchestrator", action: workspace.showPrimaryChat)
-                Button("Tasks", action: workspace.showTasks)
-                if !workspace.demo {
-                    Button("Conversation history", action: workspace.showHistory)
-                        .disabled(workspace.home == nil)
-                        .accessibilityIdentifier("workspace-history")
-                }
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-            .font(.system(size: 13))
-            .accessibilityIdentifier("workspace-agent-menu")
-            .help(hint)
-            .accessibilityHint(hint)
-        }.foregroundStyle(.primary.opacity(0.82))
-    }
-
     private var actions: some View {
-        HStack(spacing: 0) {
+        let ready = workspace.setupHomeID == nil && workspace.store.counts != nil
+        return HStack(spacing: 0) {
+            if !workspace.demo {
+                WorkspaceToolbarButton(symbol: "new-session", label: "New session", action: workspace.showNewSession)
+                    .disabled(!ready || !workspace.host.hasLiveSnapshot)
+                    .accessibilityIdentifier("workspace-new-session")
+            }
+            WorkspaceToolbarButton(symbol: "search", label: "Search agents", help: "Search agents (⌘F)") {
+                workspace.findingAgent = true
+            }
+            .disabled(!ready)
+            .accessibilityIdentifier("workspace-find-agent")
             WorkspaceToolbarButton(symbol: "scan", label: "Recenter",
                                    help: "Recenter the graph and reset pan, zoom and tilt (⌥⌘0)",
                                    action: workspace.recenter)
-                .disabled(workspace.setupHomeID != nil || workspace.store.counts == nil)
+                .disabled(!ready)
                 .accessibilityIdentifier("workspace-recenter")
             if !workspace.demo {
-                WorkspaceToolbarButton(symbol: "square-terminal", label: "Terminal") {
-                    workspace.showTool(.terminal)
-                }.accessibilityIdentifier("workspace-terminal")
-                WorkspaceToolbarButton(symbol: "browser", label: "Browser") {
-                    workspace.showTool(.browser)
-                }.accessibilityIdentifier("workspace-browser")
-                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings") {
+                WorkspaceToolbarButton(symbol: "history", label: "Chat history", help: "Chat history (⇧⌘H)",
+                                       action: workspace.showHistory)
+                    .disabled(!workspace.canOpenHistory)
+                    .accessibilityIdentifier("workspace-history")
+                WorkspaceToolbarButton(symbol: "settings", label: "Workspace settings", help: "Settings (⌘,)") {
                     workspace.sheet = .setup
                 }.accessibilityIdentifier("workspace-setup")
             }
@@ -724,75 +870,154 @@ struct OrbitHeader: View {
     }
 }
 
+private extension View {
+    func workspaceDialog(_ id: String, covered: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return background(AstraStyle.base)
+            .clipShape(shape)
+            .contentShape(shape)
+            .overlay { shape.strokeBorder(AstraStyle.line).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.22), radius: 28, y: 10)
+            // A second accessibility group around this dialog can obscure
+            // scroll controls. Keep one group and hide its children in Settings.
+            .accessibilityElement(children: covered ? .ignore : .contain)
+            // AppKit can retain the ignored container as an anonymous
+            // AXUnknown node. Publish its identity only while it is active.
+            .accessibilityIdentifier(covered ? "" : id)
+    }
+}
+
 struct OrbitSheet: View {
     @Bindable var workspace: Workspace
     let viewport: CGSize
     let hasDraft: Bool
     let restoreStatusItem: () -> String
-    @State private var taskSidebarVisible = true
 
     static func size(in viewport: CGSize) -> CGSize {
         CGSize(width: floor(viewport.width * 0.92), height: floor(viewport.height * 0.92))
     }
 
+    private var logicalViewport: CGSize {
+        CGSize(width: viewport.width / workspace.zoom.scale, height: viewport.height / workspace.zoom.scale)
+    }
+
     var body: some View {
-        if let sheet = workspace.sheet {
-            let size = Self.size(in: viewport)
-            Group {
-                switch sheet {
-                case .setup:
-                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem, displayLimit: viewport)
-                case .librarySetup:
-                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
-                                 section: .library, displayLimit: viewport)
-                case .modelSetup:
-                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
-                                 section: .models, displayLimit: viewport)
-                case .accountReview(let provider):
-                    RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
-                                 section: .models, displayLimit: viewport, reviewProvider: provider)
-                default:
+        ZStack {
+            if let selection = workspace.mountedAgent {
+                let covered = workspace.sheet?.isSettings == true
+                agentLayer(selection, covered: covered)
+                    .disabled(covered)
+                    .allowsHitTesting(!covered)
+                    .accessibilityHidden(covered)
+                    .opacity(covered ? 0 : 1)
+            }
+            if let sheet = workspace.sheet, sheet.agent == nil {
+                if sheet.isSettings {
+                    settings(sheet)
+                        .background(AstraPresentationFocus().allowsHitTesting(false))
+                } else {
                     destination(sheet)
-                        .workspaceScale(workspace.zoom.scale)
-                        .frame(width: size.width, height: size.height)
+                        .background(AstraPresentationFocus().allowsHitTesting(false))
+                        .id(sheet.id)
                 }
             }
+        }
+    }
+
+    private func agentLayer(_ selection: GraphAgentSelection, covered: Bool) -> some View {
+        let size = GraphAgentSelection.size(in: logicalViewport)
+        return ZStack {
+            if workspace.sheet?.agent != nil {
+                AstraModalBackdrop(handlesEscape: false) {
+                    if workspace.sheet?.agent?.id == selection.id { workspace.sheet = nil }
+                }
+            }
+            Group {
+                if let snapshot = workspace.store.snapshot {
+                    let model = GraphModel(snapshot, visibility: workspace.host.graphVisibility.pending)
+                    AgentModal(selection: selection, current: model.byID[selection.node.id],
+                               model: model, snapshot: snapshot, readOnly: workspace.demo,
+                               stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
+                               send: workspace.send, answer: workspace.answer,
+                               focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
+                } else { unavailable() }
+            }
+            .frame(width: size.width, height: size.height)
+            .workspaceDialog("agent-window", covered: covered)
+            .accessibilityHidden(covered)
+            .workspaceScale(workspace.zoom.scale)
             .background(AstraPresentationFocus().allowsHitTesting(false))
-            .id(sheet.id)
+            .id(selection.id)
         }
     }
 
     @ViewBuilder private func destination(_ sheet: WorkspaceSheet) -> some View {
+        let size = Self.size(in: logicalViewport)
+        Group {
+            switch sheet {
+            case .activity:
+                OrbitInbox(workspace: workspace, maximumHeight: size.height)
+                    .frame(width: min(700, size.width))
+            case .newSession:
+                NewSessionView(workspace: workspace)
+                    .frame(width: min(530, size.width))
+                    .frame(maxHeight: size.height)
+            case .conversations:
+                if workspace.home != nil {
+                    ConversationHistory(workspace: workspace)
+                        .frame(width: min(530, size.width))
+                        .frame(maxHeight: size.height)
+                } else { unavailable().astraModalClose { workspace.sheet = nil } }
+            default:
+                largeSheet(sheet)
+                    .frame(width: size.width, height: size.height)
+                    .astraModalClose { workspace.sheet = nil }
+            }
+        }
+        .workspaceScale(workspace.zoom.scale)
+    }
+
+    private func settings(_ sheet: WorkspaceSheet) -> some View {
+        let section: SetupSection
+        var review: ChatHarness?
         switch sheet {
-        case .activity:
-            OrbitInbox(workspace: workspace, restoreStatusItem: restoreStatusItem)
+        case .accountReview(let provider):
+            section = .models
+            review = provider
+        case .approvedSettings:
+            // Avoid mounting Preferences and starting unrelated reads before
+            // the approved destination appears. Run actions in RuntimeSetup.
+            if case .section(let destination) = workspace.settingsHandoff?.action, !destination.isLink {
+                section = destination
+            } else {
+                section = .preferences
+            }
+        case .setup where workspace.personalInstructions.hasUnsavedChanges:
+            section = .instructions
+        case .modelSetup: section = .models
+        case .librarySetup: section = .library
+        case .githubSetup: section = .github
+        default: section = .chat
+        }
+        return RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                            section: section, displayLimit: viewport, reviewProvider: review,
+                            onClose: workspace.closeSettings)
+            .background(AstraStyle.base.ignoresSafeArea())
+    }
+
+    @ViewBuilder private func largeSheet(_ sheet: WorkspaceSheet) -> some View {
+        switch sheet {
         case .reviewGroup(let group, let key, let route):
             ReviewInspector(workspace: workspace, key: key, group: group,
                             close: { workspace.sheet = nil }, noticeRoute: route)
                 .padding(24)
                 .onExitCommand { workspace.sheet = nil }
-        case .conversations:
-            if let home = workspace.home {
-                ConversationHistory(home: home, controller: workspace.chat,
-                                    hasDraft: hasDraft, select: workspace.showConversation)
-            } else { unavailable() }
-        case .companion:
-            CompanionToolSheet(workspace: workspace)
         case .tasks:
             if let snapshot = workspace.store.snapshot {
                 if workspace.missingTask { unavailable(task: true) }
                 else { tasks(snapshot) }
             } else { unavailable() }
-        case .agent(let selection):
-            if let snapshot = workspace.store.snapshot {
-                let model = GraphModel(snapshot)
-                AgentModal(selection: selection, current: model.byID[selection.node.id],
-                           model: model, snapshot: snapshot, readOnly: workspace.demo,
-                           stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
-                           send: workspace.send, answer: workspace.answer,
-                           focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
-            } else { unavailable() }
-        case .setup, .modelSetup, .accountReview, .librarySetup:
+        default:
             EmptyView()
         }
     }
@@ -800,7 +1025,7 @@ struct OrbitSheet: View {
     private func unavailable(task: Bool = false) -> some View {
         VStack(spacing: 14) {
             Text(task ? "Task no longer available" : "Workspace unavailable")
-                .font(.title3.bold()).textSelection(.enabled)
+                .font(.astra(.title3, weight: .bold)).textSelection(.enabled)
             if let problem = workspace.displayedStartupError ?? workspace.store.error {
                 Text(problem).textSelection(.enabled)
             }
@@ -818,21 +1043,17 @@ struct OrbitSheet: View {
     private func tasks(_ snapshot: PortfolioSnapshot) -> some View {
         VStack(spacing: 0) {
             HStack {
-                if !taskSidebarVisible { SidebarToggle(scope: "task", visible: $taskSidebarVisible) }
-                Text("Tasks").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("Tasks").font(.astra(.title3, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
+                TaskBoardToolbar(snapshot: snapshot, store: workspace.store,
+                                 readOnly: workspace.demo, filter: $workspace.filter)
                 WorkspaceToolbarButton(symbol: "x", label: "Close tasks") { workspace.sheet = nil }
                     .keyboardShortcut(.cancelAction)
-            }.padding(.horizontal, 16).frame(height: 48)
+            }.padding(.horizontal, 22).frame(height: 62)
             Divider()
             TaskBrowser(snapshot: snapshot, store: workspace.store,
-                        readOnly: workspace.demo,
-                        selected: $workspace.selected, filter: $workspace.filter, history: $workspace.history,
-                        sidebarVisible: $taskSidebarVisible, extendsTitlebar: false,
-                        answer: workspace.answer, send: workspace.send,
-                        showAgent: { key in
-                            if let node = GraphModel(snapshot).byID[key] { workspace.showAgent(node) }
-                        }, showTask: workspace.showTask)
-        }.astraPanel()
+                        selected: $workspace.selected, filter: $workspace.filter,
+                        showAgent: { workspace.openTaskChat($0, in: snapshot) })
+        }.astraPanel().id(snapshot.primary?.nativeTarget?.conversationID)
     }
 }

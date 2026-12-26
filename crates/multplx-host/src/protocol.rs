@@ -20,10 +20,16 @@ pub use model_routes::*;
 pub use native::*;
 
 pub const VERSION: u32 = 1;
-/// Pilot limits for the shared root, including the main conversation.
-pub const MIN_ACTIVE_TURNS: u16 = 1;
-pub const MAX_ACTIVE_TURNS: u16 = 20;
-pub const DEFAULT_ACTIVE_TURNS: u16 = 8;
+/// Shared background capacity. Main conversations are admitted separately.
+pub const MIN_ACTIVE_TURNS: usize = 1;
+pub const DEFAULT_ACTIVE_TURNS: usize = 8;
+pub(crate) const INVALID_CONCURRENCY: &str =
+    "Enter a positive whole number. If it’s too large for this device, use fewer digits.";
+
+fn concurrency_number<'de, D: serde::Deserializer<'de>>(input: D) -> Result<usize, D::Error> {
+    usize::deserialize(input).map_err(|_| serde::de::Error::custom(INVALID_CONCURRENCY))
+}
+
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 512 * 1024;
 
@@ -40,6 +46,7 @@ pub struct Request {
 pub enum BusyMode {
     Queue,
     Steer,
+    InterruptAndFollowUp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +63,20 @@ pub enum Command {
     Hello,
     Health,
     Snapshot,
+    /// Create a new root conversation without replacing a provider thread.
+    CreateWorkspaceSession {
+        target: Target,
+        expected_workspace_session_id: String,
+    },
+    SelectWorkspaceSession {
+        target: Target,
+        expected_workspace_session_id: String,
+        workspace_session_id: String,
+    },
+    ReadWorkspaceSessions {
+        target: Target,
+        before: String,
+    },
     /// Request.id is also the stable client message ID.
     Send {
         target: Target,
@@ -464,8 +485,10 @@ pub enum SettingsAction {
     },
     Concurrency,
     SaveConcurrency {
-        expected: u16,
-        limit: u16,
+        #[serde(deserialize_with = "concurrency_number")]
+        expected: usize,
+        #[serde(deserialize_with = "concurrency_number")]
+        limit: usize,
     },
     Models,
     SaveModels {
@@ -526,6 +549,12 @@ pub enum SettingsAction {
     Skills,
     ImportSkill {
         path: String,
+    },
+    ViewSkill {
+        skill_id: String,
+        revision: Option<String>,
+        library: bool,
+        project_id: Option<String>,
     },
     ReviewSkill {
         skill_id: String,
@@ -654,6 +683,7 @@ impl SettingsAction {
                 | Self::LibraryPreviewEditLocal { .. }
                 | Self::ReadMcp { .. }
                 | Self::Skills
+                | Self::ViewSkill { .. }
                 | Self::ReviewSkill { .. }
                 | Self::Mcp
                 | Self::McpRefresh {}
@@ -673,7 +703,10 @@ impl Command {
     pub fn target(&self) -> Option<&Target> {
         match self {
             Self::Hello | Self::Health | Self::Snapshot => None,
-            Self::Send { target, .. }
+            Self::CreateWorkspaceSession { target, .. }
+            | Self::SelectWorkspaceSession { target, .. }
+            | Self::ReadWorkspaceSessions { target, .. }
+            | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
             | Self::InspectEdit { target, .. }
             | Self::Stop { target }
@@ -745,8 +778,9 @@ pub struct Frame {
     pub body: Reply,
 }
 
-/// Current disposition of an accepted composer Send. Settlement means
-/// the turn ended, including failed and interrupted outcomes.
+/// Current disposition of an accepted composer Send. Settlement marks a
+/// terminal turn outcome, or an explicit acceptance or rejection of guidance.
+/// The steered turn itself may continue after its guidance has settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubmissionState {
@@ -894,7 +928,26 @@ pub struct BatchItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceSession {
+    pub id: String,
+    pub title: String,
+    pub updated_at_ms: u64,
+    pub active_count: usize,
+    pub pending_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_sessions: Vec<WorkspaceSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_sessions_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_background_active_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_background_pending_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1002,13 +1055,32 @@ pub struct Agent {
     pub actual_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Latest provider measurement for this conversation's current execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<ContextWindow>,
     /// Current assignment only. Older snapshots and stored chats omit the
     /// parent disposition. Verification still requires the scoped event page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_delivered: Option<bool>,
+    /// Timestamp of the current assignment’s Done report, independent of
+    /// later delivery, acknowledgment and transcript clipping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<u64>,
+    /// Snapshot-only signals. Missing on older hosts and in stored chats.
+    /// Neither confers authority to respond or alters scheduler state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_blocker: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_application_approval: Option<bool>,
     /// Direct Send that opened this exact revision after completion or failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_message_id: Option<String>,
+    /// This exact live provider turn can receive additional input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_steer: bool,
+    /// Requires distinct consent to interrupt and resume this exact session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_interrupt_and_follow_up: bool,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -1077,6 +1149,25 @@ pub struct Message {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+}
+
+/// Occupancy and capacity must come from the same provider update. Neither
+/// cumulative token totals nor account quotas measure the current context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextWindow {
+    pub used_tokens: u64,
+    pub capacity_tokens: u64,
+}
+
+impl ContextWindow {
+    pub(crate) fn measured(used: &serde_json::Value, capacity: &serde_json::Value) -> Option<Self> {
+        let used_tokens = used.as_u64()?;
+        let capacity_tokens = capacity.as_u64()?;
+        (capacity_tokens > 0 && used_tokens <= capacity_tokens).then_some(Self {
+            used_tokens,
+            capacity_tokens,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1264,7 +1355,17 @@ impl Request {
         if bytes.len() > MAX_FRAME_BYTES {
             return Err("frame too large".into());
         }
-        let request: Self = serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
+        let request: Self = serde_json::from_slice(bytes).map_err(|error| {
+            // Only expose this fixed message. Other decode errors can contain user input.
+            let reason = error.to_string();
+            if reason.starts_with(INVALID_CONCURRENCY) {
+                INVALID_CONCURRENCY
+            } else if reason.starts_with("number out of range") {
+                "A number is too large for this device."
+            } else {
+                "malformed request"
+            }
+        })?;
         // Internally tagged unit variants in Serde ignore extra fields even
         // with deny_unknown_fields. Bare reads cannot carry routing data.
         if request.command.target().is_none() {
@@ -1287,6 +1388,33 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::ReadWorkspaceSessions { target, before } => {
+                if !target.is_main() {
+                    return Err("history requires the main conversation".into());
+                }
+                identifier(before)?;
+            }
+            Command::CreateWorkspaceSession {
+                target,
+                expected_workspace_session_id,
+            }
+            | Command::SelectWorkspaceSession {
+                target,
+                expected_workspace_session_id,
+                ..
+            } => {
+                identifier(expected_workspace_session_id)?;
+                if !target.is_main() {
+                    return Err("session navigation requires the main conversation".into());
+                }
+                if let Command::SelectWorkspaceSession {
+                    workspace_session_id,
+                    ..
+                } = &self.command
+                {
+                    identifier(workspace_session_id)?;
+                }
+            }
             Command::ReadDependencies {
                 before,
                 project_id,
@@ -1440,7 +1568,7 @@ impl Request {
                 name,
                 email,
             } => {
-                if target.task_id != "main" || target.conversation_id != "main" {
+                if !target.is_main() {
                     return Err("commit identity requires the main conversation".into());
                 }
                 identifier(project_id)?;
@@ -1452,7 +1580,7 @@ impl Request {
             }
             Command::Transfer { parent, .. } => parent.validate()?,
             Command::QuitConfirmed { target, .. } | Command::QuitForUpdate { target, .. }
-                if target.task_id != "main" || target.conversation_id != "main" =>
+                if !target.is_main() =>
             {
                 return Err("quit requires the main conversation".into());
             }
@@ -1677,6 +1805,23 @@ impl Request {
                             }
                         }
                     }
+                    SettingsAction::ViewSkill {
+                        skill_id,
+                        revision,
+                        library,
+                        project_id,
+                    } => {
+                        archive_digest(skill_id)?;
+                        if let Some(revision) = revision {
+                            archive_digest(revision)?;
+                        }
+                        if let Some(project_id) = project_id {
+                            identifier(project_id)?;
+                        }
+                        if (*library && revision.is_none()) || (!*library && project_id.is_some()) {
+                            return Err("invalid skill selection".into());
+                        }
+                    }
                     SettingsAction::ReviewSkill { skill_id, revision }
                     | SettingsAction::EditSkill {
                         skill_id, revision, ..
@@ -1694,9 +1839,8 @@ impl Request {
                         identifier(revision)?;
                     }
                     SettingsAction::SaveConcurrency { expected, limit } => {
-                        let supported = MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS;
-                        if !supported.contains(expected) || !supported.contains(limit) {
-                            return Err("invalid active turn limit".into());
+                        if *expected < MIN_ACTIVE_TURNS || *limit < MIN_ACTIVE_TURNS {
+                            return Err(INVALID_CONCURRENCY.into());
                         }
                     }
                     SettingsAction::Usage { days, cursor_csv } => {
@@ -1767,6 +1911,31 @@ fn identifier(value: &str) -> Result<(), String> {
 }
 
 impl Target {
+    /// The first conversation retains its original ID on upgrade. Additional
+    /// roots have host-issued session IDs. Shape alone never proves ownership.
+    pub(crate) fn is_main(&self) -> bool {
+        self.task_id == "main"
+            && (self.conversation_id == "main"
+                || self
+                    .conversation_id
+                    .strip_prefix("session-")
+                    .is_some_and(|s| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    }))
+    }
+
+    /// A separate lease and scratch space for each additional root. Wire
+    /// home_id remains the workspace identity used by app settings and setup.
+    pub(crate) fn lease_id(&self) -> &str {
+        if self.is_main() && self.conversation_id != "main" {
+            &self.conversation_id
+        } else {
+            &self.home_id
+        }
+    }
+
     /// Shape checks only. The owner verifies equality and custody before acting.
     pub fn validate(&self) -> Result<(), String> {
         for field in [

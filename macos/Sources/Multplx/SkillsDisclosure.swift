@@ -16,12 +16,12 @@ struct ExtensionDisclosure: View {
             HStack(spacing: 9) {
                 AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 14)
                     .flipsForRightToLeftLayoutDirection(true).foregroundStyle(AstraStyle.muted)
-                Text(verbatim: name).fontWeight(.medium)
+                Text(verbatim: name).font(.astra(.body, weight: .medium))
                     .lineLimit(expanded ? nil : 1).truncationMode(.middle)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: subtitle == nil || expanded ? .infinity : nil, alignment: .leading)
                 if let subtitle, !expanded {
-                    Text(verbatim: subtitle).font(.callout).foregroundStyle(AstraStyle.muted)
+                    Text(verbatim: subtitle).font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading).layoutPriority(-1)
                 }
@@ -32,7 +32,7 @@ struct ExtensionDisclosure: View {
                         }
                         Text(verbatim: status)
                     }
-                    .font(.callout.weight(.medium))
+                    .font(.astra(.callout, weight: .medium))
                     .foregroundStyle(attention ? AstraStyle.text : AstraStyle.muted)
                     .fixedSize()
                 }
@@ -63,7 +63,7 @@ struct ExtensionDetailText: View {
     @State private var full = false
 
     private var content: some View {
-        Text(verbatim: text).textSelection(.enabled)
+        Text(verbatim: text).font(.astra(.callout)).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

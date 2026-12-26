@@ -6,6 +6,9 @@ struct ChatReplay {
 
     static func unavailableReason(for message: ChatMessage) -> String? {
         guard message.role == .user else { return "Choose a user message to send again." }
+        if let status = message.status, status.hasPrefix("steer_"), SteerStatus(rawValue: status)?.settled != true {
+            return "Check guidance delivery before sending again."
+        }
         if message.localDelivery != nil || ["uncertain", "sending", "queued", "held", "starting"].contains(message.status ?? "") { return "Check delivery first." }
         if message.attachments.contains(where: \.isSkill) {
             return "Select the skill again before sending a new message."

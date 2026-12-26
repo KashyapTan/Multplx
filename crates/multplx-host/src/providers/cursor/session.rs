@@ -6,6 +6,10 @@ use crate::protocol::MAX_ARTIFACT_BYTES;
 use super::controls::selector;
 
 impl Adapter {
+    pub(super) fn supports_images(&self) -> bool {
+        self.capabilities["promptCapabilities"]["image"] == true
+    }
+
     fn system_append(&self) -> bool {
         self.capabilities["sessionCapabilities"]["systemPrompt"]["modes"]
             .as_array()
@@ -234,7 +238,7 @@ impl Adapter {
         for file in files {
             let block = match file.mime.as_str() {
                 "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                    if self.capabilities["promptCapabilities"]["image"] == true =>
+                    if self.supports_images() =>
                 {
                     json!({"type":"image","mimeType":file.mime,"data":base64(&file.bytes)})
                 }
@@ -261,9 +265,13 @@ impl Adapter {
             return Ok(vec![]);
         }
         self.started = true;
-        Ok(vec![Output::Event(Event::Started {
+        let mut out = vec![Output::Event(Event::Started {
             turn: self.turn.clone().ok_or(Error::Stale)?,
-        })])
+        })];
+        if let Some(window) = self.pending_context.take() {
+            out.push(Output::Event(Event::ContextWindow(Some(window))));
+        }
+        Ok(out)
     }
 
     pub(super) fn interrupt(&mut self, session: &str, turn: &str) -> Outputs {
@@ -348,7 +356,17 @@ impl Adapter {
             }
             "agent_thought_chunk" => None, // Never persist internal reasoning.
             "plan" | "plan_update" => Some(Event::Progress("Updating plan".into())),
-            "usage_update" => return Ok(vec![]), // Context size is not billed token usage.
+            "usage_update" => {
+                // ACP v1 session/update. A session measurement alone cannot
+                // establish that this prompt was accepted by the provider.
+                let window =
+                    crate::protocol::ContextWindow::measured(&update["used"], &update["size"]);
+                if !self.started {
+                    self.pending_context = window;
+                    return Ok(vec![]);
+                }
+                Some(Event::ContextWindow(window))
+            }
             _ => return Ok(vec![]),
         };
         let mut out = self.started()?;

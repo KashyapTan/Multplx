@@ -30,6 +30,11 @@ struct NativeModelRequest: Codable, Hashable, Identifiable, Sendable {
     let target: NativeTarget
     let items: [Item]
     let options: [Option]
+    var createdAtMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case id, revision, target, items, options, createdAtMs = "created_at_ms"
+    }
 
     var isWellFormed: Bool {
         !id.isEmpty && !revision.isEmpty && !items.isEmpty &&
@@ -343,12 +348,34 @@ struct ModelRequestIDs {
     private weak var host: NativeHostStore?
     private(set) var sending = ModelRequestIDs()
     private(set) var unconfirmed = ModelRequestIDs()
+    @ObservationIgnored private var postponed: [String: ModelPickerDraft] = [:]
+
+    // Later, Escape and the backdrop all leave the host request untouched.
+    // Revalidate each local choice against the current account and assignment.
+    func draft(for review: ModelReview) -> ModelPickerDraft {
+        guard var draft = postponed[review.id],
+              draft.review.request.target.ownerID == review.request.target.ownerID,
+              draft.review.request.target.belongsToAssignment(review.request.target)
+        else { return ModelPickerDraft(review) }
+        draft.reconcile(review)
+        return draft
+    }
+
+    func postpone(_ draft: ModelPickerDraft) {
+        if case .closed = status(for: draft.review) { return }
+        postponed[draft.review.id] = draft
+    }
 
     func bind(_ host: NativeHostStore) {
+        if self.host !== host { postponed.removeAll() }
         self.host = host
         host.addObserver { [weak self, weak host] snapshot in
-            guard let self, !self.unconfirmed.isEmpty, host?.isReady == true else { return }
-            self.unconfirmed.retain(snapshot.modelRequests)
+            guard let self, self.host === host, host?.isReady == true else { return }
+            if !self.unconfirmed.isEmpty { self.unconfirmed.retain(snapshot.modelRequests) }
+            if !self.postponed.isEmpty {
+                let pending = Set(snapshot.modelRequests.map(\.id))
+                self.postponed = self.postponed.filter { pending.contains($0.key) }
+            }
         }
     }
 
@@ -363,7 +390,8 @@ struct ModelRequestIDs {
     }
 
     func restoreParent(for request: NativeModelRequest) async -> String? {
-        guard let host, host.isReady, let parent = archivedParent(for: request),
+        guard let host, await host.readySnapshot(for: request.target) != nil,
+              let parent = archivedParent(for: request),
               !sending.contains(request) else { return "Check the latest request in Inbox." }
         sending.insert(request)
         defer { sending.remove(request) }
@@ -382,7 +410,7 @@ struct ModelRequestIDs {
     }
 
     func status(for review: ModelReview) -> ModelRequestStatus {
-        guard let host, host.isReady, let snapshot = host.snapshot else { return .waiting }
+        guard let host, host.hasLiveSnapshot, let snapshot = host.snapshot else { return .waiting }
         guard let request = snapshot.modelRequests.first(where: { $0.id == review.id }) else {
             return .resolved(review, in: snapshot)
         }
@@ -403,7 +431,7 @@ struct ModelRequestIDs {
 
     func reconcile(_ review: ModelReview) async {
         await host?.refresh()
-        if case .open = status(for: review) { unconfirmed.remove(review.request) }
+        if host?.isReady == true, case .open = status(for: review) { unconfirmed.remove(review.request) }
     }
 
     func send(_ review: ModelReview, choices: [ModelResponse.Choice], cancel: Bool) async -> Bool {
@@ -413,6 +441,8 @@ struct ModelRequestIDs {
         else { return false }
         sending.insert(request)
         defer { sending.remove(request) }
+        guard await host.readySnapshot(for: request.target) != nil,
+              isCurrent(review), !unconfirmed.contains(request) else { return false }
         do {
             let receipt: NativeReceipt = try await host.request("choose_models", response)
             if host.hasLiveSnapshot, let snapshot = host.snapshot,

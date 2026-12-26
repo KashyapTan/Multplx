@@ -285,11 +285,12 @@ pub(super) fn inventory(
             return Ok(Value::Null);
         }
     }
-    let input = serde_json::to_vec(&body).map_err(|_| ENCODE)?;
-    let mut value = mcp::manage(action, input.as_slice(), &receipt, &paths)?;
     if !read_only {
+        let input = serde_json::to_vec(&body).map_err(|_| ENCODE)?;
+        mcp::manage(action, input.as_slice(), &receipt, &paths)?;
         return Ok(Value::Null);
     }
+    let mut value = mcp::configuration_inventory(&receipt, &paths)?;
     let enabled = codex_servers(root)?;
     if let Some(servers) = value["servers"].as_array_mut() {
         for server in servers {

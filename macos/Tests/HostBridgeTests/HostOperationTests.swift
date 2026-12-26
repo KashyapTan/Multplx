@@ -3,6 +3,13 @@ import Testing
 @testable import HostBridge
 
 struct HostOperationTests {
+    @Test func skillViewerIsOnlyADirectDesktopRead() {
+        let request = Data(#"{"op":"settings","action":{"kind":"view_skill"}}"#.utf8)
+        let operation = HostOperation(nil, ordinary: 15, request: request)
+        #expect(operation.readOnly && operation.name == "settings.view_skill")
+        #expect(!HostOperation.isApplicationInspection(action: "inspect", operation: "view_skill"))
+    }
+
     @Test func cancelledAndExpiredViewerCallbacksAreOneShot() async {
         let cancelled = ResultSlot<String>()
         cancelled.cancel()

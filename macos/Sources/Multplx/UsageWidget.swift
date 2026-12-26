@@ -62,7 +62,7 @@ import SwiftUI
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(context.compact ? .caption : .callout)
+                .font(context.compact ? .astra(.caption) : .astra(.callout))
             }
         }
         .onChange(of: UsageWidgetAccount(snapshot, provider: provider), initial: true) { _, account in
@@ -80,12 +80,18 @@ import SwiftUI
     private func providerMenu(_ reading: UsageWidgetReading) -> some View {
         Menu {
             ForEach(ChatHarness.allCases) { harness in
-                Button(harness.displayName) { selection = harness; choice = nil }
+                Button { selection = harness; choice = nil } label: {
+                    ProviderMenuLabel(title: harness.displayName, product: ProviderProduct(harness))
+                }
             }
         } label: {
-            Text(reading.provider.displayName).lineLimit(1).fontWeight(.medium)
+            HStack(spacing: 5) {
+                ProviderMark(provider: reading.provider, size: 12)
+                Text(reading.provider.displayName).lineLimit(1).fontWeight(.medium)
+                AstraIcon("chevron-down", size: 9)
+            }
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .accessibilityLabel("Select provider, \(reading.spokenSummary)")
         .help("Choose a provider to see reported limits")
         .accessibilityIdentifier("widget-usage-provider")
@@ -99,9 +105,14 @@ import SwiftUI
                 Button(labels[item.id] ?? item.name) { choice = reading.choice(for: item) }
             }
         } label: {
-            Text(name ?? "Choose chat").lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+            HStack(spacing: 5) {
+                Text(name ?? "Choose chat").lineLimit(1).truncationMode(.middle).fontWeight(.medium)
+                AstraIcon("chevron-down", size: 9)
+            }
         }
-        .menuStyle(.borderlessButton)
+        // The native borderless menu strips the supplied accessibility
+        // identifier and selection label in a scroll view.
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .accessibilityLabel(name.map { "Select conversation, \($0)" } ?? "Select conversation")
         .help(name.map { "Choose a conversation. Currently showing \($0)." } ?? "Choose a conversation")
         .accessibilityIdentifier("widget-usage-conversation")
@@ -134,9 +145,9 @@ import SwiftUI
 
     private func token(_ direction: String, count: UInt64) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(count.formatted()).font(.system(size: context.compact ? 16 : 20, weight: .medium))
+            Text(count.formatted()).font(.astra(size: context.compact ? 16 : 20, weight: .medium))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-            Text(direction + " tokens").font(.caption).foregroundStyle(.secondary)
+            Text(direction + " tokens").font(.astra(.caption)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -156,7 +167,7 @@ import SwiftUI
         }
         if !quota.windows.isEmpty, let observed = quota.observedAt, reading.cached || detail {
             Text("\(reading.cached ? "Cached" : "Observed") \(observed.formatted(date: .abbreviated, time: .shortened))")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(.secondary)
         }
         ForEach(quota.windows.indices, id: \.self) { index in
             let window = quota.windows[index]
@@ -180,7 +191,7 @@ import SwiftUI
                     Text("\(window.name) usage unavailable")
                 }
                 if detail {
-                    Text(reset.map { "Window" + $0 } ?? "Reset unavailable").font(.caption).foregroundStyle(.secondary)
+                    Text(reset.map { "Window" + $0 } ?? "Reset unavailable").font(.astra(.caption)).foregroundStyle(.secondary)
                 }
             }
             .accessibilityElement(children: .combine)

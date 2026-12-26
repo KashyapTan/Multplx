@@ -193,16 +193,30 @@ struct ComposerQueueTests {
         drafts.current.text = "Unsaved edit"
         let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
                                                onDraftStateChanged: { _ in }, compact: true, stopTarget: agent.target)
-            .environment(host), width: 396, height: 110)
+            .environment(host).environment(\.accessibilityEnabled, true), width: 396, height: 110)
         defer { view.close() }
         try await view.wait(for: "home field") { editor(in: view)?.string == "Separate question" }
-        let field = try #require(editor(in: view))
-        let row = try #require(field.enclosingScrollView)
-        #expect(abs(row.frame.width - 312) < 1)
-        let rect = row.convert(row.bounds, to: view.host)
-        #expect(abs(rect.midY - view.host.bounds.midY) < 1)
         #expect(await peer.writes.isEmpty)
-        try view.click(CGPoint(x: view.host.bounds.maxX - 22, y: rect.midY))
+        let field = try #require(editor(in: view))
+        // Focus the ordinary input before measuring. Do not yield between
+        // taking window-relative coordinates and delivering the click.
+        try #require(view.window.makeFirstResponder(field))
+        let row = try #require(field.enclosingScrollView)
+        #expect(abs(row.frame.width - (396 - 28)) < 1)
+        let rect = row.convert(row.bounds, to: view.host)
+        let buttons = view.widgetElements()
+        let stop = try #require(buttons.first { $0.id == "chat-stop" }?.frame)
+        let action = try #require(buttons.first { $0.id == "chat-composer-send" })
+        try #require(action.isEnabled)
+        let send = try #require(action.frame)
+        #expect(send.height >= ComposerMetrics.controlSize)
+        #expect(send.maxX <= stop.minX)
+        #expect(abs(send.midY - stop.midY) < 1)
+        let footer = view.host.convert(view.window.convertFromScreen(stop), from: nil)
+        #expect(abs(footer.midX - (view.host.bounds.maxX - 20)) < 1)
+        #expect(abs(footer.midY - rect.maxY - 11) < 1)
+        let queue = view.host.convert(view.window.convertFromScreen(send), from: nil)
+        try view.clickMessage(CGPoint(x: queue.midX, y: queue.midY))
         #expect(field.string.isEmpty && field.isEditable)
         #expect(controller.messages.last?.text == "Separate question")
         try await view.wait(for: "ordinary draft sent") {
@@ -241,12 +255,14 @@ struct ComposerQueueTests {
         drafts.current.text = "Unsaved edit"
         let view = HostedView(ChatQueueComposer(controller: controller, agent: main, canSend: false,
                                                onDraftStateChanged: { _ in }, compact: true, stopTarget: main.target)
-            .environment(host), width: 396, height: 110)
+            .environment(host).environment(\.accessibilityEnabled, true), width: 396, height: 110)
         defer { view.close() }
         let field = try #require(editor(in: view))
         field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         #expect(await peer.writes.isEmpty)
-        let action = CGPoint(x: view.host.bounds.maxX - 22, y: view.host.bounds.midY)
+        let row = try #require(field.enclosingScrollView)
+        let rect = row.convert(row.bounds, to: view.host)
+        let action = CGPoint(x: view.host.bounds.maxX - 20, y: rect.maxY + 11)
         try view.click(action)
         try await view.wait(for: "paused main turn") { controller.main?.paused == true }
         try view.click(action) // The stale mounted target cannot stop the next turn.
@@ -317,9 +333,12 @@ struct ComposerQueueTests {
             try #require(controller.main == current)
             let view = HostedView(ChatQueueComposer(controller: controller, agent: recipient, canSend: true,
                                                    onDraftStateChanged: { _ in }, compact: true, stopTarget: allowed)
-                .environment(host), width: 396, height: 110)
+                .environment(host).environment(\.accessibilityEnabled, true), width: 396, height: 110)
             defer { view.close() }
-            try view.click(CGPoint(x: view.host.bounds.maxX - 22, y: view.host.bounds.midY))
+            let row = try #require(editor(in: view)?.enclosingScrollView ?? view.views(NSTextView.self).first?.enclosingScrollView)
+            let rect = row.convert(row.bounds, to: view.host)
+            #expect(!view.widgetElements().contains { $0.id == "chat-stop" && $0.isEnabled })
+            try view.click(CGPoint(x: view.host.bounds.maxX - 20, y: rect.maxY + 11))
             await Task.yield()
             #expect(await peer.writes.isEmpty)
         }
@@ -451,10 +470,11 @@ struct ComposerQueueTests {
             await peer.announceRefresh()
             try await view.wait(for: "new cursor") { !host.isReady }
             #expect(controller.canDisplayQueue(target()))
+            #expect(controller.canDisplayQueueManagement(target()))
             #expect(!controller.canManageQueue(target()))
             #expect(editor(in: view) === field)
             #expect(field.selectedRange() == NSRange(location: 0, length: 5))
-            deletes[1].press()
+            #expect(await peer.writes.map(\.op) == ["hold"])
             await peer.resumeRefresh()
             try await view.wait(for: "updated snapshot") { host.isReady }
             #expect(await peer.writes.map(\.op) == ["hold"])
@@ -462,9 +482,14 @@ struct ComposerQueueTests {
             #expect(field.selectedRange() == NSRange(location: 0, length: 5))
         }
         field.insertText("Revised", replacementRange: field.selectedRange())
+        await peer.announceRefresh()
+        try await view.wait(for: "cursor changes before delete") { !host.isReady }
         deletes[1].press()
+        try await view.wait(for: "pending queue validation") { drafts.managing }
+        #expect(await peer.writes.map(\.op) == ["hold"])
+        await peer.resumeRefresh()
         try await view.wait(for: "only the held item remains") {
-            controller.main?.queue.count == 1 && editor(in: view)?.string == "Revised queued message"
+            !drafts.managing && controller.main?.queue.count == 1 && editor(in: view)?.string == "Revised queued message"
         }
         #expect(drafts.heldID == "held@3")
         try #require(view.window.makeFirstResponder(field))
@@ -754,7 +779,7 @@ private actor ComposerPeer: NativeHostTransport {
             let deadline = ContinuousClock.now + .seconds(3)
             while paused && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             let agent = NativeAgent(target: target, name: "Orchestrator", role: main == nil ? "orchestrator" : "worker",
-                                    provider: "codex", state: "busy", queue: queue)
+                                    provider: "codex", state: "busy", queue: queue, canSteer: true)
             var agents = [agent]
             if let main {
                 agents.append(NativeAgent(target: main, name: agent.name, role: "orchestrator",

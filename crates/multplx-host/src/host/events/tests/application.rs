@@ -58,7 +58,13 @@ fn application_review_is_scoped_to_its_subject_and_reuses_one_id_for_resolution(
     );
     let first = all(&mut host, &main);
     let row = find(&first, "application");
-    assert_eq!(&first.events[0], row);
+    assert_eq!(first.events[0].timestamp_ms, row.timestamp_ms);
+    assert!(
+        first
+            .events
+            .windows(2)
+            .all(|pair| pair[0].timestamp_ms >= pair[1].timestamp_ms)
+    );
     assert_eq!(row.origin, child);
     assert_eq!(row.target.as_ref(), Some(&main));
     assert_eq!(row.actor_id.as_deref(), Some(MAIN));
@@ -93,6 +99,7 @@ fn application_review_is_scoped_to_its_subject_and_reuses_one_id_for_resolution(
     assert_eq!(resolved.counts.approvals, 0);
     let history = find(&resolved, "application");
     assert_eq!(history.id, row.id);
+    assert_eq!(history.timestamp_ms, row.timestamp_ms);
     assert_eq!(resolved.selected.as_ref(), Some(history));
     assert!(history.read && history.target.is_none());
     assert_eq!(history.status, "approved");
@@ -140,7 +147,18 @@ fn legacy_queue_survives_restarts_once_without_leaking_arguments_or_inventing_da
     drop(host);
     let mut host = open(&tmp);
     let main = host.store.state().chats[MAIN].agent.target.clone();
-    let first = page(&mut host, &read(&main, false, None, None, 2));
+    // Untimed legacy approvals sort after dated activity. They are still
+    // reachable in the unfiltered feed and through the approvals filter.
+    let feed = all(&mut host, &main);
+    assert_eq!(feed.events[0].kind, "progress");
+    assert_eq!(feed.counts.approvals, 2);
+    assert!(feed.events[..3].iter().all(|e| e.timestamp_ms.is_some()));
+    let first = page(
+        &mut host,
+        &read(&main, false, Some(EventCategory::Permission), None, 2),
+    );
+    assert_eq!(first.events, feed.events[3..]);
+    assert_eq!(first.events.len(), 2);
     assert_eq!(first.counts.approvals, 2);
     assert!(
         first
@@ -369,4 +387,55 @@ fn a_changed_lifecycle_binding_can_be_declined_but_never_executed() {
     );
     decide(&mut host, "review", false);
     assert_eq!(all(&mut host, &current).counts.approvals, 0);
+}
+
+#[test]
+fn board_approval_uses_the_pending_subject_and_clears_on_resolution_or_revision() {
+    let (_tmp, mut host, main, parent, child) = fixture();
+    propose(
+        &mut host,
+        &main,
+        "review",
+        json!({
+            "action":"invoke","operation":"hide_from_graph",
+            "arguments":{"conversation_id":child.conversation_id}
+        }),
+    );
+    let pending = |snapshot: Snapshot| {
+        snapshot
+            .agents
+            .into_iter()
+            .filter_map(|agent| {
+                agent
+                    .pending_application_approval
+                    .unwrap()
+                    .then_some(agent.target.conversation_id)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pending(host.snapshot()),
+        std::slice::from_ref(&child.conversation_id)
+    );
+    let next = sessions::create(&mut host, &main);
+    assert!(pending(host.snapshot()).is_empty());
+    assert_eq!(
+        pending(host.snapshot_for(&child.conversation_id)),
+        std::slice::from_ref(&child.conversation_id)
+    );
+    sessions::restore(&mut host, &next);
+    let old = host.store.state().clone();
+    let mut revised = old.clone();
+    let new = revised
+        .tree
+        .revise(&parent, &child, "revise", "Recheck")
+        .unwrap();
+    revised.chat(&child).unwrap().agent.target = new;
+    host.store.commit(revised).unwrap();
+    assert!(pending(host.snapshot()).is_empty());
+    assert_eq!(host.snapshot().inbox_counts.unwrap().approvals, 1);
+    host.store.commit(old).unwrap();
+    decide(&mut host, "review", false);
+    assert!(pending(host.snapshot()).is_empty());
+    assert_eq!(host.snapshot().inbox_counts.unwrap().approvals, 0);
 }

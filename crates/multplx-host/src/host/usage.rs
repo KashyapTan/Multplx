@@ -1,7 +1,9 @@
 //! Account limits are short-lived provider observations. Neither historical
 //! session totals nor model availability can establish an allowance.
+mod history;
 use super::{AccountUsage, State, now};
 use crate::providers::Event;
+pub(super) use history::History;
 
 const MAX_AGE_MS: u64 = 60_000;
 const STALE: &str = "Usage could not be verified. Refresh usage to check this account.";

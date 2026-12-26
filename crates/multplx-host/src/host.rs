@@ -39,8 +39,10 @@ mod preferences;
 mod provider;
 mod recovery;
 mod servers;
+mod sessions;
 mod setup;
 mod skills;
+mod steering;
 mod transport;
 mod trust;
 mod updates;
@@ -67,6 +69,8 @@ struct State {
     native: native::Inventory,
     #[serde(default)]
     observations: observations::History,
+    #[serde(default, skip_serializing_if = "usage::History::is_empty")]
+    usage_history: usage::History,
     // Preserve absence through Store::open's lease publication. A missing
     // field identifies the format before users could set delegation policy.
     #[serde(
@@ -77,6 +81,11 @@ struct State {
     default_permission: Option<FileAccess>,
     #[serde(default, skip_serializing_if = "events::History::is_empty")]
     history: events::History,
+    /// Legacy images have a single root conversation named "main".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_session: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retained_threads: BTreeMap<String, String>,
     chats: BTreeMap<String, Chat>,
     #[serde(default)]
     upgrades: crate::upgrade::Upgrades,
@@ -113,6 +122,10 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    // A saved orchestrator default belongs to new sessions. Missing on
+    // legacy chats until the first change to the workspace defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_defaults: Option<settings::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     follow_up: Option<(Target, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,13 +161,18 @@ impl Domain for State {
         self.chats
             .values()
             .map(|chat| Home {
-                id: chat.agent.target.home_id.clone(),
+                id: chat.agent.target.lease_id().to_owned(),
                 parent: chat
                     .agent
-                    .parent_id
-                    .as_ref()
-                    .and_then(|id| self.chats.get(id))
-                    .map(|c| c.agent.target.home_id.clone()),
+                    .target
+                    .lease_parent(
+                        chat.agent
+                            .parent_id
+                            .as_ref()
+                            .and_then(|id| self.chats.get(id))
+                            .map(|parent| &parent.agent.target),
+                    )
+                    .map(str::to_owned),
                 generation: chat.agent.target.generation,
             })
             .collect()
@@ -162,7 +180,42 @@ impl Domain for State {
 }
 
 impl State {
+    fn concurrency_settings(&self) -> serde_json::Value {
+        serde_json::json!({
+            "limit": self.tree.concurrency(),
+            "active": self.tree.active_background(),
+            "min": MIN_ACTIVE_TURNS
+        })
+    }
+
     fn initial(lease: &Lease) -> Self {
+        let chat = Self::new_main(lease);
+        Self {
+            workspace_approval: BTreeMap::new(),
+            application: application::Configuration::new_workspace(),
+            native: Default::default(),
+            observations: Default::default(),
+            usage_history: Default::default(),
+            default_permission: Some(FileAccess::FullAccess),
+            history: Default::default(),
+            upgrades: crate::upgrade::Upgrades::default(),
+            tree: Tree::new(&chat.agent.target, DEFAULT_ACTIVE_TURNS, 1),
+            timing: Timing::default(),
+            ledger: Ledger::default(),
+            projects: Projects::default(),
+            attachments: Attachments::default(),
+            providers: BTreeMap::new(),
+            guidance_upgrade: None,
+            hooks_upgrade: None,
+            operations: BTreeMap::new(),
+            pending_quits: Default::default(),
+            selected_session: None,
+            retained_threads: BTreeMap::new(),
+            chats: BTreeMap::from([(MAIN.into(), chat)]),
+        }
+    }
+
+    fn new_main(lease: &Lease) -> Chat {
         let target = Target {
             home_id: lease.root_id.clone(),
             owner_id: lease.owner_id.clone(),
@@ -191,8 +244,14 @@ impl State {
             actual_model: None,
             preferences: None,
             usage: None,
+            context_window: None,
             parent_delivered: None,
+            completed_at_ms: None,
+            reported_blocker: None,
+            pending_application_approval: None,
             follow_up_message_id: None,
+            can_steer: false,
+            can_interrupt_and_follow_up: false,
             paused: false,
             archived: false,
             graph_hidden: false,
@@ -208,44 +267,23 @@ impl State {
             turn_verification: None,
             question_account_matches: None,
         };
-        Self {
-            workspace_approval: BTreeMap::new(),
-            application: Default::default(),
-            native: Default::default(),
-            observations: Default::default(),
-            default_permission: Some(FileAccess::FullAccess),
-            history: Default::default(),
-            upgrades: crate::upgrade::Upgrades::default(),
-            tree: Tree::new(&agent.target, usize::from(DEFAULT_ACTIVE_TURNS), 1),
-            timing: Timing::default(),
-            ledger: Ledger::default(),
-            projects: Projects::default(),
-            attachments: Attachments::default(),
-            providers: BTreeMap::new(),
-            guidance_upgrade: None,
-            hooks_upgrade: None,
-            operations: BTreeMap::new(),
-            pending_quits: Default::default(),
-            chats: BTreeMap::from([(
-                MAIN.into(),
-                Chat {
-                    agent,
-                    follow_up: None,
-                    assigned_permission: Some(FileAccess::FullAccess),
-                    initial_preference_revision: Some(0),
-                    legacy_model_only: false,
-                    assigned_effort: None,
-                    routes: None,
-                    awaiting_model: None,
-                    queue: QueueState::new(MAIN),
-                    execution: None,
-                    recovery: vec![],
-                    permissions: vec![],
-                    routed: Default::default(),
-                    account: None,
-                    exits: Default::default(),
-                },
-            )]),
+        Chat {
+            agent,
+            session_defaults: None,
+            follow_up: None,
+            assigned_permission: Some(FileAccess::FullAccess),
+            initial_preference_revision: Some(0),
+            legacy_model_only: false,
+            assigned_effort: None,
+            routes: None,
+            awaiting_model: None,
+            queue: QueueState::new(MAIN),
+            execution: None,
+            recovery: vec![],
+            permissions: vec![],
+            routed: Default::default(),
+            account: None,
+            exits: Default::default(),
         }
     }
 
@@ -290,6 +328,9 @@ impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.has_pending_effects = Some(self.has_pending_effects());
+        let live = self.active_guidance_target();
+        agent.can_steer &= live;
+        agent.can_interrupt_and_follow_up &= live && agent.provider == "cursor";
         agent.parent_delivered = state.tree.delivered(&agent.target).ok();
         agent.follow_up_message_id = self
             .follow_up
@@ -402,7 +443,10 @@ impl Chat {
             Command::Stop { target } => QueueCommand::Stop {
                 turn_id: target.turn_id,
             },
-            Command::Resume { .. } => QueueCommand::Resume,
+            Command::Resume { target, .. } => {
+                self.queue.check_follow_up(&target)?;
+                QueueCommand::Resume
+            }
             Command::Archive { .. }
                 if self.agent.parent_id.is_some()
                     && self.queue.active().is_none()
@@ -422,7 +466,17 @@ impl Chat {
                 ));
             }
         };
-        Ok(self.queue.apply(&format!("command:{id}"), operation)?)
+        let effect = self.queue.apply(&format!("command:{id}"), operation)?;
+        if matches!(effect, Some(QueueEffect::Interrupt { .. }))
+            && let Command::Send {
+                target,
+                mode: BusyMode::InterruptAndFollowUp,
+                ..
+            } = command
+        {
+            self.queue.bind_follow_up(target);
+        }
+        Ok(effect)
     }
 }
 
@@ -463,6 +517,7 @@ impl Host {
     fn restore(home: &Path, mut store: Store<State>) -> Result<Self, String> {
         let lease = store.lease();
         let mut state = store.state().clone();
+        state.validate_sessions()?;
         if state
             .chats
             .get(MAIN)
@@ -489,6 +544,7 @@ impl Host {
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
                 chat.agent.target.epoch = lease.epoch;
                 chat.queue.recover();
+                chat.close_steers();
                 state.tree.update_target(&chat.agent.target)?;
                 state.timing.recover(&previous, &chat.agent.target);
                 // Earlier hosts paused unsent internal messages on cancellation.
@@ -542,11 +598,24 @@ impl Host {
     }
 
     fn snapshot(&self) -> Snapshot {
+        self.project_session(self.store.state().selected_session(), true)
+    }
+
+    // A background provider must see its own session even when the user
+    // has switched away. The global history list is for the app only.
+    fn snapshot_for(&self, cid: &str) -> Snapshot {
+        let session = self.store.state().session_of(cid).unwrap_or_default();
+        self.project_session(session, false)
+    }
+
+    fn project_session(&self, session: &str, include_history: bool) -> Snapshot {
         let lease = self.store.lease();
         let state = self.store.state();
+        let visible = |t: &Target| state.session_of(&t.conversation_id) == Some(session);
         let mut agents: Vec<_> = state
             .chats
             .values()
+            .filter(|chat| visible(&chat.agent.target))
             .map(|chat| {
                 let mut agent = chat.project(state);
                 if agent.state == "uncertain" {
@@ -572,14 +641,21 @@ impl Host {
                 agent
             })
             .collect();
-        agents.sort_by_key(|a| a.target.conversation_id != MAIN);
-        let mut questions = state.inbox_questions();
+        agents.sort_by_key(|a| !a.target.is_main());
+        state.project_task_statuses(&mut agents);
+        let mut questions = state.session_questions(session);
+        let history = include_history.then(|| state.session_page(None));
         self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
+            workspace_session_id: Some(session.to_owned()),
+            workspace_sessions: vec![],
+            workspace_sessions_before: None,
+            workspace_background_active_count: None,
+            workspace_background_pending_count: None,
             application_revision: Some(state.application.revision),
             native_revision: Some(state.native.revision()),
-            model_requests: state.model_requests(),
-            inbox_counts: Some(state.counts(None, &questions)),
+            model_requests: state.model_requests_for(session),
+            inbox_counts: Some(state.session_counts(session, &questions)),
             owner_id: lease.owner_id.clone(),
             home_id: lease.root_id.clone(),
             cursor: self.store.cursor(),
@@ -588,15 +664,28 @@ impl Host {
             observed_at_ms: now(),
             agents,
             questions,
-            evidence: state.tree.evidence(),
+            evidence: state
+                .tree
+                .evidence_rows()
+                .filter(|e| e.target.as_ref().is_some_and(visible))
+                .cloned()
+                .collect(),
             providers: self.provider_info(),
             projects: state.projects.list(),
             groups: state.projects.groups(),
         };
         self.project_preferences(&mut snapshot);
+        if let Some(page) = history {
+            page.install(&mut snapshot);
+        }
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
-        while serde_json::to_vec(&snapshot).is_ok_and(|b| b.len() > MAX_FRAME_BYTES - 4096) {
+        while let Ok(bytes) = serde_json::to_vec(&snapshot)
+            && bytes.len() > MAX_FRAME_BYTES - 4096
+        {
+            if snapshot.shrink_session_page(bytes.len() - (MAX_FRAME_BYTES - 4096)) {
+                continue;
+            }
             // A busy peer must not erase a just-released user row from an
             // otherwise empty chat. Drop those rows only as a last resort.
             let keep_inputs = snapshot.agents.iter().any(|agent| {
@@ -637,23 +726,25 @@ impl Host {
                     if matches!(request.as_ref(), crate::application::Request::Decide { allow: true, .. }));
             // The main Inbox can confirm an action for a child. The proposal
             // binds the child target, which is checked again before dispatch.
-            let child_action = original
-                .command
-                .target()
-                .is_some_and(|t| t.conversation_id == MAIN)
-                && matches!(
-                    req.command,
-                    Command::SetPreferences { .. }
-                        | Command::Open { .. }
-                        | Command::HideFromGraph { .. }
-                        | Command::RestoreToGraph { .. }
-                        | Command::Complete { .. }
-                        | Command::Archive { .. }
-                        | Command::Resume { .. }
-                        | Command::Retire { .. }
-                        | Command::Cleanup { .. }
-                        | Command::Cancel { .. }
-                );
+            let child_action = original.command.target().is_some_and(|t| {
+                t.is_main()
+                    && req
+                        .command
+                        .target()
+                        .is_some_and(|subject| self.store.state().same_session(t, subject))
+            }) && matches!(
+                req.command,
+                Command::SetPreferences { .. }
+                    | Command::Open { .. }
+                    | Command::HideFromGraph { .. }
+                    | Command::RestoreToGraph { .. }
+                    | Command::Complete { .. }
+                    | Command::Archive { .. }
+                    | Command::Resume { .. }
+                    | Command::Retire { .. }
+                    | Command::Cleanup { .. }
+                    | Command::Cancel { .. }
+            );
             if !confirmed
                 || req.id != original.id
                 || (!child_action && req.command.target() != original.command.target())
@@ -706,6 +797,26 @@ impl Host {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
+        self.store.state().verify_session_inputs(&req.command)?;
+        if !self
+            .store
+            .state()
+            .in_selected_session(&target.conversation_id)
+        {
+            return Err(Fault(
+                "stale_target",
+                "Return to this session before continuing.".into(),
+            ));
+        }
+        if let Command::ReadWorkspaceSessions { before, .. } = &req.command {
+            return self.read_sessions(id, target, before);
+        }
+        if matches!(
+            req.command,
+            Command::CreateWorkspaceSession { .. } | Command::SelectWorkspaceSession { .. }
+        ) {
+            return self.navigate_session(req, target, &key);
+        }
         if let Command::InspectSend { request_id, .. } | Command::InspectEdit { request_id, .. } =
             &req.command
         {
@@ -721,7 +832,7 @@ impl Host {
             ..
         } = &req.command
         {
-            if target.conversation_id != MAIN {
+            if !target.is_main() {
                 return Err(Fault(
                     "invalid_request",
                     "Use the main conversation.".into(),
@@ -730,7 +841,7 @@ impl Host {
             return self.application(req, target, request);
         }
         if matches!(req.command, Command::ReadPerformance { .. }) {
-            if target.conversation_id != MAIN {
+            if !target.is_main() {
                 return Err(Fault(
                     "invalid_request",
                     "Use the main conversation.".into(),
@@ -790,7 +901,7 @@ impl Host {
         ) {
             self.refresh_plan()?;
         }
-        let main = target.conversation_id == MAIN;
+        let main = target.is_main();
         // Capture only the specific roots needed by background inspections.
         // Copying every transcript here also delays unrelated owner work.
         if approved.is_none() && inspection::background(&req.command, main) {
@@ -884,6 +995,12 @@ impl Host {
                 items,
                 ..
             } if main => {
+                if original_target.conversation_id != target.conversation_id {
+                    return Err(Fault(
+                        "stale_target",
+                        "Batch belongs to another session.".into(),
+                    ));
+                }
                 let original = Request {
                     v: VERSION,
                     id: request_id.clone(),
@@ -1114,10 +1231,9 @@ impl Host {
                         "The default permissions changed. Refresh settings.".into(),
                     ));
                 }
+                // Even a conversation with no turns has its own reviewed
+                // scope. Only future sessions and delegations use the default.
                 next.default_permission = Some(*permission);
-                if next.chats.len() == 1 {
-                    next.chat(target)?.update_unused_main(*permission)?;
-                }
             }
             Command::Settings {
                 action: SettingsAction::Concurrency,
@@ -1125,20 +1241,17 @@ impl Host {
             } if main => {
                 return Ok(Reply::Settings {
                     id,
-                    value: serde_json::json!({
-                        "limit": next.tree.concurrency(), "active": next.tree.active(),
-                        "min": MIN_ACTIVE_TURNS, "max": MAX_ACTIVE_TURNS
-                    }),
+                    value: next.concurrency_settings(),
                 });
             }
             Command::Settings {
                 action: SettingsAction::SaveConcurrency { expected, limit },
                 ..
             } if main => {
-                if usize::from(*expected) != next.tree.concurrency() {
+                if *expected != next.tree.concurrency() {
                     return Err(Fault(
                         "conflict",
-                        "The active turn limit changed. Refresh settings.".into(),
+                        "Concurrent agents changed. Refresh settings.".into(),
                     ));
                 }
                 // This setting lives in the tree. Publish it with the app
@@ -1217,7 +1330,27 @@ impl Host {
                         attachments,
                         ..
                     } => {
+                        if *mode != BusyMode::Queue {
+                            self.check_steer(&next, target, *mode)?;
+                        }
                         next.pin_human(&self.home, target, text, attachments)?;
+                        if *mode == BusyMode::InterruptAndFollowUp && !attachments.is_empty() {
+                            // Validate the current recipient and content before
+                            // cancelling. The new handoff repeats these checks.
+                            let input = queue::Message {
+                                id: id.clone(),
+                                text: text.clone(),
+                                attachments: attachments.clone(),
+                            };
+                            let files = next.turn_attachments(&self.home, target, &input)?;
+                            if !self
+                                .runs
+                                .get(&target.execution_id)
+                                .is_some_and(|run| run.execution.supports_follow_up(target, &files))
+                            {
+                                return Err(Fault("blocked", "This session cannot accept these attachments. The turn is still running.".into()));
+                            }
+                        }
                         match next.tree.state(target)? {
                             "completed" | "failed" => {
                                 next.idle(target)?;
@@ -1231,9 +1364,6 @@ impl Host {
                             }
                             _ => {}
                         }
-                        if *mode == BusyMode::Steer {
-                            next.timing.cancel(target);
-                        }
                     }
                     Command::Edit {
                         text, attachments, ..
@@ -1241,7 +1371,7 @@ impl Host {
                         next.pin_human(&self.home, target, text, attachments)?;
                     }
                     Command::Stop { .. } => {
-                        // A steer, lost acknowledgement or terminal event can
+                        // A previous Stop, lost acknowledgement or terminal event can
                         // change eligibility without rotating the target. Reject
                         // a late app Stop before it pauses the replacement queue.
                         if let Some(turn) = &target.turn_id {
@@ -1265,12 +1395,24 @@ impl Host {
                     }
                     _ => {}
                 }
-                control = next
-                    .chats
-                    .get_mut(cid)
-                    .unwrap()
-                    .apply(&id, command)?
-                    .map(|_| Control::Interrupt);
+                control = match next.chats.get_mut(cid).unwrap().apply(&id, command)? {
+                    None => None,
+                    Some(QueueEffect::Interrupt { .. }) => Some(Control::Interrupt),
+                    Some(QueueEffect::Steer { message, .. }) => {
+                        let attachments = next.turn_attachments(&self.home, target, &message)?;
+                        let chat = next.chat(target)?;
+                        let row = chat.submission_row(&message, "steer_pending", Some(now()));
+                        chat.agent.messages.push(row);
+                        Some(Control::Steer {
+                            id: message.id,
+                            text: message.text,
+                            attachments,
+                        })
+                    }
+                    Some(QueueEffect::Start { .. }) => {
+                        return Err("Unexpected queue release".to_owned().into());
+                    }
+                };
             }
         }
         if matches!(

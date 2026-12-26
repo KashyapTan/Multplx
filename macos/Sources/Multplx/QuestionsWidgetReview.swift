@@ -93,8 +93,14 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
     }
 
     @MainActor func canAnswer(via controller: ChatController) -> Bool {
+        controller.isReady && canDisplayAnswer(via: controller)
+            && controller.inboxDecisions.canRespond(question, via: controller)
+    }
+
+    @MainActor func canDisplayAnswer(via controller: ChatController) -> Bool {
         guard reviewedAccount(in: controller.snapshot) != nil,
-              controller.inboxDecisions.canRespond(question, via: controller),
+              controller.canDisplayQueueManagement(question.target),
+              controller.inboxDecisions.canDisplayResponse(question, via: controller),
               let live = controller.snapshot, let current = live.questions.first(where: { $0.chatIdentity == id }),
               Self(current, in: live) == self, current.text.utf8.elementsEqual(question.text.utf8),
               zip(current.choices, question.choices).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else { return false }
@@ -144,9 +150,14 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
     }
 
     func ready(via controller: ChatController) -> Bool {
+        controller.isReady && canDisplaySubmit(via: controller)
+            && selected.allSatisfy { controller.inboxDecisions.canRespond($0.question, via: controller) }
+    }
+
+    func canDisplaySubmit(via controller: ChatController) -> Bool {
         guard !submitting, !selected.isEmpty,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              selected.allSatisfy({ $0.canAnswer(via: controller) }) else { return false }
+              selected.allSatisfy({ $0.canDisplayAnswer(via: controller) }) else { return false }
         if selected.count > 1, let sharedChoices {
             return sharedChoices.contains { $0.utf8.elementsEqual(draft.utf8) }
         }

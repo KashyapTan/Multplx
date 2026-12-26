@@ -33,6 +33,8 @@ pub(super) struct Dispatch {
     pub(super) prelaunch: bool,
     pub(super) proof: Option<ProcessProof>,
     pub(super) submitted: bool,
+    #[serde(skip)]
+    pub(super) new_session: bool,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
     pub(super) failure: Option<String>,
@@ -42,6 +44,9 @@ pub(super) struct Dispatch {
     pub(super) accepted: BTreeMap<String, Target>,
     #[serde(skip)]
     pub(super) answered: BTreeMap<String, Target>,
+    // Codex can abandon a delta stream when it consumes new guidance.
+    #[serde(skip)]
+    pub(super) partials: BTreeSet<String>,
 }
 
 pub(super) struct Run {
@@ -144,6 +149,7 @@ impl Chat {
             .ok_or_else(|| "Missing execution proof".into())
     }
     fn uncertain(&mut self, reason: String) {
+        self.close_steers();
         if let Some(execution) = self.execution.as_mut() {
             execution.failure = Some(reason.clone());
         }
@@ -160,6 +166,15 @@ impl Chat {
 
     fn append(&mut self, item: &str, text: String, replace: bool) {
         let id = format!("{}:{item}", self.agent.target.execution_id);
+        if self.agent.provider == "codex"
+            && let Some(run) = &mut self.execution
+        {
+            if replace {
+                run.partials.remove(&id);
+            } else {
+                run.partials.insert(id.clone());
+            }
+        }
         let current = &mut self.agent.messages;
         if let Some(existing) = current
             .iter_mut()
@@ -186,6 +201,40 @@ impl Chat {
 }
 
 impl State {
+    /// Reserve on staged state before any provider I/O. The caller discards
+    /// the transaction when the queue or the scheduler cannot start a turn.
+    fn reserve_turn(&mut self, selected: &Target) -> Result<Option<Target>, String> {
+        if !self.tree.admit(selected, now())? {
+            return Ok(None);
+        }
+        let chat = self.chat(selected)?;
+        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release()? else {
+            return Ok(None);
+        };
+        chat.agent.target.execution_id = format!("run-{:x}", Sha256::digest(turn_id.as_bytes()));
+        // A new execution may never publish a context measurement.
+        chat.agent.context_window = None;
+        chat.execution = Some(Dispatch {
+            prelaunch: true,
+            ..Dispatch::default()
+        });
+        chat.agent.reason = None;
+        let target = chat.agent.target.clone();
+        self.upgrades
+            .preserve_session(selected, &target.execution_id);
+        self.tree.update_target(&target)?;
+        self.capture_routes(&target);
+        if !target.is_main() {
+            self.tree.startup(
+                &target,
+                &format!("starting-{}", target.execution_id),
+                "starting",
+                "Execution reserved",
+            )?;
+        }
+        Ok(Some(target))
+    }
+
     fn append_routed_guidance(&self, chat: &Chat, instructions: &mut String) {
         let Some(active) = chat
             .queue
@@ -197,15 +246,15 @@ impl State {
         instructions.push_str("\nThis turn delivers a routed assignment, report or decision. Use its recorded scope. It does not grant new human authority.");
         // Match the original direct result receipt, never message wording.
         let parent = &chat.agent.target;
-        if parent.conversation_id == MAIN
+        if parent.is_main()
             && self.tree.facts().any(|fact| {
                 let event = &fact.envelope;
                 let Some(hop) = fact.hops.first() else { return false };
                 event.kind == "done"
-                    && event.recipient == MAIN
-                    && event.parent_id.as_deref() == Some(MAIN)
+                    && event.recipient == parent.conversation_id
+                    && event.parent_id.as_ref() == Some(&parent.conversation_id)
                     && event.automatic_wake == Some(true)
-                    && hop.home == parent.home_id
+                    && hop.home == parent.lease_id()
                     && matches!(&hop.disposition, crate::coordinator::Disposition::FollowUp(id) if id == &active.message.id)
                     && event.artifact.as_ref().is_some_and(|id| !self.ledger.service_authored(id))
             })
@@ -245,13 +294,25 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn request_permission(&mut self, prompt: Question) -> Result<bool, String> {
+        self.request_permission_with_reason(prompt, None)
+    }
+
+    pub(super) fn request_permission_with_reason(
+        &mut self,
+        prompt: Question,
+        reason: Option<ReviewReason>,
+    ) -> Result<bool, String> {
         let t = &prompt.target;
         let parent = self.chat(t)?.agent.parent_id.clone();
-        if !self
-            .history
-            .permission(t, &prompt.id, &prompt.text, parent.as_deref())?
-        {
+        if !self.history.permission_with_reason(
+            t,
+            &prompt.id,
+            &prompt.text,
+            parent.as_deref(),
+            reason,
+        )? {
             return Ok(false);
         }
         let chat = self.chat(t)?;
@@ -319,7 +380,7 @@ impl State {
             // its final text. The reservation, not row status, bounds the turn.
             let active = chat.queue.active().ok_or("No reservation")?;
             denied = active.denied();
-            let retire = target.conversation_id == MAIN
+            let retire = target.is_main()
                 && outcome == Outcome::Completed
                 && !state.answered.is_empty()
                 && active.completed_cleanly();
@@ -337,11 +398,21 @@ impl State {
             if chat.queue.active().is_some() {
                 return Ok(());
             }
+            let steered = chat.agent.messages[first..]
+                .iter()
+                .any(|m| m.status == "steer_accepted");
             for msg in &mut chat.agent.messages[first..] {
                 if msg.status != "sent" {
                     continue;
                 }
                 msg.status = match outcome {
+                    Outcome::Completed
+                        if steered
+                            && msg.role == "assistant"
+                            && state.partials.contains(&msg.id) =>
+                    {
+                        "interrupted"
+                    }
                     Outcome::Completed => "completed",
                     Outcome::Interrupted => "interrupted",
                     Outcome::Failed => "failed",
@@ -419,7 +490,7 @@ impl Host {
         let dir = self
             .home
             .join("artifacts/scratch")
-            .join(format!("{:x}", Sha256::digest(&t.home_id)));
+            .join(format!("{:x}", Sha256::digest(t.lease_id())));
         crate::store::private_directory(&dir).map_err(|e| e.to_string())?;
         Ok(dir)
     }
@@ -457,7 +528,7 @@ impl Host {
         }
         let lease = self
             .store
-            .home_lease(&target.home_id)
+            .home_lease(target.lease_id())
             .ok_or("Missing active lease")?;
         let id = target.execution_id.clone();
         if self.runs.contains_key(&id) {
@@ -533,6 +604,10 @@ impl Host {
         if matches!(control, Control::Interrupt | Control::Shutdown) {
             self.stop_library(target)?;
         }
+        let steering = match &control {
+            Control::Steer { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         let sent = self
             .runs
             .get(&target.execution_id)
@@ -540,9 +615,16 @@ impl Host {
             .is_some_and(|run| run.execution.send(target, control).is_ok());
         if !sent {
             let mut next = self.store.state().clone();
-            next.chat(target)?.uncertain(
-                "The provider could not confirm the action. Check the turn before retrying.".into(),
-            );
+            if let Some(id) = steering {
+                // Failed mailbox admission is proof this guidance wasn't sent.
+                next.chat(target)?
+                    .steer_status(&id, crate::providers::SteerStatus::Rejected);
+            } else {
+                next.chat(target)?.uncertain(
+                    "The provider could not confirm the action. Check the turn before retrying."
+                        .into(),
+                );
+            }
             self.store.commit(next)?;
         }
         Ok(())
@@ -578,32 +660,18 @@ impl Host {
             return Ok(());
         };
         let mut next = state.clone();
-        if !next.tree.admit(&selected, now())? {
+        if next
+            .chat(&selected)?
+            .queue
+            .hold_changed_follow_up(&selected)
+        {
+            self.store.commit(next)?;
+            self.schedule = true;
             return Ok(());
         }
-        let chat = next.chat(&selected)?;
-        let Some(QueueEffect::Start { turn_id, .. }) = chat.queue.release()? else {
+        let Some(target) = next.reserve_turn(&selected)? else {
             return Ok(());
         };
-        chat.agent.target.execution_id = format!("run-{:x}", Sha256::digest(turn_id.as_bytes()));
-        chat.execution = Some(Dispatch {
-            prelaunch: true,
-            ..Dispatch::default()
-        });
-        chat.agent.reason = None;
-        let target = chat.agent.target.clone();
-        next.upgrades
-            .preserve_session(&selected, &target.execution_id);
-        next.tree.update_target(&target)?;
-        next.capture_routes(&target);
-        if target.conversation_id != MAIN {
-            next.tree.startup(
-                &target,
-                &format!("starting-{}", target.execution_id),
-                "starting",
-                "Execution reserved",
-            )?;
-        }
         let review = next
             .ledger
             .review_pin(&next.tree, &target)
@@ -641,7 +709,7 @@ impl Host {
         self.store.state().check(target)?;
         let mut next = self.store.state().clone();
         let prepared = result?;
-        if target.conversation_id != MAIN {
+        if !target.is_main() {
             next.projects.adopt(target, &prepared)?;
         }
         let checkout = next.projects.checkout(target)?;
@@ -667,7 +735,7 @@ impl Host {
             target,
             checkout.as_ref(),
         )?;
-        let mut snapshot = self.snapshot();
+        let mut snapshot = self.snapshot_for(&target.conversation_id);
         for provider in &mut snapshot.providers {
             provider.login_url = None;
             provider.preview = None;
@@ -692,7 +760,7 @@ impl Host {
             registered.as_deref(),
         )?);
         let choices = settings::defaults(&self.home)?;
-        let defaults = settings::selected(&choices, role, &agent.provider);
+        let defaults = chat.launch_defaults(&choices);
         let (model, effort) =
             agent.launch_preferences(account, &defaults, chat.assigned_effort.as_ref())?;
         instructions.push_str(&format!(
@@ -901,6 +969,8 @@ impl Host {
                         .or_else(|| (run.seen_account.as_ref() != Some(&account.identity)).then(|| accounts::VERIFY.into()))
                         .or_else(|| (self.registry.digest(&run.provider).ok().as_ref() != Some(&account.digest))
                             .then(|| "The installed CLI changed. Verify the installation before resuming.".into()))
+                        .or_else(|| state.thread_in_other_session(&target, &run.provider, &session)
+                            .then(|| "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()))
                         .or_else(|| target.session_id.as_ref().filter(|old| *old != &session)
                             .map(|_| "The CLI returned another session. Recover the original conversation before resuming.".into()))
                         .or_else(|| chat.agent.requested_model.as_ref().filter(|m| *m != &model)
@@ -951,6 +1021,7 @@ impl Host {
                         let execution = chat.record()?;
                         execution.actual_model = Some(model);
                         execution.submitted = true;
+                        execution.new_session = target.session_id.is_none();
                         let row = chat.submission_row(&message, "sent", Some(now()));
                         chat.agent.messages.push(row);
                         control = Some(if attachments.is_empty() {
@@ -976,10 +1047,14 @@ impl Host {
                         })?
                         .map(|_| Control::Interrupt);
                     chat.agent.target.turn_id = Some(turn);
+                    chat.agent.can_steer = run.execution.can_steer(&chat.agent.target);
+                    chat.agent.can_interrupt_and_follow_up = run
+                        .execution
+                        .can_interrupt_and_follow_up(&chat.agent.target);
                     state.tree.submitted(&target, &message)?;
-                    if target.conversation_id == MAIN {
+                    if target.is_main() {
                         state.history.turn(
-                            &state.chats[MAIN].agent.target,
+                            &state.chats[cid].agent.target,
                             None,
                             events::Stage::Started,
                             false,
@@ -993,21 +1068,48 @@ impl Host {
                         )?;
                     }
                 }
+                Event::Steer { id, turn, status } => {
+                    if target.turn_id.as_ref() != Some(&turn)
+                        || !state.chat(&target)?.steer_status(&id, status)
+                    {
+                        return Ok(());
+                    }
+                }
                 Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
                 Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
                 Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
+                Event::ContextWindow(window) => {
+                    // The live run and full target were checked above. Only
+                    // its confirmed provider turn may replace the reading.
+                    let chat = state.chat(&target)?;
+                    if target.turn_id.is_none()
+                        || target.session_id.is_none()
+                        || chat
+                            .queue
+                            .active()
+                            .is_none_or(|active| active.provider_turn_id != target.turn_id)
+                        || !chat.execution.as_ref().is_some_and(|d| {
+                            d.submitted && d.terminal.is_none() && d.failure.is_none()
+                        })
+                        || chat.agent.context_window == window
+                    {
+                        return Ok(());
+                    }
+                    chat.agent.context_window = window;
+                }
                 Event::Usage { input, output } => {
-                    state.chat(&target)?.agent.usage = Some(Usage {
-                        input_tokens: input,
-                        output_tokens: output,
-                    })
+                    state.record_tokens(&target, &run.provider, input, output)?;
                 }
                 Event::Permission { ref id, .. } | Event::Resolved(ref id)
                     if bridge::reserved(id) =>
                 {
                     return Err("Reserved permission identity.".to_owned().into());
                 }
-                Event::Permission { id, summary } => {
+                Event::Permission {
+                    id,
+                    summary,
+                    reason,
+                } => {
                     let prompt = Question {
                         id,
                         target: target.clone(),
@@ -1016,7 +1118,7 @@ impl Host {
                         text: summary,
                         status: "pending".into(),
                     };
-                    if !state.request_permission(prompt)? {
+                    if !state.request_permission_with_reason(prompt, Some(reason))? {
                         return Ok(());
                     }
                 }
@@ -1111,6 +1213,7 @@ impl Host {
                 .as_ref()
                 .is_some_and(|dispatch| dispatch.failure.is_some() || dispatch.terminal.is_some())
         {
+            state.chats.get_mut(cid).unwrap().close_steers();
             state.expire_integration_uses(&target);
         }
         let current = state.chats[cid].agent.target.clone();
@@ -1389,6 +1492,65 @@ fn terminal_before_exit_is_live_only_and_never_releases_the_queue() {
         .unwrap();
     assert_eq!(state.chats[MAIN].queue.state(), "idle");
     assert!(state.chats[MAIN].queue.active().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_guidance_preserves_the_turn_but_never_completes_abandoned_codex_deltas() {
+    use crate::providers::SteerStatus::*;
+    let (mut state, target, process) = terminal_fixture(Outcome::Completed);
+    let chat = state.chat(&target).unwrap();
+    chat.agent.provider = "codex".into();
+    chat.append("abandoned", "old partial".into(), false);
+    for id in ["guide", "dropped", "unwritten"] {
+        let msg = queue::Message {
+            id: id.into(),
+            text: "new guidance".into(),
+            attachments: vec![],
+        };
+        let row = chat.submission_row(&msg, "steer_pending", Some(now()));
+        chat.agent.messages.push(row);
+    }
+    assert!(!chat.steer_status("guide", Accepted));
+    assert!(chat.steer_status("guide", Submitted));
+    assert!(!chat.steer_status("unknown", Accepted));
+    assert!(chat.steer_status("guide", Accepted));
+    assert!(!chat.steer_status("guide", Rejected));
+    assert!(chat.steer_status("dropped", Submitted));
+    chat.append("final", "new".into(), false);
+    chat.append("final", "new answer".into(), true);
+    chat.close_steers();
+    state
+        .finish(
+            &target,
+            Some(ExitProof {
+                process,
+                output_closed: true,
+                code: Some(0),
+                signal: None,
+                escalated: false,
+            }),
+        )
+        .unwrap();
+    let chat = &state.chats[MAIN];
+    assert_eq!(chat.queue.state(), "idle");
+    assert!(chat.queue.items().is_empty());
+    for (suffix, status) in [
+        ("request", "completed"),
+        (":abandoned", "interrupted"),
+        ("guide", "steer_accepted"),
+        ("dropped", "steer_unconfirmed"),
+        ("unwritten", "steer_unconfirmed"),
+        (":final", "completed"),
+    ] {
+        assert!(
+            chat.agent
+                .messages
+                .iter()
+                .any(|m| m.id.ends_with(suffix) && m.status == status),
+            "{suffix} should be {status}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1682,23 +1844,31 @@ fn result_guidance_is_private_to_automatic_main_completion_turns() {
     for mode in [BusyMode::Queue, BusyMode::Steer] {
         let mut human = state.clone();
         human.chats.get_mut(MAIN).unwrap().queue = QueueState::new(MAIN);
-        human
-            .chat(&main)
-            .unwrap()
-            .apply(
-                "human",
-                &Command::Send {
-                    target: main.clone(),
-                    text: notice.text.clone(),
-                    mode,
-                    attachments: vec![],
-                },
-            )
-            .unwrap_or_else(|err| panic!("{}", err.1));
-        assert!(prompt(&human, &main).is_empty());
+        let result = human.chat(&main).unwrap().apply(
+            "human",
+            &Command::Send {
+                target: main.clone(),
+                text: notice.text.clone(),
+                mode,
+                attachments: vec![],
+            },
+        );
+        if mode == BusyMode::Steer {
+            assert!(result.is_err());
+            assert!(human.chats[MAIN].queue.items().is_empty());
+        } else {
+            result.unwrap_or_else(|err| panic!("{}", err.1));
+            assert!(prompt(&human, &main).is_empty());
+        }
     }
     ordinary.tree.wait(&main, "wait", "other", Some(1)).unwrap();
     let (_, wait) = ordinary.tree.due(2).remove(0);
     ordinary.route(&main, wait).unwrap();
     assert_eq!(prompt(&ordinary, &main), routed);
 }
+
+#[cfg(test)]
+mod context_tests;
+
+#[cfg(test)]
+mod capacity_tests;

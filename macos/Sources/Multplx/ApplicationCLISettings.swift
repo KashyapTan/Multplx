@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ApplicationCLISettings: View {
     let host: NativeHostStore
+    @Environment(\.settingsPageActive) private var active
     @State private var code = ""
     @State private var status = ""
     @State private var session: Task<Void, Never>?
@@ -11,20 +12,22 @@ struct ApplicationCLISettings: View {
         VStack(alignment: .leading, spacing: 8) {
             if session == nil {
                 Text("Run mx app session and enter its one-time code. Pair only with a command you started. Keep this pane open for up to five minutes.")
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                 HStack {
                     SecureField("One-time code", text: $code)
+                        .astraField()
                         .accessibilityIdentifier("settings-cli-code")
                     Button("Connect") { start() }
-                        .disabled(!ApplicationCLIConnection.valid(code) || !host.isReady)
+                        .disabled(!ApplicationCLIConnection.valid(code) || !host.hasLiveSnapshot || host.snapshot?.readOnly != false)
                         .accessibilityIdentifier("settings-cli-connect")
                 }
             } else {
                 Button("Disconnect") { stop() }.accessibilityIdentifier("settings-cli-disconnect")
             }
-            if !status.isEmpty { Text(status).font(.callout) }
+            if !status.isEmpty { Text(status).font(.astra(.callout)) }
         }
         .onDisappear { stop() }
+        .onChange(of: active) { _, active in if !active { stop() } }
     }
 
     private func stop() {
@@ -35,7 +38,7 @@ struct ApplicationCLISettings: View {
     }
 
     private func start() {
-        guard session == nil, let target = ExtensionSettings.current(host),
+        guard active, session == nil, let target = host.snapshot?.main?.target,
               let connection = try? ApplicationCLIConnection(code: code) else { return }
         code = ""
         status = "Connecting to mx…"
@@ -49,9 +52,11 @@ struct ApplicationCLISettings: View {
             defer { timer.cancel() }
             do {
                 try await withTaskCancellationHandler {
+                    guard let snapshot = await host.readySnapshot(for: target), !snapshot.readOnly,
+                          ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
                     try await connection.open()
-                    try Task.checkCancellation()
-                    guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
+                    guard await host.readySnapshot(for: target) != nil,
+                          ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
                     paired = true
                     status = "Connected to mx for up to five minutes. Review each change in Inbox."
                     while true {
@@ -116,7 +121,8 @@ enum ApplicationCLIBridge {
     }
 
     @MainActor static func respond(_ input: Data, host: NativeHostStore, target: NativeTarget) async throws -> Data {
-        guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
+        guard let snapshot = await host.readySnapshot(for: target), !snapshot.readOnly,
+              ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
         let request = try payload(input, target: target)
         let value: ApplicationValue
         do {

@@ -1,5 +1,5 @@
 //! Codex app-server v2 over the execution guard's private stdio channel.
-//! One server, at most one submitted turn. No queue writes, steering, startup
+//! One server, at most one submitted turn. No queue writes, startup
 //! messages or retries. A new execution rechecks the saved thread before load.
 use super::common::*;
 use serde_json::{Value, json};
@@ -62,6 +62,14 @@ enum Phase {
     Done,
 }
 
+// Only a matching native browser completion opens this window. No account
+// may be published until any overlapping update has been checked once.
+enum LoginCheck {
+    Initial,
+    Invalidated,
+    Rechecking(Option<String>),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rpc {
     Init,
@@ -92,6 +100,7 @@ enum Rpc {
     Resume,
     Background,
     Turn,
+    Steer,
     Interrupt,
 }
 impl Rpc {
@@ -124,6 +133,7 @@ impl Rpc {
             Self::Resume => "thread/resume",
             Self::Background => "thread/backgroundTerminals/list",
             Self::Turn => "turn/start",
+            Self::Steer => "turn/steer",
             Self::Interrupt => "turn/interrupt",
         }
     }
@@ -134,7 +144,10 @@ pub struct Adapter {
     phase: Phase,
     next: u64,
     waiting: BTreeMap<u64, Rpc>,
+    steers: BTreeMap<u64, Option<String>>,
+    steer_ids: BTreeSet<String>,
     login: Option<String>,
+    login_check: Option<LoginCheck>,
     identity: account::Identity,
     hooks: hooks::Policy,
     session: String,
@@ -159,6 +172,7 @@ pub struct Adapter {
     end: Option<End>,
     requests: requests::Requests,
     tools: BTreeMap<String, String>,
+    registrations: requests::Registrations,
     mcp_sources: BTreeMap<String, requests::ActiveMcp>,
     mcp_integrations: BTreeMap<String, Integration>,
     finals: BTreeSet<String>,
@@ -171,7 +185,10 @@ pub fn new(config: &Config) -> Result<Adapter> {
         phase: Phase::New,
         next: 0,
         waiting: BTreeMap::new(),
+        steers: BTreeMap::new(),
+        steer_ids: BTreeSet::new(),
         login: None,
+        login_check: None,
         identity: Default::default(),
         hooks: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
@@ -200,6 +217,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         end: None,
         requests: Default::default(),
         tools: BTreeMap::new(),
+        registrations: Default::default(),
         mcp_sources: BTreeMap::new(),
         mcp_integrations: BTreeMap::new(),
         finals: BTreeSet::new(),
@@ -207,6 +225,10 @@ pub fn new(config: &Config) -> Result<Adapter> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn can_steer(&self) -> bool {
+        self.phase == Phase::Active
+    }
+
     fn discovery_tick(&mut self, now: std::time::Instant) -> Vec<Output> {
         if self.config.discovery {
             self.expire_discovery(now)
@@ -256,6 +278,13 @@ impl AdapterProtocol for Adapter {
                 text,
                 attachments,
             } => self.start(id, text, attachments),
+            Input::Steer {
+                session,
+                turn,
+                id,
+                text,
+                attachments,
+            } if session == self.session && turn == self.turn => self.steer(id, text, attachments),
             Input::Interrupt { session, turn }
                 if self.phase == Phase::Active && session == self.session && turn == self.turn =>
             {
@@ -364,6 +393,30 @@ impl Adapter {
             // Discard exactly one reply to this retired request. All other
             // unsolicited IDs remain fatal protocol conflicts.
             return Ok(vec![]);
+        }
+        if let Some(pending) = self.steers.get_mut(&id) {
+            // A late or repeated reply is neither a turn failure nor a new
+            // grant. Only this RPC and this exact turn can confirm delivery.
+            let Some(message) = pending.take() else {
+                return Ok(vec![]);
+            };
+            self.waiting.remove(&id);
+            let status = match (frame.get("result"), frame.get("error"), frame.get("params")) {
+                (Some(result), None, None) if result["turnId"] == self.turn => {
+                    SteerStatus::Accepted
+                }
+                (None, Some(error), None)
+                    if error["code"].is_i64() && error["message"].is_string() =>
+                {
+                    SteerStatus::Rejected
+                }
+                _ => SteerStatus::Unconfirmed,
+            };
+            return Ok(vec![event(Event::Steer {
+                id: message,
+                turn: self.turn.clone(),
+                status,
+            })]);
         }
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
         self.discovery.deadlines.remove(&id);

@@ -12,8 +12,13 @@ private actor WidgetBoardPeer: NativeHostTransport {
         var page: Body?
     }
 
+    private let pausedTasks: Bool
     private var dependenciesUnavailable = true
     private(set) var reports: [String] = []
+
+    init(pausedTasks: Bool = false) {
+        self.pausedTasks = pausedTasks
+    }
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let payload = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
@@ -25,6 +30,12 @@ private actor WidgetBoardPeer: NativeHostTransport {
         case "hello", "snapshot":
             var snapshot = AgentFixture.snapshot()
             snapshot.inboxCounts = counts
+            if pausedTasks {
+                snapshot.agents[1] = NativeAgent(target: AgentFixture.target("scope"), name: "Launch", role: "coordinator",
+                                                 provider: "codex", state: "failed", parentID: "main", paused: true)
+                snapshot.agents[3] = NativeAgent(target: AgentFixture.target("other"), name: "Dates", role: "researcher",
+                                                 provider: "cursor", state: "interrupted", parentID: "main", paused: true)
+            }
             snapshot.agents[1].queue = [NativeQueueItem(id: "message", text: "Private draft", held: true, routed: false)]
             snapshot.agents[2].questionAccountMatches = true
             return try encoder.encode(Frame<String>(id: id, type: "snapshot", snapshot: snapshot))
@@ -104,34 +115,64 @@ private struct HostedBoard: View {
         defer { view.close() }
 
         func saved() -> WidgetItem { WidgetLayout(data: defaults.data(forKey: key) ?? Data())[.tasks] }
-        func showing(_ label: String) -> Bool { view.widgetElements().contains { $0.label == label } }
+        func toggles() -> [NSSwitch] {
+            view.views(NSSwitch.self).sorted {
+                $0.convert($0.bounds, to: view.host).minY < $1.convert($1.bounds, to: view.host).minY
+            }
+        }
 
-        try await view.wait(for: "Widget information") { showing("About Tasks") }
-        #expect(view.widgetElements().contains { $0.menuName == "Arrange Tasks" })
-        if width >= 600 {
-            // The enabled row's native menu must not stretch its height to the source SVG's 96 pt.
-            let elements = view.widgetElements()
-            let first = try #require(elements.first { $0.label == "About Tasks" }?.frame)
-            let next = try #require(elements.first { $0.label == "About Dependencies" }?.frame)
-            let pitch = abs(first.midY - next.midY)
-            #expect(pitch >= 28 && pitch <= 50)
+        try await view.wait(for: "Widget controls") {
+            toggles().count == WidgetKind.allCases.count &&
+                view.widgetElements().contains { $0.menuName == "Arrange Tasks" }
         }
-        #expect(!showing("Hide Dependencies"))
-        #expect(view.widgetElements().allSatisfy { $0.value != WidgetKind.tasks.detail })
-        try await view.pressWidget("Arrange widgets")
-        try await view.wait(for: "Arrangement help") {
-            view.widgetElements().contains { $0.value.contains("Drag a title") }
-        }
-        try await view.pressWidget("Collapse Tasks")
-        try await view.wait(for: "Folded task widget") { showing("Expand Tasks") && saved().collapsed }
-        try await view.pressWidget("Hide Tasks")
-        try await view.wait(for: "Hidden task widget") { showing("Show Tasks") && saved().hidden }
-        #expect(saved().enabled && !showing("Expand Tasks"))
-        try await view.pressWidget("Show Tasks")
-        try await view.wait(for: "Restored task widget") { showing("Expand Tasks") && saved().visible }
-        #expect(saved().collapsed)
-        try await view.pressWidget("Expand Tasks")
-        try await view.wait(for: "Expanded task widget") { saved() == WidgetItem(.tasks) }
+        let elements = view.widgetElements()
+        #expect(elements.contains { $0.menuName == "Arrange Dependencies" })
+        #expect(!elements.contains { ["widgets-arrange", "widgets-reset"].contains($0.id) })
+        #expect(!elements.contains { $0.value == WidgetKind.tasks.detail })
+        let switches = toggles()
+        let first = switches[0].convert(switches[0].bounds, to: view.host)
+        let next = switches[1].convert(switches[1].bounds, to: view.host)
+        let pitch = abs(first.midY - next.midY)
+        #expect(pitch >= SettingsLayout.rowHeight && pitch <= SettingsLayout.rowHeight + 2)
+        #expect(first.midX == next.midX)
+        #expect(first.midX > width / 2)
+        #expect(switches[0].state == .on)
+        #expect(switches[1].state == .off)
+
+        let point = CGPoint(x: first.midX, y: first.midY)
+        try view.click(point)
+        try await view.wait(for: "Turned off Tasks") { !saved().enabled }
+        try view.click(point)
+        try await view.wait(for: "Restored Tasks") { saved() == WidgetItem(.tasks) }
+    }
+
+    @Test func perWidgetMenusPreserveFoldingAndIndependentBackgroundWork() throws {
+        var model = WidgetLayout()
+        model.enable(.reviewGroups, true)
+        let initial = model[.tasks]
+        let kind = WidgetKind.reviewGroups
+        #expect(model[kind].actions == [.hide, .collapse, .left, .reset])
+        model.apply(.collapse, to: kind)
+        model.apply(.hide, to: kind)
+        #expect(model[kind].enabled && !model[kind].visible && model[kind].collapsed)
+        #expect(model[kind].actions == [.show, .disable, .expand, .left, .reset])
+        model.apply(.left, to: kind)
+        #expect(!model[kind].placement.right)
+        model.apply(.show, to: kind)
+        #expect(model[kind].visible && model[kind].collapsed)
+        model.apply(.expand, to: kind)
+        model.apply(.reset, to: kind)
+        #expect(model[kind].placement == kind.initial && !model[kind].collapsed)
+        model.apply(.hide, to: kind)
+        model.apply(.disable, to: kind)
+        #expect(!model[kind].enabled)
+        model.apply(.show, to: kind) // A stale menu cannot re-enable the subscription.
+        #expect(!model[kind].visible)
+        model.enable(kind, true)
+        #expect(model[kind].visible)
+        #expect(model[.tasks] == initial)
+        let saved = try #require(model.data)
+        #expect(WidgetLayout(data: saved) == model)
     }
 
     @Test(arguments: WidgetKind.allCases)
@@ -143,7 +184,7 @@ private struct HostedBoard: View {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let peer = WidgetBoardPeer()
+        let peer = WidgetBoardPeer(pausedTasks: kind == .tasks)
         let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
         await host.refresh()
         let native = try #require(host.snapshot)
@@ -236,7 +277,15 @@ private struct HostedBoard: View {
         switch kind {
         case .tasks:
             try await waitFor("History · 0")
-            try await view.pressWidget("Details · Shop · Details · Blocked")
+            for (title, state) in [("Launch", "Failed"), ("Dates", "Interrupted")] {
+                let rows = view.widgetElements().filter { $0.role == .button && $0.label == title }
+                let row = try #require(rows.first)
+                #expect(rows.count == 1)
+                let detail = "No project · \(state) · Queue paused"
+                #expect(row.value == detail)
+                #expect(row.help == title + "\n" + detail)
+            }
+            try await view.pressWidget("Details")
             let task = try #require(snapshot.tasks.first { $0.nativeTarget == AgentFixture.target("leaf") })
             try await view.wait(for: "Selected task") { workspace.selected == task.key }
             workspace.sheet = nil
@@ -355,7 +404,7 @@ private struct HostedBoard: View {
             elements.contains { $0.label == name && (value.isEmpty || $0.value.contains(value)) }
         }
         switch kind {
-        case .tasks: return row("Details · Shop · Details · Blocked")
+        case .tasks: return row("Details", "Shop · Blocked · Needs answer")
         case .dependencies: return row("Details needs Launch", "Final prerequisite for one task")
         case .questions: return row("Include tax? From Details in Shop")
         case .decisionHistory: return row("Keep receipts?", "Keep for 30 days.")
@@ -365,7 +414,12 @@ private struct HostedBoard: View {
         case .gitPullRequests: return row("Show pull requests") && !row("Open Changes")
         case .artifacts: return row("Report", "Current assignment") && row("Original", "Earlier assignment")
         case .projects: return row("Shop", "Details is blocked")
-        case .usage: return row("Codex") && row("Main")
+        case .usage:
+            // The provider mark and selection are now one accessible menu.
+            // AppKit exposes either the attributed title or the spoken label.
+            let provider = elements.first { $0.id == "widget-usage-provider" && $0.role == .menuButton }
+            let conversation = elements.first { $0.id == "widget-usage-conversation" && $0.role == .menuButton }
+            return provider?.menuName?.contains("Codex") == true && conversation?.menuName?.contains("Main") == true
         case .performance: return row("CPU") && row("Memory")
         case .notes: return row("Notes", "Review totals")
         case .reviewGroups: return row("Create a review group")

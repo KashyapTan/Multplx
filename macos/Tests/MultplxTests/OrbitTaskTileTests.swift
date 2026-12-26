@@ -157,3 +157,84 @@ struct OrbitTaskTileTests {
         #expect(workspace.sheet == nil)
     }
 }
+
+extension OrbitTaskTileTests {
+    @Test func resizeGridsUseOnlyTheFullNativeRailExtents() throws {
+        for size in [CGSize(width: 656, height: 96), CGSize(width: 1120, height: 600),
+                     CGSize(width: 3000, height: 1500)] {
+            let area = try #require(TaskTileArea(size))
+            let left = area.rail(right: false)
+            let right = area.rail(right: true)
+            #expect(left.minX == 12 && right.maxX == size.width - 12)
+            #expect(left.minY == 12 && right.maxY == size.height - 12)
+            #expect(left.size == right.size && left.width == area.width && left.width <= 480)
+            #expect(right.minX - left.maxX >= 440)
+            for side in [false, true] {
+                for corner in TaskTileCorner.allCases {
+                    let initial = area.fitted(TaskTilePlacement(right: side))
+                    let edit = area.edit(initial, by: CGSize(width: 16, height: -4), corner: corner)
+                    #expect(area.rail(right: side).contains(area.frame(edit)))
+                }
+            }
+        }
+    }
+
+    @Test func resizeFeedbackIsTransientAndCancellationCannotWriteOrResumeOnMouseUp() async throws {
+        let suite = "tile-preview-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: true)
+        let snapshot = try #require(workspace.store.snapshot)
+        let area = try #require(TaskTileArea(size))
+        let rect = area.frame(TaskTilePlacement())
+        let view = HostedView(OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+            .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true),
+                              width: size.width, height: size.height)
+        defer { view.close() }
+        let point = CGPoint(x: rect.maxX - 7, y: rect.minY + 7)
+        let destination = CGPoint(x: point.x + 17, y: point.y - 11)
+        func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        func label() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "widget-resize-size" }
+        }
+        let key = WidgetPreferences.key("preview")
+        for reason in ["cancel", "resign", "escape", "commit"] {
+            view.host.layoutSubtreeIfNeeded()
+            let hit = try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)))
+            hit.mouseDown(with: try event(.leftMouseDown, at: point))
+            hit.mouseDragged(with: try event(.leftMouseDragged, at: destination))
+            try await view.wait(for: "Snapped size preview") { label() != nil }
+            let badge = try #require(label())
+            #expect([badge.value, badge.label].contains("232 by 180 points"))
+            #expect(defaults.data(forKey: key) == nil)
+            switch reason {
+            case "cancel": hit.cancelOperation(nil)
+            case "resign": NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
+            case "escape":
+                let keyDown = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: view.window.windowNumber, context: nil, characters: "\u{1b}",
+                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+                ))
+                NSApplication.shared.sendEvent(keyDown)
+            default: break
+            }
+            if reason != "commit" { try await view.wait(for: "Cancelled before release") { label() == nil } }
+            hit.mouseUp(with: try event(.leftMouseUp, at: destination))
+            try await view.wait(for: "Hidden size preview") { label() == nil }
+            if reason == "commit" {
+                let layout = WidgetLayout(data: try #require(defaults.data(forKey: key)))
+                #expect(layout[.tasks].placement == TaskTilePlacement(width: 232, height: 180))
+            } else {
+                #expect(defaults.data(forKey: key) == nil)
+                #expect(defaults.data(forKey: "orbit.tasks.layout.preview") == nil)
+            }
+        }
+    }
+}

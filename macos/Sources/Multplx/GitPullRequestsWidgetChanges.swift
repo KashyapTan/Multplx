@@ -26,7 +26,7 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Changes").font(.title3.weight(.semibold))
+                Text("Changes").font(.astra(.title3, weight: .semibold))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 AstraIconButton("Refresh changed files", icon: "refresh") {
@@ -51,7 +51,7 @@ import SwiftUI
         AstraScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let project = host.snapshot?.projects.first(where: { $0.id == scope.projectID }) {
-                    Text(verbatim: project.displayName).font(.headline)
+                    Text(verbatim: project.displayName).font(.astra(.headline))
                 }
                 if scope.managed {
                     AstraDisclosure(scope.target.taskID) {
@@ -59,7 +59,7 @@ import SwiftUI
                         LabeledContent("Attempt", value: scope.target.attemptID)
                         LabeledContent("Generation", value: String(scope.target.generation))
                     }
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    .font(.astra(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                     .help("Show assignment details")
                     Picker("Compare", selection: Binding(get: { mode }, set: {
                         comparison = $0
@@ -70,7 +70,7 @@ import SwiftUI
                         }
                     }.disabled(busy)
                 } else {
-                    Text(mode.title).font(.callout)
+                    Text(mode.title).font(.astra(.callout))
                 }
                 if let issue {
                     Text("Refresh needed. \(issue)").foregroundStyle(.orange).textSelection(.enabled)
@@ -99,18 +99,18 @@ import SwiftUI
 
     @ViewBuilder private func overview(_ result: GitObservation) -> some View {
         let data = result.data
-        Text(verbatim: data.branchLabel).font(.callout.weight(.medium)).textSelection(.enabled)
+        Text(verbatim: data.branchLabel).font(.astra(.callout, weight: .medium)).textSelection(.enabled)
         GitRevisions(data: data, full: true)
-        LabeledContent("Working tree", value: data.status).font(.callout)
+        LabeledContent("Working tree", value: data.status).font(.astra(.callout))
         if file == nil && data.tracked > 0 {
             HStack {
-                Text("\(data.fileCount) changed").font(.headline)
+                Text("\(data.fileCount) changed").font(.astra(.headline))
                 GitDelta(plus: data.additions, minus: data.deletions)
             }
-            if data.binary > 0 { Text("Line totals exclude binary files.").font(.caption) }
+            if data.binary > 0 { Text("Line totals exclude binary files.").font(.astra(.caption)) }
         }
         Text("Checked \(result.observed.formatted()). Submodules excluded.")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.astra(.caption)).foregroundStyle(.secondary)
     }
 
     @ViewBuilder private func list(_ data: GitChanges) -> some View {
@@ -127,14 +127,14 @@ import SwiftUI
         }
         if data.untracked > 0 {
             Divider()
-            Text("Untracked files").font(.headline)
+            Text("Untracked files").font(.astra(.headline))
             if data.names.count < data.untracked {
                 Text("Showing the first \(data.names.count) names.").foregroundStyle(.orange)
             }
             ForEach(AstraStringItem.rows(data.names)) { item in
                 let path = item.text
                 HStack(spacing: 6) {
-                    Text(verbatim: fileName(path, distinguishing: names)).font(.callout.monospaced()).textSelection(.enabled)
+                    Text(verbatim: fileName(path, distinguishing: names)).font(.astra(.callout)).textSelection(.enabled)
                     WorkspacePathButton(path: path, actionLabel: "Copy file path")
                 }
             }
@@ -156,7 +156,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 3) {
             if let previous = row.previous {
                 HStack(spacing: 6) {
-                    Text(verbatim: "From " + fileName(previous)).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: "From " + fileName(previous)).font(.astra(.caption)).foregroundStyle(.secondary)
                     WorkspacePathButton(path: previous, actionLabel: "Copy previous file path")
                 }
             }
@@ -182,10 +182,10 @@ import SwiftUI
 
     private func fileLabel(_ row: GitChanges.File, name: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: name).font(.callout.monospaced())
+            Text(verbatim: name).font(.astra(.callout))
             if let plus = row.additions, let minus = row.deletions {
-                GitDelta(plus: plus, minus: minus).font(.caption.weight(.semibold))
-            } else { Text("Binary").font(.caption).foregroundStyle(.secondary) }
+                GitDelta(plus: plus, minus: minus).font(.astra(.caption, weight: .semibold))
+            } else { Text("Binary").font(.astra(.caption)).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 

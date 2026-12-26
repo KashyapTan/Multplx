@@ -45,6 +45,10 @@ struct Server<'a> {
     scope: Option<&'a str>,
     status: Option<&'a str>,
     transport: Option<&'a str>,
+    #[serde(default, deserialize_with = "flag")]
+    enabled: Option<Value>,
+    #[serde(default, deserialize_with = "flag")]
+    restricted: Option<Value>,
     #[serde(borrow)]
     tools: Option<Rows<'a, 32768>>,
 }
@@ -177,11 +181,18 @@ impl Adapter {
                 }
                 tools = Some(projected);
             }
-            servers.push(json!({
+            let mut projected = json!({
                 "name":server.name, "status":server.status,
                 "source":server.source,"scope":server.scope,
                 "transport":server.transport, "tools":tools
-            }));
+            });
+            if let Some(enabled) = server.enabled {
+                projected["enabled"] = enabled;
+            }
+            if let Some(restricted) = server.restricted {
+                projected["restricted"] = restricted;
+            }
+            servers.push(projected);
         }
         let mut compact = json!({"type":"control_response","response":{
             "request_id": body.request_id, "subtype":"success",

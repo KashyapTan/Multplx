@@ -28,28 +28,31 @@ private struct SessionActions: View {
     let agent: NativeAgent
     let writable: Bool
     @Environment(Workspace.self) private var workspace: Workspace?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var replacement: NativeTarget?
     @State private var recovery: NativeTarget?
     @State private var resumeReview: AgentResume?
     @State private var operation: String?
     @State private var failure: String?
 
-    private func perform(_ name: String, _ action: @escaping @MainActor () async throws -> Void) {
+    private func perform(_ name: String, for target: NativeTarget? = nil, _ action: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
         operation = name
         failure = nil
         Task {
             defer { operation = nil }
-            do { try await action() }
-            catch { failure = error.localizedDescription }
+            do {
+                if let target { try await controller.prepareChatAction(target) }
+                try await action()
+            } catch {
+                failure = error.localizedDescription
+            }
         }
     }
 
     private var warning: String? {
         if let problem = controller.problem { return problem }
         if let warning = agent.verificationWarning { return warning }
-        if agent.state == "stopping" || (agent.isSettling && agent.paused) {
+        if (agent.state == "stopping" && !agent.continuingCursorConversation) || (agent.isSettling && agent.paused) {
             return "Waiting for confirmation that this turn stopped."
         }
         if let blocker = agent.reportingBlocker { return blocker }
@@ -61,11 +64,6 @@ private struct SessionActions: View {
     var body: some View {
         let review = writable && workspace != nil ? controller.accountReview(for: agent.target) : nil
         HStack(spacing: 10) {
-            let active = agent.isWorking || (agent.isSettling && !agent.paused && controller.hasLiveSnapshot)
-            if ChatActivityIndicator.shouldShow(active: active,
-                                                 primaryVisible: agent.target.taskID == "main", reduceMotion: reduceMotion) {
-                ChatActivityIndicator()
-            }
             VStack(alignment: .leading, spacing: 3) {
                 if let warning {
                     Text(verbatim: warning).foregroundStyle(.orange)
@@ -78,7 +76,7 @@ private struct SessionActions: View {
                     Text(verbatim: result).foregroundStyle(.secondary)
                 }
             }
-            .font(.callout).lineLimit(3).textSelection(.enabled)
+            .font(.astra(.callout)).lineLimit(3).textSelection(.enabled)
             Spacer(minLength: 0)
             if warning != nil || failure != nil || controller.outcome(for: agent, includeDelivery: false) != nil {
                 AstraIconButton("Check delivery", icon: "refresh") {
@@ -95,35 +93,26 @@ private struct SessionActions: View {
                 .help("Open Models & accounts to review \(review.packageName). Messages stay paused.")
                 .accessibilityIdentifier("chat-review-account-\(review.rawValue)")
             }
-            if writable && controller.canReplaceSession(agent.target) &&
+            if writable && controller.canDisplayReplacement(agent.target) &&
                 (review == nil || controller.snapshot?.providers.first(where: { $0.id == agent.provider })?.executionHold == .restoreSession) {
-                Button("New session…") { replacement = agent.target }
+                Button("Reset provider context…") { replacement = agent.target }
                     .help("Keep this conversation and its queue while replacing the provider session.")
                     .accessibilityIdentifier("chat-replace-session")
             }
             if agent.offersRecovery && writable {
                 Button("Recover conversation…") { recovery = agent.target }
-                    .disabled(!controller.canReconcile(agent.target))
+                    .disabled(!controller.canDisplayRecovery(agent.target))
                     .accessibilityIdentifier("chat-recover")
-            } else if agent.canInterrupt {
-                Button {
-                    perform("Stopping turn…") { try await controller.stop(agent.target) }
-                } label: {
-                    AstraLabel("Stop turn", icon: "stop")
-                }
-                .disabled(!writable || !controller.canDisplayStop(agent.target))
-                .help("Stop this turn and pause this conversation’s queue. Other agents continue.")
-                .accessibilityIdentifier("chat-stop")
             } else if review == nil && agent.canResumeQueue {
                 let intent = AgentResume(agent.target, in: controller.snapshot)
                 Button {
                     guard let intent else { return }
                     if intent.review != nil { resumeReview = intent }
-                    else { perform("Resuming queue…") { try await controller.resume(intent.target, reviewed: intent) } }
+                    else { perform("Resuming queue…", for: intent.target) { try await controller.resume(intent.target, reviewed: intent) } }
                 } label: {
                     AstraLabel("Resume queue", icon: "play")
                 }
-                .disabled(!writable || intent == nil || !controller.canManageQueue(agent.target))
+                .disabled(!writable || intent == nil || !controller.canDisplayQueueManagement(agent.target))
                 .accessibilityIdentifier("chat-resume")
             }
         }
@@ -132,27 +121,27 @@ private struct SessionActions: View {
         .disabled(operation != nil)
         .buttonStyle(AstraButtonStyle())
         .padding(.bottom, 8)
-        .alert("Resume saved work?", isPresented: Binding(presenting: $resumeReview),
+        .astraAlert("Resume saved work?", isPresented: Binding(presenting: $resumeReview),
                presenting: resumeReview) { intent in
-            Button("Resume queue") { perform("Resuming queue…") { try await controller.resume(intent.target, reviewed: intent) } }
+            Button("Resume queue") { perform("Resuming queue…", for: intent.target) { try await controller.resume(intent.target, reviewed: intent) } }
                 .disabled(!writable || intent != AgentResume(agent.target, in: controller.snapshot))
             Button("Cancel", role: .cancel) {}
         } message: { intent in
             Text(verbatim: intent.review ?? "")
         }
-        .alert("Replace the saved session?", isPresented: Binding(presenting: $replacement),
+        .astraAlert("Reset the provider context?", isPresented: Binding(presenting: $replacement),
                presenting: replacement) { target in
-            Button("New session") { perform("Replacing session…") { try await controller.replaceSession(target) } }
-                .disabled(!writable || target != agent.target || !controller.canReplaceSession(target))
+            Button("Reset provider context") { perform("Resetting provider context…", for: target) { try await controller.replaceSession(target) } }
+                .disabled(!writable || target != agent.target || !controller.canDisplayReplacement(target))
                 .accessibilityIdentifier("chat-confirm-replacement")
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This conversation will stop using its previous provider session. The history stays on this Mac and will not be replayed. Messages stay paused for review with the original provider and account.")
         }
-        .alert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
+        .astraAlert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
                presenting: recovery) { target in
-            Button("Verify and recover") { perform("Checking previous session…") { try await controller.reconcile(target) } }
-                .disabled(!writable || target != agent.target || !controller.canReconcile(target))
+            Button("Verify and recover") { perform("Checking previous session…", for: target) { try await controller.reconcile(target) } }
+                .disabled(!writable || target != agent.target || !controller.canDisplayRecovery(target))
                 .accessibilityIdentifier("chat-confirm-recovery")
             Button("Cancel", role: .cancel) {}
         } message: { _ in

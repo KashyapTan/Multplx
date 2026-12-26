@@ -402,13 +402,13 @@ fn four_workers_share_cli_profile() {
     assert!(account.as_str().unwrap().starts_with("cli:"));
     assert!(lab.inputs().is_empty());
 
-    // Chat owns one slot. A fourth worker must wait at four total slots
-    // and run at five without editing the provider's own agent settings.
-    let resize = |expected: u16, limit: u16| {
+    // A fourth worker waits at three background slots and runs at four
+    // without editing the provider's own agent settings.
+    let resize = |expected: usize, limit: usize| {
         json!({"op":"settings",
         "action":{"kind":"save_concurrency","expected":expected,"limit":limit}})
     };
-    host.main(resize(multplx_host::protocol::DEFAULT_ACTIVE_TURNS, 4));
+    host.main(resize(multplx_host::protocol::DEFAULT_ACTIVE_TURNS, 3));
     let items = (0..4)
         .map(|i| {
             let id = format!("worker{i}");
@@ -432,10 +432,10 @@ fn four_workers_share_cli_profile() {
         waiting["reason"]
             .as_str()
             .unwrap()
-            .contains("reserved for main Chat")
+            .contains("background agent slot")
     );
     assert_eq!(lab.inputs().len(), 3);
-    host.main(resize(4, 5));
+    host.main(resize(3, 4));
     let peak = host.until(|s| {
         s["agents"]
             .as_array()
@@ -448,7 +448,7 @@ fn four_workers_share_cli_profile() {
     let slots = host.ask(json!({"op":"settings","target":main_target(&peak),
         "action":{"kind":"concurrency"}}));
     assert_eq!(slots["value"]["active"], 4);
-    assert_eq!(slots["value"]["limit"], 5);
+    assert_eq!(slots["value"]["limit"], 4);
     let events = lab.events();
     assert!(!events.iter().any(|e| e["event"] == "terminal"));
     let mut sessions = BTreeSet::new();

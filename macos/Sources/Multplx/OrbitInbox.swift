@@ -11,137 +11,131 @@ extension NativeEventCounts {
 
 struct OrbitInboxButton: View {
     let workspace: Workspace
-    @State private var hovering = false
-
     var body: some View {
         let counts = workspace.activityCounts
-        let summary = workspace.host.hasLiveSnapshot
-            ? counts.inboxSummary
-            : "Reconnect to check activity"
-        Button {
-            workspace.inbox.routeKey = nil
-            workspace.showInbox()
-        } label: {
-            HStack(spacing: 2) {
-                symbol("circle-question-mark", count: counts.questions)
-                symbol("shield-check", count: counts.approvals)
-                symbol("circle-check", count: counts.results)
-            }
-            .padding(.horizontal, 7).frame(height: 32)
-            .background(hovering ? AstraStyle.selection : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AstraStyle.line))
-            .contentShape(Rectangle())
+        let summary = workspace.host.hasLiveSnapshot ? counts.inboxSummary : "Reconnect to check activity"
+        HStack(spacing: 2) {
+            shortcut(.question, icon: "circle-question-mark", count: counts.questions, summary: summary,
+                     id: "orbit-inbox-questions")
+            shortcut(.permission, icon: "shield-check", count: counts.approvals, summary: summary,
+                     id: "orbit-inbox-approvals")
+            shortcut(.all, icon: "circle-check", count: counts.results, summary: summary,
+                     id: "orbit-inbox-button")
         }
-        .buttonStyle(.plain).onHover { hovering = $0 }
-        .accessibilityLabel("Inbox").accessibilityValue(summary)
-        .help("Inbox · " + summary)
-        .accessibilityIdentifier("orbit-inbox-button")
+        .padding(.horizontal, 7).frame(height: 32)
+        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit-inbox-shortcuts")
     }
 
-    private func symbol(_ name: String, count: Int) -> some View {
-        AstraIcon(name, size: 16)
-            .frame(width: 31, height: 25)
-            .overlay(alignment: .topTrailing) {
-                if count > 0 {
-                    Text(count > 99 ? "99+" : String(count))
-                        .font(.system(size: 8, weight: .bold).monospacedDigit())
-                        .foregroundStyle(AstraStyle.base).padding(.horizontal, 3).frame(minHeight: 11)
-                        .background(AstraStyle.text, in: Capsule())
-                        .overlay(Capsule().stroke(AstraStyle.base, lineWidth: 1))
-                        .fixedSize().offset(x: 1, y: -1)
+    private func shortcut(_ category: InboxCategory, icon: String, count: Int, summary: String, id: String) -> some View {
+        Button {
+            workspace.inbox.routeKey = category.filter.map { "inbox-" + $0 + ":" }
+            workspace.showInbox()
+        } label: {
+            AstraIcon(icon, size: 16)
+                .frame(width: 31, height: 26)
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Circle().fill(AstraStyle.text).frame(width: 5, height: 5)
+                            .overlay(Circle().stroke(AstraStyle.base, lineWidth: 1))
+                            .offset(x: -2, y: 1)
+                    }
                 }
-            }
-            .accessibilityHidden(true)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).astraSelection(false)
+        .accessibilityLabel(Text(verbatim: category == .all ? "Inbox" : category.title))
+        .accessibilityValue(Text(verbatim: summary))
+        .help(Text(verbatim: category.title + " · " + summary))
+        .accessibilityIdentifier(id)
     }
 }
 
 struct OrbitInbox: View {
     let workspace: Workspace
-    var restoreStatusItem: () -> String = { "" }
-    private struct ApprovedControl: Identifiable {
-        let id = UUID()
-        let action: ApplicationHandoff
-    }
+    var maximumHeight: CGFloat = .infinity
     @Environment(\.dismiss) private var dismiss
     @State private var category = InboxCategory.all
     @State private var search = ""
     @State private var backdrop: InboxBackdrop?
     @State private var restoring = false
+    @State private var earlier: NativeEventFeed.EarlierActivity?
+    @State private var earlierFailed = false
     @State private var selection: InboxSelection?
     @State private var lastRow: String?
     @State private var modelReview: ModelReview?
-    @State private var handoff: ApplicationHandoff?
-    @State private var control: ApprovedControl?
+    @State private var headerHeight: CGFloat = 65
+    @State private var listHeight: CGFloat = 120
+    @State private var returning: InboxSettingsReturn?
     @FocusState private var focusedRow: String?
     @State private var issue: String?
     @State private var marking = Set<String>()
 
     private var feed: NativeEventFeed { workspace.host.events }
 
+    private var childOpen: Bool { modelReview != nil }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Inbox").font(.system(size: 18, weight: .semibold))
-                Spacer()
-                if feed.isLoading && !feed.hasPage { ProgressView().controlSize(.small) }
-                AstraIconButton("Close Inbox", icon: "x") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(selection != nil || modelReview != nil || control != nil)
-                    .accessibilityIdentifier("orbit-inbox-close")
+            VStack(spacing: 0) {
+                header
+                Divider()
+                messages
             }
-            .padding(.horizontal, 24).frame(height: 64)
-            Divider()
-            GeometryReader { proxy in
-                VStack(alignment: .leading, spacing: 12) {
-                    if let problem = workspace.host.problem ?? feed.problem {
-                        HStack {
-                            Text(verbatim: problem.message).foregroundStyle(.secondary).textSelection(.enabled)
-                            AstraIconButton("Retry", icon: "retry") {
-                                Task {
-                                    if !workspace.host.isReady { await workspace.host.refresh() }
-                                    await feed.refresh(category: category.filter)
-                                }
-                            }
-                        }
-                    } else if !feed.hasPage || !workspace.host.hasLiveSnapshot {
-                        Text(feed.isLoading ? "Checking activity…" : "Waiting for the workspace…")
-                            .foregroundStyle(.secondary)
-                    }
-                    if let issue {
-                        Text(verbatim: issue).textSelection(.enabled).foregroundStyle(.orange)
-                    }
-                    list(compact: proxy.size.width < 620)
-                }
-                .padding(.horizontal, max(14, min(54, (proxy.size.width - 540) / 5)))
-                .padding(.vertical, 18)
-                .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .topLeading)
-                .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
+                headerHeight = height
             }
+            list
         }
+        // Both NSHostingView and attached sheets can keep the first scroll
+        // proposal after a read. Always require the measured height, bounded
+        // by the window when one is supplied. Only the list scrolls.
+        .frame(height: min(maximumHeight, headerHeight + listHeight))
+        .font(.astra(.body))
         .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         .accessibilityElement(children: .contain).accessibilityIdentifier("orbit-inbox")
-        .sheet(item: $selection, onDismiss: finishDetail) { selected in
-            detail(selected)
+        .astraModalClose(disabled: childOpen)
+        .onChange(of: InboxScope(workspace.host.snapshot)) { old, _ in
+            guard old != nil else { return }
+            select(.all)
+            search = ""
+            modelReview = nil
         }
         .modelRequestSheet(decisions: workspace.chat.modelDecisions, selection: $modelReview, onDismiss: finishDetail)
         .onChange(of: modelReview?.request.id) { _, key in
             if let key {
+                selection = nil
+                feed.pin(nil)
                 lastRow = "model-" + key
-                backdrop = InboxBackdrop(workspace: workspace)
+                backdrop = InboxBackdrop(workspace: workspace, lazy: projection().usesLazyRows)
             }
         }
-        .sheet(item: $control) { approved in
-            RuntimeSetup(workspace: workspace, restoreStatusItem: restoreStatusItem,
-                         section: .preferences, approvedAction: approved.action)
+        .onAppear {
+            guard let saved = workspace.inbox.takeSettingsReturn(in: workspace) else { return }
+            category = saved.category
+            search = saved.search
+            returning = saved
+            restoreList()
         }
         .onChange(of: workspace.inbox.routeKey, initial: true) { _, route in
             guard let route, let destination = InboxCategory(route: route) else { return }
-            guard selection == nil, modelReview == nil else { return }
+            guard !childOpen else { return }
+            returning = nil
+            if selection != nil { collapse() }
+            search = ""
             category = destination
             if destination == .result || route.hasSuffix(":") { workspace.inbox.routeKey = nil }
             else { followNotice() }
         }
-        .onChange(of: feed.rows) { _, _ in followNotice() }
+        .onChange(of: feed.rows) { _, _ in
+            if let selected = selection, feed.isCurrent, selected.displayed(in: feed) == nil {
+                collapse()
+            }
+            followNotice()
+        }
         .onChange(of: feed.isCurrent) { _, current in
             if current { followNotice() }
             restoreList()
@@ -150,9 +144,9 @@ struct OrbitInbox: View {
             if problem != nil { restoreList() }
         }
         .task(id: restoring) {
-            guard restoring, let backdrop else { return }
+            guard restoring, let depth = returning?.depth ?? backdrop?.rows.count else { return }
             defer { restoring = false }
-            while !Task.isCancelled, feed.hasMore, feed.rows.count < backdrop.rows.count {
+            while !Task.isCancelled, feed.hasMore, feed.rows.count < depth {
                 await feed.loadMore()
             }
             if !Task.isCancelled { restoreList() }
@@ -164,125 +158,209 @@ struct OrbitInbox: View {
         .task(id: category) { await feed.follow(category: category.filter) }
     }
 
-    private func projection(_ retained: InboxBackdrop?) -> InboxListProjection {
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text("Inbox").font(.astra(.title3, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            AstraRefreshIndicator(refreshing: feed.isLoading && !feed.hasPage, label: "Checking activity…")
+            TaskSearchField(prompt: "Search Inbox", text: Binding(get: { search }, set: { value in
+                // The field can write back its existing value on focus changes.
+                // Never unmount the reply editor as it receives the click.
+                guard value != search else { return }
+                search = value
+                let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let row = selection?.displayed(in: feed),
+                   query.isEmpty || row.matches(query, in: workspace.host.snapshot) { return }
+                // Filtering out the pin must leave keyboard focus in Search.
+                select(category)
+            }), id: "orbit-inbox-search")
+            .frame(maxWidth: 200)
+            Picker("Inbox category", selection: Binding(get: { category }, set: { select($0) })) {
+                ForEach(InboxCategory.allCases) { Text($0.title).font(.astra(.body)).tag($0) }
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize().frame(minWidth: 112)
+            .focused($focusedRow, equals: "inbox-category")
+            .accessibilityIdentifier("orbit-inbox-category")
+            AstraIconButton("Close Inbox", icon: "x") { dismiss() }
+                .keyboardShortcut(.cancelAction).disabled(childOpen)
+                .accessibilityIdentifier("orbit-inbox-close")
+        }
+        .padding(.horizontal, 20).frame(minHeight: 64)
+    }
+
+    @ViewBuilder private var messages: some View {
+        if let problem = workspace.host.problem ?? feed.problem {
+            HStack {
+                Text(verbatim: problem.message).textSelection(.enabled)
+                AstraIconButton("Retry", icon: "retry") {
+                    Task {
+                        if !workspace.host.isReady { await workspace.host.refresh() }
+                        await feed.refresh(category: category.filter)
+                    }
+                }
+            }.padding(12)
+        } else if let issue {
+            Text(verbatim: issue).textSelection(.enabled).foregroundStyle(.orange).padding(12)
+        } else if workspace.inbox.routeKey != nil && feed.hasPage {
+            Text(feed.hasEarlierPage ? "Load earlier requests to find this notice." : "This request has changed or closed.")
+                .foregroundStyle(.secondary).padding(12)
+        }
+    }
+
+    private func projection(_ retained: InboxBackdrop? = nil) -> InboxListProjection {
         let snapshot = workspace.host.snapshot
-        return InboxListProjection(category: category, search: search, rows: retained?.rows ?? feed.rows,
+        var rows = retained?.rows ?? feed.rows
+        // Refresh caps the head at 100. A reviewed item may be much older.
+        // Show its freshly projected pin once, in chronological position.
+        if retained == nil, let pin = selection?.displayed(in: feed),
+           !rows.contains(where: { $0.id == pin.id }) {
+            rows.append(pin)
+        }
+        return InboxListProjection(category: category, search: search, rows: rows,
                                    requests: retained?.requests ?? snapshot?.modelRequests ?? [], snapshot: snapshot)
     }
 
-    @ViewBuilder private func list(compact: Bool) -> some View {
-        let content = projection(backdrop?.matches(workspace.host.snapshot) == true ? backdrop : nil)
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requests = content.requests
-        let groups = content.groups
-        let indices = workspace.store.snapshot.map { GraphModel($0).orbitIndices } ?? [:]
-        HStack {
-            if workspace.inbox.routeKey != nil && feed.hasPage {
-                Text(feed.hasEarlierPage ? "Load earlier requests to find this notice." : "This request has changed or closed.")
-                    .foregroundStyle(.secondary)
-            }
-            if workspace.inbox.routeKey == nil {
-                TaskSearchField(prompt: "Search loaded items", text: $search, id: "orbit-inbox-search")
-                    .frame(maxWidth: 300)
-            }
-            if category == .all && feed.hasEarlierPage {
-                let earlier = InboxCategory.earlier(in: feed.rows, counts: feed.counts)
-                if !earlier.isEmpty {
-                    Menu("Earlier items") {
-                        ForEach(earlier) { destination in
-                            Button(destination.title) { select(destination) }
-                        }
-                    }.fixedSize()
-                }
-            }
-            Spacer()
-            Picker("Inbox category", selection: Binding(get: { category }, set: { select($0) })) {
-                ForEach(InboxCategory.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.menu).labelsHidden().frame(width: 120)
-            .focused($focusedRow, equals: "inbox-category")
-            .accessibilityIdentifier("orbit-inbox-category")
+    // A short feed sizes the sheet to its contents. Measure all its rows,
+    // including controls inserted below an already visible request. A lazy
+    // stack's initial height estimate can otherwise clip those controls.
+    // Keep the stack stable while reviewing a proposal or editing a reply.
+    @ViewBuilder private func rows<Content: View>(_ projection: InboxListProjection,
+                                                 @ViewBuilder content: () -> Content) -> some View {
+        if backdrop?.lazy ?? projection.usesLazyRows {
+            LazyVStack(alignment: .leading, spacing: 0, content: content)
+        } else {
+            VStack(alignment: .leading, spacing: 0, content: content)
         }
-        Group {
-            AstraScrollView(gutter: .reserved) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(requests) { request in
-                        ModelRequestButton(request: request, controller: workspace.chat)
-                            .disabled(workspace.demo).padding(.bottom, 8)
-                            .focused($focusedRow, equals: "model-" + request.id)
-                    }
-                    if requests.isEmpty && groups.isEmpty && feed.hasPage {
-                        Text(!query.isEmpty ? "No matches in loaded items."
-                             : feed.hasEarlierPage ? "No inbox items on this page."
-                             : category == .all ? "No activity yet." : "No \(category.title.lowercased()) yet.")
-                            .foregroundStyle(.secondary).padding(.vertical, 24)
-                            .accessibilityIdentifier("orbit-inbox-empty")
-                    }
-                    ForEach(groups, id: \.category) { group in
-                        Text(group.category.title).font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-                            .padding(.top, 18).padding(.bottom, 6)
-                        ForEach(InboxBatch.group(group.rows)) { batch in
-                            row(batch.latest, compact: compact, indices: indices)
-                            if !batch.earlier.isEmpty {
-                                let count = batch.earlier.count
-                                DisclosureGroup(count == 1 ? "1 earlier update" : "\(count) earlier updates") {
-                                    ForEach(batch.earlier) { row($0, compact: compact, indices: indices) }
-                                }
-                                .accessibilityElement(children: .contain)
-                                .accessibilityIdentifier("orbit-inbox-earlier-\(batch.latest.id)")
-                                .padding(.leading, 36).font(.callout)
-                            }
+    }
+
+    private var list: some View {
+        let content = projection()
+        let indices = workspace.store.snapshot.map { GraphModel($0).orbitIndices } ?? [:]
+        return ScrollViewReader { reader in
+            AstraScrollView(gutter: .padded(trailing: 12)) {
+                rows(content) {
+                    if content.entries.isEmpty { emptyState }
+                    ForEach(content.entries) { item in
+                        switch item {
+                        case .event(let event):
+                            row(event, indices: indices)
+                        case .model(let request):
+                            ModelRequestButton(request: request, controller: workspace.chat, inbox: true)
+                                .disabled(workspace.demo).padding(.vertical, 8)
+                                .focused($focusedRow, equals: item.id)
                         }
                     }
                     if feed.hasEarlierPage {
-                        Button("Load earlier activity") {
-                            guard feed.hasMore else { return }
-                            Task { await feed.loadMore() }
+                        let request = feed.earlierActivity(category: category.filter)
+                        if earlierFailed && feed.problem == nil {
+                            Text("Couldn’t load earlier activity. Try again.").foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity).accessibilityIdentifier("orbit-inbox-more-error")
                         }
-                        .buttonStyle(AstraButtonStyle())
-                        .disabled(!workspace.host.hasLiveSnapshot || feed.problem != nil)
+                        Button("Load earlier activity") {
+                            guard earlier == nil else { return }
+                            earlierFailed = false
+                            earlier = request
+                        }
+                        .buttonStyle(AstraButtonStyle()).disabled(request == nil)
                         .accessibilityIdentifier("orbit-inbox-more")
-                        .frame(maxWidth: .infinity).padding(.vertical, 20)
+                        .frame(maxWidth: .infinity).padding(.vertical, 16)
                     }
                 }
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
+                    listHeight = max(90, min(680, height))
+                }
             }
-            .id(category)
+            .frame(idealHeight: listHeight, maxHeight: listHeight)
+            .onChange(of: selection?.event.id) { _, id in
+                if let id { reader.scrollTo(id) }
+            }
             .disabled(restoring)
+            .task(id: earlier) {
+                guard let request = earlier else { return }
+                let anchor = content.entries.last?.id
+                let succeeded = await feed.loadEarlierActivity(request)
+                guard !Task.isCancelled, earlier == request else { return }
+                earlier = nil
+                earlierFailed = !succeeded
+                if succeeded, let anchor, request.needsScrollRestore(at: workspace.host.snapshot?.cursor) {
+                    reader.scrollTo(anchor, anchor: .bottom)
+                }
+            }
             .task(id: feed.rows.first?.id) {
                 // Look past a bounded run of private activity (for example,
                 // a large batch of assignments). Longer histories stay paged.
                 for _ in 0..<2 {
                     guard !Task.isCancelled, backdrop == nil, feed.hasMore, !feed.isLoading,
-                          category.groups(in: feed.rows, snapshot: workspace.host.snapshot).isEmpty else { break }
+                          projection().entries.isEmpty, search.isEmpty else { break }
                     await feed.loadMore()
                 }
             }
         }
     }
 
+    private var emptyState: some View {
+        let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Text(!feed.hasPage ? "Waiting for the workspace…"
+                    : searching ? "No matches in loaded items."
+                    : feed.hasEarlierPage ? "No inbox items on this page."
+                    : category == .all ? "No activity yet." : "No \(category.title.lowercased()) yet.")
+            .foregroundStyle(AstraStyle.muted).padding(.vertical, 30)
+            .frame(maxWidth: .infinity).accessibilityIdentifier("orbit-inbox-empty")
+    }
+
     private func select(_ value: InboxCategory) {
+        earlier = nil
+        earlierFailed = false
         workspace.inbox.routeKey = nil
+        selection = nil
+        feed.pin(nil)
         lastRow = nil
+        returning = nil
         backdrop = nil
         restoring = false
         issue = nil
         category = value
     }
 
-    private func row(_ event: NativeEvent, compact: Bool, indices: [String: Int]) -> some View {
-        let key = event.origin.taskID == "main" ? GraphModel.rootID : PortfolioTask.key(for: event.origin)
-        let available = workspace.host.hasLiveSnapshot && feed.problem == nil
+    private func row(_ event: NativeEvent, indices: [String: Int]) -> some View {
+        let sender = event.chatTarget(in: workspace.host.snapshot) ?? event.origin
+        let key = sender.taskID == "main" ? GraphModel.rootID : PortfolioTask.key(for: sender)
         let source = event.source(in: workspace.host.snapshot)
+        let selected = selection.flatMap { $0.matches(event) ? $0 : nil }
         return InboxRow(event: event, source: event.applicationAction?.actor ?? source?.name ?? event.origin.taskID,
-                        preview: CodexPermissionReview(event, provider: source?.provider)?.preview ?? event.text,
-                        index: indices[key], compact: compact,
-                        actionable: available && (feed.displayedQuestion(for: event) != nil
-                            || (event.applicationAction != nil && event.status == "pending")),
-                        mayMark: available, marking: marking.contains(event.id),
-                        open: { open(event) }, acknowledge: { mark(event, true) }, focused: $focusedRow)
-            .id(event.id)
+                        preview: CodexPermissionReview(event, provider: source?.provider)?.preview ?? event.message(expanded: false),
+                        index: indices[key], expanded: selected != nil, focused: $focusedRow,
+                        open: { if selected == nil { open(event) } else { collapse() } }) {
+            if let selected {
+                OrbitInboxDetail(workspace: workspace, selection: selected, busy: marking.contains(event.id),
+                                 mark: { mark($0, $1) }, resolved: { action in
+                    guard selection?.id == selected.id, let action else { return }
+                    switch action {
+                    case .recenter: workspace.recenter()
+                    case .session(let target): _ = workspace.showAgent(target)
+                    default:
+                        if workspace.sheet?.isSettings == true {
+                            dismiss()
+                        } else {
+                            guard workspace.sheet?.id == WorkspaceSheet.activity.id else { return }
+                            workspace.inbox.rememberSettingsReturn(event, category: category, search: search,
+                                                                   depth: backdrop?.rows.count ?? feed.rows.count,
+                                                                   in: workspace)
+                        }
+                        workspace.showApprovedSettings(action)
+                    }
+                })
+            }
+        }
+    }
+
+    private func collapse() {
+        selection = nil
+        feed.pin(nil)
+        issue = nil
+        restoreList()
     }
 
     private func followNotice() {
@@ -297,38 +375,24 @@ struct OrbitInbox: View {
         }
     }
 
-    private func detail(_ selected: InboxSelection) -> some View {
-        let viewport = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1024, height: 672)
-        let scale = workspace.zoom.scale
-        return VStack(spacing: 0) {
-            HStack {
-                Text(selected.event.detailTitle).font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                AstraIconButton("Close details", icon: "x") { selection = nil }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("orbit-inbox-detail-close")
-            }
-            .frame(height: 54)
-            Divider()
-            if let issue { Text(verbatim: issue).foregroundStyle(.orange).textSelection(.enabled) }
-            OrbitInboxDetail(workspace: workspace, selection: selected, busy: marking.contains(selected.event.id),
-                             mark: { mark($0, $1) }, resolved: { action in
-                guard selection?.id == selected.id else { return }
-                handoff = action
-                selection = nil
-            })
-        }
-        .padding(.horizontal, 22).padding(.bottom, 12)
-        .frame(width: min(680, viewport.width * 0.85 / scale), height: min(590, viewport.height * 0.82 / scale))
-        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
-        .workspaceScale(scale)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("orbit-inbox-detail")
-    }
-
     // A reprojected head is capped at 100 rows. Restore only the pages
     // already reached, after closing the detail, against the current cursor.
     private func restoreList() {
-        guard let backdrop, selection == nil, modelReview == nil else { return }
+        guard selection == nil, modelReview == nil else { return }
+        if let returning {
+            guard feed.isCurrent else { return }
+            if feed.hasMore && feed.rows.count < returning.depth {
+                restoring = true
+                return
+            }
+            self.returning = nil
+            if let item = feed.rows.first(where: returning.matches) {
+                open(item)
+                focusedRow = item.id
+            }
+            return
+        }
+        guard let backdrop else { return }
         if backdrop.matches(workspace.host.snapshot), feed.problem == nil {
             guard !feed.isLoading else { return }
             if feed.hasMore, feed.rows.count < backdrop.rows.count {
@@ -343,14 +407,6 @@ struct OrbitInbox: View {
     private func finishDetail() {
         feed.pin(nil)
         restoreList()
-        if let action = handoff {
-            handoff = nil
-            switch action {
-            case .recenter: workspace.recenter()
-            case .session(let target): _ = workspace.showAgent(target)
-            default: control = ApprovedControl(action: action)
-            }
-        }
         if let key = workspace.inbox.routeKey, let destination = InboxCategory(route: key) {
             category = destination
             if destination == .result || key.hasSuffix(":") { workspace.inbox.routeKey = nil }
@@ -359,10 +415,11 @@ struct OrbitInbox: View {
     }
 
     private func open(_ event: NativeEvent) {
+        returning = nil
         workspace.inbox.routeKey = nil
         issue = nil
         lastRow = event.id
-        backdrop = InboxBackdrop(workspace: workspace)
+        if backdrop == nil { backdrop = InboxBackdrop(workspace: workspace, lazy: projection().usesLazyRows) }
         // A read receipt advances the cursor. Bind the original fact before
         // that write so the next page can revalidate it at any list depth.
         feed.pin(event)
@@ -371,116 +428,112 @@ struct OrbitInbox: View {
     }
 
     private func mark(_ event: NativeEvent, _ acknowledge: Bool, automatic: Bool = false) {
-        guard feed.isCurrent, selection.map({ $0.current(in: feed) == event }) ?? feed.rows.contains(event) else {
-            if !automatic { issue = "Activity is updating. Check this item and try again." }
-            return
-        }
-        guard marking.insert(event.id).inserted else { return }
+        guard let reviewed = selection, reviewed.matches(event),
+              marking.insert(event.id).inserted else { return }
         issue = nil
         Task {
             defer { marking.remove(event.id) }
-            // A cursor change can preempt an automatic read before dispatch.
-            // Leave Mark read available. Do not queue a retry or report a
-            // delivery failure for a receipt we never sent.
-            if automatic, selection?.current(in: feed) != event { return }
+            guard await feed.readyPage(for: event), selection?.id == reviewed.id,
+                  reviewed.current(in: feed) == event else {
+                if !automatic && selection?.id == reviewed.id {
+                    issue = "Activity is updating. Check this item and try again."
+                }
+                return
+            }
             do {
                 if acknowledge { try await feed.acknowledge(event) }
                 else { try await feed.markRead(event) }
             } catch {
-                issue = "The inbox change is unconfirmed. " + error.localizedDescription
+                if selection?.id == reviewed.id {
+                    issue = "The inbox change is unconfirmed. " + error.localizedDescription
+                }
             }
         }
     }
 }
 
-/// A display-only copy keeps the underlying scroll view, row identities
-/// and disclosures mounted. It never authorizes a command.
+/// Restore the previous scroll depth and keyboard focus after collapsing
+/// a deep pin. Saved rows never authorize a command.
 private struct InboxBackdrop {
-    let home, owner: String
+    let scope: InboxScope
     let rows: [NativeEvent]
     let requests: [NativeModelRequest]
+    let lazy: Bool
 
-    @MainActor init?(workspace: Workspace) {
-        guard let snapshot = workspace.host.snapshot else { return nil }
-        home = snapshot.homeID
-        owner = snapshot.ownerID
+    @MainActor init?(workspace: Workspace, lazy: Bool) {
+        guard let snapshot = workspace.host.snapshot, let current = InboxScope(snapshot) else { return nil }
+        scope = current
+        self.lazy = lazy
         rows = workspace.host.events.rows
         requests = snapshot.modelRequests
     }
 
     func matches(_ snapshot: NativeHostSnapshot?) -> Bool {
-        home == snapshot?.homeID && owner == snapshot?.ownerID
+        scope == InboxScope(snapshot)
     }
 }
 
-private struct InboxRow: View {
+private extension InboxListProjection {
+    /// The host returns at most 100 events in a refreshed head page.
+    var usesLazyRows: Bool { entries.count > 100 }
+}
+
+private struct InboxRow<Detail: View>: View {
     let event: NativeEvent
     let source: String
     let preview: String
     let index: Int?
-    let compact, actionable, mayMark, marking: Bool
-    let open, acknowledge: () -> Void
+    let expanded: Bool
     let focused: FocusState<String?>.Binding
+    let open: () -> Void
+    @ViewBuilder let detail: () -> Detail
     @State private var hovering = false
 
-    private var verb: String {
-        if actionable { return event.category == "question" ? "Answer" : "Review" }
-        return event.category == "result" ? "Review" : "View"
+    private var label: String {
+        [source, preview, event.inboxLabel, event.inboxDate?.formatted()].compactMap { $0 }.joined(separator: ", ")
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             Button(action: open) {
-                HStack(spacing: 14) {
-                    if let index { OrbitAvatar(index: index, size: 28) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(verbatim: source).fontWeight(.semibold).lineLimit(1)
-                            Text(verbatim: event.inboxStatus).foregroundStyle(.secondary).lineLimit(1)
-                            if actionable || (event.category == "result" && event.inboxPriority) {
-                                Circle().frame(width: 5, height: 5).accessibilityLabel("Needs review")
-                            }
-                        }.font(.system(size: 13))
-                        Text(verbatim: preview).font(.system(size: 15)).lineLimit(compact ? 3 : 2)
-                        if compact { timestamp }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    if !compact { timestamp }
-                    if actionable {
-                        Text(verb).font(.system(size: 13)).frame(width: 72, height: 30)
-                            .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
-                    } else if event.category != "update" {
-                        AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
-                            .frame(width: 28)
+                HStack(alignment: .top, spacing: 14) {
+                    Group {
+                        if let index { OrbitAvatar(index: index, size: 24) }
+                        else { AstraAvatar(role: "worker", id: event.origin.conversationID, size: 24) }
                     }
+                    .frame(width: 34, height: 34)
+                    .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line))
+                    .frame(height: expanded ? 22 : 34, alignment: .top)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: source).font(.astra(.body, weight: .semibold)).lineLimit(expanded ? nil : 1)
+                        if !expanded {
+                            Text(verbatim: preview).font(.astra(.body)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                            InboxTime(event: event)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: event.inboxGlyph)
+                        .font(.system(size: 16)).foregroundStyle(AstraStyle.muted)
+                        .frame(width: 26, height: 22).help(event.inboxLabel)
+                        .accessibilityLabel(Text(verbatim: event.inboxLabel))
                 }
+                .padding(.top, 14).padding(.bottom, expanded ? 0 : 14)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).multilineTextAlignment(.leading)
             .focused(focused, equals: event.id)
-            .help("\(verb) · \(source)")
-            .accessibilityHint(verb)
+            .accessibilityLabel(Text(verbatim: label))
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(expanded ? "Collapse details" : "Show details")
             .accessibilityIdentifier("orbit-inbox-row-\(event.category)-\(event.id)")
-            if event.category == "update" {
-                if marking {
-                    ProgressView().controlSize(.small).frame(width: 28, height: 28)
-                } else if event.acknowledged {
-                    AstraIcon("check").foregroundStyle(.secondary).frame(width: 28, height: 28)
-                } else {
-                    AstraIconButton("Acknowledge update from \(source)", icon: "circle-check", action: acknowledge)
-                        .disabled(!mayMark)
-                        .accessibilityIdentifier("orbit-inbox-ack-\(event.id)")
-                }
+            if expanded {
+                detail().padding(.leading, 48).padding(.bottom, 14)
             }
         }
-        .padding(.vertical, 10).padding(.horizontal, 6)
-        .background(hovering ? AstraStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 14)
+        .background(expanded ? AstraStyle.card : hovering ? AstraStyle.hover : .clear,
+                    in: RoundedRectangle(cornerRadius: 12))
+        .overlay(alignment: .bottom) { if !expanded { Divider() } }
         .onHover { hovering = $0 }
-    }
-
-    @ViewBuilder private var timestamp: some View {
-        if let date = event.inboxDate {
-            Text(date, format: .dateTime.hour().minute()).font(.caption)
-                .foregroundStyle(.secondary).help(date.formatted())
-        }
     }
 }

@@ -1,13 +1,16 @@
 import SwiftUI
 
 struct OrbitStarfield: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let dark = scheme == .dark
         Canvas(opaque: true) { context, size in
             let bounds = CGRect(origin: .zero, size: size)
             let center = CGPoint(x: size.width / 2, y: size.height * 0.37)
-            let colors = Gradient(stops: [.init(color: Color(white: 0.086), location: 0),
-                                          .init(color: Color(white: 0.047), location: 0.45),
-                                          .init(color: Color(white: 0.024), location: 1)])
+            let colors = Gradient(stops: [.init(color: Color(white: dark ? 0.086 : 0.934), location: 0),
+                                          .init(color: Color(white: dark ? 0.047 : 0.965), location: 0.45),
+                                          .init(color: Color(white: dark ? 0.024 : 0.99), location: 1)])
             let radius = max(size.width * 0.52, size.height * 0.71)
             context.fill(Path(bounds), with: .radialGradient(colors, center: center, startRadius: 0, endRadius: radius))
             var noise = OrbitNoise(2)
@@ -18,7 +21,7 @@ struct OrbitStarfield: View {
                 let brightness = 0.21 + pow(noise.next(), 4) * 0.58
                 let alpha = brightness * (0.28 + 0.72 * exp(-8 * (pow(u - 0.5, 2) + pow(v - 0.39, 2))))
                 let point = OrbitScene.Point(u * size.width, v * size.height)
-                context.fill(Path(ellipseIn: point.square(r)), with: .color(.white.opacity(alpha)))
+                context.fill(Path(ellipseIn: point.square(r)), with: .color((dark ? Color.white : .black).opacity(alpha)))
             }
         }
     }
@@ -30,9 +33,25 @@ struct OrbitGraph: View {
     @Binding var findAgent: Bool
     var focus: GraphFocusRequest? = nil
     var resetSequence = 0
+    var hasLiveProjection = true
     let onOpen: (GraphNode) -> Void
 
-    @State private var filters = OrbitFilters()
+    @Binding private var filters: OrbitFilters
+
+    init(snapshot: PortfolioSnapshot, paused: Bool, findAgent: Binding<Bool>,
+         filters: Binding<OrbitFilters> = .constant(OrbitFilters()),
+         focus: GraphFocusRequest? = nil, resetSequence: Int = 0, hasLiveProjection: Bool = true,
+         onOpen: @escaping (GraphNode) -> Void) {
+        self.snapshot = snapshot
+        self.paused = paused
+        _findAgent = findAgent
+        _filters = filters
+        self.focus = focus
+        self.resetSequence = resetSequence
+        self.hasLiveProjection = hasLiveProjection
+        self.onOpen = onOpen
+    }
+
     @State private var sceneCache = OrbitSceneCache()
     @Environment(NativeHostStore.self) private var host: NativeHostStore?
     @AppStorage(MacPreference.orbitReduceMotion.rawValue) private var reduceMotion = false
@@ -43,26 +62,27 @@ struct OrbitGraph: View {
     var body: some View {
         let model = GraphModel(snapshot, visibility: host?.graphVisibility.pending ?? [:])
         let scene = sceneCache.scene(model, filters: filters)
-        OrbitCanvas(model: model, scene: scene, paused: paused || findAgent || !enabled,
+        let working = hasLiveProjection && host?.hasLiveSnapshot == true
+            && snapshot.primary?.nativeAgent?.hasActiveTurn == true
+        OrbitCanvas(model: model, scene: scene, working: working, paused: paused || findAgent || !enabled,
                     reduced: reduceMotion || systemReducedMotion || voiceOver,
                     focus: focus, resetSequence: resetSequence, open: onOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
                 if let id = filters.scope ?? filters.revealed, let node = model.byID[id], !node.graphHidden {
                     Button { filters.clearFocus() } label: {
-                        AstraLabel(node.title, icon: "circle-x").lineLimit(1)
+                        AstraLabel("Show full graph", icon: "circle-x").lineLimit(1)
                     }
                     .buttonStyle(AstraButtonStyle())
-                    .help("Show full graph")
+                    .help("Clear focus on " + node.title)
                     .accessibilityLabel("Show full graph")
                 }
             }
-            .popover(isPresented: $findAgent, attachmentAnchor: .point(.top), arrowEdge: .top) {
-                OrbitFinder(model: model, filters: $filters, presented: $findAgent, open: onOpen)
-            }
             .onChange(of: resetSequence) { filters.clearFocus() }
             .onChange(of: snapshot.revision) {
-                filters.reconcile(model)
+                var next = filters
+                next.reconcile(model)
+                if next != filters { filters = next }
             }
             .onChange(of: focus, initial: true) {
                 if let focus, scene.indices[focus.nodeID] == nil {
@@ -75,22 +95,27 @@ struct OrbitGraph: View {
 private struct OrbitCanvas: NSViewRepresentable {
     let model: GraphModel
     let scene: OrbitScene
-    let paused, reduced: Bool
+    let working, paused, reduced: Bool
     let focus: GraphFocusRequest?
     let resetSequence: Int
     let open: (GraphNode) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func makeNSView(context: Context) -> OrbitSurface {
         let surface = OrbitSurface(frame: .zero)
         surface.clipsToBounds = true
         surface.wantsLayer = true
+        surface.layerContentsPlacement = .center
+        surface.layerContentsRedrawPolicy = .onSetNeedsDisplay
         return surface
     }
 
     func updateNSView(_ view: OrbitSurface, context: Context) {
         view.open = open
         view.update(model: model, scene: scene, paused: paused, reduced: reduced,
-                    focus: focus, resetSequence: resetSequence)
+                    focus: focus, resetSequence: resetSequence, working: working, dark: scheme == .dark,
+                    increasedContrast: contrast == .increased)
     }
 
     static func dismantleNSView(_ view: OrbitSurface, coordinator: ()) {
@@ -189,84 +214,146 @@ struct OrbitFilters: Equatable {
         return model.nodes.filter { node in
             if node.graphHidden && "Hidden from graph".localizedCaseInsensitiveContains(value) { return true }
             let design = OrbitCatalog.name(index: model.orbitIndices[node.id] ?? -1)
-            return [node.title, node.subtitle, node.role, node.statusLabel, node.task?.taskID ?? "", design]
-                .contains { $0.localizedCaseInsensitiveContains(value) }
+            let fields: [String?] = [node.title, node.hostAgent?.name, node.task?.title, node.subtitle,
+                                     node.role, node.statusLabel, node.task?.taskID, design, node.task?.boardStatus.label]
+            return fields.contains { $0?.localizedStandardContains(value) == true }
         }
     }
 }
 
 struct OrbitFinder: View {
     let model: GraphModel
-    @Binding var filters: OrbitFilters
     @Binding var presented: Bool
     let open: (GraphNode) -> Void
     @State private var query = ""
     @State private var showPrevious = false
     @FocusState private var focused: Bool
+    @State private var selectedID: String?
+    @State private var hoveredID: String?
 
     var body: some View {
         let matches = OrbitFilters.matches(model, query: query)
         let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let previous = browsing ? matches.filter { $0.isHistorical && !$0.graphHidden } : []
+        let current = browsing ? matches.filter { !$0.isHistorical && !$0.graphHidden } : matches
         let hidden = browsing ? matches.filter(\.graphHidden) : []
-        let parents = Set(model.displayedNodes.compactMap { OrbitFilters.branch($0).parentID })
-        VStack(alignment: .leading, spacing: 12) {
+        let previous = browsing ? matches.filter { $0.isHistorical && !$0.graphHidden } : []
+        let visible = current + hidden + (showPrevious ? previous : [])
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Find agent").font(.headline)
+                Text("Search agents").font(.astra(.title3, weight: .medium)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                AstraIconButton("Close", icon: "x") { presented = false }
+                WorkspaceToolbarButton(symbol: "x", label: "Close search") { presented = false }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("orbit-agent-search-close")
             }
-            TextField("Name, task, role or space object", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .accessibilityIdentifier("orbit-agent-search")
-                .onSubmit { if let node = matches.first { choose(node) } }
-            AstraScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if matches.isEmpty { Text("No matches").foregroundStyle(.secondary).padding() }
-                    ForEach(browsing ? matches.filter { !$0.isHistorical && !$0.graphHidden } : matches) { node in
-                        row(node, hasReports: parents.contains(node.id))
-                    }
-                    if !hidden.isEmpty {
-                        AstraLabel("Hidden from graph · \(hidden.count)", icon: "eye-off")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(hidden) { node in row(node, hasReports: false) }
-                    }
-                    if !previous.isEmpty {
-                        Button {
-                            showPrevious.toggle()
-                        } label: {
-                            AstraLabel("Previous agents · \(previous.count)", icon: showPrevious ? "chevron-down" : "chevron-right")
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
-                                .contentShape(Rectangle())
+            .padding(.leading, 22).padding(.trailing, 14).frame(minHeight: 56)
+            Divider()
+            searchField(visible)
+            ScrollViewReader { proxy in
+                AstraScrollView {
+                    resultRows(count: visible.count) {
+                        if matches.isEmpty {
+                            Text("No matching agents").foregroundStyle(AstraStyle.muted)
+                                .frame(maxWidth: .infinity).padding(.top, 30)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("orbit-previous-agents")
-                        .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
-                        if showPrevious {
-                            ForEach(previous) { node in
-                                row(node, hasReports: parents.contains(node.id))
+                        ForEach(current) { node in row(node) }
+                        if !hidden.isEmpty {
+                            AstraLabel("Hidden from graph · \(hidden.count)", icon: "eye-off")
+                                .font(.astra(.subheadline, weight: .medium)).foregroundStyle(AstraStyle.muted)
+                                .accessibilityAddTraits(.isHeader).padding(8)
+                            ForEach(hidden) { node in row(node) }
+                        }
+                        if !previous.isEmpty {
+                            Button {
+                                selectedID = nil
+                                showPrevious.toggle()
+                            } label: {
+                                AstraLabel("Previous agents · \(previous.count)", icon: showPrevious ? "chevron-down" : "chevron-right")
+                                    .font(.astra(.subheadline, weight: .medium)).foregroundStyle(AstraStyle.muted)
+                                    .padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("orbit-previous-agents")
+                            .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
+                            if showPrevious {
+                                ForEach(previous) { node in row(node) }
                             }
                         }
-                    }
+                    }.padding(.horizontal, 12).padding(.bottom, 10)
+                }
+                .onChange(of: selectedID) {
+                    if let selectedID { proxy.scrollTo(selectedID) }
+                }
+                .onChange(of: query) {
+                    selectedID = nil
+                    if let first = visible.first { proxy.scrollTo(first.id, anchor: .top) }
                 }
             }
-            Divider()
-            HStack {
-                Toggle("Show history on graph", isOn: $filters.includeHistory)
-                    .onChange(of: filters.includeHistory) { filters.clearFocus() }
-                Spacer()
-                Button("Expand all") { filters = OrbitFilters(includeHistory: true) }
-                    .buttonStyle(AstraButtonStyle())
-                    .help("Include history and expand every branch. Hidden agents stay hidden.")
+        }
+        .frame(maxHeight: panelHeight)
+    }
+
+    // SwiftUI can leave a reused lazy row out of the Mac accessibility
+    // tree when a search reduces the list to one result. Keep the field
+    // outside this switch so crossing the threshold never resets its focus.
+    @ViewBuilder private func resultRows<Content: View>(count: Int,
+                                                        @ViewBuilder content: () -> Content) -> some View {
+        if count > 100 {
+            LazyVStack(alignment: .leading, spacing: 4, content: content)
+        } else {
+            VStack(alignment: .leading, spacing: 4, content: content)
+        }
+    }
+
+    // Size from the complete directory so typing doesn't move the search
+    // field. Short directories don't need an empty panel below their rows.
+    private var panelHeight: CGFloat {
+        let hidden = model.nodes.contains { $0.graphHidden }
+        let previous = model.nodes.lazy.filter { $0.isHistorical && !$0.graphHidden }.count
+        let rows = model.nodes.count - (showPrevious ? 0 : previous)
+        let groups: CGFloat = (hidden ? 40 : 0) + (previous > 0 ? 36 : 0)
+        return min(408, 131 + CGFloat(rows) * 44 + groups)
+    }
+
+    private func searchField(_ visible: [GraphNode]) -> some View {
+        HStack(spacing: 8) {
+            AstraIcon("search").foregroundStyle(AstraStyle.muted)
+            TextField("Search by agent or task", text: $query)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .accessibilityIdentifier("orbit-agent-search")
+                .background(WorkspaceSearchFocus().allowsHitTesting(false))
+                .onSubmit {
+                    if let node = Self.result(in: visible, selected: selectedID) { choose(node) }
+                }
+                .onKeyPress(.downArrow) { step(1, in: visible); return .handled }
+                .onKeyPress(.upArrow) { step(-1, in: visible); return .handled }
+            if !query.isEmpty {
+                AstraIconButton("Clear search", icon: "x") { query = ""; focused = true }
             }
         }
-        .padding(18)
-        .frame(width: 410, height: 420)
-        .onAppear { focused = true }
+        .padding(.horizontal, 10).frame(minHeight: 36)
+        .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? AstraStyle.muted : AstraStyle.line)
+                .allowsHitTesting(false)
+        }
+        .padding(14)
+    }
+
+    // A refresh may retire the selected result while Return is in flight.
+    // Only an unselected search may fall back to the first match.
+    static func result(in visible: [GraphNode], selected: String?) -> GraphNode? {
+        guard let selected else { return visible.first }
+        return visible.first { $0.id == selected }
+    }
+
+    private func step(_ delta: Int, in visible: [GraphNode]) {
+        guard !visible.isEmpty else { return }
+        let index = visible.firstIndex { $0.id == selectedID } ?? (delta > 0 ? -1 : visible.count)
+        selectedID = visible[min(max(0, index + delta), visible.count - 1)].id
     }
 
     private func choose(_ node: GraphNode) {
@@ -274,36 +361,37 @@ struct OrbitFinder: View {
         open(node)
     }
 
-    private func row(_ node: GraphNode, hasReports: Bool) -> some View {
-        HStack(spacing: 8) {
-            Button { choose(node) } label: {
-                HStack(spacing: 10) {
-                    OrbitAvatar(index: model.orbitIndices[node.id] ?? -1, size: 28)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(node.title).fontWeight(.medium).lineLimit(1)
-                        Text("\(node.subtitle) · \(node.statusLabel)").foregroundStyle(.secondary).font(.caption).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(height: 40).contentShape(Rectangle())
+    private func row(_ node: GraphNode) -> some View {
+        let status = node.task?.boardStatus.label ?? node.statusLabel
+        return Button { choose(node) } label: {
+            HStack(spacing: 10) {
+                OrbitAvatar(index: model.orbitIndex(for: node.id), size: 26)
+                    .frame(width: 30, height: 30)
+                    .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 8))
+                Text(verbatim: node.title).lineLimit(1).truncationMode(.middle).help(node.title)
+                Spacer(minLength: 4)
+                Text(verbatim: status)
+                    .font(.astra(.caption)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                    .layoutPriority(1).help(node.statusLabel)
             }
-            .accessibilityIdentifier("orbit-open-\(node.id)")
-            if node.graphHidden {
-                AstraIcon("eye-off").accessibilityLabel("Hidden from graph")
-            } else if hasReports {
-                let hidden = filters.collapsed.contains(node.id)
-                AstraIconButton(hidden ? "Expand branch" : "Collapse branch", icon: hidden ? "plus" : "minus") {
-                    _ = GraphLayout.setCollapsed(!hidden, branch: node.id, in: &filters.collapsed)
-                    filters.clearFocus()
-                }
-                .accessibilityIdentifier("agent-branch-\(node.id)")
-                AstraIconButton("Focus branch", icon: "scan") {
-                    filters.focusBranch(node, in: model)
-                    presented = false
-                }
-                .accessibilityIdentifier("orbit-scope-\(node.id)")
-            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity).frame(height: 40)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("orbit-open-\(node.id)")
+        .accessibilityLabel(Text(verbatim: node.title))
+        .accessibilityValue(Text(verbatim: status))
+        .accessibilityHint(node.graphHidden ? "Hidden from graph" : "")
+        .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
+        .background {
+            RoundedRectangle(cornerRadius: 8).fill(selectedID == node.id ? AstraStyle.selection :
+                (hoveredID == node.id ? AstraStyle.hover : Color.clear))
+        }
+        .onHover { inside in
+            if inside { hoveredID = node.id }
+            else if hoveredID == node.id { hoveredID = nil }
+        }
+        .id(node.id)
     }
 }

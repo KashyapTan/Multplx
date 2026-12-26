@@ -125,6 +125,7 @@ impl IntegrationCache {
                     items.push(json!({
                         "id":catalog.id(&item,scope)?, "name":item.name, "revision":item.fingerprint,
                         "kind":"mcp", "source":item.source, "plugin":item.plugin,
+                        "configuration":item.configuration,
                         "disabled":item.disabled, "project_id":scope.map(|s| &s.id),
                         "imported":false, "providers":[item.source], "roles":[]
                     }));
@@ -177,8 +178,10 @@ impl IntegrationCache {
             }
             match review::saved_servers(root, &group, scope) {
                 Ok(items) => {
-                    for row in items {
-                        rows.insert(row.id.clone(), json!(row));
+                    for item in items {
+                        let mut row = json!(item.row);
+                        row["configuration"] = json!(item.configuration);
+                        rows.insert(item.row.id, row);
                     }
                 }
                 Err(_) => partial = true,

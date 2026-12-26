@@ -114,10 +114,9 @@ actor ExtensionSettingsPeer: NativeHostTransport {
             case .catalog(let json):
                 #expect(["mcp", "mcp_page", "mcp_refresh", "read_mcp", "review_mcp",
                          "library_read_local", "library_preview_edit_local",
-                         "skills", "review_skill", "library_scan", "library_auth",
+                         "skills", "view_skill", "review_skill", "library_scan", "library_auth",
                          "library_environment", "library_forget_environment",
-                         "library_preview_local", "library_list", "native_page", "native_progress",
-                         "history_review", "history_list", "history_read"].contains(kind))
+                         "library_preview_local", "library_list", "native_page", "native_progress"].contains(kind))
                 response["type"] = "settings"
                 response["value"] = try JSONSerialization.jsonObject(with: Data(json.utf8))
             case .heldStale(let began, let resume):

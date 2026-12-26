@@ -1,13 +1,16 @@
 #!/bin/bash
-# From the repository root. --build-only emits the two controlled UI fixture
-# paths. Default also tests the release host without the fixture capability.
+# From the repository root. --build-only emits the host and Codex peer paths.
+# --build-ui-peers additionally pins and emits the Claude and Cursor peers.
+# Default also tests the release host without the fixture capability.
 # --coverage adds the same controlled cases to an existing workspace
 # measurement. Only the host and its tests use the instrumented target.
 set -euo pipefail
 mode="${1:-}"
+ui_peers=0
 case "$#:$mode" in
   0:|1:--build-only|1:--coverage) ;;
-  *) echo "usage: $0 [--build-only|--coverage]" >&2; exit 2 ;;
+  1:--build-ui-peers) ui_peers=1; mode=--build-only ;;
+  *) echo "usage: $0 [--build-only|--build-ui-peers|--coverage]" >&2; exit 2 ;;
 esac
 if [[ $mode != --coverage ]]; then
   export CARGO_BUILD_JOBS=2
@@ -42,8 +45,8 @@ export MULTPLX_TEST_CODEX_PEER="$peer"
 if [[ -z $mode ]]; then
   cargo test --locked --release -p multplx-host --test host_e2e
 fi
-if [[ $mode != --build-only ]]; then
-  cargo build --locked -p multplx-host --example host_e2e_claude_peer --example host_e2e_cursor_peer
+if [[ $mode != --build-only || $ui_peers == 1 ]]; then
+  "${fixture_build[@]}" --example host_e2e_claude_peer --example host_e2e_cursor_peer >&2
   export MULTPLX_TEST_CLAUDE_PEER="$CARGO_TARGET_DIR/debug/examples/host_e2e_claude_peer"
   export MULTPLX_TEST_CURSOR_PEER="$CARGO_TARGET_DIR/debug/examples/host_e2e_cursor_peer"
   pin="$(shasum -a 256 "$MULTPLX_TEST_CLAUDE_PEER")"
@@ -62,11 +65,15 @@ else
 fi
 if [[ $mode == --build-only ]]; then
   printf '%s\n' "$host" "$peer"
+  if [[ $ui_peers == 1 ]]; then
+    printf '%s\n' "$MULTPLX_TEST_CLAUDE_PEER" "$MULTPLX_TEST_CURSOR_PEER"
+  fi
 else
   unset MX_CAPACITY_CASE MX_CAPACITY_COUNT
   "${runner[@]}" -p multplx-host --features host-fixtures --test host_e2e -- \
     --include-ignored --test-threads=1 --color=never --format=pretty | awk '
       { print }
+      /^test ui_discovery::only_pinned_peers_in_opted_in_ui_workspaces_are_detected .* ok$/ { ui_discovery = 1 }
       /^test controlled::accounts::claude_cli_login .* ok$/ { claude = 1 }
       /^test controlled::accounts::cursor_cli_login .* ok$/ { cursor = 1 }
       /^test controlled::accounts::(claude|cursor)_(scoped_decision|stop_resume_and_steer|nested_question_and_answer) .* ok$/ { sessions++ }
@@ -100,7 +107,7 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       END {
-        if (!(pages && registration && workflows == 4)) exit 1
+        if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
         if (!(large_shared && matrix == 3 && shared == 3 && controls == 4)) exit 1

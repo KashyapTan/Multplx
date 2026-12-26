@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 private struct PortfolioObservation: View {
@@ -107,16 +108,16 @@ struct StatusPanel: View {
                             .buttonStyle(.link)
                             .help("Show the last workspace update and retry")
                             .accessibilityIdentifier("workspace-freshness")
-                            .popover(isPresented: $showingFreshness) { freshnessDetails }
+                            .astraPopover(isPresented: $showingFreshness) { freshnessDetails }
                     }
                     else {
                         PortfolioObservation(store: workspace.store)
                     }
-                }.font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                }.font(.astra(size: 12)).foregroundStyle(AstraStyle.muted)
             }
             Divider()
             if confirmQuit {
-                Text("Quit Multplx?").font(.system(size: 18, weight: .semibold))
+                Text("Quit Multplx?").font(.astra(size: 18, weight: .semibold))
                 Text("Review active work before quitting. Saved conversations will remain available.").foregroundStyle(AstraStyle.muted)
                 Spacer()
                 HStack {
@@ -139,7 +140,7 @@ struct StatusPanel: View {
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         if let issue = notices.issue {
-                            AstraLabel(issue, icon: "circle-alert").font(.callout).padding(8)
+                            AstraLabel(issue, icon: "circle-alert").font(.astra(.callout)).padding(8)
                         }
                         if let snapshot = workspace.store.snapshot {
                             if selection == .attention {
@@ -158,7 +159,7 @@ struct StatusPanel: View {
             }
         }
         .padding(inWorkspace ? 22 : size.width < 370 ? 10 : 15)
-        .font(.system(size: inWorkspace ? 15 : 13))
+        .font(.astra(size: inWorkspace ? 15 : 13))
         .foregroundStyle(AstraStyle.text)
         .background(inWorkspace ? AstraStyle.base : AstraStyle.card.opacity(0.82))
         .accessibilityElement(children: .contain)
@@ -167,11 +168,11 @@ struct StatusPanel: View {
 
     private var freshnessDetails: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("Showing the last update").font(.system(size: 16, weight: .semibold))
+            Text("Showing the last update").font(.astra(size: 16, weight: .semibold))
             if let error = workspace.store.error {
                 Text(error).lineLimit(5).textSelection(.enabled)
             } else {
-                Text("Refreshing the workspace. Task details may be out of date.")
+                Text("Refreshing the workspace. Task status may be out of date.")
             }
             if let date = workspace.store.lastObservation {
                 Text("Last update \(date.formatted(.relative(presentation: .numeric)))")
@@ -285,7 +286,7 @@ struct StatusPanel: View {
     }
 
     private func empty(_ message: String) -> some View {
-        Text(message).font(.callout).foregroundStyle(.secondary).padding(8)
+        Text(message).font(.astra(.callout)).foregroundStyle(.secondary).padding(8)
     }
 }
 
@@ -302,7 +303,7 @@ private struct StatusRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: title).lineLimit(expanded ? 2 : 1)
                     if let detail {
-                        Text(verbatim: detail).font(.system(size: expanded ? 14 : 12))
+                        Text(verbatim: detail).font(.astra(size: expanded ? 14 : 12))
                             .foregroundStyle(AstraStyle.muted).lineLimit(3)
                     }
                 }
@@ -335,20 +336,18 @@ struct NotificationOptions: View {
     @ObservedObject var notices: Notices
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             let checking = notices.requestingAuthorization
-            AstraSettingRow(title: "Questions and pull requests",
-                            detail: checking ? "Waiting for notification permission…" : "Alerts include task titles while Multplx is running.",
-                            icon: "bell") {
-                Toggle("Notify me about questions and pull requests", isOn: Binding(
-                    get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }))
-                    .toggleStyle(.switch).labelsHidden()
-                    .disabled(checking)
-                    .accessibilityIdentifier("notification-preference")
-            }
-            if let issue = notices.issue {
-                AstraLabel(issue, icon: "circle-alert").padding(12).astraCard()
-            }
+            PreferenceSwitch(title: "Desktop notifications",
+                             detail: "Show questions, approvals and results while Multplx runs. Alerts can include task titles.",
+                             identifier: "notification-preference",
+                             isOn: Binding(get: { notices.enabled }, set: { value in Task { await notices.setEnabled(value) } }),
+                             blocked: checking, reason: checking ? "Waiting for notification permission…" : notices.issue)
+                .settingsTarget("preferences.notifications")
+            Divider()
+            PreferenceSwitch(title: "Notification sounds", identifier: "notification-sounds",
+                             isOn: Binding(get: { notices.soundsEnabled }, set: { notices.setSoundsEnabled($0) }))
+                .settingsTarget("preferences.sounds")
         }
     }
 }

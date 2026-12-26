@@ -48,12 +48,44 @@ final class OrbitSurface: NSView {
         let question: Bool
     }
     private var nodeAppearances: [Appearance] = []
+    var inspectedIndex: Int? {
+        guard !suspended else { return nil }
+        return hover ?? selected.flatMap { scene?.indices[$0] }
+    }
+    private var inspecting: Bool { hover != nil || selected != nil || press != nil }
+    var staticTurn: Bool { turn.working && (turn.reduced || unavailable || inspecting) }
+    private(set) var turn = OrbitTurn()
+    private(set) var turnFrame: OrbitTurn.Frame?
+    private var rendering: Task<Void, Never>?
+    private var unavailable = false
+    private var conservingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+    private var previousVisibility: UInt64?
+    private var previousScale: UInt64?
+    private func traceVisibility() {
+        guard RenderTrace.active else { return }
+        var flags: UInt64 = 0
+        if window?.isKeyWindow == true { flags |= 1 }
+        if window?.occlusionState.contains(.visible) == true { flags |= 2 }
+        if suspended { flags |= 4 }
+        if reduceMotion { flags |= 8 }
+        if hover != nil || selected != nil { flags |= 16 }
+        if press != nil { flags |= 32 }
+        if NSApp.isActive { flags |= 64 }
+        if isHiddenOrHasHiddenAncestor { flags |= 128 }
+        if flags != previousVisibility {
+            previousVisibility = flags
+            RenderTrace.event("Orbit visibility", value: flags)
+        }
+    }
+    #endif
     private var indices: [String: Int] = [:]
     private var badges = Set<Int>()
     private var hover: Int?
     private var pointer: Point?
     private var press: OrbitPress?
-    private var suspended = true, reduceMotion = false
+    private var suspended = true, reduceMotion = false, dark = true
+    private var increasedContrast = false
     private var resetSequence = 0
     private var lastFocus: GraphFocusRequest?
     private var pendingFocus: GraphFocusRequest?
@@ -62,16 +94,21 @@ final class OrbitSurface: NSView {
     private var lastDrawnYaw = 0.0, lastDrawnZoom = 1.0
     private(set) var refinement: Task<Void, Never>?
     private var dirty = CGRect.null
+    private var buffers: [CGContext?] = [nil, nil]
+    private var nextBuffer = 0
     var open: ((GraphNode) -> Void)?
     private var buttons: [String: OrbitAgentButton] = [:]
 
     override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
     override var acceptsFirstResponder: Bool { !suspended }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     private var center: Point { Point(bounds.midX, bounds.midY) }
 
     func update(model: GraphModel, scene: OrbitScene, paused: Bool, reduced: Bool,
-                focus: GraphFocusRequest?, resetSequence: Int) {
+                focus: GraphFocusRequest?, resetSequence: Int, working: Bool = false, dark: Bool = true,
+                increasedContrast: Bool = false) {
+        let working = working && scene.bodies.first?.id == GraphModel.rootID
         // Keep hit targets current even when only a transcript changed.
         // Rebuilding accessibility children on every token interrupts focus.
         let next = scene.bodies.compactMap { body -> Appearance? in
@@ -81,11 +118,20 @@ final class OrbitSurface: NSView {
                               index: model.orbitIndex(for: node.id),
                               question: node.attention.contains { $0.kind == .question })
         }
-        if next == nodeAppearances, paused == suspended, reduced == reduceMotion,
-           focus == lastFocus, resetSequence == self.resetSequence {
+        if next == nodeAppearances, working == turn.working, paused == suspended, reduced == reduceMotion, dark == self.dark,
+           increasedContrast == self.increasedContrast, focus == lastFocus, resetSequence == self.resetSequence {
             self.model = model
             return
         }
+        if reduced != turn.reduced || dark != self.dark { cancelFrame() }
+        if unavailable && dark != self.dark { turnFrame = nil }
+        turn.update(working: working, reduced: reduced)
+        if scene.bodies.first?.id != GraphModel.rootID {
+            cancelFrame()
+            turn.freeze()
+        }
+        self.dark = dark
+        self.increasedContrast = increasedContrast
         nodeAppearances = next
         if let id = selected, self.model?.byID[id]?.hostAgent?.target != model.byID[id]?.hostAgent?.target {
             selected = nil
@@ -129,7 +175,9 @@ final class OrbitSurface: NSView {
             let button = buttons[body.id].flatMap { $0.identity == identity ? $0 : nil }
                 ?? OrbitAgentButton(identity: identity, surface: self)
             let parent = body.parent.flatMap { model.byID[scene.bodies[$0].id]?.title }
-            let label = [node.title, node.subtitle, node.statusLabel, parent.map { "Reports to \($0)" }]
+            let status = node.isRoot && turn.working && node.statusLabel != "Working"
+                ? "Working · " + node.statusLabel : node.statusLabel
+            let label = [node.title, node.subtitle, status, parent.map { "Reports to \($0)" }]
                 .compactMap { $0 }.joined(separator: ", ")
             button.setAccessibilityLabel(label)
             button.setAccessibilityEnabled(!suspended)
@@ -188,10 +236,13 @@ final class OrbitSurface: NSView {
         super.viewDidMoveToWindow()
         let visibility = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
                           NSWindow.didResignKeyNotification]
-        for name in visibility + [NSWindow.willCloseNotification] {
+        for name in visibility + [NSWindow.willCloseNotification, .NSProcessInfoPowerStateDidChange] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
         if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(powerChanged),
+                                                   name: .NSProcessInfoPowerStateDidChange, object: nil)
+            conservingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             for name in visibility {
                 NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged), name: name, object: window)
             }
@@ -199,6 +250,16 @@ final class OrbitSurface: NSView {
                                                    object: window)
         }
         visibilityChanged()
+    }
+
+    @objc private func powerChanged() {
+        conservingPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        schedule()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        refresh()
     }
 
     override func viewDidHide() {
@@ -230,7 +291,14 @@ final class OrbitSurface: NSView {
     }
 
     @objc func stop() {
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        traceVisibility()
+        #endif
         cancelRefinement()
+        cancelFrame()
+        buffers[0] = nil
+        buffers[1] = nil
+        if !turn.working { turn.freeze() }
         pauseClock()
     }
 
@@ -238,29 +306,118 @@ final class OrbitSurface: NSView {
         link?.invalidate()
         link = nil
         clock.pause()
+        turn.pause()
     }
 
     var wantsMotion: Bool {
-        !suspended && !reduceMotion && hover == nil && selected == nil && press == nil && points.count > 1
+        !suspended && !reduceMotion && !inspecting && points.count > 1
+    }
+
+    private var visibleRoot: OrbitScene.Projection? {
+        guard scene?.bodies.first?.id == GraphModel.rootID, let root = points.first,
+              root.center.square(root.radius * 3.4).intersects(visibleRect) else { return nil }
+        return root
+    }
+
+    private func cancelFrame() {
+        rendering?.cancel()
+        rendering = nil
+    }
+
+    /// One outstanding frame at most. Compilation, rendering and the GPU
+    /// fence are all off the main actor. A late completion after a pause,
+    /// a turn change or a switch to reduced motion cannot replace the pose.
+    private func prepareTurn() {
+        guard !unavailable, rendering == nil, let root = visibleRoot else { return }
+        let pose = turn.pose(radius: root.radius, scale: Double(window?.backingScaleFactor ?? 2), dark: dark)
+        guard pose != (turnFrame ?? OrbitCatalog.restingTurn(dark: dark))?.pose else { return }
+        rendering = Task { [weak self] in
+            let image = await OrbitAccretion.shared.frame(radius: pose.radius, seconds: pose.seconds, dark: pose.dark)
+            guard let self, !Task.isCancelled else { return }
+            self.rendering = nil
+            guard let image else {
+                // Hardware or device failure retains the illustration and
+                // a static working cue without scheduling empty frames.
+                self.unavailable = true
+                if self.turnFrame?.pose.dark != self.dark { self.turnFrame = nil }
+                self.schedule()
+                self.needsDisplay = true
+                return
+            }
+            guard self.active, let root = self.visibleRoot else { return }
+            self.turnFrame = OrbitTurn.Frame(pose: pose, image: image)
+            // A moving graph draws this sprite with the next projection.
+            // Avoid an additional drawing pass per GPU completion.
+            if !self.wantsMotion {
+                if self.wantsLayer, let layer = self.layer {
+                    self.publish(to: layer)
+                } else {
+                    self.setNeedsDisplay(root.center.square(root.radius * 3.4 + 2))
+                }
+            }
+            if !self.turn.animating { self.prepareTurn() }
+        }
+    }
+
+    private var animateTurn: Bool { !inspecting && !unavailable && turn.animating && visibleRoot != nil }
+
+    static func preferredRate(conservingPower: Bool, workersMoving: Bool) -> Float {
+        conservingPower || !workersMoving ? 30 : 60
     }
 
     private func schedule() {
         guard active else { stop(); return }
-        guard wantsMotion else { pauseClock(); return }
-        guard link == nil else { return }
-        let display = displayLink(target: self, selector: #selector(tick(_:)))
-        display.preferredFrameRateRange = CAFrameRateRange(minimum: 12, maximum: 20, preferred: 15)
-        display.add(to: .main, forMode: .common)
-        link = display
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        traceVisibility()
+        #endif
+        let recolor = turnFrame.map { $0.pose.dark != dark } ?? false
+        if inspecting && turn.animating && !recolor { cancelFrame() }
+        if !turn.animating || (inspecting && recolor) { prepareTurn() }
+        let busy = animateTurn
+        if !busy { turn.pause() }
+        if !wantsMotion { clock.pause() }
+        guard wantsMotion || busy else { pauseClock(); return }
+        let display = link ?? displayLink(target: self, selector: #selector(tick(_:)))
+        let fps = Self.preferredRate(conservingPower: conservingPower, workersMoving: wantsMotion)
+        if display.preferredFrameRateRange.preferred != fps {
+            display.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: fps, preferred: fps)
+        }
+        if link == nil {
+            display.add(to: .main, forMode: .common)
+            link = display
+        }
     }
 
     @objc private func tick(_ display: CADisplayLink) {
         guard link === display else { return }
-        clock.tick(display.timestamp)
-        refresh()
+        // Project to the intended presentation time, including adaptive
+        // refresh displays. The orbit speed never depends on frame count.
+        advance(at: display.targetTimestamp)
     }
 
-    private func refresh() {
+    func advance(at timestamp: Double) {
+        guard active else { stop(); return }
+        if animateTurn {
+            if rendering != nil && turn.working {
+                // A cold pipeline or a busy GPU must not let the clock
+                // run ahead of the last submitted pose.
+                turn.pause()
+            } else {
+                turn.advance(timestamp)
+                prepareTurn()
+                if !turn.animating { schedule() }
+            }
+        } else if !wantsMotion { schedule() }
+        // Never couple the workers to the central sprite's GPU latency.
+        let moving = wantsMotion
+        if moving { clock.tick(timestamp) }
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        if RenderTrace.active { RenderTrace.event("Orbit tick", value: UInt64(clock.time * 1e6)) }
+        #endif
+        if moving { refresh(present: true) }
+    }
+
+    private func refresh(present: Bool = false) {
         guard let scene, bounds.width > 1, bounds.height > 1 else { stop(); return }
         points = scene.project(at: clock.time, camera: camera, size: bounds.size)
         if let request = pendingFocus, let i = scene.indices[request.nodeID] {
@@ -278,8 +435,12 @@ final class OrbitSurface: NSView {
         }
         if hover != nil || selected != nil { next = bounds }
         let repaint = next.union(dirty).intersection(bounds)
-        if !repaint.isNull { setNeedsDisplay(repaint) }
         dirty = next
+        if present, wantsLayer, let layer {
+            publish(to: layer)
+        } else if !repaint.isNull {
+            setNeedsDisplay(repaint)
+        }
         schedule()
     }
 
@@ -289,9 +450,101 @@ final class OrbitSurface: NSView {
         point.center.square(point.radius * (center ? 4.5 : 2.1) + 8)
     }
 
+    // NSView.draw may record drawing commands in point space, even on
+    // Retina. Rasterize the projected group in backing pixels instead,
+    // keeping fractional sprite positions inside the image. A symmetric
+    // inset lets the layer center it without stretching or moving the view.
+    struct Raster {
+        let rect: CGRect
+        let width, height: Int
+        let scale: CGFloat
+
+        init?(bounds: CGRect, coverage: CGRect, scale: CGFloat) {
+            let visible = bounds.intersection(coverage)
+            guard scale > 0, !visible.isEmpty else { return nil }
+            // Keep a small margin so normal motion rarely resizes the buffers.
+            func inset(_ distance: CGFloat) -> Int {
+                max(0, Int(distance * scale) / 32 * 32)
+            }
+            let dx = inset(min(visible.minX - bounds.minX, bounds.maxX - visible.maxX))
+            let dy = inset(min(visible.minY - bounds.minY, bounds.maxY - visible.maxY))
+            width = Int(ceil(bounds.width * scale)) - 2 * dx
+            height = Int(ceil(bounds.height * scale)) - 2 * dy
+            self.scale = scale
+            let w = CGFloat(width) / scale, h = CGFloat(height) / scale
+            rect = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+        }
+
+        func bitmap(reusing previous: CGContext?) -> CGContext? {
+            if let previous, previous.width == width, previous.height == height {
+                previous.clear(CGRect(x: 0, y: 0, width: width, height: height))
+                return previous
+            }
+            return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        }
+
+        func project(_ context: CGContext) {
+            context.scaleBy(x: scale, y: -scale)
+            context.translateBy(x: -rect.minX, y: -rect.maxY)
+        }
+    }
+
+    override func updateLayer() {
+        if let layer { publish(to: layer) }
+    }
+
+    private func publish(to layer: CALayer) {
+        let scale = window?.backingScaleFactor ?? layer.contentsScale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard let raster = Raster(bounds: bounds, coverage: dirty, scale: scale),
+              let context = raster.bitmap(reusing: buffers[nextBuffer]) else {
+            layer.contents = nil
+            return
+        }
+        // Alternate small stores so the previously submitted image can
+        // stay with the compositor. Never pin a pair of full-screen images.
+        if wantsMotion && active && context.height * context.bytesPerRow <= 4 * 1024 * 1024 {
+            buffers[nextBuffer] = context
+            nextBuffer = 1 - nextBuffer
+        } else {
+            buffers[0] = nil
+            buffers[1] = nil
+        }
+        context.saveGState()
+        raster.project(context)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        paint(context, in: raster.rect)
+        NSGraphicsContext.restoreGraphicsState()
+        context.restoreGState()
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+        if layer.contentsGravity != .center { layer.contentsGravity = .center }
+        layer.contents = context.makeImage()
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        if RenderTrace.active { RenderTrace.event("Orbit publish", value: UInt64(clock.time * 1e6)) }
+        #endif
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext, let scene, let model,
-              points.count == scene.bodies.count else { return }
+        if let context = NSGraphicsContext.current?.cgContext { paint(context, in: dirtyRect) }
+    }
+
+    private func paint(_ context: CGContext, in dirtyRect: NSRect) {
+        guard let scene, let model, points.count == scene.bodies.count else { return }
+        #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+        if RenderTrace.active {
+            let scale = UInt64((hypot(context.ctm.a, context.ctm.b) * 1000).rounded())
+            if scale != previousScale {
+                previousScale = scale
+                RenderTrace.event("Orbit scale", value: scale)
+            }
+            RenderTrace.event("Orbit draw", value: UInt64(clock.time * 1e6))
+        }
+        #endif
         let changing = lastDrawnZoom != camera.zoom || lastDrawnYaw != camera.yaw
         if changing { cancelRefinement() }
         let detail = (changing || refinement != nil) && active ? OrbitPainter.Refinement() : nil
@@ -301,13 +554,15 @@ final class OrbitSurface: NSView {
         context.clip(to: bounds.intersection(dirtyRect))
         context.interpolationQuality = .high
         context.setShouldAntialias(true)
-        let focus = hover ?? selected.flatMap { scene.indices[$0] }
-        OrbitPainter.links(context, scene: scene, points: points, focus: focus)
+        let focus = inspectedIndex
+        OrbitPainter.links(context, scene: scene, points: points, focus: focus, dark: dark,
+                           increasedContrast: increasedContrast)
         for i in points.indices.sorted(by: { points[$0].z < points[$1].z }) {
             guard Self.spriteBounds(points[i], center: i == 0).intersects(dirtyRect) else { continue }
             let index = indices[scene.bodies[i].id] ?? -1
             OrbitPainter.sprite(context, point: points[i], index: index, camera: camera,
-                                highlighted: i == focus, question: badges.contains(i), refinement: detail)
+                                highlighted: i == focus, question: badges.contains(i), refinement: detail,
+                                turn: index == 0 ? turnFrame : nil, dark: dark, staticTurn: staticTurn)
         }
         if !suspended, let angle = Self.upcomingAngle(camera, from: lastDrawnYaw, count: points.count - 1) {
             prepareMiniatures(angle, scene: scene, transform: context.ctm, start: start)
@@ -445,6 +700,17 @@ final class OrbitSurface: NSView {
     override func rotate(with event: NSEvent) {
         guard !suspended else { return }
         camera.roll -= Double(event.rotation) * .pi / 180
+        refresh()
+    }
+
+    var keyboardSelection: OrbitPress.Identity? {
+        selected.flatMap { buttons[$0]?.identity }
+    }
+
+    func restoreKeyboardSelection(_ identity: OrbitPress.Identity) {
+        guard !suspended, window?.firstResponder === self,
+              buttons[identity.id]?.identity == identity else { return }
+        selected = identity.id
         refresh()
     }
 

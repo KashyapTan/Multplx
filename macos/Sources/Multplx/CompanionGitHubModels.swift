@@ -2,15 +2,17 @@ import Foundation
 
 enum GitHubError: Error, Equatable, LocalizedError {
     case configuration, device, expired, denied, signIn, keychain, server, missing, sso
-    case cliMissing, cliLogin, cliFailed, selection
+    case cliMissing, cliLogin, cliFailed, cliStatus, cliSwitch, selection
     case privileges, installation, invalid, offline, moved, rate(Date)
 
     var errorDescription: String? {
         switch self {
-        case .cliMissing: "Install GitHub CLI, then retry. Your organization can also provide a GitHub App."
+        case .cliMissing: "Install GitHub CLI, then refresh to find your accounts."
+        case .cliStatus: "Couldn’t check GitHub CLI accounts. Refresh or add a host manually."
+        case .cliSwitch: "Couldn’t switch accounts. Check the active account in GitHub CLI and refresh."
         case .cliLogin: "GitHub CLI needs a sign-in for this host. Check your active account or continue in the browser."
         case .cliFailed: "GitHub CLI couldn’t complete sign-in. Check your network and organization policy, then retry."
-        case .selection: "Select this repository in the GitHub panel to allow pull request reads."
+        case .selection: "Select this repository in GitHub settings to read pull requests."
         case .configuration: "Enter the registered client ID and an exact HTTPS GitHub origin."
         case .device: "Ask your administrator to enable device authorization for the read-only GitHub App."
         case .expired: "The device code expired. Start sign-in again."
@@ -133,7 +135,7 @@ struct GitHubPull: Hashable, Sendable {
     }
 
     private static let pattern = try? NSRegularExpression(
-        pattern: #"(?i)(?<![a-z0-9_./@:-])(?:https://[a-z0-9.-]+/[a-z0-9-]+/[\w.-]+/pull/|[a-z0-9-]+/[\w.-]+#)[1-9][0-9]*(?![\w-])"#
+        pattern: #"(?i)(?<![a-z0-9_./@:-])(?:https://[a-z0-9.-]+/[a-z0-9_-]+/[\w.-]+/pull/|[a-z0-9_-]+/[\w.-]+#)[1-9][0-9]*(?![\w-])"#
     )
 
     static func ambiguous(in text: String) -> Bool {
@@ -193,7 +195,7 @@ struct GitHubRepository: Hashable, Sendable {
     let name: String
 
     static func valid(owner: Substring, name: Substring) -> Bool {
-        owner.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]{0,99}\z"#, options: .regularExpression) != nil
+        owner.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\z"#, options: .regularExpression) != nil
             && name.range(of: #"^[A-Za-z0-9._-]{1,100}\z"#, options: .regularExpression) != nil
             && ![".", ".."].contains(name)
     }

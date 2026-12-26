@@ -47,6 +47,13 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
         let aliases: [String]
         let invocation: String?
         let revision: String?
+        let conversationID: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, description, path, source, enabled, available, reason, providers
+            case nativeProviders, explicitOnly, project, aliases, invocation, revision
+            case conversationID = "conversation_id"
+        }
 
         var usableInvocation: String? {
             guard available, enabled, ["project", "custom", "library"].contains(source),
@@ -142,23 +149,42 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
         return pendingSwitch.enabled
     }
     private(set) var catalog: SkillCatalog? {
-        didSet { checkoutLabels = catalog?.checkoutLabels ?? [:] }
+        didSet {
+            checkoutLabels = catalog?.checkoutLabels ?? [:]
+            ordered = (catalog?.skills ?? []).sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+            filterRows()
+        }
     }
+    @ObservationIgnored private var ordered: [SkillCatalog.Skill] = []
     @ObservationIgnored private var catalogTarget: NativeTarget?
+    @ObservationIgnored private var readID = UUID()
+    private(set) var refreshing = false
+    private(set) var mutationGeneration: UInt64?
     private(set) var error: String?
     private(set) var checkoutLabels = [String: String]()
-    var search = ""
-    var source: String?
-    var filter = Filter.all
+    var search = "" { didSet { if search != oldValue { filterRows(reset: true) } } }
+    var source: String? { didSet { if source != oldValue { filterRows(reset: true) } } }
+    var filter = Filter.all { didSet { if filter != oldValue { filterRows(reset: true) } } }
+    private(set) var visible: [SkillCatalog.Skill] = []
+    private(set) var page = 0
+    let pageSize = 11
+    var lastPage: Int { max(0, visible.count - 1) / pageSize }
+    var pageStart: Int { page * pageSize }
+    var pageRows: ArraySlice<SkillCatalog.Skill> { visible.dropFirst(pageStart).prefix(pageSize) }
+    func move(_ step: Int) {
+        if step > 0 { page = min(lastPage, page + 1) }
+        if step < 0 { page = max(0, page - 1) }
+    }
 
-    var visible: [SkillCatalog.Skill] {
+    private func filterRows(reset: Bool = false) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (catalog?.skills ?? []).filter {
+        visible = ordered.filter {
             (source == nil || source == $0.sourceLabel) && filter.includes($0) && $0.matches(query)
-        }.sorted {
-            let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
+        page = reset ? 0 : min(page, lastPage)
     }
 
     func resetFilters() {
@@ -169,34 +195,41 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
 
     func refresh(host: NativeHostStore) async {
         guard !busy, review == nil else { return }
-        busy = true
-        defer { busy = false }
-        result = nil
-        error = nil
+        let request = UUID()
+        readID = request
+        refreshing = true
+        defer { if request == readID { refreshing = false } }
         if !host.isReady { await host.refresh() }
-        guard !Task.isCancelled else { return }
-        await load(host: host, refreshing: true)
+        guard !Task.isCancelled, request == readID else { return }
+        await load(host: host, read: request)
     }
 
-    private func load(host: NativeHostStore, refreshing: Bool = false) async {
-        target = nil
+    private func stopReading() {
+        readID = UUID()
+        refreshing = false
+    }
+
+    private func load(host: NativeHostStore, read: UUID? = nil) async {
         guard let current = ExtensionSettings.current(host) else {
+            target = nil
             catalog = nil
             error = "Reconnect to the workspace to manage skills."
             return
         }
+        if catalogTarget != current { target = nil }
         do {
             let next: SkillCatalog = try await ExtensionSettings.read(.skills, host: host, target: current)
+            guard read == nil || (read == readID && !Task.isCancelled) else { return }
             guard Set(next.skills.map(\.id)).count == next.skills.count,
                   !next.skills.contains(where: { $0.id.isEmpty }) else { throw NativeHostError.invalidFrame }
             if catalog != next { catalog = next }
             catalogTarget = current
             target = current
-            if let source, !next.sources.contains(source) { self.source = nil }
+            error = nil
         } catch {
-            // An ordinary failed read may keep the previous list for reference.
-            // Leave target nil so it cannot authorize edits, attachments or writes.
-            let keep = refreshing && catalog != nil && catalogTarget == current
+            guard read == nil || (read == readID && !Task.isCancelled) else { return }
+            target = nil
+            let keep = read != nil && catalog != nil && catalogTarget == current
                 && host.snapshot?.main?.target == current
             if !keep { catalog = nil }
             let explanation = ExtensionSettings.message(error, writing: false)
@@ -211,8 +244,9 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
         do {
             guard let expected, target == expected, expected == ExtensionSettings.current(host),
                   skill.source != "library" || skill.providers.contains(host.snapshot?.main?.provider ?? ""),
+                  skill.conversationID == nil || skill.conversationID == expected.conversationID,
                   let invocation = skill.usableInvocation,
-                  catalog?.skills.contains(where: { $0.id == skill.id && $0.usableInvocation == invocation }) == true else {
+                  catalog?.skills.contains(skill) == true else {
                 throw NativeHostError.stale
             }
             try place(skill.name, invocation, expected)
@@ -224,12 +258,14 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
 
     func begin(_ action: Action, skill: ManagedSkill, host: NativeHostStore, expected: NativeTarget?) async {
         guard !busy, review == nil else { return }
+        stopReading()
         busy = true
         defer { busy = false }
         result = nil
         error = nil
         do {
-            guard let expected, expected == target, expected == ExtensionSettings.current(host),
+            guard let expected, await host.readySnapshot(for: expected) != nil,
+                  expected == target, expected == ExtensionSettings.current(host),
                   catalog?.skills.contains(where: { ManagedSkill($0) == skill }) == true else { throw NativeHostError.stale }
             var original: SkillInstructions?
             if action == .edit {
@@ -269,13 +305,14 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
 
     func update(_ change: ExtensionSettings.Change, host: NativeHostStore, expected: NativeTarget?) async {
         guard !busy else { return }
+        stopReading()
         busy = true
         defer { pendingSwitch = nil; busy = false }
         error = nil
         result = nil
-        let filters = (search, source, filter)
         do {
-            guard let expected, expected == target, let catalog else { throw NativeHostError.stale }
+            guard let expected, expected == target, await host.readySnapshot(for: expected) != nil,
+                  expected == target, let catalog else { throw NativeHostError.stale }
             if Task.isCancelled { error = "Change cancelled before saving."; return }
             switch change {
             case .setSkill(let id, let enabled):
@@ -292,7 +329,8 @@ struct SkillCatalog: Decodable, Equatable, Sendable {
             default: return
             }
             try await ExtensionSettings.save(change, host: host, target: expected)
-            if case .importSkill = change, filters == (search, source, filter) { resetFilters() }
+            host.toolDiscovery.didChange()
+            mutationGeneration = host.toolDiscovery.changes
             if let review {
                 result = review.action == .edit
                     ? "Saved \(review.skill.name). If it’s already in a draft, remove it and choose it again."

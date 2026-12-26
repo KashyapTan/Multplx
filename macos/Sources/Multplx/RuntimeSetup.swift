@@ -1,262 +1,279 @@
 import SwiftUI
 
-enum SetupSection: String, CaseIterable, Identifiable {
-    case chat = "Chat"
-    case workspace = "Workspace"
-    case graph = "Graph"
-    case widgets = "Widgets"
-    case tasks = "Tasks"
-    case github = "GitHub"
-    case browser = "Browser"
-    case terminal = "Manual terminal"
-    case projects = "Projects"
-    case models = "Models"
-    case usage = "Usage"
-    case library = "Tool library"
-    case mcp = "MCP"
-    case skills = "Skills"
-    case tools = "Updates & recovery"
-    case preferences = "User Preferences"
-    case appearance = "Chat appearance"
-    case notifications = "Notifications"
-    case menuBar = "Menu bar"
-
-    var id: Self { self }
-    var label: String { self == .models ? "Models & accounts" : rawValue }
-    var isLink: Bool { [.tasks, .github, .browser, .terminal].contains(self) }
-
-    static var navigation: [Self] {
-        [.chat, .workspace, .graph, .widgets, .tasks, .projects, .github, .browser, .terminal,
-         .models, .library, .skills, .mcp, .usage, .preferences, .appearance, .notifications, .menuBar, .tools]
-    }
-    var identifier: String {
-        switch self {
-        case .models, .usage, .mcp, .skills, .chat, .graph, .widgets, .github, .tasks, .browser: "settings-" + rawValue.lowercased()
-        case .library: "settings-library"
-        case .preferences: "settings-user-preferences"
-        case .terminal: "settings-terminal"
-        default: "settings-" + icon
-        }
-    }
-
-    @MainActor var artwork: some View { AstraIcon(icon, size: 17) }
-
-    var icon: String {
-        switch self {
-        case .chat: "message-square"
-        case .graph: "rotate-3d"
-        case .widgets: "layout-grid"
-        case .tasks: "list-checks"
-        case .github: "git-branch"
-        case .browser: "browser"
-        case .terminal: "square-terminal"
-        case .workspace: "panels-top-left"
-        case .projects: "folders"
-        case .models: "coding-agent"
-        case .usage: "chart-pie"
-        case .library: "library"
-        case .mcp: "server"
-        case .skills: "skill"
-        case .tools: "rotate-cw"
-        case .preferences: "user"
-        case .appearance: "messages-square"
-        case .notifications: "bell"
-        case .menuBar: "panel-top"
-        }
-    }
-}
-
 struct RuntimeSetup: View {
     let workspace: Workspace
     let restoreStatusItem: () -> String
+    let displayLimit: CGSize?
+    private let onClose: (() -> Void)?
+    private let returnsToInbox: Bool
+    private let initialSection: SetupSection
     @Environment(\.dismiss) private var dismiss
     @State private var section: SetupSection
-    private let returnsToInbox: Bool
+    @State private var visited: Set<SetupSection>
+    @State private var search = SettingsSearch()
+    @State private var reveal: SettingsReveal?
     @State private var showsInbox = false
+    @State private var confirmDiscard = false
     @State private var approvedAction: ApplicationHandoff?
     @State private var projects: ProjectSettingsModel
-    @State private var instructions: PersonalInstructions
-    let displayLimit: CGSize?
-    @State private var displaySize: CGSize?
-    @State private var sectionActivation: NSEvent.EventType?
-    @FocusState private var focusedSection: SetupSection?
+    @State private var instructionsOwner = UUID()
+    private var instructions: PersonalInstructions { workspace.personalInstructions }
     @State private var statusItemResult: String?
     @State private var backgroundIssue: String?
     @State private var chooseUpdate = false
     @State private var inspectLegacy = false
-    @State private var history: HistoryImportModel?
     @State private var reviewProvider: ChatHarness?
     @State private var exportResult: String?
-    @State private var advanced = false
-    @AppStorage(MacPreference.menuBarAttention.rawValue) private var menuBarAttention = true
-    @AppStorage(MacPreference.privateChatLinks.rawValue) private var privateLinks = false
 
     init(workspace: Workspace, restoreStatusItem: @escaping () -> String,
          section: SetupSection = .chat, projects: ProjectSettingsModel? = nil, displayLimit: CGSize? = nil,
-         reviewProvider: ChatHarness? = nil, approvedAction: ApplicationHandoff? = nil) {
+         reviewProvider: ChatHarness? = nil, approvedAction: ApplicationHandoff? = nil,
+         onClose: (() -> Void)? = nil) {
         self.workspace = workspace
         self.restoreStatusItem = restoreStatusItem
         self.displayLimit = displayLimit
+        self.onClose = onClose
         returnsToInbox = approvedAction != nil
         _approvedAction = State(initialValue: approvedAction)
         _reviewProvider = State(initialValue: reviewProvider)
-        _section = State(initialValue: MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section) ? .tools : section)
-        _instructions = State(initialValue: PersonalInstructions(host: workspace.host, demo: workspace.demo))
+        let update = MacAppUpdateLaunch.reviewAfterLaunch && [.chat, .workspace].contains(section)
+        initialSection = update ? .tools : section
+        let destination = initialSection.isLink ? .chat : initialSection.destination
+        _section = State(initialValue: destination)
+        _visited = State(initialValue: [destination])
+        _reveal = State(initialValue: initialSection.legacyTarget.map { SettingsReveal(target: $0) })
         _projects = State(initialValue: projects ?? ProjectSettingsModel(environment: workspace.settingsEnvironment))
     }
 
-    static let optionsWidth: CGFloat = 980
+    private var registry: SettingsRegistry {
+        // Match conditional controls without indexing the values they contain.
+        guard search.filtering else { return .init(demo: workspace.demo) }
+        let usage = UsageCache.Scope(displaying: workspace.host, home: workspace.demo ? nil : workspace.home)
+        let history = workspace.application.state?.history ?? []
+        let available = SettingsAvailability(
+            githubConnected: workspace.github.connection != nil,
+            instructionsEditable: instructions.editing && !instructions.profileChanged ||
+                instructions.canOpen && instructions.issue == nil,
+            importedUsage: usage.flatMap { workspace.usageCache.imported(for: $0) } != nil,
+            canUndo: history.contains { $0.undoable },
+            hasGroups: projects.catalog == nil
+                ? !workspace.demo && workspace.host.snapshot?.groups.isEmpty == false
+                : projects.directory.sections.contains { $0.group != nil }
+        )
+        var hidden = available.hidden
+        if usage == nil {
+            hidden.formUnion(["usage.period", "usage.tokens", "usage.limits", "usage.refresh", "usage.import"])
+        }
+        if workspace.home != workspace.host.home {
+            hidden.formUnion(SettingsRegistry.controls.filter {
+                [.skills, .library, .mcp].contains($0.section) && $0.id != "library.info"
+            }.map(\.id))
+        }
+        if HomebrewUpdateCheck.running(.main) == nil { hidden.insert("tools.automatic") }
+        if workspace.application.pendingCount == 0 { hidden.insert("preferences.inbox") }
+        if workspace.application.state?.values["application.cli_access"] != .boolean(true) {
+            hidden.insert("preferences.pair")
+        }
+        if workspace.application.state == nil {
+            hidden.formUnion(["preferences.history", "preferences.workers", "preferences.proposals", "preferences.cli"])
+        }
+
+        var controls: [ModelControl] = []
+        var efforts: [String] = []
+        if let snapshot = workspace.host.snapshot, let agent = snapshot.settingsAgent(workspace.settingsTarget) {
+            let review = AgentSettings(agent: agent, snapshot: snapshot)
+            if let choice = review.choice, let provider = review.provider {
+                controls = provider.controls[choice.model] ?? []
+                efforts = choice.efforts(in: provider).map(ModelChoice.effortName)
+            }
+        } else {
+            hidden.formUnion(["chat.model", "chat.effort", "chat.permissions", "chat.busy"])
+        }
+        return SettingsRegistry(demo: workspace.demo, hidden: hidden, options: controls, efforts: efforts)
+    }
 
     static func size(on display: CGSize?, scale: CGFloat) -> CGSize {
         let display = display ?? CGSize(width: 1024, height: 672)
-        return CGSize(width: floor(display.width * 0.92 / scale),
-                      height: floor(display.height * 0.92 / scale))
+        return CGSize(width: display.width / scale, height: display.height / scale)
     }
+
+    private var locked: Bool { instructions.busy || workspace.widgets.quitting }
 
     var body: some View {
-        let size = Self.size(on: displayLimit ?? displaySize ?? NSScreen.main?.visibleFrame.size,
-                             scale: workspace.zoom.scale)
-        let compact = size.width < 760
-        let inset: CGFloat = compact ? 12 : 24
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
-                    .scaledToFit().frame(width: 31, height: 22).accessibilityHidden(true)
-                Text("Settings")
-                    .font(.system(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if workspace.application.pendingCount > 0, !returnsToInbox {
-                    Button("Open Inbox") { showsInbox = true }
-                        .disabled(instructions.locked)
-                        .accessibilityIdentifier("settings-open-inbox")
-                }
-                Button { dismiss() } label: {
-                    AstraIcon("x", size: 15)
-                        .frame(width: 32, height: 32).background(AstraStyle.hover, in: Circle())
-                        .contentShape(Circle())
-                }
-                .keyboardShortcut(.cancelAction).buttonStyle(.plain)
-                .disabled(instructions.locked)
-                .accessibilityLabel("Done").help("Close settings (Esc)")
-            }
-            .buttonStyle(AstraButtonStyle())
-            .padding(.horizontal, inset)
-            .frame(height: compact ? 50 : 60)
+        let size = Self.size(on: displayLimit, scale: workspace.zoom.scale)
+        let margin = SettingsLayout.margin(for: size.width)
+        HStack(alignment: .top, spacing: 0) {
+            SettingsSidebar(section: section, registry: registry,
+                            width: SettingsLayout.sidebarWidth(for: size.width), height: size.height,
+                            search: $search) { show($0, target: $1) }
             Divider()
-            HStack(alignment: .top, spacing: 0) {
-                navigation(compact: compact).disabled(instructions.locked)
-                Divider()
-                page
-                    .background(AstraPresentationFocus(activation: sectionActivation).allowsHitTesting(false))
-                    .id(section)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .buttonStyle(AstraButtonStyle())
-                    .padding(.horizontal, inset).padding(.vertical, compact ? 10 : 16)
+            panes
+                .overlay(alignment: .topTrailing) { closeButton }
+                .padding(.horizontal, margin)
+                .padding(.top, size.height < 640 ? 14 : 26)
+                .padding(.bottom, 18)
+        }
+        .font(SettingsLayout.rowFont)
+        .frame(width: size.width, height: size.height)
+        .astraPanel()
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings-window")
+        .workspaceScale(workspace.zoom.scale)
+        .disabled(workspace.widgets.quitting)
+        .interactiveDismissDisabled(locked || instructions.hasUnsavedChanges)
+        .environment(workspace.host)
+        .environment(\.openModelSettings, { select(.models) })
+        .background {
+            if onClose != nil {
+                AstraModalBackdrop(color: .clear, disabled: locked) { cancel() }
+                    .allowsHitTesting(false)
+            } else {
+                Color.clear.astraModalClose(disabled: locked) { close() }
             }
         }
-        .font(.system(size: 14))
-        .frame(width: size.width, height: size.height)
-        .workspaceScale(workspace.zoom.scale)
-        .background(SettingsDisplayReader { displaySize = $0 }.allowsHitTesting(false))
-        .astraPanel()
-        .disabled(workspace.widgets.quitting)
-        .interactiveDismissDisabled(instructions.locked || workspace.widgets.quitting)
-        .environment(workspace.host)
+        .astraAlert("Discard changes to personal instructions?", isPresented: $confirmDiscard) {
+            Button("Keep editing", role: .cancel) { select(.instructions) }
+            Button("Discard changes", role: .destructive) {
+                guard !locked else { return }
+                instructions.cancel()
+                finish()
+            }
+        } message: {
+            Text("Your edits haven’t been saved.")
+        }
         .sheet(isPresented: $showsInbox) {
-            // Keep a paired command line session alive while reviewing.
-            OrbitInbox(workspace: workspace, restoreStatusItem: restoreStatusItem)
-                .frame(width: size.width * 0.95, height: size.height * 0.95)
+            OrbitInbox(workspace: workspace, maximumHeight: size.height * 0.92)
+                .frame(width: min(700, size.width * 0.92))
                 .workspaceScale(workspace.zoom.scale)
         }
+        .onChange(of: workspace.sheet?.id) { _, _ in
+            // External shortcuts can redirect an open overlay. Keep its drafts.
+            guard onClose != nil else { return }
+            switch workspace.sheet {
+            case .modelSetup: reviewProvider = nil; select(.models)
+            case .accountReview(let provider): reviewProvider = provider; select(.models)
+            case .githubSetup: select(.github)
+            case .librarySetup: select(.library)
+            case .setup: select(.chat)
+            default: break
+            }
+        }
+        // A pending approved action belongs to this presentation. Retain it
+        // through a file read/write, then consume once, even on an existing tab.
+        .onChange(of: instructions.busy ? nil : workspace.settingsHandoff?.id, initial: true) { _, pending in
+            if onClose != nil, pending != nil, let action = workspace.takeSettingsHandoff() {
+                perform(action)
+            }
+        }
         .onAppear {
-            guard let action = approvedAction else { return }
-            approvedAction = nil
-            perform(action)
+            instructions.attach(instructionsOwner)
+            if let action = approvedAction {
+                approvedAction = nil
+                perform(action)
+            } else if initialSection.isLink {
+                select(initialSection)
+            }
+        }
+        .onDisappear { instructions.detach(instructionsOwner) }
+    }
+
+    /// Mount on first visit. Hiding a pane keeps its scroll view, local search,
+    /// selections and editor identity alive without leaving controls interactive.
+    private var panes: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(SetupSection.navigation.filter(visited.contains)) { item in
+                let active = section == item
+                page(item)
+                    .environment(\.settingsPageActive, active)
+                    .environment(\.settingsReveal, active ? reveal : nil)
+                    .disabled(!active)
+                    .allowsHitTesting(active)
+                    .accessibilityHidden(!active)
+                    .opacity(active ? 1 : 0)
+                    .zIndex(active ? 1 : 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .buttonStyle(AstraButtonStyle())
+        .task(id: reveal) {
+            guard let request = reveal else { return }
+            try? await Task.sleep(for: .seconds(1.8))
+            if !Task.isCancelled, reveal == request { reveal = nil }
         }
     }
 
-    @ViewBuilder private var page: some View {
-        switch section {
+    @ViewBuilder private func page(_ item: SetupSection) -> some View {
+        switch item {
         case .chat:
-            options {
-                ChatSettings(host: workspace.host, target: workspace.settingsTarget,
-                             gitHubConnected: workspace.github.connection != nil, navigate: select)
-            }
-        case .widgets: options { WidgetSettings(workspace: workspace) }
-        case .graph: options { OrbitGraphSettings(workspace: workspace) }
-        case .tasks, .github, .browser, .terminal:
-            options { Button("Open " + section.label) { select(section) } }
-        case .projects:
-            ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home)
-                .id(workspace.home)
+            ChatSettings(host: workspace.host, target: workspace.settingsTarget, navigate: select)
+        case .appearance: ChatAppearanceSettings()
+        case .instructions: PersonalInstructionsSettings(model: instructions) { select(.models) }
+        case .widgets: WidgetSettings(workspace: workspace)
+        case .projects: ProjectSettings(model: projects, home: workspace.demo ? nil : workspace.home).id(workspace.home)
+        case .github: GitHubSettings(workspace: workspace)
         case .models:
             ModelsSettings(workspace: workspace)
                 .environment(\.reviewConnection, reviewProvider)
                 .id(workspace.home)
         case .usage: UsageSettings(workspace: workspace).id(workspace.home)
         case .library: LibrarySettings(workspace: workspace, navigate: select).id(workspace.home)
-        case .mcp, .skills:
-            VStack(alignment: .leading, spacing: 12) {
-                if !workspace.demo {
-                    Button { select(.library) } label: {
-                        AstraLabel("Open Tool library", icon: "library")
-                    }.accessibilityIdentifier("library-open")
-                }
-                if section == .mcp { MCPSettings(workspace: workspace, navigate: select).id(workspace.home) }
-                else { SkillsSettings(workspace: workspace).id(workspace.home) }
-            }
-        case .workspace:
-            options { workspaceOptions }
-        case .tools:
-            options {
-                MacAppUpdateView(workspace: workspace, requested: $chooseUpdate)
-                    .onAppear { MacAppUpdateLaunch.reviewAfterLaunch = false }
-                UpdateSettings(host: workspace.host)
-                LegacySettings(host: workspace.host, requested: $inspectLegacy)
-            }
+        case .mcp: MCPSettings(workspace: workspace, navigate: select).id(workspace.home)
+        case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
         case .preferences:
-            UserPreferencesSettings(model: instructions, application: workspace.application) {
-                select(.models)
+            UserPreferencesSettings(workspace: workspace, restoreStatusItem: restoreStatusItem,
+                                    statusItemResult: $statusItemResult, backgroundIssue: $backgroundIssue) {
+                if returnsToInbox || workspace.settingsReturnsToInbox { close() } else { showsInbox = true }
             }
-            .sheet(item: $history) { HistorySheet(model: $0, historyHome: HistoryImportButton.historyHome(workspace)) }
-        case .appearance: options { ChatAppearanceSettings() }
-        case .notifications:
-            options {
-                NotificationOptions(notices: workspace.notices)
-                activityButton("Workspace activity", icon: "activity")
-            }
-        case .menuBar:
-            options {
-                AstraSettingRow(title: "Show attention dot", icon: "bell") {
-                    Toggle("Show attention dot", isOn: $menuBarAttention).toggleStyle(.switch).labelsHidden()
-                        .accessibilityIdentifier("settings-menu-attention")
-                }
-                AstraSettingRow(title: "Workspace activity", icon: "panel-top") {
-                    Button("Restore menu bar item") { statusItemResult = restoreStatusItem() }
-                }
-                if let statusItemResult { Text(statusItemResult).textSelection(.enabled) }
-                HStack {
-                    activityButton("Workspace activity", icon: "activity")
-                    Text("⇧⌘M").foregroundStyle(AstraStyle.muted)
-                        .accessibilityLabel("Shift Command M")
-                }
-            }
+        case .tools:
+            UpdatesRecoverySettings(workspace: workspace, chooseUpdate: $chooseUpdate,
+                                    inspectLegacy: $inspectLegacy) { supportTools }
+        case .workspace, .graph, .notifications, .menuBar, .tasks:
+            EmptyView() // Legacy requests route through select before mounting.
         }
     }
 
-    private func options(@ViewBuilder content: () -> some View) -> some View {
-        AstraScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(section.rawValue)
-                    .font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                content()
-            }.frame(maxWidth: Self.optionsWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
+    private var closeButton: some View {
+        Button { close() } label: {
+            AstraIcon("x", size: 16).foregroundStyle(AstraStyle.muted)
+                .frame(width: 32, height: 34).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).astraSelection(false)
+        .keyboardShortcut(search.query.isEmpty ? .cancelAction : nil)
+        .disabled(locked)
+        .accessibilityLabel("Done").help("Close settings (Esc)")
+        .accessibilityIdentifier("settings-close")
+    }
+
+    private func cancel() {
+        if !search.query.isEmpty { search.query = "" } else { close() }
+    }
+
+    private func close() {
+        guard !locked else { return }
+        if instructions.hasUnsavedChanges { confirmDiscard = true } else { finish() }
+    }
+
+    private func finish() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    private func select(_ item: SetupSection) { show(item, target: item.legacyTarget) }
+
+    private func show(_ item: SetupSection, target: String?) {
+        if item != .models { reviewProvider = nil }
+        switch item {
+        case .tasks: workspace.showTasks()
+        default:
+            if item == .library, target == nil { workspace.finishLibraryOffer(open: false) }
+            visited.insert(item.destination)
+            section = item.destination
+            reveal = target.map { SettingsReveal(target: $0) }
         }
     }
 
     private func perform(_ action: ApplicationHandoff) {
-        guard returnsToInbox, !workspace.demo, !instructions.locked else { return }
+        guard !workspace.demo else { return }
         switch action {
         case .section(let destination): select(destination)
         case .recenter: workspace.recenter()
@@ -264,10 +281,11 @@ struct RuntimeSetup: View {
             statusItemResult = restoreStatusItem()
             select(.menuBar)
         case .githubSignIn:
-            select(.github)
-            if let site = try? GitHubSite("github.com", kind: .cloud) {
-                workspace.github.signIn(workspace.github.standard(site))
-            }
+            // The approval opens account discovery. Only a user's choice of
+            // host and identity may initiate authentication or a CLI switch.
+            let alreadyVisible = section == .github
+            show(.github, target: "github.hosts")
+            if alreadyVisible { workspace.github.refreshAccounts() }
         case .githubDisconnect(let reviewed):
             select(.github)
             if workspace.github.connection == reviewed { workspace.github.disconnect() }
@@ -276,12 +294,12 @@ struct RuntimeSetup: View {
             if workspace.github.connection == reviewed { workspace.github.refreshAccess() }
         case .personal(let reviewed):
             Task {
-                guard instructions.profile == reviewed, instructions.canOpen else { return }
-                await instructions.open()
+                guard instructions.profile == reviewed, !instructions.profileChanged else { return }
+                if instructions.canOpen { await instructions.open() }
+                if instructions.profile == reviewed, !instructions.profileChanged { select(.instructions) }
             }
         case .exportDiagnostics:
-            select(.workspace)
-            advanced = true
+            show(.tools, target: "tools.diagnostics")
             exportDiagnostics()
         case .chooseUpdate:
             chooseUpdate = true
@@ -289,10 +307,6 @@ struct RuntimeSetup: View {
         case .inspectLegacy:
             inspectLegacy = true
             select(.tools)
-        case .history:
-            if let target = ExtensionSettings.current(workspace.host) {
-                history = HistoryImportModel(host: workspace.host, target: target)
-            }
         case .connection(let provider):
             reviewProvider = provider
             select(.models)
@@ -300,7 +314,7 @@ struct RuntimeSetup: View {
             workspace.showAgent(target)
         case .background(let enabled):
             backgroundIssue = nil
-            select(.workspace)
+            show(.preferences, target: "preferences.background")
             Task {
                 do { try await workspace.host.switchBackground(enabled) }
                 catch { backgroundIssue = error.localizedDescription }
@@ -309,134 +323,47 @@ struct RuntimeSetup: View {
         }
     }
 
-    private func select(_ item: SetupSection) {
-        guard !instructions.locked else { return }
-        if item != .models { reviewProvider = nil }
-        switch item {
-        case .github: workspace.showTool(.github)
-        case .browser: workspace.showTool(.browser)
-        case .terminal: workspace.showTool(.terminal)
-        case .tasks: workspace.showTasks()
-        default:
-            if item == .library { workspace.finishLibraryOffer(open: false) }
-            sectionActivation = NSApp.currentEvent?.type
-            section = item
-        }
-    }
-
-    private func navigation(compact: Bool) -> some View {
-        ScrollViewReader { proxy in
-            AstraScrollView {
-                VStack(spacing: 2) {
-                    ForEach(Array(SetupSection.navigation.enumerated()), id: \.element) { index, item in
-                        if item == .tasks || item == .models || item == .preferences {
-                            Divider().padding(.vertical, compact ? 4 : 10).padding(.horizontal, 8)
-                        }
-                        navigationItem(item, index: index, compact: compact)
-                            .id(item)
-                    }
-                }
-                .padding(compact ? 6 : 12)
-            }
-            .frame(width: compact ? 52 : 232)
-            .background(AstraStyle.rail)
-            .accessibilityLabel("Settings sections")
-            .onChange(of: section, initial: true) { _, item in proxy.scrollTo(item) }
-        }
-    }
-
-    private func navigationItem(_ item: SetupSection, index: Int, compact: Bool) -> some View {
-        // Preserve the existing numbered shortcuts when adding Widgets.
-        let ordinal = index - (SetupSection.navigation.prefix(index).contains(.widgets) ? 1 : 0)
-        let key = String((ordinal + 1) % 10)
-        let hasShortcut = item != .widgets && ordinal < 10 && !item.isLink
-        return Button { select(item) } label: {
-            HStack(spacing: 8) {
-                item.artwork.frame(width: 19)
-                if !compact {
-                    Text(item.label).fontWeight(section == item ? .semibold : .regular)
-                    if item.isLink {
-                        Spacer(minLength: 0)
-                        AstraIcon("arrow-up-right", size: 13).foregroundStyle(AstraStyle.muted)
-                    }
-                }
-            }
-            .padding(.horizontal, compact ? 8 : 9)
-            .frame(maxWidth: .infinity, minHeight: compact ? 33 : 36, alignment: compact ? .center : .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .astraSelection(section == item)
-        .keyboardShortcut(hasShortcut ? KeyboardShortcut(KeyEquivalent(Character(key)), modifiers: [.option, .command]) : nil)
-        .focused($focusedSection, equals: item)
-        .onMoveCommand { direction in
-            guard direction == .down || direction == .up else { return }
-            let next = index + (direction == .down ? 1 : -1)
-            guard SetupSection.navigation.indices.contains(next) else { return }
-            let destination = SetupSection.navigation[next]
-            if !destination.isLink { select(destination) }
-            focusedSection = destination
-        }
-        .help(item == .library ? "Import skills and MCP servers" : hasShortcut ? "\(item.label)  ⌥⌘\(key)" : item.label)
-        .accessibilityLabel(item == .library ? "Tool library, import skills and MCP servers" : item.rawValue)
-        .accessibilityIdentifier(item.identifier)
-        .accessibilityAddTraits(section == item ? .isSelected : [])
-    }
-
-    private func activityButton(_ title: String, icon: String) -> some View {
-        Button { workspace.showInbox() } label: { AstraLabel(title, icon: icon) }
-    }
-
-    @ViewBuilder private var workspaceOptions: some View {
+    @ViewBuilder private var supportTools: some View {
         let host = workspace.host
         let ready = host.hasLiveSnapshot
         let connected = host.snapshot?.providers.contains { ProviderAccount($0).status == .connected } == true
-        VStack(alignment: .leading, spacing: 0) {
+        SettingsGroup("Support") {
             HStack(spacing: 8) {
-                AstraIcon(ready ? "circle-check" : "circle-alert")
-                    .foregroundStyle(ready ? Color.green : Color.orange)
+                AstraIcon(ready ? "circle-check" : "circle-alert").foregroundStyle(AstraStyle.muted)
                 Text(workspace.demo ? "Sample workspace" : ready ? "Workspace connected · " + (host.snapshot?.service ?? "") :
                         host.snapshot == nil ? "Workspace offline" : "Read-only · last known state")
-                    .fontWeight(.medium)
                 Spacer()
                 if !workspace.demo {
                     AstraIconButton("Check again", icon: "refresh") { Task { await host.refresh() } }
                         .help("Refresh workspace status")
+                        .accessibilityIdentifier("settings-workspace-refresh")
                 }
-            }.padding(.bottom, 12)
+            }
+            .frame(minHeight: SettingsLayout.rowHeight)
+            .settingsTarget("tools.workspace")
             if let problem = host.problem {
                 Text(verbatim: problem.message).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
             }
             if ready && !connected {
                 AstraSettingRow(title: "Connect an account to start chatting", icon: "user") {
-                    Button("Open Models") { select(.models) }.buttonStyle(AstraButtonStyle(primary: true))
+                    Button("Open Models") { select(.models) }
                 }
             }
             if !workspace.demo {
-                AstraSettingRow(title: "Open chat links in private tabs",
-                                detail: "Other links still use the system browser.", icon: "browser") {
-                    Toggle("Open chat links in private tabs", isOn: $privateLinks).toggleStyle(.switch).labelsHidden()
-                        .accessibilityIdentifier("settings-private-chat-links")
-                }
-                BackgroundSettings(host: host)
-                if let backgroundIssue { Text(verbatim: backgroundIssue).foregroundStyle(.orange) }
-                Divider()
-                AstraDisclosure("Advanced", isExpanded: $advanced) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ConcurrencySettings(host: host)
-                        AstraSettingRow(title: "Workspace folder", icon: "folder") {
-                            WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
-                        }
-                        AstraSettingRow(title: "Multplx " + Self.version,
-                                        detail: "Diagnostics exclude accounts, paths and messages.", icon: "inspect") {
-                            Button { exportDiagnostics() } label: { AstraLabel("Export diagnostics…", icon: "export") }
-                        }
-                        if let exportResult { Text(exportResult).textSelection(.enabled) }
-                    }.padding(.top, 10)
-                }.padding(.vertical, 14)
-                .accessibilityIdentifier("settings-advanced")
+                AstraSettingRow(title: "Workspace folder", icon: "folder") {
+                    WorkspacePathButton(path: host.home.path, actionLabel: "Copy workspace path")
+                }.settingsTarget("tools.folder")
+                AstraSettingRow(title: "Multplx " + Self.version,
+                                detail: "Diagnostics exclude accounts, paths and messages.", icon: "inspect") {
+                    Button { exportDiagnostics() } label: { AstraLabel("Export diagnostics…", icon: "export") }
+                }.settingsTarget("tools.diagnostics")
+                if let exportResult { Text(exportResult).textSelection(.enabled) }
             }
+            ProviderSupportTools(workspace: workspace).settingsTarget("tools.providers")
+        }
+        SettingsGroup("Graph") {
+            OrbitGraphSettings(workspace: workspace)
         }
     }
 
@@ -471,41 +398,5 @@ struct RuntimeSetup: View {
             try Self.diagnostics(snapshot: host.snapshot, ready: host.isReady).write(to: path, options: .atomic)
             exportResult = "Diagnostics exported."
         } catch { exportResult = "Couldn’t save diagnostics. Choose another location." }
-    }
-}
-
-private struct SettingsDisplayReader: NSViewRepresentable {
-    let onChange: (CGSize) -> Void
-
-    func makeNSView(context: Context) -> Reader { Reader(onChange: onChange) }
-    func updateNSView(_ reader: Reader, context: Context) { reader.onChange = onChange }
-
-    @MainActor final class Reader: NSView {
-        var onChange: (CGSize) -> Void
-
-        init(onChange: @escaping (CGSize) -> Void) {
-            self.onChange = onChange
-            super.init(frame: .zero)
-            let notifications = NotificationCenter.default
-            notifications.addObserver(self, selector: #selector(displayChanged),
-                                      name: NSWindow.didChangeScreenNotification, object: nil)
-            notifications.addObserver(self, selector: #selector(displayChanged),
-                                      name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            displayChanged()
-        }
-
-        @objc private func displayChanged() {
-            // A sheet binds to its parent window after AppKit attaches it.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let window, let screen = window.sheetParent?.screen ?? window.screen else { return }
-                onChange(screen.visibleFrame.size)
-            }
-        }
     }
 }

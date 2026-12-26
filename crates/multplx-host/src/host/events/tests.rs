@@ -989,6 +989,8 @@ mod outcomes;
 
 mod records;
 
+mod sessions;
+
 #[test]
 fn human_acceptance_keeps_the_authorship_of_agent_reports() {
     for from_reply in [false, true] {

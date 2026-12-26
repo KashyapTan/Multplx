@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{AdmissionGate, MAX_ACTIVE_TURNS, MIN_ACTIVE_TURNS};
+use crate::protocol::{AdmissionGate, MIN_ACTIVE_TURNS};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Scheduler {
@@ -11,18 +11,10 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
-    /// The main conversation owns one slot even while its queue is empty.
-    /// With only one slot all roles must be able to use it in turn.
-    fn background_slots(&self) -> usize {
-        self.capacity.saturating_sub(1).max(1)
-    }
-
     /// Preserve worker headroom without eliminating the scoped coordinators
     /// that can enqueue the workers. A lone background slot rotates by home.
     fn coordinator_slots(&self) -> usize {
-        self.background_slots()
-            .saturating_sub(self.worker_reserve)
-            .max(1)
+        self.capacity.saturating_sub(self.worker_reserve).max(1)
     }
 
     pub(super) fn sequence(&self) -> u64 {
@@ -31,7 +23,7 @@ impl Scheduler {
 
     pub(super) fn new(capacity: usize, worker_reserve: usize) -> Self {
         Self {
-            capacity: capacity.min(usize::from(MAX_ACTIVE_TURNS)),
+            capacity,
             worker_reserve,
             provider_limits: BTreeMap::new(),
             project_limits: BTreeMap::new(),
@@ -48,7 +40,51 @@ impl Node {
     }
 }
 
+/// Count reservations once per scheduling decision. Only actual delegated
+/// turns contribute, including unconfirmed stops in any workspace session.
+#[derive(Default)]
+struct Reservations<'a> {
+    background: usize,
+    coordinators: usize,
+    providers: BTreeMap<&'a str, usize>,
+    projects: BTreeMap<&'a str, usize>,
+    last_primary: bool,
+}
+
 impl Tree {
+    fn reservations(&self) -> Reservations<'_> {
+        let mut counts = Reservations::default();
+        for node in self.nodes.values() {
+            let Some(assignment) = &node.assignment else {
+                counts.last_primary |=
+                    node.last_run > 0 && node.last_run == self.scheduler.dispatches;
+                continue;
+            };
+            if !node.admitted {
+                continue;
+            }
+            counts.background += 1;
+            counts.coordinators += usize::from(node.scoped_coordinator());
+            let item = &assignment.item;
+            if self.scheduler.provider_limits.contains_key(&item.provider) {
+                *counts.providers.entry(&item.provider).or_default() += 1;
+            }
+            if let Some(project) = &item.project_id
+                && self.scheduler.project_limits.contains_key(project)
+            {
+                *counts.projects.entry(project).or_default() += 1;
+            }
+        }
+        counts
+    }
+
+    pub fn active_background(&self) -> usize {
+        self.nodes
+            .values()
+            .filter(|n| n.admitted && n.assignment.is_some())
+            .count()
+    }
+
     /// Shared budgets count uncertain submissions across the whole tree.
     /// Provider and project budgets apply to delegated work.
     pub fn set_provider_limit(&mut self, provider: &str, limit: usize) {
@@ -71,13 +107,11 @@ impl Tree {
 
     /// Resize the existing admission pool in place. A lower cap drains
     /// naturally, including reservations retained for uncertain launches.
-    pub fn set_concurrency(&mut self, limit: u16) -> Result<()> {
-        if !(MIN_ACTIVE_TURNS..=MAX_ACTIVE_TURNS).contains(&limit) {
-            return Err(format!(
-                "Choose between {MIN_ACTIVE_TURNS} and {MAX_ACTIVE_TURNS} active turns."
-            ));
+    pub fn set_concurrency(&mut self, limit: usize) -> Result<()> {
+        if limit < MIN_ACTIVE_TURNS {
+            return Err("Enter a positive whole number of concurrent agents.".into());
         }
-        self.scheduler.capacity = usize::from(limit);
+        self.scheduler.capacity = limit;
         Ok(())
     }
 
@@ -86,16 +120,13 @@ impl Tree {
     }
 
     fn blocker(&self, node: &Node) -> Option<&'static str> {
-        Some(match self.gate(node) {
+        Some(match self.gate(node, &self.reservations()) {
             AdmissionGate::Execution => "Waiting for the current execution to settle.",
             AdmissionGate::Closed => "This assignment is closed.",
             AdmissionGate::Decision => "Waiting for a decision on this assignment.",
             AdmissionGate::Dependencies => "Waiting for verified prerequisite results.",
-            AdmissionGate::Capacity => {
-                "Waiting for an active turn slot. Unconfirmed stops still count."
-            }
-            AdmissionGate::BackgroundCapacity => {
-                "Waiting for an active turn slot. One slot is reserved for main Chat."
+            AdmissionGate::Capacity | AdmissionGate::BackgroundCapacity => {
+                "Waiting for a background agent slot. Unconfirmed stops still count."
             }
             AdmissionGate::CoordinatorCapacity => {
                 "Waiting for a coordinator slot. Capacity is reserved for workers."
@@ -107,10 +138,10 @@ impl Tree {
     }
 
     pub(crate) fn admission_gate(&self, target: &Target) -> Result<AdmissionGate> {
-        Ok(self.gate(self.node(target)?))
+        Ok(self.gate(self.node(target)?, &self.reservations()))
     }
 
-    fn gate(&self, node: &Node) -> AdmissionGate {
+    fn gate(&self, node: &Node, counts: &Reservations<'_>) -> AdmissionGate {
         if node.admitted {
             return AdmissionGate::Execution;
         }
@@ -121,58 +152,36 @@ impl Tree {
         if node.inbox.waiting_for_human(&node.target) {
             return AdmissionGate::Decision;
         }
-        if !node.dependencies.iter().all(|d| self.current_completion(d)) {
+        if !node
+            .dependencies
+            .iter()
+            .all(|d| self.same_session(&node.target, d) && self.current_completion(d))
+        {
             return AdmissionGate::Dependencies;
         }
-        let mut running = 0;
-        let mut background = 0;
-        let mut coordinators = 0;
-        let mut same_provider = 0;
-        let mut same_project = 0;
-        for other in self.nodes.values().filter(|n| n.admitted) {
-            running += 1;
-            if other.parent.is_some() {
-                background += 1;
-            }
-            if other.scoped_coordinator() {
-                coordinators += 1;
-            }
-            if let (Some(a), Some(b)) = (&other.assignment, &node.assignment) {
-                if a.item.provider == b.item.provider {
-                    same_provider += 1;
-                }
-                if a.item.project_id == b.item.project_id {
-                    same_project += 1;
-                }
-            }
-        }
+        // A main conversation still needs its own queue and permissions,
+        // but never competes with (or consumes space for) delegated work.
+        let Some(assignment) = &node.assignment else {
+            return AdmissionGate::None;
+        };
         let limits = &self.scheduler;
-        if running >= limits.capacity {
-            return AdmissionGate::Capacity;
-        }
-        if node.parent.is_some() && background >= limits.background_slots() {
+        if counts.background >= limits.capacity {
             return AdmissionGate::BackgroundCapacity;
         }
-        if node.scoped_coordinator() && coordinators >= limits.coordinator_slots() {
+        if node.scoped_coordinator() && counts.coordinators >= limits.coordinator_slots() {
             return AdmissionGate::CoordinatorCapacity;
         }
-        if let Some(assignment) = &node.assignment {
-            let item = &assignment.item;
-            if limits
-                .provider_limits
-                .get(&item.provider)
-                .is_some_and(|v| same_provider >= *v)
-            {
-                return AdmissionGate::ProviderCapacity;
-            }
-            if item
-                .project_id
-                .as_ref()
-                .and_then(|p| limits.project_limits.get(p))
-                .is_some_and(|v| same_project >= *v)
-            {
-                return AdmissionGate::ProjectCapacity;
-            }
+        let item = &assignment.item;
+        if let Some(limit) = limits.provider_limits.get(&item.provider)
+            && counts.providers.get(item.provider.as_str()).unwrap_or(&0) >= limit
+        {
+            return AdmissionGate::ProviderCapacity;
+        }
+        if let Some(project) = &item.project_id
+            && let Some(limit) = limits.project_limits.get(project)
+            && counts.projects.get(project.as_str()).unwrap_or(&0) >= limit
+        {
+            return AdmissionGate::ProjectCapacity;
         }
         AdmissionGate::None
     }
@@ -182,20 +191,19 @@ impl Tree {
     pub fn next(&self, ready: &[Target], now_ms: u64) -> Option<Target> {
         // Give a waiting primary the next available slot, but never two
         // consecutive admissions while any eligible descendant is waiting.
-        let last_primary = self.scheduler.dispatches > 0
-            && self.nodes[&self.root].last_run == self.scheduler.dispatches;
+        let counts = self.reservations();
         ready
             .iter()
             .filter_map(|t| self.node(t).ok())
-            .filter(|n| self.blocker(n).is_none())
+            .filter(|n| self.gate(n, &counts) == AdmissionGate::None)
             .min_by_key(|node| {
-                let group = node.parent.as_ref().unwrap_or(&self.root);
+                let group = node.parent.as_ref().unwrap_or(&node.target.conversation_id);
                 let priority = node
                     .assignment
                     .as_ref()
                     .map_or(0, |a| a.task.schedule.priority);
                 (
-                    node.parent.is_none() == last_primary,
+                    node.assignment.is_none() == counts.last_primary,
                     self.nodes[group].last_slot,
                     i128::from(node.last_run) - i128::from(priority),
                     node.accepted_ms.min(now_ms),
@@ -251,7 +259,10 @@ impl Tree {
         let mut edges = BTreeSet::new();
         for dep in dependencies {
             let prerequisite = self.node(dep)?;
-            if prerequisite.assignment.is_none() || !edges.insert(dep.conversation_id.clone()) {
+            if prerequisite.assignment.is_none()
+                || !self.same_session(target, dep)
+                || !edges.insert(dep.conversation_id.clone())
+            {
                 return Err("invalid or repeated dependency".into());
             }
         }
@@ -334,7 +345,7 @@ impl Tree {
             .iter()
             .map(|dep| {
                 let current = &self.nodes[&dep.conversation_id].target;
-                if !same_assignment(dep, current) {
+                if !self.same_session(target, current) || !same_assignment(dep, current) {
                     return Err("superseded dependency".into());
                 }
                 Ok(current.clone())

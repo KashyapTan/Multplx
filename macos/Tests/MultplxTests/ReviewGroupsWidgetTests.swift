@@ -264,6 +264,8 @@ private actor ReviewPeer: NativeHostTransport {
         await f.peer.update(["api", "ui"], delay: true)
         await f.host.refresh()
         try await f.until { await f.peer.waiting }
+        #expect(f.store.status(group) == nil)
+        #expect(f.store.displayedStatus(group)?.finished == 1)
         await f.peer.update(["api"])
         await f.host.refresh()
         await f.peer.resume()

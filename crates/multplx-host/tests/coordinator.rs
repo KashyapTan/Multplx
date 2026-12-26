@@ -38,7 +38,7 @@ fn item(id: &str, role: &str) -> BatchItem {
 
 fn nested() -> (Tree, Target, Target, Target) {
     let r = root();
-    let mut tree = Tree::new(&r, 2, 1);
+    let mut tree = Tree::new(&r, 1, 1);
     let c = tree
         .batch(&r, "one", &[item("coord", "coordinator")], 1)
         .unwrap()
@@ -221,7 +221,7 @@ fn nested_question_reaches_both_hops_and_accepts_one_revision_bound_answer() {
     assert_eq!(t.questions()[0].status, "saved");
     assert!(t.brief(&w).unwrap().contains(&answer.id));
     assert!(!t.admit(&w, 8).unwrap());
-    t.set_concurrency(3).unwrap();
+    t.set_concurrency(2).unwrap();
     assert!(t.admit(&w, 8).unwrap());
     assert!(t.reply(&s, &answer.id, "other").is_err());
     t.record(&w, artifact(&w, "w1")).unwrap();
@@ -359,7 +359,7 @@ fn revision_and_attempt_fences_render_old_answers_and_results_historical() {
 #[test]
 fn worker_headroom_and_fairness_apply_across_shared_descendants() {
     let (mut t, c, w, s) = nested();
-    t.set_concurrency(3).unwrap();
+    t.set_concurrency(2).unwrap();
     let other = t
         .batch(&root(), "extra-lead", &[item("another", "coordinator")], 9)
         .unwrap()
@@ -397,8 +397,41 @@ fn worker_headroom_and_fairness_apply_across_shared_descendants() {
 }
 
 #[test]
+fn concurrency_existing_capacity_keeps_its_value_and_adds_separate_chat() {
+    for saved in [1_u16, 8, 20] {
+        let mut image = serde_json::to_value(Tree::new(&root(), 8, 1)).unwrap();
+        image["scheduler"] = serde_json::json!({
+            "capacity": saved, "worker_reserve": 1, "provider_limits": {},
+            "project_limits": {}, "dispatches": 0
+        });
+        let mut tree: Tree = serde_json::from_value(image).unwrap();
+        assert_eq!(tree.concurrency(), usize::from(saved));
+        let workers: Vec<_> = (0..=saved)
+            .map(|n| item(&format!("worker{n}"), "researcher"))
+            .collect();
+        let mut targets = tree.batch(&root(), "after-upgrade", &workers, 0).unwrap();
+        let extra = targets.pop().unwrap();
+        for target in targets {
+            assert!(tree.admit(&target, 1).unwrap());
+        }
+        assert!(!tree.admit(&extra, 2).unwrap());
+        assert!(tree.admit(&root(), 2).unwrap());
+        assert_eq!(tree.active_background(), usize::from(saved));
+    }
+}
+
+#[test]
 fn capacity_tiers_and_burst_preserve_all_slots() {
-    for (count, cap) in [(1, 1), (5, 5), (10, 10), (20, 20), (50, 4)] {
+    for (count, cap) in [
+        (1, 1),
+        (5, 5),
+        (10, 10),
+        (20, 20),
+        (50, 4),
+        (101, 100),
+        (102, 101),
+        (501, 500),
+    ] {
         let mut t = Tree::new(&root(), cap, 1);
         let items: Vec<_> = (0..count)
             .map(|i| item(&format!("item{i}"), "researcher"))
@@ -406,7 +439,7 @@ fn capacity_tiers_and_burst_preserve_all_slots() {
         let mut waiting = t.batch(&root(), "burst", &items, 0).unwrap();
         let mut seen = BTreeSet::new();
         while !waiting.is_empty() {
-            let expected = waiting.len().min(cap.saturating_sub(1).max(1));
+            let expected = waiting.len().min(cap);
             let mut active = vec![];
             while let Some(next) = t.next(&waiting, 1) {
                 assert!(seen.insert(next.home_id.clone()));
@@ -417,11 +450,10 @@ fn capacity_tiers_and_burst_preserve_all_slots() {
             }
             assert_eq!(active.len(), expected);
             assert_eq!(active.len(), t.active());
-            assert_eq!(t.admit(&root(), 2).unwrap(), cap > 1);
-            assert!(t.active() <= cap);
-            if cap > 1 {
-                t.release(&root()).unwrap();
-            }
+            assert!(t.admit(&root(), 2).unwrap());
+            assert_eq!(t.active(), expected + 1);
+            assert_eq!(t.active_background(), expected);
+            t.release(&root()).unwrap();
             for turn in active {
                 t.release(&turn).unwrap();
             }
@@ -594,7 +626,7 @@ fn cancellation_fences_late_work_without_releasing_ambiguous_reservation() {
     assert!(t.retire(&w).is_err());
     assert_eq!(t.active(), 1);
     assert!(!t.admit(&s, 2).unwrap());
-    t.set_concurrency(3).unwrap();
+    t.set_concurrency(2).unwrap();
     assert!(t.admit(&s, 2).unwrap());
     t.release(&w).unwrap();
     t.retire(&w).unwrap();
@@ -735,14 +767,14 @@ fn steering_main_does_not_cancel_reassign_or_duplicate_running_worker() {
     let original = t.task(&w).unwrap().cloned();
     assert!(send(&mut main, "later", Mode::Queue, r.turn_id.clone()).is_none());
     assert!(
-        matches!(send(&mut main,"now",Mode::Steer,r.turn_id.clone()),Some(QueueEffect::Interrupt{provider_turn_id,..}) if provider_turn_id=="primary")
+        matches!(send(&mut main,"now",Mode::Steer,r.turn_id.clone()),Some(QueueEffect::Steer{provider_turn_id, message, ..}) if provider_turn_id=="primary" && message.id=="now")
     );
     assert!(main.release().unwrap().is_none());
     main.observe(
         &turn_id,
         TurnEvent::Verified {
             provider_turn_id: "primary".into(),
-            outcome: Outcome::Interrupted,
+            outcome: Outcome::Completed,
         },
     )
     .unwrap();
@@ -752,9 +784,9 @@ fn steering_main_does_not_cancel_reassign_or_duplicate_running_worker() {
     assert_eq!(t.active(), 1);
     assert!(t.admit(&r, 2).unwrap());
     assert!(
-        matches!(main.release().unwrap(),Some(QueueEffect::Start{message,..}) if message.id=="now")
+        matches!(main.release().unwrap(),Some(QueueEffect::Start{message,..}) if message.id=="later")
     );
-    assert_eq!(main.items()[0].text, "later");
+    assert!(main.items().is_empty());
     assert_eq!(t.task(&w).unwrap().cloned(), original);
     assert_eq!(t.children(&c).unwrap(), std::slice::from_ref(&w));
     assert!(!t.admit(&w, 2).unwrap());
@@ -853,26 +885,30 @@ fn failed_child_needs_explicit_recovery_and_one_verified_successor() {
 fn concurrency_drains_without_losing_queued_identity_or_uncertain_descendants() {
     let (mut t, c, w, s) = nested();
     let ready = [root(), s.clone()];
-    t.set_concurrency(3).unwrap();
+    t.set_concurrency(2).unwrap();
     assert!(t.admit(&c, 1).unwrap());
     assert!(t.admit(&w, 2).unwrap());
     t.startup(&w, "missing", "uncertain", "Provider receipt missing")
         .unwrap();
-    for invalid in [0, 21, u16::MAX] {
-        assert!(t.set_concurrency(invalid).is_err());
-        assert_eq!(t.concurrency(), 3);
+    assert!(t.set_concurrency(0).is_err());
+    assert_eq!(t.concurrency(), 2);
+    for limit in [21, 101, 500, 100_000, usize::MAX] {
+        t.set_concurrency(limit).unwrap();
+        assert_eq!(restored(&t).concurrency(), limit);
     }
     t.set_concurrency(1).unwrap();
     let mut t = restored(&t);
     assert_eq!(t.active(), 2);
     assert_eq!(t.concurrency(), 1);
+    assert_eq!(t.next(&ready, 3), Some(root()));
+    assert!(t.admit(&root(), 3).unwrap());
     assert_eq!(t.next(&ready, 3), None);
     t.release(&c).unwrap();
     assert_eq!(t.next(&ready, 4), None);
     assert!(!t.admit(&s, 5).unwrap());
     t.set_concurrency(20).unwrap();
-    assert_eq!(t.next(&ready, 6), Some(root()));
-    assert!(t.admit(&root(), 6).unwrap());
+    assert_eq!(t.next(&ready, 6), Some(s.clone()));
+    assert!(!t.admit(&root(), 6).unwrap());
     assert_eq!(t.next(&ready, 7), Some(s.clone()));
     assert!(t.admit(&s, 7).unwrap());
     assert_eq!(t.active(), 3);
@@ -893,12 +929,12 @@ fn concurrency_one_alternates_primary_and_workers_across_nested_homes() {
             workers.push(selected.clone());
         }
         assert!(t.admit(&selected, i).unwrap());
-        assert_eq!(t.next(&ready, i), None);
+        let other = t.next(&ready, i).unwrap();
+        assert_ne!(selected == root(), other == root());
         t.release(&selected).unwrap();
         t = restored(&t);
     }
     assert!(workers.windows(2).all(|pair| pair[0] != pair[1]));
-    t.set_concurrency(2).unwrap();
     assert!(t.admit(&c, 14).unwrap());
     assert_eq!(t.next(&ready, 15), Some(root()));
     assert!(!t.admit(&w, 15).unwrap());
@@ -915,8 +951,8 @@ fn concurrency_one_alternates_primary_and_workers_across_nested_homes() {
 }
 
 #[test]
-fn concurrency_two_rotates_the_single_background_slot_after_cooperative_yield() {
-    let mut t = Tree::new(&root(), 2, 1);
+fn concurrency_one_rotates_the_single_background_slot_after_cooperative_yield() {
+    let mut t = Tree::new(&root(), 1, 1);
     let lead = t
         .batch(&root(), "first", &[item("lead", "coordinator")], 0)
         .unwrap()
@@ -943,7 +979,7 @@ fn concurrency_two_rotates_the_single_background_slot_after_cooperative_yield() 
 
 #[test]
 fn concurrency_counting_stalled_nested_coordinators_preserves_both_reserves() {
-    for (cap, reserve, max_leads) in [(3, 1, 1), (5, 2, 2), (5, usize::MAX, 1), (3, 0, 2)] {
+    for (cap, reserve, max_leads) in [(3, 1, 2), (5, 2, 3), (5, usize::MAX, 1), (3, 0, 3)] {
         let mut t = Tree::new(&root(), cap, reserve);
         let mut parent = root();
         for i in 0..max_leads {
@@ -962,7 +998,7 @@ fn concurrency_counting_stalled_nested_coordinators_preserves_both_reserves() {
             .remove(0);
         assert!(!t.admit(&extra, 4).unwrap());
         assert!(t.next(std::slice::from_ref(&extra), 4).is_none());
-        for i in 0..cap - max_leads as usize - 1 {
+        for i in 0..cap - max_leads as usize {
             let worker = t
                 .batch(
                     &parent,
@@ -977,7 +1013,8 @@ fn concurrency_counting_stalled_nested_coordinators_preserves_both_reserves() {
         let mut t = restored(&t);
         assert_eq!(t.next(&[extra, root()], 6), Some(root()));
         assert!(t.admit(&root(), 6).unwrap());
-        assert_eq!(t.active(), cap);
+        assert_eq!(t.active_background(), cap);
+        assert_eq!(t.active(), cap + 1);
     }
 }
 

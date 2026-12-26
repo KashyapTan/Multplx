@@ -1,6 +1,6 @@
 //! Permission decisions and MCP calls are distinct requests. Neither is chat.
 use super::*;
-use crate::providers::policy::McpPolicy;
+use crate::providers::policy::{McpPolicy, ReviewReason};
 use crate::tools::{McpEvent, mcp_result};
 
 pub(super) struct Tool {
@@ -8,6 +8,23 @@ pub(super) struct Tool {
     input: Value,
     decision: Option<bool>,
     called: bool,
+}
+
+impl Tool {
+    fn subject(&self, native: &native::Native) -> callback::Subject<'_> {
+        let server = if self.name.starts_with("mcp__multplx__") {
+            Some("mcp__multplx")
+        } else {
+            native
+                .registration(&self.name)
+                .and_then(|(key, _)| key.strip_suffix("__"))
+        };
+        callback::Subject {
+            name: &self.name,
+            server,
+            input: &self.input,
+        }
+    }
 }
 
 fn response(id: &str, value: Value) -> Output {
@@ -19,40 +36,6 @@ fn denial(id: &str) -> Output {
     Output::Send(
         json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Unavailable operation"}}),
     )
-}
-
-// Match the actual source as well as the effective settings. In particular,
-// two layers may contribute the same ask rule after deduplication.
-pub(super) fn local_check(settings: &Value, expected: &Value) -> bool {
-    let Some(sources) = settings["sources"].as_array() else {
-        return false;
-    };
-    let effective = &settings["effective"]["permissions"];
-    if !effective["deny"].is_null() && effective["deny"] != json!([]) {
-        return false;
-    }
-    let ours = &expected["permissions"]["ask"];
-    let mut flags = 0;
-    for source in sources {
-        let permissions = &source["settings"]["permissions"];
-        if source["source"] == "flagSettings" {
-            flags += 1;
-            if &permissions["ask"] != ours {
-                return false;
-            }
-        } else if !source["settings"].is_object()
-            || !matches!(
-                source["source"].as_str(),
-                Some("userSettings" | "projectSettings" | "localSettings")
-            )
-            || !permissions.is_null() && !permissions.is_object()
-            || !permissions["ask"].is_null() && permissions["ask"] != json!([])
-            || !permissions["deny"].is_null() && permissions["deny"] != json!([])
-        {
-            return false;
-        }
-    }
-    flags == 1 && &settings["effective"]["permissions"]["ask"] == ours
 }
 
 // can_use_tool is an SDK policy callback. Only the bare, host-requested
@@ -140,6 +123,12 @@ impl Adapter {
             || server["source"] != "sdk"
             || server["transport"] != "sdk"
             || server["status"] != "connected"
+            || server.get("enabled").is_some_and(|v| v != true)
+            || server.get("restricted").is_some_and(|v| v != false)
+            || tools.iter().any(|tool| {
+                tool.get("enabled").is_some_and(|v| v != true)
+                    || tool.get("restricted").is_some_and(|v| v != false)
+            })
             || names.len() != tools.len()
             || names.len() != self.config.tools.len()
             || self
@@ -249,6 +238,7 @@ impl Adapter {
         match r["subtype"].as_str() {
             Some("can_use_tool") if can_call => {
                 let tool_id = token(&r["tool_use_id"])?;
+                let requested = self.required_asks();
                 let tool = self.tools.get_mut(tool_id).ok_or(Error::Stale)?;
                 if tool.decision.is_some()
                     || tool.called
@@ -284,32 +274,62 @@ impl Adapter {
                         json!({"behavior":"deny","message":"Read Only blocks tools marked as potentially changing data."}),
                     )]);
                 }
-                let library = matches!(
-                    tool.name.as_str(),
-                    "mcp__multplx__mx_list_capabilities"
-                        | "mcp__multplx__mx_read_skill"
-                        | "mcp__multplx__mx_list_mcp_tools"
-                        | "mcp__multplx__mx_call_mcp"
-                );
-                let assigned =
-                    tool.name.starts_with("mcp__") && self.native.confirmed_tool(&tool.name);
-                if self.local_mcp_check
-                    && routine_check(r)
-                    && policy.full()
-                    && (library || assigned)
+                let sdk = tool.name.strip_prefix("mcp__multplx__");
+                let subject = tool.subject(&self.native);
+                if self.checks.denied(subject)
+                    || r["decision_reason"] == "deny"
+                    || r["decision_reason"]["behavior"] == "deny"
+                    || r["decision_reason"]["decision"] == "deny"
+                    || r["decision_reason"]["permissionDecision"] == "deny"
                 {
-                    // Multplx SDK dispatch still goes through the bridge's
-                    // independent review and revalidation before execution.
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"A permission rule blocks this operation."}),
+                    )]);
+                }
+                // The exact SDK inventory was verified before starting this turn.
+                // Never treat a registration on another connection as internal.
+                let host_check = if let Some(operation) = sdk {
+                    if !self.listed
+                        || self.mcp != Mcp::Ready
+                        || !crate::tools::can_submit(&self.config.role, operation, &tool.input)
+                    {
+                        return Ok(vec![response(
+                            id,
+                            json!({"behavior":"deny","message":"Invalid assignment operation or arguments."}),
+                        )]);
+                    }
+                    true
+                } else {
+                    // Restricted modes explicitly request each available file
+                    // tool. Full Access does not, so an unexpected file prompt
+                    // there is a provider check. Match literal names only.
+                    requested.contains(&tool.name.as_str())
+                        || external && self.native.confirmed_tool(&tool.name)
+                };
+                let requirement = self.checks.review(subject).or_else(|| {
+                    (!host_check || !routine_check(r)).then_some(ReviewReason::Provider)
+                });
+                let Some(reason) = policy.review(requirement) else {
+                    // Allow submission only. The owner rechecks the live target,
+                    // direct child, evidence and resource policy before dispatch.
                     tool.decision = Some(true);
                     return Ok(vec![response(
                         id,
                         json!({"behavior":"allow","updatedInput":tool.input}),
                     )]);
+                };
+                if sdk.is_some() && sensitive_input("", &tool.input) {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"Remove sensitive values before requesting review."}),
+                    )]);
                 }
                 // Do not show a truncated operation and then approve the hidden remainder.
                 let summary = format!(
-                    "{} · Claude Code requires confirmation\n{}Allow {} once?\n{}",
+                    "{} · {}\n{}Allow {} once?\n{}",
                     policy.label(),
+                    reason.summary("Claude Code"),
                     if external {
                         policy.external_warning()
                     } else {
@@ -326,6 +346,7 @@ impl Adapter {
                 }
                 self.pending.insert(id.into(), tool_id.into());
                 Ok(vec![event(Event::Permission {
+                    reason,
                     id: id.into(),
                     summary,
                 })])
@@ -358,8 +379,14 @@ impl Adapter {
                         let tool_id = token(&msg["params"]["_meta"]["claudecode/toolUseId"])?;
                         let full_access = self.full_access();
                         let tool = self.tools.get_mut(tool_id).ok_or(Error::Stale)?;
-                        if !tool.decision.unwrap_or(full_access)
-                            || tool.called
+                        // Some builds skip our callback when permission is
+                        // already granted. Recheck all local restrictions on
+                        // this path too. A pending/declined decision wins.
+                        if !tool.decision.unwrap_or_else(|| {
+                            full_access
+                                && self.checks.review(tool.subject(&self.native)).is_none()
+                                && crate::tools::can_submit(&self.config.role, &name, &args)
+                        }) || tool.called
                             || tool.input != args
                             || tool.name != format!("mcp__multplx__{name}")
                         {
@@ -443,7 +470,7 @@ impl Adapter {
 
     pub(super) fn user(&mut self, v: &Value) -> Reply {
         if v["isReplay"] == true {
-            if v["uuid"] != self.turn {
+            if !self.commands.expects_replay(&v["uuid"]) {
                 return Err(Error::Stale);
             }
             return Ok(vec![]);
@@ -458,7 +485,10 @@ impl Adapter {
                 return Err(Error::Uncertain);
             }
             let tool = self.tools.remove(id).ok_or(Error::Stale)?;
-            if native_tool(&tool.name) && tool.decision != Some(true) && block["is_error"] != true {
+            if block["is_error"] != true
+                && (native_tool(&tool.name) && tool.decision != Some(true)
+                    || tool.name.starts_with("mcp__multplx__") && !tool.called)
+            {
                 return Err(Error::Policy);
             }
             out.push(event(Event::Tool {

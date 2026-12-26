@@ -66,6 +66,20 @@ extension ExtensionSettingsTests {
         try data.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
     }
 
+    // Sheet content lives in a separate native window. Wait for that window
+    // before recording the review, otherwise the thumbnail shows its launcher.
+    func captureSheetLayout(_ parent: NSView, name: String) async throws {
+        guard ProcessInfo.processInfo.environment["MX_SETTINGS_LAYOUT_SCREENSHOTS"] != nil else { return }
+        for _ in 0..<40 {
+            if let sheet = parent.window?.attachedSheet?.contentView {
+                try await captureLayout(sheet, name: name)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("Missing native sheet for \(name)")
+    }
+
     @Test func extensionSettingsLayout() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -74,14 +88,15 @@ extension ExtensionSettingsTests {
             // Keep the existing cancellation checks at the other sizes.
             let save = width == 340
             let catalog = try LayoutSample.skills()
-            var replies: [ExtensionSettingsPeer.Response] = [.catalog(catalog),
+            let preview = ExtensionSettingsPeer.Response.catalog(##"{"document":"# Read this skill","references":[],"limited":false}"##)
+            var replies: [ExtensionSettingsPeer.Response] = [.catalog(catalog), preview,
                 .catalog(#"{"instructions":"Review changes since the last release.\n\n- Check the build number.\n- Summarize changes in plain language.","max_instruction_bytes":65120}"#)]
             if save { replies += [.saved, .catalog(catalog)] }
-            let peer = ExtensionSettingsPeer(replies + [.catalog(try LayoutSample.mcp())])
+            let peer = ExtensionSettingsPeer(replies + [preview, .catalog(try LayoutSample.mcp())])
             let host = await peer.connect()
             let skills = SkillsSettingsModel()
             let servers = MCPSettingsModel()
-            let font = Font.system(size: width <= 360 ? 19 : 14)
+            let font = Font.astra(size: width <= 360 ? 19 : 14)
             let view = HostedView(SkillsSettingsPane(host: host, model: skills, pasteboard: board)
                 .environment(\.accessibilityEnabled, true)
                 .buttonStyle(AstraButtonStyle()).padding(12).font(font).astraPanel(),
@@ -92,17 +107,13 @@ extension ExtensionSettingsTests {
             try await captureLayout(view.host, name: "skills-\(width)")
             // SwiftUI's scroll view may not enumerate its lazy children. Hit
             // test within this host only, at intervals smaller than a button.
+            var content: NSView { view.window.attachedSheet?.contentView ?? view.host }
+            func editors(_ root: NSView) -> [NSTextView] {
+                if let editor = root as? NSTextView { return [editor] }
+                return root.subviews.flatMap(editors)
+            }
             func button(_ id: String) -> AnyObject? {
-                view.host.layoutSubtreeIfNeeded()
-                let bounds = view.host.bounds
-                for y in stride(from: bounds.minY + 12, to: bounds.maxY, by: 24) {
-                    for x in stride(from: bounds.minX + 12, to: bounds.maxX, by: 24) {
-                        let point = view.host.convert(CGPoint(x: x, y: y), to: nil)
-                        let item = view.host.accessibilityHitTest(view.window.convertPoint(toScreen: point)) as AnyObject
-                        if item.accessibilityRole?() == .button && item.accessibilityIdentifier?() == id { return item }
-                    }
-                }
-                return nil
+                skillTestButton(id, in: content)
             }
             func press(_ id: String, accessible: Bool = false) async throws {
                 try await view.wait(for: "\(width) pt · \(id) · review \(String(describing: skills.review?.action))") {
@@ -110,10 +121,10 @@ extension ExtensionSettingsTests {
                 }
                 let control = try #require(button(id))
                 let frame = try #require(control.accessibilityFrame?())
-                let rect = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+                let rect = content.convert((content.window ?? view.window).convertFromScreen(frame), from: nil)
                 let center = CGPoint(x: rect.midX, y: rect.midY)
-                try #require(!rect.isEmpty && view.host.bounds.contains(center), "\(width) pt · \(id) · \(rect)")
-                if accessible {
+                try #require(!rect.isEmpty && content.bounds.contains(center), "\(width) pt · \(id) · \(rect)")
+                if accessible || view.window.attachedSheet != nil {
                     try #require(control.accessibilityPerformPress?() == true)
                 } else {
                     try view.click(center)
@@ -126,41 +137,42 @@ extension ExtensionSettingsTests {
             let remove = "skills-remove-" + skill.controlID
             try await press(row)
             try await view.wait(for: "\(width) pt · \(edit)") { button(edit) != nil }
-            try await captureLayout(view.host, name: "skills-details-\(width)")
+            try await captureLayout(content, name: "skills-details-\(width)")
             try await press(edit)
             try await view.wait(for: "\(width) pt · \(edit) · edit review") { skills.review?.action == .edit }
             try await view.wait(for: "\(width) pt · \(edit) · editor text") {
-                view.views(NSTextView.self).contains { $0.string == skills.draft }
+                editors(content).contains { $0.string == skills.draft }
             }
             let original = skills.draft
             skills.draft = ""
             try await view.wait(for: "\(width) pt · skills-save · blank instructions") {
-                view.views(NSTextView.self).contains { !$0.isFieldEditor && $0.string.isEmpty }
+                editors(content).contains { !$0.isFieldEditor && $0.string.isEmpty }
                     && button("skills-save")?.isAccessibilityEnabled?() == false
             }
             let corrected = original + "\n- Check the release notes."
             skills.draft = corrected
             try await view.wait(for: "\(width) pt · skills-save · corrected instructions") {
-                view.views(NSTextView.self).contains { $0.string == corrected }
+                editors(content).contains { $0.string == corrected }
                     && button("skills-save")?.isAccessibilityEnabled?() == true
             }
-            try await captureLayout(view.host, name: "skills-edit-\(width)")
+            try await captureLayout(content, name: "skills-edit-\(width)")
+            if !save { skills.draft = original }
             try await press(save ? "skills-save" : "skills-cancel")
             try await view.wait(for: "\(width) pt · closed editor") {
-                !skills.busy && skills.review == nil && skills.draft.isEmpty
+                !skills.busy && skills.review == nil && skills.draft.isEmpty && view.window.attachedSheet == nil
             }
             if save {
                 let requests = await peer.calls
-                let change = try extensionAction(try #require(requests.dropFirst(2).first))
+                let change = try extensionAction(try #require(requests.dropFirst(3).first))
                 #expect(change["instructions"] as? String == corrected)
             }
             try await press(row)
             try await press(remove)
             try await view.wait(for: "\(width) pt · \(remove) · removal confirmation") { skills.review?.action == .remove }
-            try await captureLayout(view.host, name: "skills-remove-\(width)")
+            try await captureLayout(content, name: "skills-remove-\(width)")
             try await press("skills-cancel", accessible: true)
             try await view.wait(for: "\(width) pt · cancelled removal") { skills.review == nil }
-            let expected = ["skills", "review_skill"] + (save ? ["edit_skill", "skills"] : [])
+            let expected = ["skills", "view_skill", "review_skill"] + (save ? ["edit_skill", "skills"] : []) + ["view_skill"]
             #expect(await peer.kinds == expected)
 
             let mcp = HostedView(MCPSettingsPane(model: servers, host: host)
@@ -171,7 +183,7 @@ extension ExtensionSettingsTests {
             try await mcp.wait(for: "server catalog") { servers.inventory?.servers.count == 5 }
             try await captureLayout(mcp.host, name: "servers-\(width)")
             servers.expanded = 0
-            try await captureLayout(mcp.host, name: "servers-details-\(width)")
+            try await captureSheetLayout(mcp.host, name: "servers-details-\(width)")
         }
     }
 }
@@ -200,32 +212,60 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "server removal requested") { removal == row.server }
     }
 
+    @Test func toolFilterLabelsWrapWithoutClipping() {
+        func size(_ title: String) -> CGSize {
+            let group = ToolFilterGroup("Provider") {
+                ToolFilterChip(title, selected: true) {}
+            }
+            return NSHostingView(rootView: group.frame(width: 240)).fittingSize
+        }
+        let short = size("Local")
+        let long = size(String(repeating: "enterprise-provider-name-", count: 8))
+        #expect(short.width == 240 && long.width == short.width)
+        #expect(long.height > short.height + 30)
+    }
+
+    @Test func skillSourceUsesSettingsTypeAndPreservesLiteralCode() throws {
+        let raw = "## Heading\nProse\n~~~swift\nlet text = \"保持\"\n~~~\n    indented\n# Next"
+        let rendered = SkillSourceText.formatted(raw)
+        func font(_ fragment: String) throws -> Font? {
+            let range = try #require(rendered.range(of: fragment))
+            return rendered[range][AttributeScopes.SwiftUIAttributes.FontAttribute.self]
+        }
+        #expect(String(rendered.characters).utf8.elementsEqual(raw.utf8))
+        #expect(try font("## Heading") == SettingsLayout.sectionFont)
+        #expect(try font("Prose") == nil) // Inherits the reader’s Montserrat row font.
+        let code = Font.system(.body, design: .monospaced)
+        #expect(try font("~~~swift") == code)
+        #expect(try font("let text") == code)
+        #expect(try font("    indented") == code)
+        #expect(try font("# Next") == SettingsLayout.sectionFont)
+    }
+
     @Test func compactHeadersAndUnboundedDetails() throws {
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
         let catalog = try JSONDecoder().decode(SkillCatalog.self, from: Data(LayoutSample.skills().utf8))
         let inventory = try JSONDecoder().decode(MCPInventory.self, from: Data(LayoutSample.mcp().utf8))
         for width in [320, 600, 1000] {
             func measure(_ content: some View) -> CGSize {
-                NSHostingView(rootView: content.font(.system(size: 19)).frame(width: CGFloat(width))).fittingSize
+                NSHostingView(rootView: content.font(.astra(size: 19)).frame(width: CGFloat(width))).fittingSize
             }
             for row in catalog.skills {
-                let skill = SkillSettingsRow(skill: row, checkout: nil, pasteboard: board, busy: false,
-                                             useInChat: {}, setEnabled: { _ in })
+                let skill = SkillSettingsRow(skill: row, checkout: nil, busy: false,
+                                             inspect: {}, setEnabled: { _ in })
                 let size = measure(skill)
                 #expect(skill.rowLabel.contains(row.name))
                 #expect(row.description.isEmpty || !skill.rowLabel.contains(row.description))
                 #expect(skill.rowLabel.contains("Requires an explicit request.") == (row.explicitOnly == true))
                 #expect(skill.rowLabel.contains("Unavailable.") == !row.available)
-                #expect(size.height <= 48)
+                #expect(size.height == SettingsLayout.rowHeight)
                 #expect(size.width == CGFloat(width))
-                let expanded = SkillSettingsRow(skill: row, checkout: nil, pasteboard: board, busy: false,
-                                                useInChat: {}, setEnabled: { _ in }, expanded: true)
-                #expect(measure(expanded).height > size.height)
+                let source = SkillSourceText.formatted(row.description)
+                #expect(String(source.characters) == row.description)
+                #expect(source.runs.allSatisfy { $0.link == nil })
             }
             for row in inventory.rows {
                 let card = MCPServerCard(row: row, expanded: false, busy: false, toggle: {}, changeCodex: { _ in }, remove: { _ in })
-                #expect(measure(card).height <= 48)
+                #expect(measure(card).height == SettingsLayout.rowHeight)
             }
         }
     }

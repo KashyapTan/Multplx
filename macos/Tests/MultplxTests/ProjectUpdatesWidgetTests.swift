@@ -8,6 +8,39 @@ struct ProjectUpdatesWidgetTests {
                     status: "reported", text: "Identical failure reports", timestampMs: 10, actor: "host")
     }
 
+    @Test @MainActor func projectEventOpensOnlyItsCurrentAgentsTimeline() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "ProjectTimeline.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let peer = ChatPeer(AgentFixture.snapshot())
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        await host.refresh()
+        try #require(workspace.store.hasLiveProjection)
+        var event = update("source")
+        #expect(!workspace.openProjectTimeline(for: event, project: "shop"))
+        event.target = AgentFixture.target("leaf", generation: 2)
+        #expect(!workspace.openProjectTimeline(for: event, project: "shop"))
+        event.target = AgentFixture.target("other")
+        #expect(!workspace.openProjectTimeline(for: event, project: "shop"))
+        event.target = event.origin
+        #expect(!workspace.openProjectTimeline(for: event, project: "different"))
+        #expect(workspace.sheet == nil)
+        let draft = workspace.chat.drafts.drafts(for: event.origin).draft
+        draft.text = "Keep this reply"
+        #expect(workspace.openProjectTimeline(for: event, project: "shop"))
+        let selected = try #require(workspace.sheet?.agent)
+        #expect(selected.node.hostAgent?.target == event.origin)
+        #expect(selected.workspaceTab == .timeline && selected.resumeVisit == nil)
+        workspace.sheet = nil
+        #expect(workspace.showAgent(event.origin))
+        #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+        #expect(draft.text == "Keep this reply")
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func statusAppearsOnceAndAcknowledgementPreservesTheOutcome() {
         var failure = update("id")
         #expect(failure.projectUpdateLabel == "Failed")

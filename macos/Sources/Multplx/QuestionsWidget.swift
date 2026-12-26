@@ -8,7 +8,7 @@ import SwiftUI
         let host = workspace.host
         let rows = QuestionsWidgetItem.open(in: host.snapshot)
         let review = workspace.questionsWidgetReview
-        let stale = context.stale || !host.isReady
+        let stale = context.stale || !host.hasLiveSnapshot
         let count = stale ? "Updating" : "\(rows.count) open"
         Group {
             if context.collapsed {
@@ -60,11 +60,11 @@ import SwiftUI
                         WidgetSymbol(.answer, label: "Review and answer")
                     }
                 }
-                Text(verbatim: row.previewOrigin).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: row.previewOrigin).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
                 if fullAction {
                     HStack(spacing: 6) {
                         WidgetSymbol(.answer, label: "Review and answer")
-                        Text("Answer").font(.callout.weight(.medium))
+                        Text("Answer").font(.astra(.callout, weight: .medium))
                     }
                     .padding(.horizontal, 8).frame(minHeight: 26)
                     .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
@@ -95,24 +95,25 @@ import SwiftUI
     @Bindable var review: QuestionsWidgetReview
     let focus: NativeQuestion.ChatIdentity?
     let close: () -> Void
+    @State private var needsRetry = false
 
     var body: some View {
         let available = QuestionsWidgetItem.open(in: controller.snapshot)
         let rows = available.filter { $0.id == focus } + available.filter { $0.id != focus }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Questions").font(.headline)
+                Text("Questions").font(.astra(.headline))
                 Spacer()
                 AstraIconButton("Close questions", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !controller.isReady || workspace.store.isStale {
+                    if !controller.hasLiveSnapshot || !workspace.store.hasLiveProjection {
                         Text("Waiting for the latest questions.").foregroundStyle(.secondary)
                     } else if rows.isEmpty {
                         Text("No open questions.")
                     }
-                    if !rows.isEmpty { Text("Choose questions to answer").font(.subheadline.weight(.medium)) }
+                    if !rows.isEmpty { Text("Choose questions to answer").font(.astra(.subheadline, weight: .medium)) }
                     ForEach(rows) { row in
                         let selected = review.selected.contains { $0.id == row.id }
                         Toggle(isOn: Binding(get: { selected }, set: { _ in review.toggle(row) })) {
@@ -129,7 +130,7 @@ import SwiftUI
                     if !review.selected.isEmpty || !review.draft.isEmpty { editor }
                     if !review.results.isEmpty {
                         Divider()
-                        Text("Last submission").font(.headline)
+                        Text("Last submission").font(.astra(.headline))
                         ForEach(review.results) { result in
                             VStack(alignment: .leading) {
                                 let question = result.item.question
@@ -156,7 +157,7 @@ import SwiftUI
         let count = review.selected.count
         return VStack(alignment: .leading, spacing: 10) {
             Divider()
-            Text(count == 1 ? "Review one question" : "Review \(count) questions").font(.headline)
+            Text(count == 1 ? "Review one question" : "Review \(count) questions").font(.astra(.headline))
             ForEach(review.selected) { row in
                 recipient(row)
                 Divider()
@@ -180,17 +181,22 @@ import SwiftUI
                 .textFieldStyle(.roundedBorder).lineLimit(2...8)
                 .accessibilityIdentifier("widget-questions-answer")
             if !review.draft.isEmpty {
-                Text("Exact answer for each selected question").font(.caption)
+                Text("Exact answer for each selected question").font(.astra(.caption))
                 Text(verbatim: review.draft).textSelection(.enabled)
             }
             Button(review.submitting ? "Submitting…" : "Answer \(count) selected") {
-                guard !workspace.store.isStale else { return }
-                review.submit(via: controller)
+                // A batch answer must never be deferred. Leave the exact
+                // draft in place and ask for a fresh click after catch-up.
+                needsRetry = workspace.store.isStale || review.submit(via: controller) == nil
             }
             .buttonStyle(AstraButtonStyle(primary: true))
-            .disabled(workspace.store.isStale || !review.ready(via: controller))
+            .disabled(!workspace.store.hasLiveProjection || !review.canDisplaySubmit(via: controller))
             .help("Send this answer to each selected question")
             .accessibilityIdentifier("widget-questions-submit")
+            if needsRetry {
+                Text("Activity is updating. Check the recipients and try again.")
+                    .foregroundStyle(.secondary)
+            }
         }.disabled(review.submitting)
     }
 
@@ -213,7 +219,7 @@ import SwiftUI
                     Text(verbatim: "Question \(row.question.id)")
                     Text(verbatim: "Attempt \(target.attemptID), generation \(target.generation)")
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(.astra(.caption)).foregroundStyle(.secondary)
             Text(verbatim: row.question.text).textSelection(.enabled)
             ForEach(AstraStringItem.rows(row.question.choices)) { choice in
                 Text(verbatim: "• " + choice.text).foregroundStyle(.secondary)
@@ -221,7 +227,7 @@ import SwiftUI
             if let current = controller.snapshot?.questions.first(where: { $0.chatIdentity == row.id }),
                let reason = current.answerBlocker(for: controller.agent(for: target)) {
                 Text(verbatim: reason).foregroundStyle(.orange).textSelection(.enabled)
-            } else if account != nil && !review.submitting && !row.canAnswer(via: controller) {
+            } else if account != nil && !review.submitting && !row.canDisplayAnswer(via: controller) {
                 Text("Unavailable or changed. Check delivery in Inbox or remove and review again.")
                     .foregroundStyle(.orange)
             }

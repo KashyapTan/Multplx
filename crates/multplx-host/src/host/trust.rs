@@ -46,7 +46,10 @@ impl Host {
             .chats
             .get(conversation_id)
             .filter(|chat| {
-                provider == "cursor" && chat.agent.provider == provider && !chat.agent.archived
+                state.in_selected_session(conversation_id)
+                    && provider == "cursor"
+                    && chat.agent.provider == provider
+                    && !chat.agent.archived
             })
             .ok_or("Select an open Cursor conversation.")?;
         if chat.queue.active().is_some() || chat.execution.is_some() {

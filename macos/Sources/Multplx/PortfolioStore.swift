@@ -24,6 +24,7 @@ struct PortfolioCounts: Equatable {
 /// provider snapshots, Inbox counts and the separate observation clock.
 private struct PortfolioInput: Equatable {
     let owner, home, service: String
+    let session: String?
     let readOnly: Bool
     let agents: [NativeAgent]
     let projects: [NativeProject]
@@ -34,6 +35,7 @@ private struct PortfolioInput: Equatable {
     init(_ source: NativeHostSnapshot) {
         owner = source.ownerID
         home = source.homeID
+        session = source.workspaceSessionID ?? source.main?.id
         service = source.service
         readOnly = source.readOnly
         agents = source.agents
@@ -41,6 +43,10 @@ private struct PortfolioInput: Equatable {
         groups = source.groups
         questions = source.questions
         evidence = source.evidence
+    }
+
+    func sharesGraph(with next: Self) -> Bool {
+        home == next.home && session == next.session
     }
 }
 
@@ -83,11 +89,12 @@ private struct PortfolioInput: Equatable {
         do {
             var updated = try PortfolioSnapshot(native: current, home: host.home)
             let ids = updated.tasks.map(\.id) + updated.nativeChildren.map(\.id)
-            if let deck = snapshot?.orbitIndices, deck.count == ids.count + 1,
+            if projected?.sharesGraph(with: input) == true,
+               let deck = snapshot?.orbitIndices, deck.count == ids.count + 1,
                ids.allSatisfy({ deck[$0] != nil }) {
                 updated.orbitIndices = deck
             } else {
-                updated.orbitIndices = OrbitDeck.assign(ids, home: updated.home, defaults: .standard)
+                updated.orbitIndices = OrbitDeck.assign(ids, home: current.orbitDeckScope(home: updated.home), defaults: .standard)
             }
             projected = input
             if projectionError != nil { projectionError = nil }
@@ -96,6 +103,15 @@ private struct PortfolioInput: Equatable {
             snapshot = updated
             onSnapshot?(updated)
         } catch {
+            // The host can accept a new session before the portfolio rejects
+            // ambiguous tasks, projects or questions. Keep a stale graph only
+            // within its own session. Invalidate the cache too, so returning
+            // to the exact previous input rebuilds a usable projection.
+            if let previous = projected, !previous.sharesGraph(with: input) {
+                projected = nil
+                snapshot = nil
+                counts = nil
+            }
             if projectionError == nil {
                 projectionError = "Couldn’t verify the workspace overview. Reconnect before acting."
             }

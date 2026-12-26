@@ -46,13 +46,17 @@ impl Lab {
     }
 
     fn launch(&self) -> Host {
+        self.launch_with_profile("home")
+    }
+
+    fn launch_with_profile(&self, profile: &str) -> Host {
         let mut child = Command::new(env!("CARGO_BIN_EXE_multplx-host"))
             .env_clear()
             // Preserve the instrumented child's profile when its disposable
             // home is removed. Do not inherit provider or account settings.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
-            .env("HOME", self.path.join("home"))
-            .env("MULTPLX_LIBRARY_FIXTURE_HOME", self.path.join("home"))
+            .env("HOME", self.path.join(profile))
+            .env("MULTPLX_LIBRARY_FIXTURE_HOME", self.path.join(profile))
             .env("PATH", self.tool_dir())
             .env(
                 "MULTPLX_TEST_PROVIDER_NODE_EXTRA_CA_CERTS",
@@ -245,7 +249,7 @@ fn simultaneous_launchers_admit_a_single_writer() {
     owner.quit();
 }
 
-// A controlled build can have all peers, only Codex (UI), or none.
+// A controlled build can have all peers, only Codex (capacity), or none.
 // Advertising their capabilities must not require the production OS.
 #[cfg(all(feature = "host-fixtures", debug_assertions))]
 #[test]
@@ -320,3 +324,7 @@ fn regular_host_does_not_adopt_a_controlled_peer() {
 #[cfg(all(feature = "host-fixtures", debug_assertions))]
 #[path = "host_e2e/controlled.rs"]
 mod controlled;
+
+#[cfg(all(feature = "host-fixtures", debug_assertions))]
+#[path = "host_e2e/ui_discovery.rs"]
+mod ui_discovery;

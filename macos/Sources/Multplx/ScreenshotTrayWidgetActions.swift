@@ -48,7 +48,11 @@ final class CopyTray {
     var copied: UUID?
     var problem: String?
 
-    init(store: CopyTrayStore, writes: CopyTrayWrites, clipboard: TrayClipboard = .system) {
+    convenience init(store: CopyTrayStore, writes: CopyTrayWrites) {
+        self.init(store: store, writes: writes, clipboard: .system)
+    }
+
+    init(store: CopyTrayStore, writes: CopyTrayWrites, clipboard: TrayClipboard) {
         self.store = store
         self.writes = writes
         self.clipboard = clipboard

@@ -6,7 +6,7 @@ private struct DependencyRead: Equatable {
     let retry: Int
 
     @MainActor init?(workspace: Workspace, retry: Int) {
-        guard !workspace.store.isStale, let snapshot = workspace.host.snapshot,
+        guard workspace.store.hasLiveProjection, let snapshot = workspace.host.snapshot,
               let target = snapshot.main?.target else { return nil }
         self.target = target
         self.cursor = snapshot.cursor
@@ -24,9 +24,9 @@ private struct DependencyRead: Equatable {
         let key = context.stale ? nil : DependencyRead(workspace: workspace, retry: retry)
         Group {
             if let key {
-                if let loaded, loaded.key == key {
+                if let loaded, loaded.key.target == key.target {
                     if let ranking = loaded.ranking {
-                        list(ranking, key: key)
+                        list(ranking, key: loaded.key)
                     } else {
                         Button("Retry") { retry += 1 }
                             .frame(minHeight: 22)
@@ -45,7 +45,8 @@ private struct DependencyRead: Equatable {
             let ranking = try? await DependenciesWidgetRanking.load(snapshot: context.snapshot) { before in
                 try await workspace.host.dependencyPage(snapshot: snapshot, before: before)
             }
-            guard !Task.isCancelled, DependencyRead(workspace: workspace, retry: retry) == key else { return }
+            guard !Task.isCancelled, !workspace.store.isStale,
+                  DependencyRead(workspace: workspace, retry: retry) == key else { return }
             loaded = (key, ranking)
         }
     }
@@ -81,9 +82,9 @@ private struct DependencyRead: Equatable {
                                     Text(verbatim: "Waiting for " + item.task.title).lineLimit(2)
                                 }
                                 if question {
-                                    Text("Review the pending question").foregroundStyle(.orange).font(.caption)
+                                    Text("Review the pending question").foregroundStyle(.orange).font(.astra(.caption))
                                 } else if !context.compact, let reason = item.lastRequirement {
-                                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                                    Text(reason).font(.astra(.caption)).foregroundStyle(.secondary)
                                 }
                             }
                             .multilineTextAlignment(.leading).padding(.vertical, 5)
@@ -138,12 +139,12 @@ private struct DependencyRead: Equatable {
             if workspace.host.snapshot?.main?.target.belongsToAssignment(key.target) == true {
                 if !current { Text("Last known. Reopen to see current links.").fontWeight(.semibold) }
                 if let task {
-                    Text("Required task").font(.headline)
+                    Text("Required task").font(.astra(.headline))
                     taskButton(task, subtitle: task.statusLabel)
                     Divider()
-                    Text("Waiting tasks").font(.headline)
+                    Text("Waiting tasks").font(.astra(.headline))
                 } else {
-                    Text(verbatim: title).font(.headline)
+                    Text(verbatim: title).font(.astra(.headline))
                 }
                 Text("Only direct prerequisites count. Decisions, capacity or provider access may still delay work.")
                     .foregroundStyle(.secondary)
@@ -167,10 +168,10 @@ private struct DependencyRead: Equatable {
                             extra: extra.isEmpty ? nil : extra)
         }
         .astraSelection(false)
-        .help("Open task details in the task browser.")
+        .help("Show this task on the board.")
         .accessibilityLabel(Text(verbatim: "\(task.title), \(task.project.displayName)"))
         .accessibilityValue(Text(verbatim: "\(revision), \(subtitle), \(extra)"))
-        .disabled(workspace.store.isStale)
+        .disabled(!workspace.store.hasLiveProjection)
         .accessibilityHint("Open task")
     }
 }

@@ -63,7 +63,7 @@ impl State {
         let agent = &self.chats[&target.conversation_id].agent;
         let project = self.library_project(target)?;
         let checkout = self.projects.checkout(target)?;
-        if target.conversation_id != MAIN
+        if !target.is_main()
             && agent.project_id.as_ref() != checkout.as_ref().map(|c| &c.project_id)
         {
             return Err("Select the original project again.".into());

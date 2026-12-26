@@ -49,6 +49,57 @@ import Testing
     }
 }
 
+@MainActor @Test(arguments: ["failed", "signed_out", "changed"])
+func providerLoginKeepsUnverifiedResultsBlocked(outcome: String) async throws {
+    let peer = SettingsPeer(loginURL: "https://auth.openai.com/authorize?state=fixture")
+    await peer.supportsCLI(true)
+    let host = await settingsHost(peer)
+    var opened = 0
+    let connections = ProviderConnections(open: { _ in opened += 1; return true })
+    connections.bind(host: host)
+    await connections.previewFinished(.codex)
+    let signIn = connections.setup
+    connections.select(.connect, from: signIn)
+    try await waitForSettings { connections.browser == .ready }
+    connections.select(.open, from: connections.setup)
+    await peer.publishLogin(outcome, version: outcome == "changed" ? "replacement" : nil)
+    try await waitForSettings { connections.active == nil }
+    #expect(connections.browser == nil)
+    #expect(connections.setup.phase != .ready)
+    #expect(connections.models(.codex).isEmpty)
+    #expect(opened == 1)
+    #expect(await peer.previews == 1)
+    #expect(await peer.changes == ["connect"])
+    if outcome == "changed" {
+        #expect(connections.notice(.codex)?.contains("provider changed") == true)
+        #expect(!connections.setup.offers(.connect))
+    } else if outcome == "signed_out" {
+        #expect(connections.setup.primary?.title == "Sign in to Codex")
+    } else {
+        #expect(connections.message(.codex) == "No compatible sign-in was confirmed.")
+        #expect(connections.setup.primary?.title == "Check account")
+        // A later passive check can find an independent CLI sign-in, but
+        // cannot confer consent or reuse the earlier browser review.
+        await peer.signedInExternally()
+        connections.select(.check, from: connections.setup)
+        await connections.previewFinished(.codex)
+        let preview = connections.setup
+        #expect(preview.primary?.title == "Connect Codex")
+        #expect(preview.hasConnectionPreview)
+        #expect(preview.detail == ProviderSetup.consent(.codex))
+        connections.select(.connect, from: signIn)
+        #expect(connections.active == nil)
+        #expect(connections.models(.codex).isEmpty)
+        #expect(await peer.previews == 2)
+        #expect(await peer.changes == ["connect"])
+        connections.select(.connect, from: preview)
+        try await waitForSettings { connections.active == nil }
+        #expect(connections.setup.phase == .ready)
+        #expect(await peer.changes == ["connect", "connect"])
+        #expect(opened == 1)
+    }
+}
+
 @Test func providerLoginPinsHTTPSOrigin() throws {
     for value in ["http://auth.openai.com/", "https://user@auth.openai.com/", "https://auth.openai.com:8443/",
                   "file:///tmp/login", "https://example.org/"] {

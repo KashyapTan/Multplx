@@ -75,7 +75,7 @@ struct ToolArguments: View {
         ForEach(values.indices, id: \.self) { index in
             let label = "Argument \(index + 1)"
             let argument = ToolArgument(values[index], previous: index > 0 ? values[index - 1] : nil)
-            let title = Text(label).foregroundStyle(AstraStyle.muted)
+            let title = Text(label).font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
             switch argument {
             case let .path(option, value):
                 let path = HStack(spacing: 6) {
@@ -109,7 +109,8 @@ struct ToolCommandSummary: View {
     var body: some View {
         if case .path(_, let path) = ToolArgument(command, executable: true) {
             HStack(spacing: 6) {
-                Text(verbatim: WorkspaceLocation.pathLabel(path)).fontWeight(.medium)
+                Text(verbatim: WorkspaceLocation.pathLabel(path)).font(.astra(.callout, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
                 WorkspacePathButton(path: path, actionLabel: "Copy executable path",
                                     pasteboard: pasteboard, showsReviewButton: true)
             }
@@ -135,10 +136,10 @@ struct ToolEndpoint: View {
             Text("Check the server address in the source settings.")
         } else if stripped.count > host.count {
             AstraDisclosure(String(host)) {
-                Text(verbatim: String(value)).textSelection(.enabled)
+                Text(verbatim: String(value)).font(.astra(.callout)).textSelection(.enabled)
             }
         } else {
-            Text(verbatim: String(host))
+            Text(verbatim: String(host)).font(.astra(.callout))
         }
     }
 }
@@ -204,7 +205,7 @@ struct ToolDetail: View {
             } else if item.detail.hasPrefix(ToolSupportingFiles.prefix) {
                 ToolSupportingFiles(detail: item.detail, executableIndices: item.skillExecutableIndices)
             } else {
-                Text(verbatim: item.detail)
+                Text(verbatim: item.detail).font(.astra(.callout))
             }
         }
     }
@@ -238,10 +239,10 @@ struct ToolNotice: View {
         } else if let start = message.range(of: #"(?<!\S)(?:/|~/|\.\.?/)"#, options: .regularExpression)?.lowerBound {
             let title = message[..<start].trimmingCharacters(in: .whitespaces)
             AstraDisclosure(title.isEmpty ? "Source details" : title) {
-                Text(verbatim: message).textSelection(.enabled)
+                Text(verbatim: message).font(.astra(.callout)).textSelection(.enabled)
             }
         } else {
-            Text(verbatim: message).textSelection(.enabled)
+            Text(verbatim: message).font(.astra(.callout)).textSelection(.enabled)
         }
     }
 }

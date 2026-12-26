@@ -2,33 +2,38 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor @Observable final class UsageFilters {
+    static let periods = [7, 14, 30]
     var period = 30 { didSet { day = nil } }
     var day: Int?
     var chartExpanded = false
-    var sourcesExpanded = false
     var quotaExpanded: [ChatHarness: Bool] = [:]
 }
 
 struct UsageSettings: View {
     let workspace: Workspace
     @State var filters = UsageFilters()
+    @Environment(\.settingsPageActive) private var active
 
     var body: some View {
         let host = workspace.host
         let home = workspace.demo ? nil : workspace.home
-        if let scope = UsageCache.Scope(displaying: host, home: home) {
-            UsageHistory(host: host, scope: scope, cache: workspace.usageCache, filters: filters,
-                         connections: workspace.providerConnections).id(scope)
-        } else {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                if home?.path == host.home.path {
-                    AstraLabel(host.problem?.message ?? "Usage requires an active workspace connection.", icon: "network")
-                    Button { Task { await host.refresh() } } label: { AstraLabel("Refresh usage", icon: "refresh") }
-                } else {
-                    AstraLabel("Connect a workspace to view usage.", icon: "network")
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
+            if let scope = UsageCache.Scope(displaying: host, home: home) {
+                UsageHistory(host: host, scope: scope, cache: workspace.usageCache, filters: filters,
+                             connections: workspace.providerConnections, active: active)
+                    .id(scope.identity)
+            } else {
+                SettingsPage(.usage) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if home?.path == host.home.path {
+                            AstraLabel(host.problem?.message ?? "Usage requires an active workspace connection.", icon: "network")
+                            Button { Task { await host.refresh() } } label: { AstraLabel("Refresh usage", icon: "refresh") }
+                        } else {
+                            AstraLabel("Connect a workspace to view usage.", icon: "network")
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
     }
 }
@@ -39,104 +44,68 @@ private struct UsageHistory: View {
     let cache: UsageCache
     @Bindable var filters: UsageFilters
     @ObservedObject var connections: ProviderConnections
+    let active: Bool
     @State private var report: UsageReport?
-    @State private var error: String?
+    @State private var readFailed = false
     @State private var refreshing = true
     @State private var refreshID = 0
-    @State private var providerID: String?
-    private var period: Int { filters.period }
     @State private var cursorCSV: URL?
     @State private var importError: String?
 
-    private var connected: [ChatHarness] {
-        ChatHarness.allCases.filter {
-            (providerID == nil || $0.rawValue == providerID) &&
-                [.connected, .planReview].contains(connections.status($0))
-        }
+    private struct Load: Equatable {
+        let scope: UsageCache.Scope
+        let request: Int
+        let active: Bool
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 12) {
-                Text("Usage").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                AstraRefreshIndicator(refreshing: refreshing, label: "Reading local usage")
-                if let report {
-                    Picker("Provider", selection: $providerID) {
-                        Text("All providers").tag(String?.none)
-                        ForEach(report.providers) { provider in
-                            Text(provider.name).tag(Optional(provider.id))
-                        }
-                    }
-                    .labelsHidden().fixedSize().accessibilityIdentifier("usage-provider")
-                }
-                AstraIconButton("Refresh usage", icon: "refresh") {
-                    cache.clear()
-                    refreshID += 1
-                    let providers = connected
-                    Task {
-                        for provider in providers {
-                            guard scope == UsageCache.Scope(host: host, home: scope.home) else { return }
-                            if connections.canRefreshUsage(provider) { await connections.refreshUsage(provider) }
-                        }
-                    }
-                }
-                .help(connected.isEmpty ? "Refresh local history" : "Refresh local history and selected account limits")
-                .disabled(refreshing || cursorCSV != nil || connections.refreshingUsage != nil)
-            }
+        SettingsPage(.usage) {
             AstraScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let error {
-                        AstraLabel(error, icon: "circle-alert").textSelection(.enabled)
-                    }
-                    ForEach(connected) { provider in
-                        UsageQuotaCard(info: connections.info(provider), checking: connections.refreshingUsage == provider,
-                                       failure: connections.usageMessage(provider),
-                                       expanded: Binding(get: { filters.quotaExpanded[provider] == true },
-                                                         set: { filters.quotaExpanded[provider] = $0 }))
-                    }
-                    if let report {
-                        let series = report.series(providerID: providerID, period: period, cursor: cache.imported?.providers.first)
-                        activity(series, ready: report.days >= period)
-                        if providerID == "cursor" || cache.imported != nil { cursorImport }
-                        DisclosureGroup(isExpanded: $filters.sourcesExpanded) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                Text("Local history can include activity from other workspaces.")
-                                if report.days >= period && !series.totals.costDetails.isEmpty {
-                                    Text("\(period) days  ·  " + series.totals.costDetails)
-                                }
-                                limits(series.sources)
-                                sources(series.sources)
-                            }.padding(.top, 10)
-                        } label: {
-                            HStack {
-                                AstraLabel("Sources and recorded limits", icon: "files").fontWeight(.medium)
-                                Spacer()
-                                Text("Updated \(report.generatedAt.formatted(date: .abbreviated, time: .shortened))")
-                                    .foregroundStyle(AstraStyle.muted)
-                            }
+                VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
+                    activity
+                    SettingsGroup("Account limits") {
+                        ForEach(ChatHarness.allCases) { provider in
+                            if provider != ChatHarness.allCases.first { Divider() }
+                            UsageQuotaRow(provider: provider, connections: connections,
+                                          expanded: Binding(get: { filters.quotaExpanded[provider] == true },
+                                                            set: { filters.quotaExpanded[provider] = $0 }))
                         }
-                        .accessibilityIdentifier("usage-sources")
-                        .padding(12).astraCard()
                     }
+                    .settingsTarget("usage.limits")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
+        } actions: {
+            AstraRefreshIndicator(refreshing: refreshing || cursorCSV != nil, label: "Reading local usage")
+            if cache.imported(for: scope) != nil {
+                AstraIconButton("Clear import", icon: "x") { cache.clearImport(); importError = nil }
+                    .disabled(cursorCSV != nil)
+                    .settingsTarget("usage.clearImport")
+            }
+            AstraIconButton("Import Cursor usage CSV…", icon: "import") { chooseCSV() }
+                .accessibilityIdentifier("usage-cursor-import")
+                .settingsTarget("usage.import")
+                .disabled(refreshing || cursorCSV != nil)
+            AstraIconButton("Refresh local usage", icon: "refresh") {
+                cache.clear()
+                refreshID += 1
+            }
+            .settingsTarget("usage.refresh")
+            .disabled(refreshing || cursorCSV != nil)
         }
-        .task(id: [refreshID, max(period, 30)]) {
-            if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
-            guard !Task.isCancelled else { return }
+        .task(id: Load(scope: scope, request: refreshID, active: active)) {
+            guard active else { return }
             refreshing = true
-            error = nil
             do {
-                let result = try await cache.load(host: host, scope: scope, period: period)
+                guard await host.readySnapshot(for: scope.target) != nil else { throw NativeHostError.stale }
+                let result = try await cache.load(host: host, scope: scope, period: filters.period)
                 guard !Task.isCancelled else { return }
                 report = result
-                if !result.providers.contains(where: { $0.id == providerID }) { providerID = nil }
+                readFailed = false
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
+                readFailed = true
             }
             refreshing = false
         }
@@ -152,166 +121,112 @@ private struct UsageHistory: View {
         }
     }
 
-    @ViewBuilder private func limits(_ providers: [UsageReport.Provider]) -> some View {
-        let live = Set(connected.filter { connections.info($0)?.usage != nil }.map(\.rawValue))
-        let local = providers.filter { !$0.limits.isEmpty && !live.contains($0.id) }
-        if local.isEmpty && live.isEmpty {
-            AstraLabel("No subscription limits reported for this selection.", icon: "circle-info")
-                .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
-        }
-        ForEach(local) { provider in
-            limitCard(provider.name, plan: provider.plan, windows: provider.limits)
-        }
-    }
-
-    private func limitCard(_ name: String, plan: String?, windows: [UsageReport.Limit]) -> some View {
-        let times = Set(windows.map(\.observedAt))
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 28), count: windows.count > 1 ? 2 : 1)
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                AstraLabel("\(name) limits", icon: "activity")
-                    .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                if let plan, !plan.isEmpty {
-                    Text(verbatim: plan.capitalized)
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(AstraStyle.selection, in: Capsule())
+    private var activity: some View {
+        let series = report?.series(providerID: nil, period: filters.period, cursor: cache.imported(for: scope)?.providers.first)
+        return VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    total(series?.totals.tokens).fixedSize()
+                    Spacer(minLength: 12)
+                    periods.fixedSize()
                 }
-                Spacer()
-                let source = "Local snapshot"
-                let timestamp = times.count == 1 ? times.first : nil
-                let date = timestamp?.formatted(date: .abbreviated, time: .shortened)
-                Text(source + (date.map { " · " + $0 } ?? ""))
-                    .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
-            }
-            TimelineView(.everyMinute) { context in
-                if !windows.isEmpty {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(windows.indices, id: \.self) { index in
-                            limit(windows[index], now: context.date, showObservation: times.count > 1)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 10) {
+                    total(series?.totals.tokens)
+                    periods
                 }
             }
-        }
-        .padding(16).astraCard()
-    }
-
-    private func meter(_ fraction: Double) -> some View {
-        Capsule().fill(AstraStyle.selection)
-            .overlay(alignment: .leading) {
-                GeometryReader { size in
-                    Capsule().fill(AstraStyle.text)
-                        .frame(width: size.size.width * min(1, max(0, fraction)))
+            if let series, series.totals.tokens != nil {
+                if readFailed {
+                    AstraLabel("Showing earlier activity. Refresh local usage to try again.", icon: "circle-alert")
+                        .textSelection(.enabled)
                 }
-            }
-            .frame(height: 6).accessibilityHidden(true)
-    }
-
-    private func limit(_ limit: UsageReport.Limit, now: Date, showObservation: Bool) -> some View {
-        let expired = limit.resetsAt.map { $0 <= now } ?? false
-        let percent = limit.usedPercent.formatted(.number.precision(.fractionLength(0...1)))
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(limit.window + " window").fontWeight(.medium)
-                Spacer()
-                Text(expired ? "\(percent)% used before reset" : "\(percent)% used")
-                    .monospacedDigit().fontWeight(.semibold)
-            }
-            if !expired { meter(limit.usedPercent / 100) }
-            if let reset = limit.resetsAt {
-                Text("\(expired ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
-                    .foregroundStyle(AstraStyle.muted)
-            }
-            if showObservation {
-                Text("Reported \(limit.observedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .foregroundStyle(AstraStyle.muted)
-            }
-        }
-        .font(.system(size: 13))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func activity(_ series: UsageSeries, ready: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("Daily activity").font(.system(size: 16, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Text("UTC").font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
-                Spacer()
-                HStack(spacing: 2) {
-                    ForEach([7, 30, 90], id: \.self) { days in
-                        AstraSegment(title: "\(days) days", selected: days == period) { filters.period = days }
-                            .accessibilityIdentifier("usage-period-\(days)")
-                    }
-                }
-            }
-            if !ready {
-                if error != nil { Text("Select a shorter period or refresh to try again.") }
-            } else if series.totals.tokens != nil || series.totals.tools != nil || series.totals.cost != nil {
-                if series.sources.contains(where: { $0.status == "partial" }) {
-                    AstraLabel("Partial history · Some records are missing.", icon: "circle-alert")
-                        .foregroundStyle(AstraStyle.muted).font(.system(size: 13))
-                }
-                UsageChart(series: series, pinned: $filters.day, expanded: $filters.chartExpanded).id(period)
+                UsageChart(series: series, pinned: $filters.day, expanded: $filters.chartExpanded)
             } else {
-                Text("No activity recorded in the last \(period) days.")
-                    .foregroundStyle(AstraStyle.muted)
-                    .frame(maxWidth: .infinity, minHeight: 96).astraCard()
+                historyStatus(series)
             }
-        }
-    }
-
-    private func sources(_ providers: [UsageReport.Provider]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(providers) { provider in
-                Divider()
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(provider.source).fontWeight(.medium)
-                        if !provider.note.isEmpty {
-                            Text(provider.note).foregroundStyle(AstraStyle.muted)
-                        }
-                    }
-                    Spacer()
-                    Text(provider.status.capitalized).fontWeight(.medium)
-                }.accessibilityElement(children: .combine)
-                if provider.id == "cursor" && providerID == nil && cache.imported == nil { cursorImport }
-            }
-        }
-        .font(.system(size: 13))
-    }
-
-    private var cursorImport: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                if let dashboard = URL(string: "https://cursor.com/dashboard/usage") {
-                    Link(destination: dashboard) { AstraLabel("Cursor dashboard", icon: "open-external") }
-                }
-                Spacer()
-                if cursorCSV != nil { ProgressView().controlSize(.small) }
-                if cache.imported != nil {
-                    AstraIconButton("Clear import", icon: "x") { cache.clearImport(); importError = nil }
-                }
-                Button {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [.commaSeparatedText]
-                    panel.prompt = "Import"
-                    panel.message = "Choose a Cursor dashboard export. Only daily totals stay in memory."
-                    if panel.runModal() == .OK {
-                        importError = nil
-                        cursorCSV = panel.url
-                    }
-                } label: {
-                    AstraLabel("Import usage CSV…", icon: "import")
-                }
-                .accessibilityIdentifier("usage-cursor-import")
-            }
-            .disabled(refreshing || cursorCSV != nil)
-            if let imported = cache.imported {
-                Text("Imported \(imported.generatedAt.formatted(date: .abbreviated, time: .shortened)). Totals stay in memory for this UTC day.")
-                    .foregroundStyle(AstraStyle.muted)
+            if let imported = cache.imported(for: scope) {
+                Text("Using Cursor export from \(imported.generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
             }
             if let importError { AstraLabel(importError, icon: "circle-alert") }
+        }
+        .padding(20).astraCard(radius: 11)
+        .settingsTarget("usage.tokens")
+    }
+
+    private func historyStatus(_ series: UsageSeries?) -> some View {
+        VStack(spacing: 8) {
+            if readFailed {
+                AstraLabel("Couldn’t read local activity. Refresh local usage to try again.", icon: "circle-alert")
+                    .textSelection(.enabled)
+            } else if let series, let message = series.emptyMessage {
+                if let coverage = series.coverage {
+                    Text(verbatim: message).textSelection(.enabled)
+                    Text(verbatim: coverage).font(SettingsLayout.secondaryFont).textSelection(.enabled)
+                } else {
+                    Text(verbatim: message)
+                    if series.totals.tools == nil {
+                        Text("Earlier CLI activity may be missing.").font(SettingsLayout.secondaryFont)
+                    }
+                }
+            } else {
+                Text("Reading local usage…")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(AstraStyle.muted)
+        .frame(maxWidth: .infinity, minHeight: 200)
+    }
+
+    private var periods: some View {
+        HStack(spacing: 2) {
+            ForEach(UsageFilters.periods, id: \.self) { days in
+                AstraSegment(title: "\(days) days", selected: days == filters.period) { filters.period = days }
+                    .accessibilityIdentifier("usage-period-\(days)")
+            }
+        }
+        .padding(2).background(AstraStyle.line, in: RoundedRectangle(cornerRadius: 8))
+        .settingsTarget("usage.period")
+    }
+
+    private func total(_ tokens: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 0) {
+                Text("Total tokens").foregroundStyle(AstraStyle.muted)
+                AstraInfoButton("About token totals") {
+                    Text("Days follow UTC. Select a bar or the total for daily counts. Gaps mean no recorded tokens.")
+                    Text("Totals include observed Multplx activity and private workspace history across accounts. Earlier CLI activity and some provider details may be missing.")
+                    Text("Costs include only reported USD amounts. Account limits are checked separately and may include other apps.")
+                    if let report {
+                        Text("Activity updated \(report.generatedAt.formatted(date: .abbreviated, time: .standard))")
+                    }
+                    if let dashboard = URL(string: "https://cursor.com/dashboard/usage") {
+                        Link("Cursor usage dashboard", destination: dashboard)
+                    }
+                    Text("Import a CSV to replace Cursor activity in this view. The import stays in memory for this UTC day.")
+                }
+            }
+            Button { filters.chartExpanded.toggle() } label: {
+                Text(tokens.map(UsageChart.compact) ?? "—")
+                    .font(.astra(size: 28, weight: .semibold)).monospacedDigit()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Tokens")
+            .accessibilityValue(tokens?.formatted() ?? "Unavailable")
+            .help(tokens.map { "\($0.formatted()) tokens · Toggle daily breakdown" } ?? "No recorded tokens")
+            .disabled(tokens == nil)
+        }
+    }
+
+    private func chooseCSV() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.prompt = "Import"
+        panel.message = "Choose a Cursor dashboard export. Only daily totals stay in memory for this UTC day."
+        if panel.runModal() == .OK {
+            importError = nil
+            cursorCSV = panel.url
         }
     }
 }

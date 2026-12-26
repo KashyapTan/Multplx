@@ -13,8 +13,6 @@ use std::{
     process::{self, Child, ChildStdout, Command, Stdio},
 };
 
-const MODEL: &str = "test-model";
-
 struct Bridge {
     helper: Child,
     output: BufReader<ChildStdout>,
@@ -83,9 +81,20 @@ fn update(trace: &Trace, value: Value) {
     );
 }
 
-fn options(mode: &str, session: &str, controls: &[Value]) -> Value {
+// A controlled test can hold either half of the cancellation barrier.
+// Never wait indefinitely if the test host exits before releasing it.
+fn wait_for_release(trace: &Trace, hold: &str) {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    while trace.controls.join(hold).exists() {
+        assert!(start.elapsed() < Duration::from_secs(15), "{hold}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn options(mode: &str, session: &str, controls: &[Value], model: &str) -> Value {
     let mut options = vec![
-        json!({"id":"model","category":"model","type":"select","currentValue":MODEL,"options":[{"value":MODEL}]}),
+        json!({"id":"model","category":"model","type":"select","currentValue":model,"options":[{"value":model}]}),
         json!({"id":"mode","category":"mode","type":"select","currentValue":mode,"options":[{"value":"ask"},{"value":"agent"}]}),
     ];
     options.extend_from_slice(controls);
@@ -109,9 +118,12 @@ impl Running {
         fs::OpenOptions::new()
             .create_new(true)
             .write(true)
-            .mode(0o600)
+            .mode(0o644)
             .open(&file)
+            .unwrap()
+            .write_all(b"node|")
             .unwrap();
+        fs::write(&file, b"cursor-agent|Fri Dec 25 10:11:12 2026").unwrap();
         trace.record("marker", json!(file));
         Self(file)
     }
@@ -166,12 +178,18 @@ fn main() {
         return;
     }
     assert_eq!(args.last().unwrap(), "acp");
-    let _running = trace
+    let running = trace
         .controls
         .join("runtime-markers")
         .exists()
         .then(|| Running::start(&trace));
+    let model = if running.is_some() {
+        "gemini-fixture"
+    } else {
+        "test-model"
+    };
     let verify = trace.controls.join("verify-cursor-checkpoint").exists();
+    let close_barrier = trace.controls.join("cursor-close-barrier").exists();
     let mode = if args.windows(2).any(|w| w == ["--mode", "ask"]) {
         "ask"
     } else {
@@ -211,10 +229,16 @@ fn main() {
             ));
         }
         let result = match method {
-            "initialize" => json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
-                "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}),
+            "initialize" => {
+                let mut sessions = json!({"list":{}});
+                if close_barrier {
+                    sessions["close"] = json!({});
+                }
+                json!({"protocolVersion":1,"authMethods":[{"id":"cursor_login"}],
+                    "agentCapabilities":{"loadSession":true,"sessionCapabilities":sessions}})
+            }
             "cursor/list_available_models" => {
-                json!({"models":[{"value":MODEL,"configOptions":controls}]})
+                json!({"models":[{"value":model,"configOptions":controls}]})
             }
             "session/set_config_option" => {
                 assert_eq!(p["sessionId"], trace.session);
@@ -231,9 +255,14 @@ fn main() {
                 );
                 option["currentValue"] = p["value"].clone();
                 trace.record("acp-option", json!([p["configId"], p["value"]]));
-                options(mode, &trace.session, &controls)
+                options(mode, &trace.session, &controls, model)
             }
             "session/list" => {
+                if trace.controls.join("cursor-missing-session").exists() {
+                    trace.record("missing-session", json!(true));
+                    reply(id, json!({"sessions":[]}));
+                    continue;
+                }
                 let sessions:Vec<_>=fs::read_dir(&trace.controls).unwrap().filter_map(|entry|{
                     let path=entry.unwrap().path();
                     if !path.file_name()?.to_str()?.starts_with("saved-"){return None;}
@@ -259,6 +288,14 @@ fn main() {
                         fs::read_to_string(trace.controls.join(&trace.session)).unwrap(),
                         cwd.to_str().unwrap()
                     );
+                    if close_barrier {
+                        let prior = trace.session.strip_prefix("saved-").unwrap();
+                        let lease =
+                            fs::File::open(trace.controls.join(format!("live-{prior}"))).unwrap();
+                        lease
+                            .try_lock()
+                            .expect("new ACP process before original exit");
+                    }
                     trace.record("resume", json!(mode));
                 } else {
                     trace.session = format!("saved-{}", process::id());
@@ -271,10 +308,11 @@ fn main() {
                     assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
                     bridge = Some(Bridge::new(&p["mcpServers"][0]));
                 }
-                options(mode, &trace.session, &controls)
+                options(mode, &trace.session, &controls, model)
             }
             "session/prompt" => {
                 assert_eq!(p["sessionId"], trace.session);
+                assert!(trace.turn.is_empty(), "second prompt on same ACP process");
                 trace.turn = id.as_str().unwrap().to_owned();
                 let text = p["prompt"].as_array().unwrap().last().unwrap()["text"]
                     .as_str()
@@ -287,7 +325,7 @@ fn main() {
                 };
                 trace.record(
                     "selection",
-                    json!([MODEL, value("effort"), value("thinking")]),
+                    json!([model, value("effort"), value("thinking")]),
                 );
                 trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
@@ -339,10 +377,23 @@ fn main() {
             }
             "session/cancel" => {
                 assert_eq!(p["sessionId"], trace.session);
+                assert!(v.get("id").is_none() && !trace.turn.is_empty());
                 trace.record("interrupt", json!(true));
-                trace.record("terminal", json!(true));
-                reply(&json!(trace.turn), json!({"stopReason":"cancelled"}));
+                wait_for_release(&trace, "hold-cursor-cancel");
+                if trace.controls.join("drop-cursor-cancel").exists() {
+                    return;
+                }
+                let cancelled = !trace.controls.join("late-cursor-cancel").exists();
+                trace.record("terminal", json!(cancelled));
+                let reason = if cancelled { "cancelled" } else { "end_turn" };
+                reply(&json!(trace.turn), json!({"stopReason":reason}));
                 continue;
+            }
+            "session/close" if close_barrier => {
+                assert_eq!(p["sessionId"], trace.session);
+                trace.record("close", json!(true));
+                wait_for_release(&trace, "hold-cursor-close");
+                json!({})
             }
             other => panic!("unexpected request {other}"),
         };

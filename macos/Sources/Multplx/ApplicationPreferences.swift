@@ -54,6 +54,7 @@ struct ApplicationState: Decodable, Sendable {
 struct MacPreferenceCatalog {
     let homeID: String
     let ownerID: String
+    let rootID: String?
     let chats: [String]
     private(set) var schema = [String: PreferenceDefinition]()
     private var bindings = [String: String]()
@@ -67,6 +68,7 @@ struct MacPreferenceCatalog {
     init(_ snapshot: NativeHostSnapshot) {
         homeID = snapshot.homeID
         ownerID = snapshot.ownerID
+        rootID = snapshot.main?.id
         chats = Self.conversations(snapshot)
         for setting in MacPreference.allCases {
             let definition = setting.definition
@@ -97,7 +99,8 @@ struct MacPreferenceCatalog {
     }
 
     func matches(_ snapshot: NativeHostSnapshot) -> Bool {
-        snapshot.ownerID == ownerID && snapshot.homeID == homeID && chats == Self.conversations(snapshot)
+        snapshot.ownerID == ownerID && snapshot.homeID == homeID
+            && snapshot.main?.id == rootID && chats == Self.conversations(snapshot)
     }
 
     private var legacyKey: String { "orbit.tasks.layout." + homeID }
@@ -162,6 +165,7 @@ struct MacPreferenceCatalog {
             if let storage = bindings[key] {
                 switch (storage, value) {
                 case (MacPreference.alertsEnabled.rawValue, .boolean(let flag)): alerts = flag
+                case (MacPreference.notificationSounds.rawValue, .boolean(let flag)): workspace.notices.setSoundsEnabled(flag)
                 case (MacPreference.workspaceZoom.rawValue, .integer(let percent)): workspace.zoom.set(percent)
                 default: defaults.set(value.scalar, forKey: storage)
                 }
@@ -235,10 +239,13 @@ final class ApplicationPreferences {
         return proposal
     }
 
-    var current: Bool {
-        guard !busy, let host, host.isReady, let snapshot = host.snapshot, let state else { return false }
+    var canSubmit: Bool {
+        guard !busy, let host, host.hasLiveSnapshot, let snapshot = host.snapshot, !snapshot.readOnly,
+              let main = snapshot.main, !main.archived, let state else { return false }
         return state.revision == snapshot.applicationRevision && catalog?.matches(snapshot) == true
     }
+
+    var current: Bool { canSubmit && host?.isReady == true }
 
     func bind(_ workspace: Workspace) {
         self.workspace = workspace
@@ -249,7 +256,15 @@ final class ApplicationPreferences {
                 Task { @MainActor in self?.localEdit() }
             }
         workspace.host.addObserver { [weak self] snapshot in
-            guard let self, snapshot.applicationRevision != nil else { return }
+            guard let self else { return }
+            if let catalog, catalog.rootID != snapshot.main?.id || catalog.ownerID != snapshot.ownerID
+                || catalog.homeID != snapshot.homeID {
+                state = nil
+                unconfirmed = nil
+                staleReadTarget = nil
+                issue = nil
+            }
+            guard snapshot.applicationRevision != nil else { return }
             if queued || state?.revision != snapshot.applicationRevision || catalog?.matches(snapshot) != true {
                 schedule()
             }
@@ -319,7 +334,10 @@ final class ApplicationPreferences {
             completion("This change is no longer available. Check the request in Inbox.")
             return
         }
-        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow)) { [weak self] issue in
+        submit(ApplicationRequest(action: "decide", id: proposal.id, allow: allow), validate: {
+            self.state?.pending.contains(proposal) == true && self.unconfirmed != proposal.id
+                && (!allow || (reviewed == self.handoff(proposal) && reviewed != .unavailable))
+        }) { [weak self] issue in
             if let issue { completion(issue); return }
             // A missing proposal alone is not evidence of this choice. It
             // could also have been revoked, replaced or aged out of history.
@@ -356,13 +374,23 @@ final class ApplicationPreferences {
         submit(ApplicationRequest(action: "set", values: [key: .boolean(enabled)], revision: state.revision))
     }
 
-    private func submit(_ request: ApplicationRequest, completion: @escaping (String?) -> Void = { _ in }) {
-        guard current, let host, let target = ExtensionSettings.current(host) else {
+    private func submit(_ request: ApplicationRequest, validate: @escaping () -> Bool = { true },
+                        completion: @escaping (String?) -> Void = { _ in }) {
+        guard canSubmit, let host, let target = host.snapshot?.main?.target, let revision = state?.revision else {
             completion("The workspace changed. Check the request before trying again.")
             return
         }
         busy = true
         Task {
+            guard let snapshot = await host.readySnapshot(for: target), !snapshot.readOnly,
+                  ExtensionSettings.current(host) == target, catalog?.matches(snapshot) == true,
+                  revision == snapshot.applicationRevision, state?.revision == revision, validate() else {
+                busy = false
+                issue = "The workspace changed. Review the latest settings and try again."
+                completion(issue)
+                if queued { schedule() }
+                return
+            }
             do {
                 let receipt = try await save(request, host: host, target: target)
                 queued = true

@@ -186,6 +186,9 @@ fn approval() -> Input {
     )
 }
 
+#[path = "codex_protocol/steering.rs"]
+mod steering;
+
 #[test]
 fn probe_login_correlates_and_never_submits() {
     let mut c = config();
@@ -1203,7 +1206,7 @@ fn simultaneous_approvals_keep_numeric_and_string_rpc_ids_distinct() {
     let mut p = Peer::active();
     p.apply(approval()).unwrap();
     assert!(
-        matches!(p.events.last(), Some(Event::Permission {id, summary})
+        matches!(p.events.last(), Some(Event::Permission {id, summary, ..})
         if id == "n0" && summary.contains("echo fixture"))
     );
     patch(&mut p, diff());
@@ -1214,7 +1217,7 @@ fn simultaneous_approvals_keep_numeric_and_string_rpc_ids_distinct() {
     ))
     .unwrap();
     assert!(
-        matches!(p.events.last(), Some(Event::Permission {id, summary})
+        matches!(p.events.last(), Some(Event::Permission {id, summary, ..})
         if id == "s0" && summary.contains("Delete remove.txt"))
     );
 
@@ -1667,5 +1670,61 @@ fn only_an_explicit_completed_final_answer_carries_answer_proof() {
             Event::Final { item, text }
         };
         assert_eq!(peer.events.last(), Some(&expected));
+    }
+}
+
+#[test]
+fn context_window_uses_last_call_only_and_clears_after_compaction() {
+    let mut p = Peer::active();
+    let mut params = json!({"threadId":"thread","turnId":"t","tokenUsage":{
+        "total":{"inputTokens":1200,"outputTokens":300,"totalTokens":1500},
+        "last":{"totalTokens":37},"modelContextWindow":100
+    }});
+    let method = "thread/tokenUsage/updated";
+    let mut idle = Peer::new(config());
+    idle.until("thread/start");
+    idle.result(defaults("thread/start", true)).unwrap();
+    let count = idle.events.len();
+    idle.notify(method, params.clone()).unwrap();
+    assert_eq!(idle.events.len(), count);
+    p.notify(method, params.clone()).unwrap();
+    assert!(p.events.ends_with(&[
+        Event::ContextWindow(Some(multplx_host::protocol::ContextWindow {
+            used_tokens: 37,
+            capacity_tokens: 100,
+        })),
+        Event::Usage {
+            input: 1200,
+            output: 300
+        },
+    ]));
+    p.notify(
+        "item/completed",
+        json!({"threadId":"thread","turnId":"t","item":{"id":"c","type":"contextCompaction"}}),
+    )
+    .unwrap();
+    assert_eq!(p.events.last(), Some(&Event::ContextWindow(None)));
+
+    for (used, capacity) in [
+        (json!(0), Value::Null),
+        (json!(0), json!(0)),
+        (json!(101), json!(100)),
+        (json!(-1), json!(100)),
+        (json!(1.5), json!(100)),
+        (Value::Null, json!(100)),
+    ] {
+        params["tokenUsage"]["last"]["totalTokens"] = used;
+        params["tokenUsage"]["modelContextWindow"] = capacity;
+        let count = p.events.len();
+        p.notify(method, params.clone()).unwrap();
+        assert_eq!(p.events[count], Event::ContextWindow(None));
+    }
+    for field in ["turnId", "threadId"] {
+        let mut active = Peer::active();
+        let count = active.events.len();
+        let mut stale = params.clone();
+        stale[field] = json!("prior");
+        assert_eq!(active.notify(method, stale), Err(Error::Stale));
+        assert_eq!(active.events.len(), count);
     }
 }

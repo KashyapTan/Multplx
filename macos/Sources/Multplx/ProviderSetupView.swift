@@ -1,5 +1,37 @@
 import SwiftUI
 
+/// Keep setup centered over the workspace. A compact display or a long
+/// recovery message gets one scroll area for the entire decision.
+struct ProviderWelcomePane: View {
+    let connections: ProviderConnections
+    let onSkip: () -> Void
+    let onReady: () -> Void
+
+    var body: some View {
+        GeometryReader { bounds in
+            let gutter = AstraScrollGutter.reserved
+            AstraScrollView(gutter: gutter) {
+                ProviderSetupView(connections: connections, onSkip: onSkip, onReady: onReady)
+                    .padding(bounds.size.width < 420 ? 16 : 22)
+                    .frame(maxWidth: 440, alignment: .leading)
+                    .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18).strokeBorder(AstraStyle.line)
+                            .allowsHitTesting(false)
+                    }
+                    .shadow(color: .black.opacity(0.06), radius: 12, y: 5)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("workspace-first-setup")
+                    .padding(gutter.insets(16))
+                    .padding(.top, 16).padding(.bottom, bounds.size.height < 500 ? 16 : 44)
+                    .frame(maxWidth: .infinity, minHeight: bounds.size.height)
+            }
+            .scrollContentBackground(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
 struct ProviderSetupView: View {
     @ObservedObject var connections: ProviderConnections
     let onSkip: () -> Void
@@ -9,34 +41,42 @@ struct ProviderSetupView: View {
     @State private var selection: ChatHarness?
 
     var body: some View {
-        if connections.reviewedProviders.isEmpty {
-            individual
-        } else {
-            ProviderReviewSummary(connections: connections, onSkip: onSkip, onReady: onReady)
+        Group {
+            if connections.reviewedProviders.isEmpty {
+                individual
+            } else {
+                ProviderReviewSummary(connections: connections, onSkip: onSkip, onReady: onReady, selection: $selection)
+            }
         }
+        .font(.astra(.body))
+        .foregroundStyle(AstraStyle.text)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var individual: some View {
         let choices = connections.availableProviders
-        let preferred = connections.active ?? selection ?? connections.currentProvider
-        let provider = choices.contains(preferred) ? preferred : (choices.first ?? preferred)
+        let pending = connections.active ?? connections.recovering
+        let preferred = pending ?? selection ?? connections.currentProvider
+        let provider = pending ?? (choices.contains(preferred) ? preferred : (choices.first ?? preferred))
         let setup = connections.setup(for: provider)
+        let selecting = choices.count > 1 && pending == nil && !connections.changingPlan
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                AstraIcon("credentials", size: 22)
-                Text("Connect " + (provider == .cursor ? provider.packageName : provider.displayName))
-                    .font(.system(size: 23, weight: .semibold))
+                if !selecting { ProviderMark(provider: provider, size: 21) }
+                Text(verbatim: selecting ? "Choose a provider" : provider.packageName)
+                    .font(.astra(size: 18, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("provider-setup")
+                Spacer(minLength: 0)
+                if pending == nil && setup.phase != .ready && !connections.changingPlan {
+                    WelcomeSkipButton(onSkip: onSkip)
+                }
             }
-            if choices.count > 1 {
-                Picker("Provider", selection: Binding(get: { provider }, set: { selection = $0 })) {
-                    ForEach(choices, id: \.self) { Text($0 == .cursor ? $0.packageName : $0.displayName).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                    .disabled(connections.active != nil || connections.changingPlan)
-                    .accessibilityIdentifier("provider-setup-selector")
+            if selecting {
+                providerPicker(choices, current: provider)
             }
-            ProviderSetupControls(connections: connections, context: .welcome, provider: provider)
+            ProviderWelcomeControls(connections: connections, setup: setup).id(provider)
             if setup.phase == .ready && provider != connections.currentProvider {
                 Button("Choose model") {
                     onReady()
@@ -45,52 +85,99 @@ struct ProviderSetupView: View {
                     .accessibilityLabel("Choose a model for this chat")
                     .accessibilityIdentifier("provider-choose-model")
             }
-            if setup.cancel == nil && setup.phase != .ready && !connections.changingPlan {
-                Divider()
-                Button("Set up later", action: onSkip)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AstraStyle.text)
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("provider-setup-later")
+        }
+        .onChange(of: setup.phase == .ready && provider == connections.currentProvider, initial: true) { _, ready in
+            if ready && connections.reviewedProviders.isEmpty { onReady() }
+        }
+    }
+
+    private func providerPicker(_ choices: [ChatHarness], current: ChatHarness) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                ForEach(choices, id: \.self) { choice in
+                    providerButton(choice, current: current).fixedSize()
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(choices, id: \.self) { choice in
+                    providerButton(choice, current: current)
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: setup.phase, initial: true) { _, phase in
-            if phase == .ready && provider == connections.currentProvider && connections.reviewedProviders.isEmpty { onReady() }
+        .padding(4).astraCard(radius: 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Provider")
+        .accessibilityIdentifier("provider-setup-selector")
+    }
+
+    private func providerButton(_ choice: ChatHarness, current: ChatHarness) -> some View {
+        Button {
+            selection = choice
+        } label: {
+            HStack(spacing: 6) {
+                ProviderMark(provider: choice, size: 15)
+                Text(verbatim: choice.packageName).font(.astra(size: 12, weight: .medium))
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain).astraSelection(choice == current)
+        .accessibilityLabel(Text(verbatim: choice.packageName))
+        .accessibilityAddTraits(choice == current ? .isSelected : [])
+        .accessibilityIdentifier("provider-select-" + choice.rawValue)
+        .help("Review " + choice.packageName)
+    }
+}
+
+private struct WelcomeSkipButton: View {
+    let onSkip: () -> Void
+
+    var body: some View {
+        Button("Set up later", action: onSkip)
+            .buttonStyle(.plain)
+            .font(.astra(size: 12, weight: .medium))
+            .foregroundStyle(AstraStyle.muted)
+            .fixedSize()
+            .frame(minHeight: 28)
+            .keyboardShortcut(.cancelAction)
+            .help("Continue without connecting. Set up providers in Models & accounts.")
+            .accessibilityIdentifier("provider-setup-later")
     }
 }
 
 struct ProviderSetupControls: View {
-    enum Context { case welcome, chat, settings }
+    enum Context { case chat, settings }
     @ObservedObject var connections: ProviderConnections
     let context: Context
     var provider: ChatHarness = .codex
 
     var body: some View {
         let setup = connections.setup(for: provider)
-        VStack(alignment: .leading, spacing: context == .welcome ? 12 : 7) {
-            // The Settings row already identifies the signed-in account.
-            if context != .settings || !setup.offers(.approvePlan) {
-                HStack(alignment: .top, spacing: 8) {
-                    if setup.working { ProgressView().controlSize(.small) }
-                    else if setup.phase == .unavailable { AstraIcon("circle-alert") }
-                    else if setup.phase == .ready { AstraIcon("circle-check") }
-                    Text(verbatim: setup.title).fontWeight(.medium)
-                        .accessibilityIdentifier("provider-setup-status")
-                    if let package = setup.detectedPackage {
-                        WorkspacePathButton(path: package.path, actionLabel: "Copy detected executable path",
-                                            showsReviewButton: true)
-                    }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 8) {
+                if context == .chat {
+                    let browser = provider == .codex && setup.offers(.open)
+                    ProviderMark(product: browser ? .chatGPT : ProviderProduct(provider))
+                }
+                if setup.working { ProgressView().controlSize(.small) }
+                else if setup.phase == .unavailable { AstraIcon("circle-alert") }
+                else if setup.phase == .ready { AstraIcon("circle-check") }
+                Text(verbatim: setup.title).fontWeight(.medium)
+                    .accessibilityIdentifier("provider-setup-status")
+                if let package = setup.detectedPackage {
+                    WorkspacePathButton(path: package.path, actionLabel: "Copy detected executable path",
+                                        showsReviewButton: true)
                 }
             }
             if let issue = setup.diagnostics.first {
-                Text(verbatim: issue).font(.callout).textSelection(.enabled)
+                Text(verbatim: issue).font(.astra(.callout)).textSelection(.enabled)
                     .accessibilityIdentifier("provider-setup-diagnostics")
                 if setup.diagnostics.count > 1 {
                     AstraDisclosure("More diagnostics (\(setup.diagnostics.count - 1))") {
                         Text(verbatim: setup.diagnostics.dropFirst().joined(separator: "\n"))
-                            .font(.callout).textSelection(.enabled)
+                            .font(.astra(.callout)).textSelection(.enabled)
                     }.id(provider)
                 }
             }
@@ -99,24 +186,22 @@ struct ProviderSetupControls: View {
                     Text(verbatim: setup.skippedPackages.joined(separator: "\n"))
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.callout).foregroundStyle(AstraStyle.muted)
+                .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                 .accessibilityIdentifier("provider-skipped-packages")
                 .id(provider)
             }
             if !setup.detail.isEmpty {
                 Text(verbatim: setup.detail)
-                    .foregroundStyle(AstraStyle.text.opacity(0.82)).font(.callout)
+                    .foregroundStyle(AstraStyle.text.opacity(0.82)).font(.astra(.callout))
                     .accessibilityIdentifier("provider-setup-detail")
             }
             if let details = setup.profileDetails {
                 AstraDisclosure("Which profile settings apply?") {
-                    Text(verbatim: details).font(.callout).textSelection(.enabled)
+                    Text(verbatim: details).font(.astra(.callout)).textSelection(.enabled)
                 }
                 .accessibilityIdentifier("provider-profile-details")
             }
-            if context == .welcome && setup.canConnectTogether {
-                ProviderFirstRunSelection(connections: connections, primary: setup).id(provider)
-            } else if context != .settings {
+            if context != .settings {
                 ProviderSetupPrimary(connections: connections, setup: setup)
             }
             if !setup.otherInstallations.isEmpty {
@@ -128,12 +213,12 @@ struct ProviderSetupControls: View {
                                 WorkspacePathButton(path: copy.path, actionLabel: "Copy alternative CLI path", showsReviewButton: true)
                                 Spacer()
                                 Button(copy.requiresDownload == true ? "Download and verify" : "Verify") {
-                                    connections.select(.review(copy), from: setup)
+                                    connections.selectDisplayedAction(.review(copy), from: setup)
                                 }
                                 .accessibilityLabel("Verify " + copy.label)
                             }
                             if copy.requiresDownload == true {
-                                Text("Verification downloads the official Cursor release for comparison.").font(.caption)
+                                Text("Verification downloads the official Cursor release for comparison.").font(.astra(.caption))
                             }
                         }
                     }
@@ -146,28 +231,26 @@ struct ProviderSetupControls: View {
                     if setup.usesOptionsMenu {
                         Menu("More options") {
                             ForEach(setup.menuOptions, id: \.title) { option in
-                                Button(option.title) { connections.select(option.action, from: setup) }
+                                Button(option.title) { connections.selectDisplayedAction(option.action, from: setup) }
                                     .accessibilityIdentifier(alternativeID(option.action))
                             }
                         }
-                        .menuStyle(.borderlessButton).fixedSize()
+                        .font(.astra(.callout)).menuStyle(.borderlessButton).fixedSize()
                         .accessibilityIdentifier("provider-more-options")
                     }
                     if let rescan = setup.rescan {
-                        Button(rescan.title) { connections.select(rescan.action, from: setup) }
+                        Button(rescan.title) { connections.selectDisplayedAction(rescan.action, from: setup) }
                             .buttonStyle(.link)
                             .accessibilityIdentifier("provider-check-again")
                     }
                 }
             }
             if let cancel = setup.cancel {
-                let button = Button(cancel.title) { connections.select(cancel.action, from: setup) }
+                Button(cancel.title) { connections.selectDisplayedAction(cancel.action, from: setup) }
                     .accessibilityIdentifier("provider-cancel")
-                if context == .welcome { button.keyboardShortcut(.cancelAction) }
-                else { button }
             }
         }
-        .font(context == .welcome ? .body : .callout)
+        .font(.astra(.callout))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -194,18 +277,18 @@ struct ProviderSetupPrimary: View {
         } else if let primary = setup.primary {
             Button {
                 if primary.action == .recoverInstallation { confirmation = setup }
-                else { connections.select(primary.action, from: setup) }
+                else { connections.selectDisplayedAction(primary.action, from: setup) }
             } label: {
                 AstraLabel(primary.title, icon: icon(primary.action))
             }
-            .buttonStyle(AstraButtonStyle(primary: true))
+            .buttonStyle(AstraButtonStyle(primary: !settings))
             .accessibilityLabel(Text(verbatim: primary.title))
             .accessibilityIdentifier(identifier(primary.action))
-            .disabled(!connections.canSelect(primary.action, from: setup))
-            .alert("Recover installation?", isPresented: Binding(presenting: $confirmation),
+            .disabled(!connections.showsAction(primary.action, from: setup))
+            .astraAlert("Recover installation?", isPresented: Binding(presenting: $confirmation),
                    presenting: confirmation) { review in
                 Button("Recover") { Task { await connections.updateInstallation(review, confirmed: true) } }
-                    .disabled(review != setup || !connections.canSelect(.recoverInstallation, from: review))
+                    .disabled(review != setup || !connections.showsAction(.recoverInstallation, from: review))
                 Button("Cancel", role: .cancel) {}
             } message: { review in
                 Text(verbatim: review.recovery?.action.confirmation ?? "Review the current installation.")
@@ -232,11 +315,12 @@ struct ProviderSetupPrimary: View {
     }
 }
 
-/// Changing identity, workspace or even the preview invalidates the selection.
-/// Extras start unchecked. A click on the default action only grants that CLI.
-private struct ProviderFirstRunSelection: View {
+/// Opt-ins belong to both previews. If the workspace, CLI, or primary
+/// account changes, the next action must never include an earlier selection.
+struct ProviderFirstRunSelection<Secondary: View>: View {
     @ObservedObject var connections: ProviderConnections
     let primary: ProviderSetup
+    @ViewBuilder let secondary: () -> Secondary
     @State private var checked: [ChatHarness: ProviderSetup] = [:]
 
     private var others: [ProviderSetup] {
@@ -248,43 +332,56 @@ private struct ProviderFirstRunSelection: View {
         let choices = others
         let selected = choices.filter { checked[$0.harness] == $0 }
         if !choices.isEmpty {
-            VStack(alignment: .leading, spacing: 9) {
-                Text("Also connect").fontWeight(.medium)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Also connect").font(.astra(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
                 ForEach(choices, id: \.harness) { choice in
                     Toggle(isOn: Binding(get: { checked[choice.harness] == choice }, set: { value in
                         checked[choice.harness] = value ? choice : nil
                     })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(choice.harness.packageName)
-                            Text(verbatim: choice.title).font(.callout).foregroundStyle(AstraStyle.muted)
+                        HStack(spacing: 8) {
+                            ProviderMark(provider: choice.harness, size: 15)
+                            Text(verbatim: choice.harness.packageName)
                         }
+                        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .toggleStyle(.checkbox)
+                    .accessibilityLabel(Text(verbatim: choice.harness.packageName))
                     .accessibilityIdentifier("provider-add-" + choice.harness.rawValue)
                 }
                 if !selected.isEmpty {
-                    Text("Each selected CLI uses its native settings, integrations and billing policies. Existing charges and limits apply.").font(.callout)
+                    Text("Each CLI uses its own settings, integrations, billing and organization policies.")
                     if selected.contains(where: { $0.harness == .codex }) {
-                        Text("Codex shares your active workspace and personal AGENTS.md. Trusted hooks can run commands and see prompts.").font(.callout)
+                        Text("Codex shares your active workspace and personal AGENTS.md. Trusted hooks can run commands and see prompts.")
                     }
                     if selected.contains(where: { $0.harness == .cursor }) {
-                        Text("Review Cursor plan access separately after connecting.").font(.callout)
+                        Text("Review Cursor plan access separately after connecting.")
                     }
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 10))
+            .font(.astra(.callout))
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .astraCard(radius: 12)
         }
-        if selected.isEmpty {
-            ProviderSetupPrimary(connections: connections, setup: primary)
-        } else {
-            Button("Connect \(selected.count + 1) accounts") {
-                connections.connectSelected([primary] + selected)
+        ProviderWelcomeActions {
+            if selected.isEmpty {
+                ProviderSetupPrimary(connections: connections, setup: primary)
+            } else {
+                let reviews = [primary] + selected
+                Button("Connect \(reviews.count) accounts") {
+                    connections.connectDisplayedAccounts(reviews)
+                }
+                .buttonStyle(AstraButtonStyle(primary: true))
+                .accessibilityLabel("Connect \(reviews.count) accounts")
+                .accessibilityIdentifier("provider-connect-selected")
+                .disabled(!reviews.allSatisfy { connections.showsAction(.connect, from: $0) })
             }
-            .buttonStyle(AstraButtonStyle(primary: true))
-            .accessibilityLabel("Connect \(selected.count + 1) accounts")
-            .accessibilityIdentifier("provider-connect-selected")
+        } secondary: {
+            secondary()
+        }
+        .onChange(of: primary) { checked.removeAll() }
+        .onChange(of: choices) { _, current in
+            checked = checked.filter { current.contains($0.value) }
         }
     }
 }
@@ -293,6 +390,7 @@ private struct ProviderReviewSummary: View {
     @ObservedObject var connections: ProviderConnections
     let onSkip: () -> Void
     let onReady: () -> Void
+    @Binding var selection: ChatHarness?
     @Environment(\.openModelSettings) private var openModelSettings
 
     var body: some View {
@@ -301,56 +399,126 @@ private struct ProviderReviewSummary: View {
         let working = connections.active != nil || connections.changingPlan
         let currentReady = ready.contains(connections.currentProvider)
         VStack(alignment: .leading, spacing: 14) {
-            Text(working ? "Connecting accounts…" : "Provider accounts")
-                .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            ForEach(providers, id: \.self) { provider in
-                let setup = connections.setup(for: provider)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(provider.packageName).fontWeight(.medium)
-                        Spacer()
-                        if connections.active == provider { ProgressView().controlSize(.small) }
-                        else if ready.contains(provider) { AstraLabel("Ready", icon: "circle-check") }
-                    }
-                    if setup.offers(.approvePlan) {
-                        ProviderSetupControls(connections: connections, context: .welcome, provider: provider)
-                    } else if !working && !ready.contains(provider) {
-                        Text(verbatim: connections.message(provider) ?? setup.title).font(.callout).textSelection(.enabled)
-                    } else if ready.contains(provider) {
-                        Text(verbatim: setup.detail).font(.callout).foregroundStyle(AstraStyle.muted)
-                    }
-                }
-            }
-            if connections.active != nil {
-                Button("Stop setup") { connections.cancel() }.keyboardShortcut(.cancelAction)
-            } else if !working {
-                if !ready.isEmpty {
-                    Button(currentReady ? "Continue" : "Choose model") {
-                        connections.endReview()
-                        onReady()
-                        if !currentReady { openModelSettings?() }
-                    }
-                    .buttonStyle(AstraButtonStyle(primary: true))
-                }
-                if !currentReady {
-                    Button("Back to setup") { connections.endReview() }
-                }
-                if ready.isEmpty {
-                    Button("Set up later") {
+            HStack {
+                Text(working ? "Connecting accounts…" : "Provider accounts")
+                    .font(.astra(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("provider-setup")
+                Spacer(minLength: 0)
+                if !working && ready.isEmpty {
+                    WelcomeSkipButton {
                         connections.endReview()
                         onSkip()
                     }
-                } else if ready.count < providers.count {
-                    Text("Finish other connections in Models & accounts.").font(.callout).foregroundStyle(AstraStyle.muted)
+                }
+            }
+            ForEach(providers, id: \.self) { provider in
+                let setup = connections.setup(for: provider)
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        ProviderMark(provider: provider)
+                        Text(verbatim: provider.packageName).font(.astra(size: 14, weight: .medium))
+                        Spacer()
+                        if connections.active == provider {
+                            ProgressView().controlSize(.small).accessibilityLabel("Connecting " + provider.packageName)
+                        } else if ready.contains(provider) {
+                            AstraLabel("Ready", icon: "circle-check").foregroundStyle(AstraStyle.muted)
+                        } else if !working && !setup.offers(.approvePlan) {
+                            Button("Review") {
+                                selection = provider
+                                connections.endReview()
+                            }
+                            .buttonStyle(AstraButtonStyle())
+                            .accessibilityLabel("Review " + provider.packageName)
+                            .accessibilityIdentifier("provider-review-" + provider.rawValue)
+                        }
+                    }
+                    if setup.offers(.approvePlan) && connections.active == nil {
+                        ProviderWelcomeControls(connections: connections, setup: setup)
+                    } else if !working && !ready.contains(provider),
+                              let issue = connections.message(provider) ?? (setup.hasConnectionPreview ? nil : setup.title) {
+                        Text(verbatim: ProviderWelcomeControls.safe(issue))
+                            .font(.astra(.callout)).textSelection(.enabled)
+                    } else if ready.contains(provider), !setup.readyNotices.isEmpty {
+                        Text(verbatim: ProviderWelcomeControls.safe(setup.readyNotices))
+                            .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
+                    }
+                }
+            }
+            if let active = connections.active {
+                if connections.setup(for: active).cancel != nil {
+                    Button("Stop setup") { connections.cancel() }
+                        .buttonStyle(AstraButtonStyle()).keyboardShortcut(.cancelAction)
+                } else {
+                    Text("Stopping setup…").foregroundStyle(AstraStyle.muted)
+                }
+            } else if !working {
+                HStack {
+                    if !currentReady {
+                        Button("Back to setup") { connections.endReview() }
+                            .buttonStyle(AstraButtonStyle())
+                    }
+                    Spacer(minLength: 0)
+                    if !ready.isEmpty {
+                        Button(currentReady ? "Continue" : "Choose model") {
+                            connections.endReview()
+                            onReady()
+                            if !currentReady { openModelSettings?() }
+                        }
+                        .buttonStyle(AstraButtonStyle(primary: true))
+                    }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: !working && currentReady && ready.count == providers.count, initial: true) { _, complete in
             if complete && !providers.isEmpty {
                 connections.endReview()
                 onReady()
             }
         }
+    }
+}
+
+/// A deferred connection is an explicit review, separate from first launch.
+/// The workspace keeps ownership of the editor while this overlay is open.
+struct HomeProviderReview: View {
+    let workspace: Workspace
+    @ObservedObject var connections: ProviderConnections
+    @ObservedObject var controller: ChatController
+    let target: NativeTarget
+    @State private var reviewHeight: CGFloat?
+
+    private var locked: Bool {
+        connections.active != nil || connections.changingPlan || connections.recovering != nil
+    }
+
+    private func close() {
+        if workspace.providerReviewTarget == target { workspace.providerReviewTarget = nil }
+    }
+
+    var body: some View {
+        ZStack {
+            AstraModalBackdrop(disabled: locked, handlesEscape: !locked) { close() }
+            AstraScrollView(gutter: .reserved) {
+                review.onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
+                    reviewHeight = $0
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: 456, maxHeight: reviewHeight)
+            .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("home-provider-review")
+            .padding(20)
+        }
+        .onChange(of: controller.main?.target, initial: true) { _, current in
+            if current != target { close() }
+        }
+    }
+
+    var review: some View {
+        ProviderSetupView(connections: connections, onSkip: close, onReady: close)
+            .padding(22)
     }
 }

@@ -800,3 +800,6 @@ fn library_receipts_never_replay_a_result_or_repeat_an_uncertain_effect() {
 
 #[path = "tests/application.rs"]
 mod application;
+
+#[path = "tests/sessions.rs"]
+mod sessions;

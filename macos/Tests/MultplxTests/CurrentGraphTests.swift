@@ -24,11 +24,11 @@ private enum CurrentGraph {
 }
 
 @Test @MainActor func currentGraphCountsCurrentDelegatesAndRetainsAllConversations() throws {
-    #expect(OrbitHeader.agentCount(.preview) == "6 agents")
+    #expect(PortfolioCounts(.preview).label == "6 agents")
     var agents = (1...41).map { CurrentGraph.worker("accepted-\($0)") }
     agents += ["idle", "waiting", "busy"].map { CurrentGraph.worker($0, $0, accepted: false) }
     let snapshot = try CurrentGraph.snapshot(agents)
-    #expect(OrbitHeader.agentCount(snapshot) == "3 agents")
+    #expect(PortfolioCounts(snapshot).label == "3 agents")
     #expect(CurrentGraph.visible(snapshot) == ["main", "idle", "waiting", "busy"])
     #expect(CurrentGraph.visible(snapshot, filters: OrbitFilters(includeHistory: true)).count == 45)
     #expect(snapshot.tasks.count == 44)
@@ -36,7 +36,7 @@ private enum CurrentGraph {
     let model = GraphModel(snapshot)
     #expect(OrbitFilters.matches(model, query: "accepted-41").map(\.title) == ["accepted-41"])
     let settled = try CurrentGraph.snapshot(Array(agents.prefix(41)))
-    #expect(OrbitHeader.agentCount(settled) == "0 agents")
+    #expect(PortfolioCounts(settled).label == "0 agents")
     #expect(CurrentGraph.visible(settled) == ["main"])
 }
 
@@ -96,7 +96,7 @@ private enum CurrentGraph {
     let leaf = CurrentGraph.worker("leaf", accepted: false, parent: "child")
     let mixed = try CurrentGraph.snapshot([scope, child, previous, other, leaf])
     #expect(CurrentGraph.visible(mixed) == ["main", "scope", "child", "leaf"])
-    #expect(OrbitHeader.agentCount(mixed) == "3 agents")
+    #expect(PortfolioCounts(mixed).label == "3 agents")
     let settled = try CurrentGraph.snapshot([scope, child, previous, other, CurrentGraph.worker("leaf", parent: "child")])
     #expect(CurrentGraph.visible(settled) == ["main"])
     let model = GraphModel(settled)
@@ -119,9 +119,8 @@ extension NativeSessionTests {
     @Test @MainActor func currentGraphFinderOpensPreviousConversationWithoutChangingTheGraph() async throws {
         let model = GraphModel(try CurrentGraph.snapshot([CurrentGraph.worker("previous")]))
         var presented = true
-        var filters = OrbitFilters()
         var opened: NativeTarget?
-        let finder = OrbitFinder(model: model, filters: Binding(get: { filters }, set: { filters = $0 }),
+        let finder = OrbitFinder(model: model,
                                  presented: Binding(get: { presented }, set: { presented = $0 })) {
             opened = $0.hostAgent?.target
         }
@@ -138,6 +137,6 @@ extension NativeSessionTests {
         try await view.wait(for: "previous conversation") { button(id) != nil }
         try #require(button(id)).press()
         try await view.wait(for: "open") { opened == target }
-        #expect(!presented && !filters.includeHistory && filters.revealed == nil)
+        #expect(!presented)
     }
 }

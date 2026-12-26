@@ -102,7 +102,7 @@ struct AgentTransferButton: View {
                         Button("\(choice.label) · \(choice.parent.conversationID)") { selected = choice }
                     }
                 }
-                .fixedSize().disabled(working || host.pendingAgentActions[agent.target] != nil || submission == .uncertain || !host.isReady)
+                .fixedSize().disabled(working || host.pendingAgentActions[agent.target] != nil || submission == .uncertain || !host.hasLiveSnapshot)
                 .accessibilityIdentifier("agent-transfer")
             }
             if working {
@@ -134,10 +134,10 @@ struct AgentTransferButton: View {
         .sheet(item: $selected) { intent in
             let drafts = controller.drafts.drafts(for: intent.target)
             let hasDraft = AgentTransfer.hasUnresolvedDrafts(drafts)
-            let current = host.isReady && agent.target == intent.target
+            let current = host.hasLiveSnapshot && agent.target == intent.target
                 && host.snapshot.map { intent.isCurrent(in: $0) } == true
             VStack(alignment: .leading, spacing: 12) {
-                Text("Transfer \(agent.name)?").font(.headline)
+                Text("Transfer \(agent.name)?").font(.astra(.headline))
                 Text("Move reporting responsibility to \(intent.label). This records a new attempt for the same assignment. No turn starts automatically. Its children continue their own work.")
                 LabeledContent("Current parent", value: intent.previousParent.conversationID)
                 LabeledContent("New parent", value: intent.parent.conversationID)
@@ -147,7 +147,7 @@ struct AgentTransferButton: View {
                 if !current { Text("The assignment or parent changed. Review the current team before continuing.") }
                 HStack {
                     Spacer()
-                    Button("Cancel") { selected = nil; submission = .cancelled; outcome = nil }.keyboardShortcut(.cancelAction)
+                    Button("Cancel", action: cancelReview).keyboardShortcut(.cancelAction)
                     Button("Transfer assignment") {
                         guard !working, submission != .uncertain, current, !hasDraft else { return }
                         submission = .pending
@@ -155,6 +155,9 @@ struct AgentTransferButton: View {
                         selected = nil
                         Task {
                             do {
+                                guard await host.readySnapshot(for: intent.target) != nil else {
+                                    throw NativeHostError.stale
+                                }
                                 _ = try await intent.submit(host: host, drafts: drafts)
                                 guard host.isReady, let snapshot = host.snapshot, intent.confirmsTransfer(in: snapshot) else {
                                     submission = .uncertain
@@ -174,6 +177,13 @@ struct AgentTransferButton: View {
                 }
             }
             .padding(24).frame(width: 430).astraPanel()
+            .astraModalClose(close: cancelReview)
         }
+    }
+
+    private func cancelReview() {
+        selected = nil
+        submission = .cancelled
+        outcome = nil
     }
 }

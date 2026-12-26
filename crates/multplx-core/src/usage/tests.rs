@@ -126,11 +126,11 @@ fn cursor_export_requires_consistent_accounting_and_omits_tools() {
     write(
         h,
         ".cursor/usage.csv",
-        r#"Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
-2025-01-01T15:00:00Z,secret,10,20,30,40,100,$0.35
-2025-01-01T15:01:00Z,secret,10,20,"1,000",40,1070,Included
-2025-01-01T15:02:00Z,secret,10,20,30,40,200,$200
-2024-12-31T15:03:00Z,secret,10,20,30,40,100,$0.35
+        r#"Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost,Currency
+2025-01-01T15:00:00Z,secret,10,20,30,40,100,$0.35,USD
+2025-01-01T15:01:00Z,secret,10,20,"1,000",40,1070,Included,USD
+2025-01-01T15:02:00Z,secret,10,20,30,40,200,$200,USD
+2024-12-31T15:03:00Z,secret,10,20,30,40,100,$0.35,USD
 "#,
     );
     let r = fixture(h);
@@ -269,4 +269,120 @@ fn resumed_log_snapshot_at_different_time_belongs_to_original_day() {
         first.replace("2025-01-01T", "2024-12-31T"),
     );
     assert!(fixture(h).providers[0].daily.is_empty());
+}
+
+#[test]
+fn cursor_cost_requires_explicit_currency_and_does_not_sum_other_dollars() {
+    let tmp = tempdir().unwrap();
+    let h = tmp.path();
+    let header = "Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output,Cost";
+    let row = "2025-01-01T15:00:00Z,10,20,30,40";
+    write(
+        h,
+        ".cursor/usage.csv",
+        format!("{header}\n{row},$1.00\n{row},0.50\n"),
+    );
+    let day = &fixture(h).providers[2].daily[0];
+    assert_eq!(day.reported_usd, None);
+    assert_eq!(day.unpriced_tokens, 200);
+    write(
+        h,
+        ".cursor/usage.csv",
+        format!("{header},Currency\n{row},$1.00,CAD\n{row},0.50,USD\n"),
+    );
+    let day = &fixture(h).providers[2].daily[0];
+    close(day.reported_usd, 0.50);
+    assert_eq!(day.unpriced_tokens, 100);
+    assert_eq!(day.total_tokens, 200);
+}
+
+#[test]
+fn failed_read_without_usable_events_is_distinct_from_clean_empty_history() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    write(
+        home,
+        ".codex/sessions/incomplete.jsonl",
+        r#"{"type":"event_msg","payload":"#,
+    );
+    write(home, ".claude/projects/bad.jsonl.zst", "not compressed");
+    write(home, ".cursor/usage.csv", "invalid\nrecord");
+    let report = fixture(home);
+    let wire = serde_json::to_value(&report).unwrap();
+    for (index, provider) in report.providers.iter().take(3).enumerate() {
+        assert!(provider.daily.is_empty());
+        assert!(!provider.has_tokens);
+        assert_eq!(provider.status, "unavailable");
+        assert_eq!(wire["providers"][index]["read_incomplete"], true);
+        assert!(!provider.note.contains("No recorded usage"));
+    }
+    assert_eq!(wire["providers"][3]["read_incomplete"], false);
+    assert!(report.providers[3].daily.is_empty());
+}
+
+#[test]
+fn explicit_zeroes_survive_real_ingestion_without_pricing_or_inventing_missing_days() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    write(
+        home,
+        ".codex/sessions/live.jsonl",
+        r#"{"timestamp":"2025-01-01T09:00:00Z","type":"response_item","payload":{"type":"function_call","call_id":"t1"}}
+{"timestamp":"2025-01-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"output_tokens":0}}}}
+{"timestamp":"2025-01-02T10:00:01Z","type":"response_item","payload":{"type":"function_call","call_id":"t2"}}
+broken"#,
+    );
+    write(
+        home,
+        ".claude/projects/a/live.jsonl",
+        r#"{"timestamp":"2025-01-01T10:00:00Z","type":"assistant","message":{"id":"a","usage":{}}}
+{"timestamp":"2025-01-02T10:00:00Z","type":"assistant","message":{"id":"b","usage":{"input_tokens":0,"output_tokens":0}}}"#,
+    );
+    write(
+        home,
+        ".cursor/usage.csv",
+        "Date,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output\n2025-01-02T10:00:00Z,0,0,0,0\n",
+    );
+    write(
+        home,
+        ".pi/agent/sessions/p.jsonl",
+        r#"{"timestamp":"2025-01-02T10:00:00Z","type":"usage","id":"x","usage":{"input":0,"output":0}}"#,
+    );
+    let report = fixture(home);
+    let codex = &report.providers[0];
+    assert_eq!(codex.status, "partial");
+    assert!(codex.read_incomplete);
+    assert_eq!(codex.daily.len(), 2);
+    assert!(!codex.daily[0].has_tokens);
+    assert_eq!(codex.daily[0].tools, 1);
+    assert_eq!(codex.daily[1].tools, 1);
+    for provider in &report.providers {
+        assert!(provider.has_tokens, "{}", provider.id);
+        let day = provider.daily.last().unwrap();
+        assert!(day.has_tokens);
+        assert_eq!(day.date, "2025-01-02");
+        assert_eq!(day.total_tokens, 0);
+        assert_eq!(day.reported_usd, None);
+        assert_eq!(day.estimated_usd, None);
+        assert_eq!(day.unpriced_tokens, 0);
+        if provider.id != "codex" {
+            assert_eq!(provider.daily.len(), 1);
+            assert_eq!(provider.status, "available");
+            assert!(!provider.read_incomplete);
+        }
+    }
+}
+
+#[test]
+fn synthetic_context_size_and_empty_token_object_are_not_zero_activity() {
+    let tmp = tempdir().unwrap();
+    write(
+        tmp.path(),
+        ".codex/sessions/live.jsonl",
+        r#"{"timestamp":"2025-01-01T08:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{}}}}
+{"timestamp":"2025-01-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"output_tokens":0,"total_tokens":40000}}}}"#,
+    );
+    let report = fixture(tmp.path());
+    assert!(!report.providers[0].has_tokens);
+    assert!(report.providers[0].daily.is_empty());
 }

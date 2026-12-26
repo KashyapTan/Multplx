@@ -6,7 +6,9 @@ import Observation
 /// An execution or a turn may change while the user types.
 @Observable @MainActor final class ChatDraftShelf {
     private var startup = ChatDrafts()
+    @ObservationIgnored private var startupTarget: ChatDraftKey?
     private var chats: [ChatDraftKey: ChatDrafts] = [:]
+    @ObservationIgnored private var answers = [ChatDraftKey: ChatDrafts]()
     private var directory: URL
     private var attachments: ChatAttachmentStore
     @ObservationIgnored private var latest: NativeHostSnapshot?
@@ -14,6 +16,23 @@ import Observation
 
     func reconcile(_ snapshot: NativeHostSnapshot) {
         latest = snapshot
+        if let session = snapshot.workspaceSessionID, !snapshot.readOnly, !answers.isEmpty {
+            for question in snapshot.questions where ["answered", "superseded"].contains(question.status) {
+                if let key = ChatDraftKey(question: question, session: session),
+                   let saved = answers.removeValue(forKey: key), !saved.draft.text.isEmpty {
+                    saved.draft.text = ""
+                }
+            }
+        }
+        // Pin the first verified main even when a different session opens
+        // before the composer has mounted. Inactive shelves remain intact.
+        if startupTarget == nil, let main = snapshot.main,
+           snapshot.workspaceSessionID == nil || snapshot.workspaceSessionID == main.id {
+            startupTarget = ChatDraftKey(main.target)
+            if startup.draft.hasContent || startup.draft.busy {
+                _ = drafts(for: main.target)
+            }
+        }
         for agent in snapshot.agents {
             adoptFollowUp(agent, loadArchive: false)
             chats[ChatDraftKey(agent.target)]?.reconcile(agent)
@@ -86,6 +105,30 @@ import Observation
         chats[old] = nil
     }
 
+    /// Ordinary answers use the same protected, atomic archive as a composer,
+    /// with a separate address. Never archive authorization prompts or model
+    /// decisions, and never stage a restored answer for submission.
+    func answerDraft(for question: NativeQuestion) -> MessageDraft? {
+        guard let snapshot = latest, let session = snapshot.workspaceSessionID,
+              ["pending", "unavailable"].contains(question.status),
+              snapshot.questions.contains(question),
+              let key = ChatDraftKey(question: question, session: session) else { return nil }
+        if let previous = answers[key] { return previous.draft }
+        let value = ChatDrafts()
+        value.bind(to: key, directory: directory, attachments: attachments)
+        answers[key] = value
+        return value.draft
+    }
+
+    func canLeaveAnswers(in snapshot: NativeHostSnapshot) -> Bool {
+        guard let session = snapshot.workspaceSessionID, !answers.isEmpty else { return true }
+        return snapshot.questions.allSatisfy { question in
+            guard let key = ChatDraftKey(question: question, session: session), let saved = answers[key],
+                  saved.hasSavedInput else { return true }
+            return saved.canLeave(key)
+        }
+    }
+
     func hasInput(for target: NativeTarget) -> Bool {
         chats[ChatDraftKey(target)]?.hasSavedInput == true
     }
@@ -121,7 +164,11 @@ import Observation
             }
         }
         let drafts = ChatDrafts()
-        if target.taskID == "main", target.conversationID == "main" {
+        if startupTarget == nil, latest == nil, target.taskID == "main", target.conversationID == "main" {
+            // Legacy standalone clients can bind without a snapshot.
+            startupTarget = key
+        }
+        if key == startupTarget {
             drafts.draft = startup.draft
             startup = ChatDrafts()
         }
@@ -138,6 +185,17 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     let home, conversation, task, attempt: String
     let generation: UInt64
     private(set) var revision: UInt64
+    // Nil is omitted by Codable, preserving legacy file names byte for byte.
+    private var questionFingerprint: String?
+
+    fileprivate init?(question: NativeQuestion, session: String) {
+        guard question.kind == "question", !question.id.isEmpty else { return nil }
+        self.init(question.target)
+        let identity = [session, question.id, question.text, question.target.executionID, question.target.turnID ?? ""]
+            + question.choices
+        guard let data = try? JSONEncoder().encode(identity) else { return nil }
+        questionFingerprint = Data(SHA256.hash(data: data)).base64EncodedString()
+    }
 
     var previousRevision: Self? {
         guard revision > 0 else { return nil }
@@ -492,7 +550,9 @@ extension ChatDrafts {
                 return item.projected(text: row.text, files: row.attachments, state: .queued)
             }
             if let row = reserved[item.id] {
-                return item.projected(text: row.text, files: row.attachments, state: .accepted)
+                let uncertain = SteerStatus(rawValue: row.status) == .unconfirmed
+                let state: ChatDeliveryState = uncertain ? (item.state == .checking ? .checking : .uncertain) : .accepted
+                return item.projected(text: row.text, files: row.attachments, state: state)
             }
             return item
         }

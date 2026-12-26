@@ -119,7 +119,8 @@ def place(app, identifier, mode):
     if libc.renamex_np(os.fsencode(app), os.fsencode(dest), flags):
         raise OSError(ctypes.get_errno(), "Cannot place the staged app")
     if mode in ("--ui-tests", "--ui-coverage"):
-        os.replace(app.parent / "codex", dest.parent / "codex")
+        for peer in ("codex", "claude", "cursor-agent"):
+            os.replace(app.parent / peer, dest.parent / peer)
 
 
 if __name__ == "__main__":

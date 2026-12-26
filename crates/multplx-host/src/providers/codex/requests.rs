@@ -1,10 +1,13 @@
 //! Server RPC ids are connection-local and may be either strings or numbers.
 //! A tool's callId, in contrast, is durable and scopes the host receipt.
 use super::*;
+use crate::providers::policy::{McpPolicy, ReviewReason};
 
 mod approval;
 mod interactive;
+mod registrations;
 pub(super) use approval::ActiveMcp;
+pub(super) use registrations::Registrations;
 
 pub(crate) const INTERACTIVE_REFUSAL: &str = "Codex requested input that Multplx cannot safely collect. Use the provider’s own interface for sign-in or verification. Ask for a plain, non-sensitive question for other input.";
 
@@ -187,6 +190,12 @@ impl Adapter {
                 if action.len() > 4096 || action.contains(['\0', '\r']) {
                     return Err(Error::Policy);
                 }
+                let policy = McpPolicy::for_config(&self.config);
+                let reason = policy
+                    .review(Some(ReviewReason::Provider))
+                    .ok_or(Error::Policy)?;
+                // Keep the exact path header used by CodexPermissionReview
+                // for safe path copying and a verbatim command/patch preview.
                 let summary = format!(
                     "Allow once in {} (item {item})?\n{action}",
                     self.config.cwd.display()
@@ -205,6 +214,7 @@ impl Adapter {
                     },
                 );
                 event(Event::Permission {
+                    reason,
                     id: request,
                     summary,
                 })

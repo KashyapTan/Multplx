@@ -8,7 +8,7 @@ struct LibraryServiceAuthentication: View {
     let item: LibraryItem
     let model: LibraryModel
 
-    @State private var running = false
+    let protection: LibraryDraftProtection
     @State private var waiting = false
     @State private var message: String?
     @State private var review: Result?
@@ -42,7 +42,7 @@ struct LibraryServiceAuthentication: View {
         VStack(alignment: .leading, spacing: 7) {
             if let review {
                 consent(review)
-            } else if running {
+            } else if protection.authenticating {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text(waiting ? "Finish signing in with your browser." : "Contacting the service…")
@@ -63,7 +63,7 @@ struct LibraryServiceAuthentication: View {
             }
             if let message { Text(verbatim: message).textSelection(.enabled) }
         }
-        .font(.callout)
+        .font(.astra(.callout))
         .onDisappear { cancel() }
         .onChange(of: item.revision) { _, _ in cancel() }
     }
@@ -81,7 +81,10 @@ struct LibraryServiceAuthentication: View {
                 Text("Use a public desktop client registered for the local callback.")
             }
             HStack {
-                TextField("Public client ID", text: $clientID).textFieldStyle(.roundedBorder)
+                TextField("Public client ID", text: Binding(get: { clientID }, set: { value in
+                    clientID = value
+                    protection.hasClientID = !value.isEmpty
+                })).textFieldStyle(.roundedBorder)
                 AstraInfoButton("Local callback URL") {
                     Text(verbatim: "http://127.0.0.1:<port>/callback").textSelection(.enabled)
                 }
@@ -101,7 +104,7 @@ struct LibraryServiceAuthentication: View {
 
     static func exchange(_ step: Request.Step, host: NativeHostStore, target: NativeTarget,
                          id: String, revision: String) async throws -> Result {
-        guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target) != nil, ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
         let action = Request.Action(id: id, revision: revision, step: step)
         let reply: Reply = try await host.request("settings", Request(target: target, action: action))
         guard ExtensionSettings.current(host) == target else { throw NativeHostError.stale }
@@ -112,32 +115,35 @@ struct LibraryServiceAuthentication: View {
         let notice = result.revoked == false
             ? "Disconnected \(name) here. Remove remaining permission in the service’s account settings."
             : nil
+        model.notifyChange(host)
         await model.scan(host: host, project: model.projectID, serviceNotice: notice)
     }
 
     private func cancel() {
         operation = UUID()
-        running = false
+        protection.authenticating = false
         waiting = false
         review = nil
         clientID = ""
+        protection.hasClientID = false
         guard let id = attempt, let target = ExtensionSettings.current(workspace.host) else { return }
         attempt = nil
         Task { _ = try? await send(.init(action: "cancel", attempt: id), target: target) }
     }
 
     private func start(_ action: String) {
-        guard !running, let target = ExtensionSettings.current(workspace.host) else { return }
+        guard !protection.authenticating, let target = model.target, model.displaysLive(workspace.host) else { return }
         let generation = UUID()
         operation = generation
-        running = true
+        protection.authenticating = true
         waiting = false
         message = nil
         review = nil
         let step = Request.Step(action: action, attempt: attempt, clientID: clientID.isEmpty ? nil : clientID)
         clientID = ""
+        protection.hasClientID = false
         Task {
-            defer { if generation == operation { running = false } }
+            defer { if generation == operation { protection.authenticating = false } }
             do {
                 var result = try await send(step, target: target)
                 while generation == operation {

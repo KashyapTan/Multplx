@@ -189,3 +189,154 @@ extension NativeSessionTests {
         }
     }
 }
+
+extension NativeSessionTests {
+    @Test @MainActor func orbitReadinessDeferredSetupKeepsCompactHomeAndDraft() async throws {
+        let home = try WelcomeHome()
+        defer { home.remove() }
+        let peer = SettingsPeer("installed")
+        await peer.supportsCLI(true)
+        let workspace = await home.open(peer)
+        let view = home.mount(workspace)
+        defer { view.close() }
+        func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
+        func escape() throws {
+            view.window.displayIfNeeded()
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            _ = view.window.performKeyEquivalent(with: key)
+        }
+        try await view.wait(for: "verified account preview") {
+            workspace.providerConnections.setup.hasConnectionPreview && !view.views(NSScrollView.self).isEmpty
+        }
+        try escape()
+        try await view.wait(for: "Set up later returns to the editor") {
+            workspace.setupHomeID == nil && editor() != nil
+        }
+        let field = try #require(editor())
+        let target = try #require(workspace.chat.main?.target)
+        let draft = workspace.chat.drafts.drafts(for: target).draft
+        draft.text = "Keep this draft"
+        try await view.wait(for: "draft in the visible editor") { field.string == draft.text }
+        // Exercise the actual overflow viewport in a minimum 850 × 540 content
+        // area. The first row of this empty Home is the provider button.
+        let input = try #require(field.enclosingScrollView)
+        let dock = try #require(input.superview?.enclosingScrollView)
+        let document = try #require(dock.documentView)
+        try await view.wait(for: "entire dock fits without scrolling") {
+            view.host.layoutSubtreeIfNeeded()
+            return document.bounds.height > 0 && document.visibleRect.height >= document.bounds.height - 1
+        }
+        let bounds = document.convert(document.bounds, to: view.host)
+        let editorBounds = input.convert(input.bounds, to: view.host)
+        #expect(view.host.bounds.contains(bounds))
+        #expect(view.host.bounds.contains(editorBounds))
+        let button = CGPoint(x: bounds.midX, y: view.host.isFlipped ? bounds.minY + 16 : bounds.maxY - 16)
+        #expect(!editorBounds.contains(button))
+        #expect(view.displayedText { $0.contains("te…@ex…") || $0.contains("AGENTS.md") } == nil)
+        try view.click(button)
+        try await view.wait(for: "explicit account review above the draft") {
+            workspace.providerReviewTarget == target && !field.isEditable &&
+                view.views(NSScrollView.self).contains { $0 !== dock && $0 !== input && $0.bounds.width > 300 }
+        }
+        try escape()
+        try await view.wait(for: "Escape returns to the same composer") {
+            workspace.providerReviewTarget == nil && editor() === field
+        }
+        #expect(field.string == "Keep this draft" && draft.text == field.string)
+        #expect(await peer.changes.isEmpty)
+        #expect(await peer.connectSources.isEmpty)
+    }
+
+    // AppKit can flatten the scroll documents behind the native graph in
+    // hidden windows. Drive their real AX controls in independent hosts.
+    @Test @MainActor func orbitReadinessDeferredSetupExposesOnlyExplicitConsent() async throws {
+        let home = try WelcomeHome()
+        defer { home.remove() }
+        let peer = SettingsPeer("installed")
+        await peer.supportsCLI(true)
+        let workspace = await home.open(peer)
+        let connections = workspace.providerConnections
+        let homeID = try #require(workspace.setupHomeID)
+        let target = try #require(workspace.chat.main?.target)
+        let snapshot = try #require(workspace.store.snapshot)
+        let consent: Set<String> = ["chat-connect", "provider-setup-access", "provider-setup-detail",
+                                    "provider-setup-workspace", "provider-setup-later"]
+        do {
+            let welcome = ProviderSetupView(connections: connections, onSkip: { workspace.finishWelcome(homeID: homeID) },
+                                            onReady: { Issue.record("Consent required") })
+            let first = HostedView(welcome.environment(\.accessibilityEnabled, true), width: 396, height: 480)
+            defer { first.close() }
+            try await first.wait(for: "all three notices and Set up later") {
+                connections.setup.hasConnectionPreview && consent.isSubset(of: Set(first.widgetElements().map(\.id)))
+            }
+            try #require(first.widgetElements().first { $0.id == "provider-setup-later" }).press()
+            try await first.wait(for: "deferred setup") { workspace.setupHomeID == nil }
+        }
+        let terms = try #require(connections.setup.connectionConsent)
+        let notices = ["provider-setup-access": terms.access, "provider-setup-detail": terms.billing,
+                       "provider-setup-workspace": try #require(terms.workspace)]
+
+        let dock = OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false))
+            .environment(workspace).environment(workspace.host).environment(\.accessibilityEnabled, true)
+        let view = HostedView(dock, width: 630, height: 144)
+        defer { view.close() }
+        try await view.wait(for: "enabled Connect provider button") {
+            view.widgetElements().contains { $0.id == "home-provider-setup" && $0.isEnabled }
+        }
+        let rows = view.widgetElements()
+        let actions = rows.filter { $0.id == "home-provider-setup" }
+        try #require(actions.count == 1)
+        let action = try #require(actions.first)
+        #expect(action.label == "Connect provider")
+        let button = view.host.convert(view.window.convertFromScreen(try #require(action.frame)), from: nil)
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        let input = try #require(field.enclosingScrollView)
+        let editor = input.convert(input.bounds, to: view.host)
+        #expect(view.host.bounds.contains(button) && view.host.bounds.contains(editor))
+        #expect(!button.intersects(editor))
+        let hidden = consent.union(["provider-setup-status", "provider-profile-details", "provider-more-options",
+                                    "provider-check-again"])
+        #expect(rows.allSatisfy { !hidden.contains($0.id) })
+        #expect(!rows.contains { $0.label.contains("te…@ex…") || $0.value.contains("te…@ex…") })
+        try action.press()
+        try await view.wait(for: "explicit review request") { workspace.providerReviewTarget == target }
+        #expect(await peer.changes.isEmpty)
+        #expect(await peer.connectSources.isEmpty)
+
+        let card = HomeProviderReview(workspace: workspace, connections: connections,
+                                      controller: workspace.chat, target: target)
+        // The full window test drives the overlay and verifies its scroll area.
+        // Here mount the same scroll document directly so AppKit exposes
+        // every text node, including rows missed by scroll-area hit tests.
+        let review = HostedView(card.review.environment(\.accessibilityEnabled, true),
+                                width: 456 - AstraScrollGutter.reserved.width, height: 500)
+        defer { review.close() }
+        try await review.wait(for: "three consent notices before authorization") {
+            consent.isSubset(of: Set(review.widgetElements().map(\.id)))
+        }
+        let controls = review.widgetElements()
+        #expect(!controls.contains { $0.id == "provider-setup-status" })
+        #expect(!controls.contains { $0.label.contains("te…@ex…") || $0.value.contains("te…@ex…") })
+        let connect = try #require(controls.first { $0.id == "chat-connect" })
+        let frame = try #require(connect.frame)
+        #expect(connect.isEnabled && connect.label == "Connect Codex")
+        #expect(review.host.bounds.contains(review.host.convert(review.window.convertFromScreen(frame), from: nil)))
+        for (id, text) in notices {
+            let row = try #require(controls.first { $0.id == id })
+            #expect(row.value == text || row.label == text)
+            let rect = try #require(row.frame)
+            #expect(rect.minY >= frame.maxY)
+            #expect(review.host.bounds.contains(review.host.convert(review.window.convertFromScreen(rect), from: nil)))
+        }
+        #expect(workspace.providerReviewTarget == target)
+        #expect(await peer.connectSources.isEmpty)
+        try connect.press()
+        try await review.wait(for: "verified connection closes review") {
+            workspace.providerReviewTarget == nil && connections.status(.codex) == .connected
+        }
+        #expect(await peer.changes == ["connect"])
+        #expect(await peer.connectSources == ["cli"])
+    }
+}
