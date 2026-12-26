@@ -71,14 +71,15 @@ def validate(report, suite, digest, sizes):
         raise ValueError(f"{suite}: wrong suite or Swift source revision")
     files = report["files"]
     expected = set(sizes)
-    # All signed shards must measure the launch guard. SwiftPM compiles
-    # without MULTPLX_UI_TESTS, so it cannot emit counters for this file.
-    guard = "Multplx/NativeUITestHome.swift"
-    if suite == "unit" and guard in expected and guard not in files:
-        text = (SOURCES / guard).read_text().strip().splitlines()
-        if (text and text[0] == "#if MULTPLX_UI_TESTS" and text[-1] == "#endif"
-                and all(not line.lstrip().startswith("#") for line in text[1:-1])):
-            expected.remove(guard)
+    # Only SwiftPM lacks MULTPLX_UI_TESTS. Require both files on every
+    # signed shard and keep all their counters in the combined inventory.
+    if suite == "unit":
+        for name in ("Multplx/NativeUITestHome.swift", "Multplx/CompanionGitHubFixture.swift"):
+            if name in expected and name not in files:
+                text = (SOURCES / name).read_text().strip().splitlines()
+                if (text and text[0] == "#if MULTPLX_UI_TESTS" and text[-1] == "#endif"
+                        and all(not line.lstrip().startswith("#") for line in text[1:-1])):
+                    expected.remove(name)
     if set(files) != expected:
         raise ValueError(f"{suite}: missing or unexpected Swift files: {sorted(set(files) ^ expected)}")
     for name, data in files.items():
@@ -168,7 +169,7 @@ def union(reports, digest, sizes):
         measured, hit = set(), set()
         for suite in SUITES:
             if name not in reports[suite]["files"]:
-                continue  # validate() permits only the fully guarded UI source in SwiftPM.
+                continue  # validate() permits only the two fully guarded UI sources in SwiftPM.
             data = reports[suite]["files"][name]
             measured.update(data["miss"])
             hit.update(data["hit"])

@@ -1,7 +1,7 @@
 import Foundation
 
 /// A handoff is an approved request to use a Mac-only control. It never
-/// carries credentials, shell input, browser addresses, or executable paths.
+/// carries credentials, arbitrary input, or executable paths.
 enum ApplicationHandoff: Equatable {
     case section(SetupSection)
     case recenter, restoreMenuBar, githubSignIn
@@ -10,7 +10,7 @@ enum ApplicationHandoff: Equatable {
     case personal(PersonalInstructions.Profile)
     case exportDiagnostics, chooseUpdate, inspectLegacy
     case background(Bool)
-    case history, connection(ChatHarness), session(NativeTarget)
+    case connection(ChatHarness), session(NativeTarget)
     case unavailable
 
     @MainActor
@@ -21,7 +21,7 @@ enum ApplicationHandoff: Equatable {
             let tool = proposal.operation == "open_tool"
             guard case .string(let key) = proposal.arguments[tool ? "tool" : "section"],
                   let section = SetupSection.allCases.first(where: { String(describing: $0) == key }),
-                  !tool || [.terminal, .github, .browser].contains(section) else {
+                  !tool || section == .github else {
                 self = .unavailable
                 return
             }
@@ -35,7 +35,8 @@ enum ApplicationHandoff: Equatable {
         case "export_diagnostics": self = .exportDiagnostics
         case "choose_app_update": self = .chooseUpdate
         case "inspect_legacy": self = .inspectLegacy
-        case "review_history": self = .history
+        // Retired proposals can still be declined. Returning nil would allow approval.
+        case "review_history": self = .unavailable
         case "review_connection":
             guard case .string(let name) = proposal.arguments["provider"], let provider = ChatHarness(rawValue: name) else {
                 self = .unavailable

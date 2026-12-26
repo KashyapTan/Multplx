@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 struct TaskFilter: Equatable, Sendable {
@@ -9,13 +10,13 @@ struct TaskFilter: Equatable, Sendable {
         matches(task, term: query)
     }
 
-    fileprivate func matches(_ task: PortfolioTask, term: String) -> Bool {
+    func matches(_ task: PortfolioTask, term: String) -> Bool {
         guard project == nil || task.project.id == project else { return false }
         guard !term.isEmpty else { return true }
         if task.nativeAgent?.graphHidden == true, "Hidden from graph".localizedCaseInsensitiveContains(term) {
             return true
         }
-        let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel,
+        let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel, task.boardStatus.label,
                       task.summary ?? "", task.latestChange ?? "", task.requestedModel ?? "",
                       task.actualModel ?? "", task.provider ?? "", task.nativeTarget?.conversationID ?? ""]
         return (fields + task.project.groupNames).contains { $0.localizedCaseInsensitiveContains(term) }
@@ -34,82 +35,16 @@ enum PortfolioWork {
 struct TaskQuery: Equatable, Sendable {
     let revision: UUID
     let filter: TaskFilter
-    let history: Bool
 }
 
-struct TaskSections: Sendable {
-    private(set) var urgent: [PortfolioTask] = []
-    private(set) var active: [PortfolioTask] = []
-    private(set) var archived: [PortfolioTask] = []
-
-    init() {}
-
-    init(snapshot: PortfolioSnapshot, filter: TaskFilter, history: Bool) {
-        let pending = Set(snapshot.attention.map(\.taskKey))
-        let term = filter.query
-        for task in snapshot.tasks {
-            if Task.isCancelled { return }
-            let needsAttention = pending.contains(task.id)
-            // One match supplies both the collapsed heading and its selection.
-            if !history && !archived.isEmpty && task.isHistory && !needsAttention { continue }
-            guard filter.matches(task, term: term) else { continue }
-            if needsAttention { urgent.append(task) }
-            else if task.isHistory { archived.append(task) }
-            else { active.append(task) }
-        }
-    }
-
-    func current(selected: String?, history: Bool) -> PortfolioTask? {
-        if let selected {
-            if let task = urgent.first(where: { $0.id == selected }) { return task }
-            if let task = active.first(where: { $0.id == selected }) { return task }
-            if history, let task = archived.first(where: { $0.id == selected }) { return task }
-        }
-        return urgent.first ?? active.first ?? (history ? archived.first : nil)
-    }
-
-    static func icon(_ task: PortfolioTask) -> String {
-        if task.decisions.contains(where: \.isOpen) { return "circle-question-mark" }
-        if task.reviewURL != nil { return "git-pull-request" }
-        if task.isReconciliation || task.state == "failed" { return "circle-alert" }
-        if task.isHistory { return "circle-check" }
-        if task.dependencies.contains(where: \.blocking) || task.state.hasPrefix("wait") || task.state == "queued" {
-            return "clock-3"
-        }
-        return "circle-dashed"
-    }
-}
-
-struct TaskBrowser: View {
+struct TaskBoardToolbar: View {
     let snapshot: PortfolioSnapshot
     let store: PortfolioStore
     let readOnly: Bool
-    // The New Task button owns its sheet. Keep it mounted while a receipt
-    // advances the cursor, but gate every action on the current projection.
-    private var actionsDisabled: Bool { readOnly || store.isStale }
-    @Binding var selected: String?
     @Binding var filter: TaskFilter
-    @Binding var history: Bool
-    @Binding var sidebarVisible: Bool
-    let extendsTitlebar: Bool
-    let answer: (PortfolioAttention, String) async throws -> Void
-    let send: (String, ChatRecipient, [ChatAttachment]) async throws -> Void
-    let showAgent: (String) -> Void
-    let showTask: (String) -> Void
-
-    @State private var loaded: (query: TaskQuery, sections: TaskSections)?
     @State private var picking = false
-    @State private var artifact: PortfolioArtifact?
-    @State private var replying: PortfolioAttention?
-    @State private var composing: GraphComposeRequest?
     @State private var browsing = false
-    @State private var sidebarWidth: CGFloat = 328
-    @GestureState private var dragWidth: CGFloat = 0
-    @Environment(\.displayScale) private var displayScale
-
-    private func boundedWidth(_ width: CGFloat) -> CGFloat {
-        max(270, min(width, 455))
-    }
+    @State private var artifact: PortfolioArtifact?
 
     private var projectName: String {
         guard let id = filter.project else { return "All projects" }
@@ -117,208 +52,318 @@ struct TaskBrowser: View {
     }
 
     var body: some View {
-        let query = TaskQuery(revision: snapshot.revision, filter: filter, history: history)
-        // A background poll keeps the existing selection on screen until its
-        // replacement is ready. Never show another search or project's rows.
-        let previous = loaded?.query.filter == filter ? loaded : nil
-        let sections = previous?.sections ?? TaskSections()
-        let loading = previous == nil || (history && previous?.query.history == false)
-        let current = loading ? nil : sections.current(selected: selected, history: history)
-        HStack(spacing: 0) {
-            if sidebarVisible {
-                sidebar(sections, current: current, loading: loading)
-                    .frame(width: boundedWidth(sidebarWidth + dragWidth))
-                resizer
+        HStack(spacing: 7) {
+            Button { picking = true } label: {
+                HStack(spacing: 7) {
+                    AstraIcon("folder", size: 15)
+                    Text(verbatim: projectName).lineLimit(1).truncationMode(.middle)
+                    AstraIcon("chevrons-up-down", size: 12)
+                }
+                .frame(maxWidth: 180).padding(.horizontal, 9).frame(height: 32)
+                .contentShape(Rectangle())
             }
-            Group {
-                if loading {
-                    WorkspaceLoading(history ? "Loading completed tasks…" : "Loading tasks…")
-                } else if let task = current {
-                    TaskDetail(task: task, snapshot: snapshot, readOnly: actionsDisabled,
-                               reply: { replying = $0 }, open: { artifact = $0 },
-                               message: { composing = $0 }, showAgent: showAgent, showTask: showTask)
-                        .id(task.id)
-                } else if !filter.query.isEmpty && sections.archived.isEmpty {
-                    ContentUnavailableView {
-                        AstraIcon("search", size: 34)
-                        Text("No matches for “\(filter.query)”").lineLimit(2)
-                    } description: {
-                        Text("Try another project or search for an artifact.")
-                    } actions: {
-                        Button("Reset search") { filter.search = "" }.buttonStyle(AstraButtonStyle())
-                    }
-                } else {
-                    ContentUnavailableView {
-                        AstraIcon("list-checks", size: 34)
-                        Text("Select a task")
-                    } description: {
-                        Text("Choose a project or open completed work to see its details.")
-                    } actions: {
-                        if !sections.archived.isEmpty {
-                            Button("Open completed work") { toggleHistory(sections) }.buttonStyle(AstraButtonStyle())
-                        }
+            .buttonStyle(.plain).astraSelection(filter.project != nil)
+            .help("Filter tasks by project · \(projectName)")
+            .accessibilityIdentifier("task-project-picker")
+            .astraPopover(isPresented: $picking) {
+                ProjectChooser(projects: snapshot.projects, selection: $filter.project,
+                               readOnly: readOnly || !store.hasLiveProjection) { await store.refresh() }
+            }
+            TaskSearchField(prompt: "Search tasks and artifacts", text: $filter.search, id: "task-search")
+                .frame(minWidth: 140, maxWidth: 240).layoutPriority(1)
+            WorkspaceToolbarButton(symbol: "files", label: "Browse artifacts") { browsing = true }
+                .foregroundStyle(AstraStyle.muted)
+                .astraPopover(isPresented: $browsing) {
+                    ArtifactList(snapshot: snapshot, projectID: filter.project, project: projectName) { file in
+                        browsing = false
+                        artifact = file
                     }
                 }
-            }
-            .frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
-            .background(AstraStyle.base)
         }
-        .background(AstraStyle.base)
-        .foregroundStyle(AstraStyle.text)
+        .font(.astra(.body))
+        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
+    }
+}
+
+struct TaskBrowser: View {
+    let snapshot: PortfolioSnapshot
+    let store: PortfolioStore
+    @Binding var selected: String?
+    @Binding var filter: TaskFilter
+    let showAgent: (PortfolioTask) -> Void
+    var revealSequence = 0
+
+    @ScaledMetric(relativeTo: .body) private var headingSize: CGFloat = 14
+    @State private var loaded: (query: TaskQuery, board: TaskBoard)?
+    @State private var limit = TaskBoard.pageSize
+
+    var body: some View {
+        let query = TaskQuery(revision: snapshot.revision, filter: filter)
+        VStack(spacing: 0) {
+            if store.showsStaleWarning {
+                HStack {
+                    AstraIcon("triangle-alert")
+                    Text(store.error ?? "Tasks are read-only while disconnected.").lineLimit(2)
+                    Spacer()
+                    Button("Refresh") { Task { await store.refresh() } }.buttonStyle(AstraButtonStyle())
+                }.foregroundStyle(AstraStyle.muted).padding(.horizontal, 22).padding(.top, 10)
+            }
+            // An empty snapshot needs no search. Publish the final accessible
+            // content on the first layout instead of replacing a loading group
+            // while the native sheet is attaching.
+            if snapshot.tasks.isEmpty {
+                empty
+            } else if let loaded, loaded.query.filter == filter {
+                if loaded.board.lanes.isEmpty {
+                    empty
+                } else {
+                    // Reapply the initial position on explicit navigation, even
+                    // to the same task. Preserve scrolling on ordinary updates.
+                    board(loaded.board).id(revealSequence)
+                }
+            } else {
+                WorkspaceLoading("Loading tasks…")
+            }
+        }
+        .font(.astra(.body))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AstraStyle.base).foregroundStyle(AstraStyle.text)
+        .accessibilityElement(children: .contain)
+        .onChange(of: filter) { limit = TaskBoard.pageSize }
         .task(id: query) {
-            // Keep a selected assignment mounted through completion, cancellation
-            // or archival, so its receipt and Restore control remain reachable.
-            let prior = current?.id
-            let reveal = !history && prior != nil && snapshot.tasks.contains { $0.id == prior && $0.isHistory }
-            let sections = await PortfolioWork.run { [snapshot] in
-                TaskSections(snapshot: snapshot, filter: query.filter, history: query.history || reveal)
+            guard !snapshot.tasks.isEmpty else {
+                if loaded != nil { loaded = nil }
+                return
+            }
+            // Keep the old board during cursor churn. Never borrow rows from
+            // another search, project or workspace session.
+            let board = await PortfolioWork.run { [snapshot] in
+                TaskBoard(snapshot: snapshot, filter: query.filter)
             }
             guard !Task.isCancelled else { return }
-            if reveal, let prior, sections.archived.contains(where: { $0.id == prior }),
-               loaded?.sections.current(selected: selected, history: false)?.id == prior {
-                selected = prior
-                history = true
-                loaded = (TaskQuery(revision: query.revision, filter: query.filter, history: true), sections)
+            loaded = (query, board)
+        }
+    }
+
+    private var empty: some View {
+        let filtered = filter.project != nil || !filter.query.isEmpty
+        return ContentUnavailableView {
+            AstraIcon(filtered ? "search" : "list-checks", size: 34)
+            Text(filtered ? "No matching tasks" : "No active tasks").font(.astra(.headline))
+        } description: {
+            if filtered {
+                Text("Try another project or search for an artifact.").font(.astra(.body))
             } else {
-                loaded = (query, sections)
+                Text("Tasks will appear here as work begins.").font(.astra(.body))
+            }
+        } actions: {
+            if filtered {
+                Button("Reset search") { filter = TaskFilter() }.buttonStyle(AstraButtonStyle())
             }
         }
-        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
-        .sheet(item: $replying) { ReplySheet(item: $0, answer: answer) }
-        .sheet(item: $composing) { GraphComposeSheet(request: $0, workspaceHome: snapshot.home, onSend: send) }
     }
 
-    private func sidebar(_ sections: TaskSections, current: PortfolioTask?, loading: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                SidebarHeading(scope: "task", visible: $sidebarVisible)
-                if !readOnly { TaskCreationButton(disabled: actionsDisabled).padding(.trailing, 12) }
-            }.frame(height: 56)
-                .padding(.bottom, 1 / displayScale)
-            VStack(alignment: .leading, spacing: 8) {
-                Button { picking = true } label: {
-                    HStack(spacing: 10) {
-                        AstraIcon("folder")
-                        Text(projectName).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                        Spacer()
-                        AstraIcon("chevrons-up-down", size: 14)
-                    }.padding(10).contentShape(Rectangle())
+    private func board(_ model: TaskBoard) -> some View {
+        let laneID = model.lane(for: selected)?.id
+        return GeometryReader { viewport in
+            let available = viewport.size.width - 44 - CGFloat(model.lanes.count - 1) * 16
+            let width = max(212, min(330, floor(available / CGFloat(model.lanes.count))))
+            let lanes = HStack(alignment: .top, spacing: 16) {
+                ForEach(model.lanes) { lane in
+                    column(lane, selection: laneID == lane.id ? selected : nil)
+                        .frame(width: width)
+                        .id(lane.id)
                 }
-                .astraSelection(false)
-                .help("Filter tasks by project · \(projectName)")
-                .accessibilityIdentifier("task-project-picker")
-                .popover(isPresented: $picking) {
-                    ProjectChooser(projects: snapshot.projects, selection: $filter.project, readOnly: actionsDisabled) {
-                        await store.refresh()
+            }
+            .padding(.horizontal, 22).padding(.top, 20)
+            if width * CGFloat(model.lanes.count) <= available {
+                // A redundant horizontal scroll area can swallow accessibility
+                // hits on the per-lane vertical documents.
+                lanes.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                // Equally spaced columns divide the horizontal scroll range
+                // into equal parts. Start on the requested lane at layout time.
+                let index = model.lanes.firstIndex { $0.id == laneID } ?? 0
+                let fraction = CGFloat(index) / CGFloat(max(1, model.lanes.count - 1))
+                let anchor = UnitPoint(x: fraction, y: 0)
+                ScrollViewReader { horizontal in
+                    let scroll = AstraScrollView(.horizontal) { lanes }
+                    Group {
+                        if #available(macOS 15, *) {
+                            scroll.defaultScrollAnchor(anchor, for: .initialOffset)
+                        } else {
+                            scroll.defaultScrollAnchor(anchor)
+                        }
+                    }
+                    // A click on a partially visible column should expose its
+                    // action. Never queue a second scroll on initial presentation.
+                    .onChange(of: selected) {
+                        if let laneID { horizontal.scrollTo(laneID) }
                     }
                 }
-                HStack(spacing: 7) {
-                    TaskSearchField(prompt: "Search tasks and artifacts", text: $filter.search, id: "task-search")
-                    WorkspaceToolbarButton(symbol: "files", label: "Browse artifacts") { browsing = true }
-                        .foregroundStyle(AstraStyle.muted)
-                        .popover(isPresented: $browsing) {
-                            ArtifactList(snapshot: snapshot, projectID: filter.project, project: projectName) { file in
-                                browsing = false
-                                artifact = file
+            }
+        }
+    }
+
+    // A lazy stack can omit a visible card's actions from the accessibility
+    // tree. Mount ordinary lanes in full while keeping large histories lazy.
+    @ViewBuilder private func rows<Content: View>(count: Int, @ViewBuilder content: () -> Content) -> some View {
+        if count > 100 {
+            LazyVStack(spacing: 8, content: content)
+        } else {
+            VStack(spacing: 8, content: content)
+        }
+    }
+
+    private func column(_ lane: TaskBoard.Lane, selection: String?) -> some View {
+        let tasks = lane.visible(limit: limit, selected: selection)
+        return VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 7) {
+                Image(systemName: lane.id.symbol).foregroundStyle(AstraStyle.muted).accessibilityHidden(true)
+                Text(lane.id.label).font(.astra(size: headingSize, weight: .semibold))
+                Text(lane.tasks.count.formatted()).font(.astra(.callout).monospacedDigit()).foregroundStyle(AstraStyle.muted)
+            }
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("task-lane-\(lane.id.rawValue)")
+            ScrollViewReader { vertical in
+                AstraScrollView {
+                    rows(count: tasks.count) {
+                        ForEach(tasks) { task in
+                            TaskBoardCard(task: task, selected: selection == task.id,
+                                          toggle: { selected = selected == task.id ? nil : task.id },
+                                          chat: { showAgent(task) })
+                        }
+                        if tasks.count < lane.tasks.count {
+                            Button("Load more") {
+                                limit = tasks.count + TaskBoard.pageSize
                             }
+                            .buttonStyle(.plain).foregroundStyle(AstraStyle.muted)
+                            .padding(.vertical, 10).accessibilityIdentifier("task-load-more")
+                            .accessibilityHint("Show more completed tasks")
                         }
+                    }
+                    .padding(.bottom, 22)
                 }
-            }.padding(.horizontal, 15)
-            ScrollViewReader { reader in
-                AstraScrollView(gutter: .reserved) {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        group("Needs you", sections.urgent, current)
-                        group("In progress", sections.active, current)
-                        if !loading && sections.active.isEmpty && sections.urgent.isEmpty {
-                            Text(filter.query.isEmpty ? "No active tasks" : "No matching active tasks")
-                                .foregroundStyle(AstraStyle.muted).padding(12)
-                        }
-                        if !sections.archived.isEmpty {
-                            Divider().padding(.top, 16).padding(.bottom, 5)
-                            Button { toggleHistory(sections) } label: {
-                                HStack(spacing: 11) {
-                                    AstraIcon("history")
-                                    Text("Completed & archived").lineLimit(1)
-                                    Spacer()
-                                    AstraIcon(history ? "chevron-down" : "chevron-right", size: 13)
-                                }.font(.system(size: 14, weight: .medium)).padding(10).contentShape(Rectangle())
-                            }
-                            .astraSelection(false)
-                            .help(history ? "Hide completed and archived tasks" : "Show completed and archived tasks")
-                            .accessibilityIdentifier("task-history-heading")
-                            .accessibilityValue(history ? "Expanded" : "Collapsed")
-                            if history && !loading { rows(sections.archived, current) }
-                        }
-                    }.padding(AstraScrollGutter.reserved.insets(15)).padding(.bottom, 16)
-                }
-                .task(id: current?.id) {
-                    // Expand the lazy stack before asking SwiftUI to find a row
-                    // that did not exist in the preceding layout transaction.
-                    guard let id = current?.id else { return }
+                .task(id: selection) {
+                    guard let selection else { return }
                     await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    reader.scrollTo(id)
+                    if !Task.isCancelled { vertical.scrollTo(selection) }
                 }
             }
         }
-        .background(AstraStyle.rail.ignoresSafeArea(.container, edges: extendsTitlebar ? .top : []))
-        .buttonStyle(.plain)
     }
+}
 
-    private var resizer: some View {
-        Rectangle().fill(AstraStyle.line).frame(width: 1 / displayScale)
-            .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-            .overlay {
-                Color.clear.frame(width: 9).contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .updating($dragWidth) { value, delta, _ in delta = value.translation.width }
-                        .onEnded { value in sidebarWidth = boundedWidth(sidebarWidth + value.translation.width) })
-                    .onTapGesture(count: 2) { sidebarWidth = 328 }
-            }
-            .accessibilityElement()
-            .accessibilityLabel("Task sidebar width")
-            .accessibilityValue("\(Int(sidebarWidth)) points")
-            .accessibilityAdjustableAction { direction in
-                sidebarWidth = boundedWidth(sidebarWidth + (direction == .increment ? 12 : -12))
-            }
-    }
-
-    private func toggleHistory(_ sections: TaskSections) {
-        history.toggle()
-        if history { selected = sections.archived.first?.id }
-    }
-
-    @ViewBuilder private func group(_ title: String, _ tasks: [PortfolioTask], _ current: PortfolioTask?) -> some View {
-        if !tasks.isEmpty {
-            Text("\(title) · \(tasks.count)").font(.system(size: 12, weight: .medium))
-                .foregroundStyle(AstraStyle.muted).accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 10).padding(.top, 21).padding(.bottom, 8)
-            rows(tasks, current)
+extension Workspace {
+    /// A row key survives retries. Only open the exact assignment whose
+    /// model and title the user saw, including across a board refresh.
+    func openTaskChat(_ task: PortfolioTask, in snapshot: PortfolioSnapshot) {
+        guard let current = store.snapshot, current.home == snapshot.home,
+              current.primary?.nativeTarget?.conversationID == snapshot.primary?.nativeTarget?.conversationID,
+              let match = current.tasks.first(where: { $0.key == task.key }),
+              match.nativeTarget == task.nativeTarget, match.provider == task.provider,
+              match.attemptID == task.attemptID, match.attemptGeneration == task.attemptGeneration,
+              match.briefRevision == task.briefRevision else { return }
+        if let target = task.nativeTarget {
+            _ = showAgent(target)
+        } else if demo, let node = GraphModel(current).byID[task.key] {
+            showAgent(node, in: current)
         }
     }
+}
 
-    private func rows(_ tasks: [PortfolioTask], _ current: PortfolioTask?) -> some View {
-        ForEach(tasks) { task in
-            let chosen = current?.id == task.id
-            Button { selected = task.id } label: {
-                HStack(spacing: 11) {
-                    AstraIcon(TaskSections.icon(task))
-                    if task.nativeAgent?.graphHidden == true {
-                        AstraIcon("eye-off", size: 14).accessibilityLabel("Hidden from graph")
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(task.title).font(.system(size: 14, weight: .medium)).lineLimit(2)
-                        Text("\(task.project.displayName) · \(task.statusLabel)").font(.system(size: 12))
-                            .foregroundStyle(AstraStyle.muted).lineLimit(1)
-                    }
-                    .multilineTextAlignment(.leading)
-                    Spacer(minLength: 0)
-                }.padding(11).contentShape(Rectangle())
+struct TaskCardModel {
+    let provider: ChatHarness?
+    let model: String
+    let label: String
+
+    init(_ task: PortfolioTask) {
+        // A previous session and the requested model are not evidence of
+        // this assignment's actual provider or model.
+        let source = task.nativeAgent?.provider
+            ?? task.sessions.first { $0.current && $0.source != "native-observation" }?.provider
+        let unassigned = source == "pending" || task.state == "unassigned"
+        provider = unassigned ? nil : source.flatMap(ChatHarness.init(rawValue:))
+        let reported = task.actualModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if unassigned {
+            model = "Unassigned"
+        } else if let reported, !reported.isEmpty, !["unknown", "unreported"].contains(reported.lowercased()) {
+            model = reported
+        } else if task.boardStatus == .queued {
+            model = "Queued"
+        } else {
+            model = "Model not reported"
+        }
+        let name = provider?.settingsName ?? "Provider unknown"
+        label = "\(name), \(model)"
+    }
+}
+
+struct TaskBoardCard: View {
+    let task: PortfolioTask
+    let selected: Bool
+    let toggle, chat: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .callout) private var modelSize: CGFloat = 12
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        VStack(spacing: 0) {
+            Button(action: toggle) {
+                Text(verbatim: task.cardTitle).font(.astra(size: titleSize))
+                    .multilineTextAlignment(.leading).lineSpacing(2).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 15).padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .astraSelection(chosen)
-            .help("\(task.title)\n\(task.project.displayName) · \(task.statusLabel) · \(task.role.capitalized)")
-            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .buttonStyle(.plain)
+            .help(task.cardTitle)
+            .accessibilityLabel(Text(verbatim: task.cardTitle))
+            .accessibilityValue(Text(verbatim: task.boardStatusLabel))
+            .accessibilityHint(selected ? "Collapse" : "Show model and chat")
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("task-row-\(task.id)")
+            if selected {
+                Divider()
+                footer
+            }
         }
+        .accessibilityElement(children: .contain)
+        .background(AstraStyle.card, in: shape)
+        .overlay {
+            shape.fill(selected ? AstraStyle.text.opacity(0.035) : (hovering ? AstraStyle.hover : .clear))
+                .allowsHitTesting(false)
+            shape.strokeBorder(selected ? AstraStyle.muted.opacity(0.7) : AstraStyle.line)
+                .allowsHitTesting(false)
+        }
+        .onHover { hovering = $0 }
+    }
+
+    private var footer: some View {
+        let details = TaskCardModel(task)
+        return HStack(spacing: 5) {
+            HStack(spacing: 7) {
+                if let provider = details.provider {
+                    ProviderMark(provider: provider, size: 14)
+                }
+                Text(verbatim: details.model)
+                    .font(.astra(size: modelSize, weight: .medium))
+                    .foregroundStyle(AstraStyle.muted)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityLabel(Text(verbatim: details.label))
+            .accessibilityIdentifier("task-model-\(task.id)")
+            .help(details.label)
+            Spacer(minLength: 0)
+            WorkspaceToolbarButton(symbol: "arrow-up-right", label: "Open chat", action: chat)
+                .accessibilityIdentifier("task-view-agent")
+        }
+        .padding(.leading, 15).padding(.trailing, 6).padding(.vertical, 3)
     }
 }

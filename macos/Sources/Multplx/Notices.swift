@@ -112,6 +112,17 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         super.init()
     }
 
+    // Keep the previous audible behavior until the user chooses silence.
+    var soundsEnabled: Bool {
+        let key = MacPreference.notificationSounds.rawValue
+        return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
+    }
+
+    func setSoundsEnabled(_ enabled: Bool) {
+        objectWillChange.send()
+        defaults.set(enabled, forKey: MacPreference.notificationSounds.rawValue)
+    }
+
     func install() {
         if delivery.available { UNUserNotificationCenter.current().delegate = self }
     }
@@ -222,7 +233,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
                 let content = UNMutableNotificationContent()
                 content.title = item.title
                 content.body = String(item.body.prefix(160))
-                if !isResult { content.sound = .default }
+                if !isResult && self.soundsEnabled { content.sound = .default }
                 if let task = item.inboxRoute ?? item.task { content.userInfo = ["task": task] }
                 do {
                     try await delivery.add(.init(identifier: item.key, content: content, trigger: nil))

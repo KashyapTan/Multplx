@@ -3,6 +3,7 @@
 mod delivery;
 mod links;
 mod privacy;
+mod viewer;
 use super::{Approved, Candidate, Payload, Skill, discovery};
 pub(crate) use delivery::{Bundles, Delivery, attachment, read, selected};
 use multplx_core::mcp::visible;
@@ -12,6 +13,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::{collections::BTreeMap, io::Read, os::unix::fs::MetadataExt, path::Path};
+pub(crate) use viewer::{preview_document, preview_folder};
 
 #[cfg(test)]
 mod tests;
@@ -128,6 +130,20 @@ struct Bundle {
 }
 
 impl Bundle {
+    fn empty() -> Self {
+        Self {
+            inspecting: None,
+            links: BTreeMap::new(),
+            total: TOTAL_BYTES,
+            assets: BTreeMap::new(),
+            asset_bytes: BTreeMap::new(),
+            files: BTreeMap::new(),
+            entries: 512,
+            executable: Vec::new(),
+            remaining: BUNDLE_BYTES,
+        }
+    }
+
     fn resource(&mut self, key: String, bytes: Vec<u8>) {
         self.assets
             .insert(key.clone(), format!("{:x}", Sha256::digest(&bytes)));
@@ -384,6 +400,7 @@ impl Bundle {
             instructions,
             references: self.files,
             executable: self.executable,
+            preview_document: (!bundled).then(|| raw.clone()),
             document: bundled.then_some(raw),
         }));
         Ok(())
@@ -411,17 +428,7 @@ pub(crate) fn inspect_at(dir: &Path, pinned: &File) -> Candidate {
             .into(),
         ..Default::default()
     };
-    let mut bundle = Bundle {
-        inspecting: None,
-        links: BTreeMap::new(),
-        total: TOTAL_BYTES,
-        assets: BTreeMap::new(),
-        asset_bytes: BTreeMap::new(),
-        files: BTreeMap::new(),
-        entries: 512,
-        executable: Vec::new(),
-        remaining: BUNDLE_BYTES,
-    };
+    let mut bundle = Bundle::empty();
     let result = bundle
         .collect(pinned, "", 0)
         .inspect_err(|reason| {

@@ -882,3 +882,6 @@ mod elicitation;
 
 #[path = "native.rs"]
 mod native;
+
+#[path = "login.rs"]
+mod login;

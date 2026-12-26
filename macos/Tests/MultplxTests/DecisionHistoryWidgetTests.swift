@@ -54,6 +54,15 @@ import Testing
         }
     }
 
+    @Test func historyUsesTheRecordedNameWhenTheAgentCannotBeResolved() {
+        let input = decision("opaque")
+        let row = NativeDecision(question: input.question, decision: input.decision, reply: nil, submitted: false,
+                                 choices: [], projectID: "project-private", taskName: "Details")
+        #expect(row.historySource(in: snapshot) == "Details · Project unavailable")
+        #expect(row.historySource(in: nil) == "Details · Project unavailable")
+        #expect(snapshot.decisionProjectLabel("project-private") == "Project unavailable")
+    }
+
     @Test func mainHistoryRemainsWorkspaceWideAfterProjectSwitch() {
         var live = snapshot
         live.projects.append(NativeProject(id: "other", name: "Shop", path: "/fixture/other"))
@@ -72,7 +81,7 @@ import Testing
             #expect(live.answeredCount(projectID: nil) == 2)
             #expect(live.answeredCount(projectID: "shop") == 1)
             #expect(live.answeredCount(projectID: "other") == 0)
-            #expect(row.historySource(in: live) == "main · Workspace")
+            #expect(row.historySource(in: live) == "Main · Workspace")
         }
         #expect(live.decisionProjectLabel("shop") != live.decisionProjectLabel("other"))
     }
@@ -119,6 +128,32 @@ import Testing
         #expect(feed.problem == nil)
         await feed.read(nil, earlier: false) { _ in
             Issue.record("No active scope must never start a read")
+            throw NativeHostError.stale
+        }
+        #expect(feed.rows.isEmpty)
+    }
+
+    @Test func cursorRefreshRetainsOnlySameScopeRowsAndNeverMixesPagination() async throws {
+        let feed = DecisionHistoryWidgetFeed()
+        let first = try #require(Scope(snapshot, projectID: nil))
+        let row = decision("initial")
+        await feed.read(first, earlier: false) { _ in page([row], next: "earlier") }
+        var next = NativeHostSnapshot(ownerID: snapshot.ownerID, homeID: snapshot.homeID, cursor: snapshot.cursor + 1,
+                                      service: "foreground", readOnly: false, observedAtMs: 2)
+        next.agents = snapshot.agents
+        let second = try #require(Scope(next, projectID: nil))
+        let replacement = decision("latest")
+        await feed.read(second, earlier: true) { before in
+            #expect(before == nil)
+            #expect(second.canDisplay(feed.scope))
+            #expect(feed.scope == first && feed.rows == [row])
+            return NativeDecisionPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+                                      projectID: nil, rows: [replacement], nextBefore: "earlier")
+        }
+        #expect(feed.scope == second && feed.rows == [replacement])
+        let project = try #require(Scope(next, projectID: "shop"))
+        await feed.read(project, earlier: false) { _ in
+            #expect(feed.rows.isEmpty && feed.next == nil)
             throw NativeHostError.stale
         }
         #expect(feed.rows.isEmpty)

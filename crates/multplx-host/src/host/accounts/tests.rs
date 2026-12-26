@@ -250,7 +250,7 @@ fn paused_edit_never_retargets_an_accepted_queue() {
 }
 
 #[test]
-fn fresh_usage_denial_rejects_work_before_steer_can_interrupt() {
+fn fresh_usage_denial_rejects_guidance_and_queued_work_before_dispatch() {
     let (_tmp, mut host, mut target) = setup();
     let mut state = host.store.state().clone();
     state.providers.insert("codex".into(), account("cli:A"));

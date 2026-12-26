@@ -13,6 +13,28 @@ enum WorkspaceToolbarLayout {
     static let chatHeaderHeight: CGFloat = 47
 }
 
+/// Keep Inbox centered while leaving the toolbar usable on smaller displays.
+struct OrbitHeaderLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let available = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        return CGSize(width: available ?? sizes.reduce(16) { $0 + $1.width },
+                      height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let brand = subviews[0], inbox = subviews[1], actions = subviews[2]
+        let half = inbox.sizeThatFits(.unspecified).width / 2
+        let leading = bounds.minX + brand.sizeThatFits(.unspecified).width + half + 8
+        let trailing = bounds.maxX - actions.sizeThatFits(.unspecified).width - half - 8
+        let center = min(max(bounds.midX, leading), trailing)
+        brand.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+        inbox.place(at: CGPoint(x: center, y: bounds.midY), anchor: .center, proposal: .unspecified)
+        actions.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    }
+}
+
 struct WorkspaceToolbarButton: View {
     let symbol: String
     let label: String
@@ -30,7 +52,7 @@ struct WorkspaceToolbarButton: View {
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
                         Text(count > 99 ? "99+" : String(count))
-                            .font(.system(size: 8, weight: .semibold).monospacedDigit())
+                            .font(.astra(size: 8, weight: .semibold).monospacedDigit())
                             .fixedSize()
                             .offset(x: 8, y: -5)
                             .accessibilityHidden(true)
@@ -50,6 +72,7 @@ struct WorkspaceToolbarButton: View {
         .onHover { if hovering != $0 { hovering = $0 } }
         .help(help ?? label)
         .accessibilityLabel(label)
+        .astraRenderTrace(.icon)
         .accessibilityValue(count > 0 ? String(count) : "")
     }
 }

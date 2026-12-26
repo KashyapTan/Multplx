@@ -27,7 +27,7 @@ fn label(name: &str) -> Option<String> {
 }
 
 impl Caller {
-    fn requester(&self) -> Option<&str> {
+    pub(super) fn requester(&self) -> Option<&str> {
         match self {
             Self::Agent { conversation, .. } => Some(conversation),
             _ => None,
@@ -45,10 +45,11 @@ impl Caller {
         }
     }
 
-    fn origin<'a>(&self, state: &'a State) -> &'a Target {
+    fn origin<'a>(&self, state: &'a State, session: &str) -> &'a Target {
         &self
             .requester()
             .and_then(|id| state.chats.get(id))
+            .or_else(|| state.chats.get(session))
             .unwrap_or(&state.chats[MAIN])
             .agent
             .target
@@ -119,7 +120,7 @@ impl Proposal {
     pub(super) fn capture_review(&mut self, state: &State, created_at_ms: Option<u64>) {
         let origin = self
             .subject(state)
-            .map_or_else(|| self.caller.origin(state), |a| &a.target);
+            .map_or_else(|| self.caller.origin(state, &self.session), |a| &a.target);
         self.review = Some(Review {
             origin: origin.clone(),
             actor: self.caller.label(state),
@@ -139,7 +140,10 @@ impl Proposal {
         self.caller
             .authorize(state)
             .map_err(|_| "The requester no longer has access. Decline this request.")?;
-        if self.operation != "set" && !self.caller.can_propose(&state.application, &self.operation)
+        if self.operation != "set"
+            && !self
+                .caller
+                .can_propose(&state.application, &self.session, &self.operation)
         {
             return Err("The requester no longer has access. Decline this request.".into());
         }
@@ -161,6 +165,12 @@ impl Proposal {
             && self.reviewed_tools.is_empty()
         {
             return Err("Tool details expired. Decline and ask for a new review.".into());
+        } else if operations::handoff(state, &self.session, &self.operation, &self.arguments)
+            .is_err()
+        {
+            // The owner can restore a review from an older app generation.
+            // Keep its identity and decline path, but never offer a stale route.
+            return Err("This action is no longer available. Decline this request.".into());
         }
         Ok(())
     }
@@ -172,6 +182,7 @@ impl Proposal {
                 values: self.arguments.clone(),
             },
             &self.caller,
+            &self.session,
         )?;
         if config.fingerprint(&patch) != self.fingerprint {
             return Err(CHANGED.into());
@@ -183,7 +194,7 @@ impl Proposal {
         let review = self.review.as_ref();
         ReviewEvent {
             id: &self.id,
-            origin: review.map_or_else(|| self.caller.origin(state), |r| &r.origin),
+            origin: review.map_or_else(|| self.caller.origin(state, &self.session), |r| &r.origin),
             time_ms: review.and_then(|r| r.created_at_ms),
             caller: &self.caller,
             operation: &self.operation,
@@ -231,11 +242,15 @@ impl State {
                 )
             {
                 entry.review = Some(Review {
-                    origin: entry.caller.origin(self).clone(),
+                    origin: entry.caller.origin(self, &entry.session).clone(),
                     actor: entry.caller.label(self),
                     target_name: None,
-                    summary: operations::summary(&entry.operation)
-                        .unwrap_or_else(|_| "Preference change".into()),
+                    summary: match entry.operation.as_str() {
+                        "set" => "Preference change".into(),
+                        "review_history" => "Review imported conversations".into(),
+                        _ => operations::summary(&entry.operation)
+                            .unwrap_or_else(|_| "Previous application action".into()),
+                    },
                     created_at_ms: None,
                     requires_tools: false,
                 });
@@ -283,6 +298,10 @@ impl ReviewEvent<'_> {
         self.origin.conversation_id == conversation || self.caller.requester() == Some(conversation)
     }
 
+    pub(in crate::host) fn created_at_ms(self) -> Option<u64> {
+        self.review.and_then(|r| r.created_at_ms)
+    }
+
     pub(in crate::host) fn pending(self) -> bool {
         self.pending.is_some()
     }
@@ -308,7 +327,7 @@ impl ReviewEvent<'_> {
                 .map_or_else(|| "Application change".into(), |r| r.summary.clone()),
             reason: reason.into(),
             target_name: self.review.and_then(|r| r.target_name.clone()),
-            created_at_ms: self.review.and_then(|r| r.created_at_ms),
+            created_at_ms: self.created_at_ms(),
             decided_at_ms: if self.pending() { None } else { self.time_ms },
             validation: self.pending.and_then(|p| p.validate_review(state).err()),
         }
@@ -324,9 +343,12 @@ impl ReviewEvent<'_> {
         .into();
         row.actor_id.clone_from(&action.requester_id);
         row.correlation_id = Some(self.id.into());
-        row.target = self
-            .pending()
-            .then(|| state.chats[MAIN].agent.target.clone());
+        row.target = self.pending.and_then(|p| {
+            state
+                .chats
+                .get(&p.session)
+                .map(|chat| chat.agent.target.clone())
+        });
         row.status = self.status.into();
         row.text = match &action.target_name {
             Some(name) => format!("{} · {name} — {}", action.actor, action.summary),
@@ -342,7 +364,12 @@ impl Host {
     // without permanently locking a request for a transient queue blocker.
     pub(super) fn record_review_failure(&mut self, id: &str, reason: &str) -> Result<(), Fault> {
         let state = self.store.state();
-        let Some(index) = state.application.pending.iter().position(|p| p.id == id) else {
+        let Some(index) = state
+            .application
+            .pending
+            .iter()
+            .position(|p| p.id == id && p.session == state.selected_session())
+        else {
             return Ok(());
         };
         let p = &state.application.pending[index];

@@ -26,9 +26,13 @@ struct OrbitHomeChat: View {
     let snapshot: PortfolioSnapshot
     @Binding var hasDraft: Bool
     @ObservedObject private var controller: ChatController
+    private let maximumHeight: CGFloat?
     @State private var recentHeight: CGFloat = 0
+    @State private var inputHeight: CGFloat = 62
+    @State private var dockHeight: CGFloat?
 
-    init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>) {
+    init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>, maximumHeight: CGFloat? = nil) {
+        self.maximumHeight = maximumHeight
         self.workspace = workspace
         self.snapshot = snapshot
         _hasDraft = hasDraft
@@ -36,6 +40,35 @@ struct OrbitHomeChat: View {
     }
 
     var body: some View {
+        Group {
+            if let maximumHeight {
+                // Preserve one mounted editor and transcript as the window
+                // resizes. Scroll the entire dock only when extra controls
+                // and the minimum transcript cannot fit in the reserved area.
+                AstraScrollView {
+                    contents
+                        .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
+                            dockHeight = $0
+                        }
+                }
+                .defaultScrollAnchor(.bottom)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(maximumHeight, dockHeight ?? maximumHeight))
+            } else {
+                contents
+            }
+        }
+        .frame(maxWidth: ComposerMetrics.homeWidth)
+        .id(controller.main?.id)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("orbit-home-chat")
+        // The tray overlaps the native graph. Keep it outside the dock's
+        // accessibility group so only its own bounds take priority there.
+        .chatMessageSurface(compact: true)
+        .modelRequestSheet(decisions: controller.modelDecisions)
+    }
+
+    @ViewBuilder private var contents: some View {
         let main = controller.main
         let writable = main.map {
             !workspace.demo && workspace.store.hasLiveProjection && snapshot.primary?.nativeTarget == $0.target
@@ -44,6 +77,7 @@ struct OrbitHomeChat: View {
         VStack(spacing: 8) {
             if let main {
                 recent(main, writable: writable)
+                    .chatAppearance(compact: true)
                 ChatInboxLink(workspace: workspace, target: main.target)
                 if let requests = controller.snapshot?.modelRequests, !requests.isEmpty {
                     if requests.count == 1, let request = requests.first {
@@ -59,14 +93,16 @@ struct OrbitHomeChat: View {
                     }
                 }
                 if !controller.providerReady(main) {
-                    ChatConnection(connections: workspace.providerConnections,
-                                   provider: controller.suggestedHarness ?? .codex)
-                        .disabled(!writable)
+                    if writable {
+                        HomeProviderAction(workspace: workspace, target: main.target,
+                                           connections: workspace.providerConnections)
+                    }
                 } else if let expiry = controller.usageDeniedUntil(main) {
                     UsageDenialNotice(expiry: expiry, providerID: main.provider, connections: workspace.providerConnections,
                                       refresh: controller.refresh)
                 }
-                if !writable || main.needsReconciliation || main.paused || main.state == "stopping" {
+                if !writable || main.needsReconciliation || main.paused ||
+                    (main.state == "stopping" && !main.continuingCursorConversation) {
                     Button {
                         if writable { controller.prepareQueueReview(main) }
                         workspace.showPrimaryChat()
@@ -74,7 +110,7 @@ struct OrbitHomeChat: View {
                         Text(!writable ? "Read-only · Review conversation" :
                                 main.homeReviewLabel)
                     }
-                    .font(.caption).buttonStyle(.plain).foregroundStyle(.orange)
+                    .font(.astra(.caption)).buttonStyle(.plain).foregroundStyle(.orange)
                     .accessibilityIdentifier("chat-review-session")
                 }
             } else if let problem = controller.problem {
@@ -87,14 +123,16 @@ struct OrbitHomeChat: View {
                               canSend: writable && main.map(controller.canDisplaySend) == true,
                               onDraftStateChanged: { hasDraft = $0 }, compact: true,
                               stopTarget: writable ? main?.target : nil)
+                .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
+                    inputHeight = $0
+                }
         }
-        .frame(maxWidth: 396)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("orbit-home-chat")
-        // The tray overlaps the native graph. Keep it outside the dock's
-        // accessibility group so only its own bounds take priority there.
-        .chatMessageSurface(compact: true)
-        .modelRequestSheet(decisions: controller.modelDecisions)
+    }
+
+    static func transcriptHeight(_ desired: CGFloat, inputHeight: CGFloat, maximumHeight: CGFloat?) -> CGFloat {
+        guard let maximumHeight else { return desired }
+        // Keep a one-row viewport accessible even with a multi-line draft.
+        return min(desired, max(44, maximumHeight - inputHeight - 8))
     }
 
     @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
@@ -110,7 +148,7 @@ struct OrbitHomeChat: View {
         if messages.isEmpty {
             if !main.historyTruncated && !main.hasPausedMessages && controller.providerReady(main) {
                 Text("What would you like to work on?")
-                    .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                    .font(.astra(size: 14, weight: .medium)).foregroundStyle(.secondary)
                     .padding(.bottom, 6)
             }
         } else {
@@ -124,7 +162,8 @@ struct OrbitHomeChat: View {
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25))
+            .frame(height: Self.transcriptHeight(recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25),
+                                                 inputHeight: inputHeight, maximumHeight: maximumHeight))
             .padding(ChatLayout.compactGutter.insets(13))
             .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bounds) { item, viewport in
                 item?.viewport = viewport
@@ -145,5 +184,31 @@ struct OrbitHomeChat: View {
                 }
             }
         }
+    }
+}
+
+/// Home never previews personal account data or grants access. Review
+/// lives above the workspace, leaving this draft and its undo stack mounted.
+private struct HomeProviderAction: View {
+    let workspace: Workspace
+    let target: NativeTarget
+    @ObservedObject var connections: ProviderConnections
+
+    var body: some View {
+        let setup = connections.setup(for: connections.currentProvider)
+        let needsReview = setup.phase == .unavailable || setup.offers(.verifyAccount) ||
+            setup.offers(.approvePlan) || !setup.diagnostics.isEmpty
+        let label = needsReview ? "Review provider" : "Connect provider"
+        Button {
+            guard workspace.chat.main?.target == target, workspace.sheet == nil else { return }
+            if setup.phase == .ready { workspace.sheet = .modelSetup }
+            else { workspace.providerReviewTarget = target }
+        } label: {
+            AstraLabel(label, icon: needsReview ? "circle-alert" : "credentials")
+        }
+        .buttonStyle(AstraButtonStyle())
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityIdentifier("home-provider-setup")
+        .help("Review provider setup and account access")
     }
 }

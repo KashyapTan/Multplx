@@ -105,12 +105,12 @@ struct AstraAvatar: View {
 
 struct AstraButtonStyle: ButtonStyle {
     var primary = false
-    var deferDimming = false
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .medium))
+        let opacity = AstraControlAppearance.opacity(enabled: enabled)
+        return configuration.label
+            .font(.astra(size: 13, weight: .medium))
             .foregroundStyle(primary ? AstraStyle.base : AstraStyle.text)
             .padding(.horizontal, 13)
             .frame(minHeight: 32)
@@ -125,7 +125,8 @@ struct AstraButtonStyle: ButtonStyle {
                     }
             }
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line).allowsHitTesting(false))
-            .opacity(enabled || deferDimming ? 1 : 0.45)
+            .opacity(opacity)
+            .astraRenderTrace(primary ? .primary : .secondary, opacity: opacity)
             .transaction { $0.animation = nil }
             .contentShape(Rectangle())
     }

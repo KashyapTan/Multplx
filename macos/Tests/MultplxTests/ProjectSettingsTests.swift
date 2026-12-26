@@ -18,8 +18,8 @@ import Testing
         for display in [CGSize(width: 800, height: 600), CGSize(width: 1440, height: 860), CGSize(width: 1920, height: 1080)] {
             for scale: CGFloat in [0.8, 1, 1.3] {
                 let size = RuntimeSetup.size(on: display, scale: scale)
-                #expect(size.width == floor(display.width * 0.92 / scale))
-                #expect(size.height == floor(display.height * 0.92 / scale))
+                #expect(size.width == display.width / scale)
+                #expect(size.height == display.height / scale)
                 #expect(size.width >= min(1280, floor(display.width * 0.8 / scale)))
                 #expect(size.height >= min(900, floor(display.height * 0.8 / scale)))
                 if display.width >= 1440 { #expect(size.width > 764 && size.height > 542) }
@@ -84,12 +84,13 @@ import Testing
 
         let snapshot = try #require(workspace.store.snapshot)
         let task = try #require(snapshot.tasks.first { $0.taskID == "checkout" })
-        let detail = HostedView(TaskDetail(task: task, snapshot: snapshot, readOnly: true, reply: { _ in }, open: { _ in },
-            message: { _ in }, showAgent: { _ in }, showTask: { _ in }).astraPanel(), width: 810, height: 660)
+        let detail = HostedView(TaskBoardCard(task: task, selected: true, toggle: {}, chat: {})
+            .environment(\.accessibilityEnabled, true).astraPanel(), width: 300, height: 150)
         defer { detail.close() }
-        try await detail.wait(for: "project in task") {
-            detail.displayedText(task.title) != nil
+        try await detail.wait(for: "task card") {
+            detail.inboxButton("task-row-" + task.key)?.accessibilityLabel?() == task.title
         }
+        #expect(!detail.widgetElements().contains { $0.label.contains("/private") })
         #expect(detail.displayedText { $0 == task.project.path } == nil)
         try await captureProjectView("task", host: detail.host)
     }
@@ -134,10 +135,10 @@ import Testing
         defer { view.close() }
         try await view.wait(for: "project list") { model.catalog != nil && !model.busy }
         #expect(model.connectionIssue == nil)
-        #expect(model.visibleProjects.isEmpty)
+        #expect(model.directory.projects.isEmpty)
         try await captureProjectView("empty", host: view.host)
-        try view.click(CGPoint(x: 800, y: 30))
-        try await view.wait(for: "add local project") { model.edit == .register }
+        try await view.clickButton("Add project")
+        try await view.wait(for: "add local project") { model.edit == .register && view.window.attachedSheet != nil }
         model.input = "relative/path"
         await model.submit()
         #expect(model.error?.contains("absolute path") == true)
@@ -151,12 +152,24 @@ import Testing
             await model.submit()
             try #require(model.error == nil)
         }
-        #expect(model.visibleProjects.count == 5)
+        #expect(model.directory.projects.count == 5)
         model.search = "CHECKOUT"
-        #expect(model.visibleProjects.count == 3)
-        let member = try #require(model.visibleProjects.first)
+        #expect(model.directory.projects.count == 3)
+        let member = try #require(model.directory.projects.first)
         let manage = "Manage " + model.checkoutName(member)
-        try await view.wait(for: manage) { view.widgetElements().contains { $0.menuName == manage } }
+        let prior = model.catalog?.main?.projectID
+        try await view.wait(for: "registration sheet closed") { view.window.attachedSheet == nil }
+        try await view.clickButton(manage)
+        try await view.wait(for: "project details") { model.inspected == member && view.window.attachedSheet != nil }
+        #expect(model.catalog?.main?.projectID == prior)
+        model.begin(.alias(member))
+        #expect(!model.hasDraft)
+        model.input = "New alias"
+        #expect(model.hasDraft)
+        model.closeLayer()
+        #expect(model.inspected == member && !model.hasDraft)
+        model.closeLayer()
+        #expect(!model.showingDetails && model.search == "CHECKOUT")
         await model.use(member, target: target)
         #expect(model.catalog?.main?.projectID == member.id)
         await model.use(member, target: target, review: true)
@@ -174,19 +187,22 @@ import Testing
         model.begin(.locate(member))
         model.input = root.appending(path: "storefront").path
         await model.submit()
-        #expect(model.error != nil && model.visibleProjects.contains(member))
+        #expect(model.error != nil && model.directory.projects.contains(member))
         model.input = member.path
         await model.submit()
         #expect(model.error == nil)
         model.search = ""
-        #expect(!model.groupsExpanded)
+        try await view.wait(for: "location saved") { view.window.attachedSheet == nil }
+        #expect(!model.isCollapsed(nil))
         try await captureProjectView("projects-overview", host: view.host)
-        try view.click(CGPoint(x: 65, y: 80))
-        try await view.wait(for: "service groups") { model.groupsExpanded }
+        try await view.clickButton("Ungrouped")
+        try await view.wait(for: "collapsed folder group") { model.isCollapsed(nil) }
+        try await view.clickButton("Ungrouped")
+        try await view.wait(for: "expanded folder group") { !model.isCollapsed(nil) }
         model.begin(.create)
         model.input = "Payments"
         await model.submit()
-        let group = try #require(model.selected)
+        let group = try #require(model.groups.first)
         model.begin(.create)
         model.input = "payments"
         await model.submit()
@@ -194,15 +210,21 @@ import Testing
         model.begin(.rename(group))
         model.input = "Checkout"
         await model.submit()
-        #expect(model.selection == group.id)
-        #expect(model.selected?.name == "Checkout")
-        for project in model.visibleProjects where project.name.hasPrefix("checkout-") {
-            let selected = try #require(model.selected)
+        #expect(model.groups.first?.id == group.id)
+        #expect(model.groups.first?.name == "Checkout")
+        for project in model.directory.projects where project.name.hasPrefix("checkout-") {
+            let selected = try #require(model.groups.first)
             await model.membership(selected, project, member: true, target: target)
         }
-        let full = try #require(model.selected)
+        let full = try #require(model.groups.first)
         #expect(full.projectIDs.count == 3)
-        #expect(model.visibleProjects.first?.id == member.id)
+        #expect(model.directory.sections.first?.projects.first?.id == member.id)
+        #expect(model.directory.sections.last?.projects.count == 2)
+        let outsider = try #require(model.directory.sections.last?.projects.first)
+        await model.membership(group, outsider, member: true, target: target)
+        #expect(model.error == NativeHostError.stale.message)
+        await model.refresh()
+        #expect(model.groups.first == full && model.directory.sections.last?.projects.count == 2)
         let visible = view.views(NSTextField.self).filter { !$0.isEditable }.map(\.stringValue)
         #expect(!visible.contains { $0.contains(root.path) })
         try await captureProjectView("projects", host: view.host)
@@ -210,51 +232,74 @@ import Testing
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let compact = HostedView(ProjectSettings(model: second, home: home, pasteboard: board)
-            .environment(host).buttonStyle(AstraButtonStyle()).padding(10).astraPanel(), width: 475, height: 312)
+            .environment(host).environment(\.accessibilityEnabled, true)
+            .buttonStyle(AstraButtonStyle()).padding(10).astraPanel(), width: 475, height: 312)
         defer { compact.close() }
         try await compact.wait(for: "second project view") { second.catalog != nil && !second.busy }
-        #expect(!second.groupsExpanded)
+        #expect(!second.isCollapsed(group.id))
         try await captureProjectView("compact-overview", host: compact.host)
-        try compact.click(CGPoint(x: 72, y: 72))
-        try await compact.wait(for: "compact group picker") { second.groupsExpanded }
-        second.selection = group.id
-        #expect(second.selected == full)
+        try await compact.clickButton("Checkout")
+        try await compact.wait(for: "compact group collapsed") { second.isCollapsed(group.id) }
+        second.filter = .group(group.id)
+        #expect(!second.isCollapsed(group.id))
+        #expect(second.directory.sections.compactMap(\.group) == [full])
         try await captureProjectView("compact", host: compact.host)
         try await compact.wait(for: "compact checkout list") {
             compact.views(NSScrollView.self).contains { $0.bounds.height > 80 }
         }
-        let list = try #require(compact.views(NSScrollView.self).first { $0.bounds.height > 80 })
-        let listFrame = list.convert(list.bounds, to: compact.host)
-        try compact.click(CGPoint(x: 140, y: listFrame.minY + 26))
+        try await compact.clickButton(manage)
+        try await compact.wait(for: "compact checkout") { second.inspected == member && compact.window.attachedSheet != nil }
+        let details = try #require(compact.window.attachedSheet)
+        details.ignoresMouseEvents = true
+        details.alphaValue = 0
+        func copyButton() -> AnyObject? {
+            guard let root = details.contentView else { return nil }
+            root.layoutSubtreeIfNeeded()
+            var seen = Set<ObjectIdentifier>()
+            func find(_ nodes: [Any]) -> AnyObject? {
+                for case let node as AnyObject in nodes where seen.insert(ObjectIdentifier(node)).inserted {
+                    if node.accessibilityIdentifier?() == "copy-path", node.isAccessibilityEnabled?() == true { return node }
+                    if let match = find(node.accessibilityChildren?() ?? []) { return match }
+                }
+                return nil
+            }
+            return find(root.accessibilityChildrenInNavigationOrder() ?? []) ?? find([root])
+        }
+        try await compact.wait(for: "copy checkout path") { copyButton() != nil }
+        let copy = try #require(copyButton())
+        try #require(copy.accessibilityPerformPress?() == true)
         try await compact.wait(for: "exact checkout path") { board.string(forType: .string) == member.path }
+        second.closeLayer()
+        try await compact.wait(for: "checkout details closed") { compact.window.attachedSheet == nil }
         second.begin(.delete(full))
         model.begin(.remove(full, member))
         await model.submit()
         #expect(second.needsReview)
         await second.submit()
         #expect(second.error?.contains("workspace changed") == true)
-        #expect(model.selected?.projectIDs.count == 2)
+        #expect(model.groups.first?.projectIDs.count == 2)
         second.begin(nil)
-        second.groupsExpanded = false
-        #expect(second.selected == nil)
+        second.filter = .all
+        #expect(second.isCollapsed(group.id))
         second.bind(home: root, host: host)
         #expect(second.edit == nil && second.catalog == nil && second.target == nil)
-        let partial = try #require(model.selected)
-        let next = try #require(model.visibleProjects.first)
+        let partial = try #require(model.groups.first)
+        let next = try #require(model.directory.sections.first?.projects.first)
         model.begin(.remove(partial, next))
-        #expect(model.selected?.projectIDs.count == 2)
+        #expect(model.groups.first?.projectIDs.count == 2)
         await model.submit()
-        #expect(model.selected?.projectIDs.count == 1)
-        model.begin(.delete(try #require(model.selected)))
+        #expect(model.groups.first?.projectIDs.count == 1)
+        model.begin(.delete(try #require(model.groups.first)))
         await model.submit()
-        #expect(model.selection == nil && model.groups.isEmpty)
-        #expect(model.visibleProjects.count == names.count)
+        #expect(model.filter == .all && model.groups.isEmpty)
+        #expect(model.directory.projects.count == names.count)
         #expect(FileManager.default.fileExists(atPath: member.path + "/.git"))
         model.begin(.alias(member))
         model.input = "accounts"
         await model.submit()
-        let duplicates = model.visibleProjects.filter { $0.name == "accounts" }
+        let duplicates = model.directory.projects.filter { $0.name == "accounts" }
         #expect(Set(duplicates.map { model.checkoutName($0) }).count == 2)
+        #expect(Set(duplicates.compactMap(model.directory.disambiguation)).count == 2)
         #expect(model.catalog?.main?.projectID == member.id)
 
         let cache = UsageCache()

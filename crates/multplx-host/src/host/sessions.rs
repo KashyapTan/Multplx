@@ -1,0 +1,270 @@
+//! Workspace navigation is a change of projection. All sessions stay under
+//! the same serialized owner with their existing queues, processes, routes,
+//! approvals and replay receipts. It never dispatches or replaces a turn.
+mod history;
+use super::*;
+use crate::coordinator::key;
+
+impl Target {
+    /// The store has one physical root writer. Session roots get independent
+    /// generation-fenced leases under it, without making the first chat their
+    /// reporting parent.
+    pub(super) fn lease_parent<'a>(&'a self, parent: Option<&'a Target>) -> Option<&'a str> {
+        parent.map(Target::lease_id).or_else(|| {
+            (self.is_main() && self.conversation_id != MAIN).then_some(self.home_id.as_str())
+        })
+    }
+}
+
+impl Chat {
+    pub(super) fn launch_defaults(&self, defaults: &settings::Defaults) -> settings::Selection {
+        if let Some(saved) = &self.session_defaults {
+            if saved.provider == self.agent.provider {
+                return saved.clone();
+            }
+            // An explicit provider change cannot adopt another role's options.
+            return settings::Selection::default();
+        }
+        settings::selected(defaults, &self.agent.role, &self.agent.provider)
+    }
+}
+
+impl State {
+    pub(super) fn preserve_session_defaults(
+        &mut self,
+        home: &Path,
+        expected: &serde_json::Value,
+    ) -> Result<(), String> {
+        // Capture the pre-edit selection in the durable setup intent. A
+        // failed or interrupted settings write cannot retarget a live turn.
+        let previous = settings::defaults(home)?;
+        if previous != settings::parse_defaults(expected)? {
+            return Err("Model defaults changed. Refresh before editing.".into());
+        }
+        for chat in self.chats.values_mut() {
+            if chat.agent.target.is_main() && chat.session_defaults.is_none() {
+                chat.session_defaults = Some(chat.launch_defaults(&previous));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn selected_session(&self) -> &str {
+        self.selected_session.as_deref().unwrap_or(MAIN)
+    }
+
+    pub(super) fn session_of(&self, cid: &str) -> Option<&str> {
+        self.tree.session_of(cid)
+    }
+
+    pub(super) fn in_selected_session(&self, cid: &str) -> bool {
+        self.session_of(cid) == Some(self.selected_session())
+    }
+
+    pub(super) fn same_session(&self, a: &Target, b: &Target) -> bool {
+        self.tree.same_session(a, b)
+    }
+
+    /// Preserve a non-reversible binding when an explicit reset, handoff or
+    /// recovery releases a provider thread. Clearing a target cannot free
+    /// an old thread for a new session to adopt.
+    pub(super) fn retain_thread(&mut self, target: &Target) {
+        if let Some(thread) = &target.session_id {
+            let chat = &self.chats[&target.conversation_id];
+            let pin = key("thread", &[&chat.agent.provider, thread]);
+            self.retained_threads
+                .entry(pin)
+                .or_insert_with(|| target.conversation_id.clone());
+        }
+    }
+
+    pub(super) fn thread_in_other_session(
+        &self,
+        target: &Target,
+        provider: &str,
+        thread: &str,
+    ) -> bool {
+        if self
+            .retained_threads
+            .get(&key("thread", &[provider, thread]))
+            .is_some_and(|cid| self.session_of(cid) != self.session_of(&target.conversation_id))
+        {
+            return true;
+        }
+        self.chats.values().any(|chat| {
+            chat.agent.provider == provider
+                && chat.agent.target.session_id.as_deref() == Some(thread)
+                && !self.same_session(target, &chat.agent.target)
+        })
+    }
+
+    /// Before showing a restored session, reconcile its identities against
+    /// the authoritative assignment tree. Never reconstruct by replaying input.
+    pub(super) fn validate_sessions(&self) -> Result<(), String> {
+        let first = self.chats.get(MAIN).ok_or("Missing main conversation")?;
+        let selected = self.selected_session();
+        if !self.chats.contains_key(selected) || self.session_of(selected) != Some(selected) {
+            return Err("Missing selected session.".into());
+        }
+        let mut roots = std::collections::BTreeSet::new();
+        for id in self.tree.session_roots() {
+            if !roots.insert(id) || self.session_of(id) != Some(id) || !self.chats.contains_key(id)
+            {
+                return Err("Invalid session history.".into());
+            }
+        }
+        for (cid, chat) in &self.chats {
+            let target = &chat.agent.target;
+            let parent = self.tree.parent(target)?;
+            if cid != &target.conversation_id
+                || chat.queue.conversation_id() != cid
+                || parent.map(|p| &p.conversation_id) != chat.agent.parent_id.as_ref()
+                || self.session_of(cid).is_none()
+                || parent.is_none() != target.is_main()
+                || target.is_main() != roots.contains(cid.as_str())
+                || (target.is_main() && target.home_id != first.agent.target.home_id)
+            {
+                return Err("Session ownership changed. Reconnect to the workspace.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_session_inputs(&self, command: &Command) -> Result<(), Fault> {
+        let foreign = |choice: &LibraryChoice| {
+            choice
+                .conversation_id
+                .as_deref()
+                .is_some_and(|cid| !self.in_selected_session(cid))
+        };
+        let mismatch = match command {
+            Command::Transfer { target, parent } => !self.same_session(target, parent),
+            Command::Settings { action, .. } => match action {
+                SettingsAction::LibraryApply { choices, .. } => choices.iter().any(foreign),
+                SettingsAction::LibraryEditLocal { choice, .. }
+                | SettingsAction::LibraryAddLocal { choice, .. } => foreign(choice),
+                SettingsAction::NativeApply { choices, .. } => choices.iter().any(|choice| {
+                    choice
+                        .conversation_id
+                        .as_deref()
+                        .is_some_and(|cid| !self.in_selected_session(cid))
+                }),
+                _ => false,
+            },
+            _ => false,
+        };
+        if mismatch {
+            return Err(Fault(
+                "stale_target",
+                "Choose a conversation in this session.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn create_session(
+        &mut self,
+        lease: &Lease,
+        request: &str,
+        home: &Path,
+    ) -> Result<String, String> {
+        let cid = key("session", &[&lease.root_id, request]);
+        let current = &self.chats[self.selected_session()];
+        let mut chat = Self::new_main(lease);
+        // The project carries over. The previous chat's overrides, grants,
+        // context, messages, attachments and drafts do not.
+        chat.agent.target.conversation_id.clone_from(&cid);
+        chat.agent.target.attempt_id = key("attempt", &[&cid]);
+        chat.queue = QueueState::new(&cid);
+        chat.agent.project_id.clone_from(&current.agent.project_id);
+        let mut choice = settings::selection(home, &chat.agent.role, "")?;
+        if choice.provider.is_empty() {
+            // Automatic retains the provider, with its verified default at
+            // launch. Do not select an unrelated provider or copy overrides.
+            choice.provider.clone_from(&current.agent.provider);
+        } else {
+            self.require_plan(&choice.provider)?;
+            let account = self.verified_account(&choice.provider).ok_or(
+                "Connect the saved orchestrator provider or change its default in Models & accounts.",
+            )?;
+            account.check_usage()?;
+            // Verify model, effort, controls and the saved account binding
+            // before accepting navigation. Launch repeats these checks.
+            chat.agent.launch_preferences(account, &choice, None)?;
+            chat.agent.requested_model.clone_from(&choice.model);
+            chat.account = Some(account.identity.clone());
+        }
+        chat.agent.provider.clone_from(&choice.provider);
+        chat.session_defaults = Some(choice);
+        chat.assigned_permission = Some(
+            self.default_permission
+                .ok_or("Workspace permissions are unavailable.")?,
+        );
+        self.tree.add_session(&chat.agent.target, now())?;
+        self.chats.insert(cid.clone(), chat);
+        Ok(cid)
+    }
+}
+
+impl Host {
+    pub(super) fn navigate_session(
+        &mut self,
+        req: &Request,
+        target: &Target,
+        key: &str,
+    ) -> Result<Reply, Fault> {
+        let (expected, destination) = match &req.command {
+            Command::CreateWorkspaceSession {
+                expected_workspace_session_id,
+                ..
+            } => (expected_workspace_session_id, None),
+            Command::SelectWorkspaceSession {
+                expected_workspace_session_id,
+                workspace_session_id,
+                ..
+            } => (expected_workspace_session_id, Some(workspace_session_id)),
+            _ => unreachable!(),
+        };
+        let state = self.store.state();
+        if !target.is_main()
+            || expected != state.selected_session()
+            || *expected != target.conversation_id
+        {
+            return Err(Fault(
+                "stale_target",
+                "The current session changed. Refresh history.".into(),
+            ));
+        }
+        // A previous owner may have stopped before it could settle all
+        // executions. Keep every retained graph reachable for reconciliation.
+        if self.quitting
+            || (destination.is_none()
+                && !state.pending_quits.is_empty()
+                && state.chats.values().any(|c| c.execution.is_some()))
+        {
+            return Err(Fault(
+                "blocked",
+                "Resolve the interrupted shutdown in session history first.".into(),
+            ));
+        }
+        let mut next = state.clone();
+        let id = if let Some(id) = destination {
+            if state.session_of(id) != Some(id.as_str()) || !state.chats.contains_key(id) {
+                return Err(Fault(
+                    "stale_target",
+                    "Session unavailable. Refresh history.".into(),
+                ));
+            }
+            id.clone()
+        } else {
+            next.create_session(self.store.lease(), &req.id, &self.home)?
+        };
+        next.selected_session = Some(id.clone());
+        next.validate_sessions()?;
+        if destination.is_none() {
+            next.check_space()?;
+        }
+        let saved = self.store.accept(key, req, next, "saved", &id)?;
+        Ok(receipt(req.id.clone(), saved))
+    }
+}

@@ -165,15 +165,16 @@ fn cursor_workers_recheck_the_same_package_during_marker_churn_and_repair() {
     let stamp = link.scan(&package, true).unwrap();
     let running = dir.join(".running");
     private_directory(&running).unwrap();
-    for name in ["41", "87"] {
-        fs::write(running.join(name), []).unwrap();
-    }
+    fs::write(running.join("41"), b"node|").unwrap();
+    fs::write(running.join("87"), b"cursor-agent|Wed Apr  2 11:22:33 2025").unwrap();
     assert_eq!(link.scan(&package, true).unwrap(), stamp);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             for pid in 100..400 {
                 let path = running.join(pid.to_string());
                 fs::write(&path, []).unwrap();
+                fs::write(&path, b"node|").unwrap();
+                fs::write(&path, b"node|Mon Jun 15 01:02:03 2026").unwrap();
                 fs::remove_file(path).unwrap();
             }
         });

@@ -160,3 +160,58 @@ fn preview_never_silently_accepts_the_account_that_replaced_a_reviewed_identity(
     no_auth_changes(&lab);
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn native_codex_login_verifies_both_update_orders_without_a_manual_refresh() {
+    for (marker, reads) in [("login-update-before", 2), ("login-update-after", 3)] {
+        let lab = Lab::new();
+        let mut host = lab.adopt();
+        lab.mark("signed-out");
+        lab.mark(marker);
+        host.main(json!({"op":"connect","provider":"codex","auth_source":"cli","preview":true}));
+        host.until(|s| codex(s)["state"] == "signed_out");
+        no_auth_changes(&lab);
+        let offset = lab.events().len();
+        host.main(json!({"op":"connect","id":"reviewed-login","provider":"codex","auth_source":"cli",
+            "approve_codex_workspace":true,"approve_codex_hooks":true,"inherit_personal_instructions":true}));
+        host.until(|s| {
+            codex(s)["login_url"].is_string() && codex(s)["connect_id"] == "reviewed-login"
+        });
+        lab.mark("finish-login");
+        let result = host.until(|s| codex(s)["state"] != "connecting");
+        let provider = codex(&result);
+        assert_eq!(provider["state"], "connected", "{provider}");
+        assert_eq!(provider["auth_source"], "cli");
+        assert!(provider["account"].as_str().unwrap().starts_with("cli:"));
+        assert!(
+            provider["account_display"]
+                .as_str()
+                .unwrap()
+                .ends_with(" · plus")
+        );
+        assert!(provider["verified_at_ms"].is_number());
+        assert_eq!(provider["models"], json!(["fixture"]));
+        for field in ["login_url", "connect_id", "preview"] {
+            assert!(provider[field].is_null());
+        }
+        host.quit();
+        lab.no_children();
+        let events = lab.events();
+        let count = |method: &str| {
+            events[offset..]
+                .iter()
+                .filter(|e| e["event"] == method)
+                .count()
+        };
+        assert_eq!(count("account/login/start"), 1);
+        assert_eq!(count("account/read"), reads);
+        assert_eq!(count("accountSession/list"), reads - 1);
+        assert_eq!(count("account/rateLimits/read"), 1);
+        assert_eq!(
+            count("turn/start") + count("thread/start") + count("thread/resume"),
+            0
+        );
+        assert!(lab.inputs().is_empty());
+    }
+}

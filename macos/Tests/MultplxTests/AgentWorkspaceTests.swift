@@ -8,10 +8,11 @@ private enum AgentSample {
     static let update = "Checked the discount calculation."
     static let target = AgentFixture.target("leaf")
 
-    static func task(_ target: NativeTarget = AgentSample.target, text: String = brief) -> NativeEventTask {
+    static func task(_ target: NativeTarget = AgentSample.target, text: String = brief,
+                     delivered: Bool = false) -> NativeEventTask {
         NativeEventTask(target: target, parentID: "scope", role: "reviewer", name: "Details",
                         text: text, projectID: "shop", acceptedAtMs: 30_000, state: "blocked",
-                        evidenceID: "e1", verified: true, delivered: false,
+                        evidenceID: "e1", verified: true, delivered: delivered,
                         dependencies: [AgentFixture.target("other")])
     }
 
@@ -57,7 +58,22 @@ private actor AgentEventPeer: NativeHostTransport {
 
     private(set) var reads = [Operation]()
     private(set) var writes = [Operation]()
-    let state: NativeHostSnapshot
+    private var state: NativeHostSnapshot
+
+    private var projectedPage: NativeEventPage?
+
+    func publish(_ next: NativeHostSnapshot, page: NativeEventPage? = nil) {
+        state = next
+        projectedPage = page
+    }
+
+    private var interruptedReads = 0
+    private var firstReadGate: AsyncStream<Void>?
+
+    func interruptReads(_ count: Int, after gate: AsyncStream<Void>? = nil) {
+        interruptedReads = count
+        firstReadGate = gate
+    }
 
     init(_ state: NativeHostSnapshot) { self.state = state }
 
@@ -73,7 +89,16 @@ private actor AgentEventPeer: NativeHostTransport {
             guard op.scoped == true, let target = op.target, state.agents.contains(where: { $0.target == target }) else {
                 throw NativeHostError.invalidFrame
             }
-            let page = String(decoding: try JSONEncoder().encode(AgentSample.page(target)), as: UTF8.self)
+            if interruptedReads > 0 {
+                interruptedReads -= 1
+                if let gate = firstReadGate {
+                    firstReadGate = nil
+                    for await _ in gate { break }
+                }
+                throw CancellationError()
+            }
+            let response = projectedPage ?? AgentSample.page(target)
+            let page = String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
             return Data(#"{"v":1,"type":"events","id":"\#(id)","page":\#(page)}"#.utf8)
         default:
             writes.append(op)
@@ -109,7 +134,8 @@ private struct AgentWorkspaceFixture {
             snapshot: snapshot, readOnly: false, stale: false, submissions: GraphAnswerSubmissions(),
             send: workspace.send, answer: workspace.answer, focus: {}, openTask: workspace.showTask)
         return HostedView(modal.environment(workspace).environment(workspace.host)
-            .environment(workspace.store).environmentObject(workspace.chat).textSelection(.enabled))
+            .environment(workspace.store).environmentObject(workspace.chat).textSelection(.enabled)
+            .environment(\.accessibilityEnabled, true))
     }
 }
 
@@ -143,12 +169,11 @@ struct AgentWorkspaceTests {
         let scope = try AgentSample.scope(state)
         #expect(scope.recipient(scope.node) == "Details · leaf")
         #expect(scope.files.map(\.evidenceID) == ["e1", "e2"])
-        #expect(scope.verifiedFile(AgentSample.resultEvent())?.displayTitle == "Report")
-        #expect(scope.verifiedFile(AgentSample.resultEvent(AgentFixture.target("leaf", revision: 1))) == nil)
-        #expect(scope.verifiedFile(AgentSample.resultEvent(AgentFixture.target("other"))) == nil)
+        #expect(scope.files.allSatisfy { $0.nativeTarget == AgentSample.target })
+        #expect(scope.files.filter { !$0.isHistorical }.map(\.displayTitle) == ["Report"])
+        #expect(scope.files.filter(\.isHistorical).compactMap { $0.evidenceTarget?.revision } == [1])
         var unverified = AgentSample.resultEvent()
         unverified.verified = false
-        #expect(scope.verifiedFile(unverified) == nil)
         #expect(scope.records([unverified, AgentSample.resultEvent(AgentFixture.target("other"))]) == [unverified])
     }
 
@@ -166,36 +191,206 @@ struct AgentWorkspaceTests {
         #expect(try !AgentSample.scope(state).canControlConversation(in: state))
     }
 
-    @Test func timelineNeverInventsAClockOrCarriesTimeAcrossRevisions() {
+    @Test func timelineNeverInventsAClockForUntimedEvents() {
         var result = AgentSample.resultEvent()
-        let task = AgentSample.task()
-        #expect(AgentEventTime.elapsed(result, since: task) != nil)
-        #expect(AgentEventTime.elapsed(result, since: nil) == nil)
-        #expect(AgentEventTime.elapsed(result, since: AgentSample.task(AgentFixture.target("leaf", revision: 1))) == nil)
-        result.timestampMs = 29_999
-        #expect(AgentEventTime.elapsed(result, since: task) == nil)
+        #expect(result.agentDate == Date(timeIntervalSince1970: 95))
         result.timestampMs = nil
+        #expect(AgentTimelineEntry.events([result], in: nil, subject: "Reviewer").isEmpty)
         #expect(result.agentDate == nil)
         #expect(AgentEventTime.date(0) == nil)
         #expect(AgentEventTime.date(.max) == nil)
         #expect(AgentSample.page(AgentSample.target).events.map(\.agentLabel) == ["Result", "Progress update", "Question"])
     }
 
-    @Test func browserRequiresAnExplicitWebLinkFromTheCurrentAssignment() throws {
-        let scope = try AgentSample.scope(AgentFixture.snapshot())
-        let body = "Open https://shop.example.org/receipts, not file:///tmp/notes or https://user:pass@shop.example.org."
-        let verified = AgentSample.resultEvent(text: body)
-        let links = AgentWebResource.links(in: scope, task: AgentSample.task(), rows: [verified, verified])
-        #expect(links.map(\.id) == ["https://store.example.org/receipt", "https://shop.example.org/receipts"])
-        let revoked = AgentSample.resultEvent(text: body, status: "revoked")
-        var unknown = verified
-        unknown.verified = false
-        var historical = verified
-        historical.target = nil
-        let old = AgentSample.task(AgentFixture.target("leaf", generation: 2))
-        #expect(AgentWebResource.links(in: scope, task: old, rows: [revoked, unknown, historical]).isEmpty)
-        #expect(AgentWorkspaceTab.visible(browser: false) == [.task, .timeline, .results, .files, .activity, .transcript])
-        #expect(AgentWorkspaceTab.visible(browser: true).last == .browser)
+    @Test func timelineUsesRecordedTimesAndNeverPrintsPermissionPayloads() {
+        let target = AgentSample.target
+        let state = AgentFixture.snapshot()
+        let rows = AgentSample.page(target).events
+        let request = NativeEvent(id: "permission", origin: target, target: target, category: "permission",
+                                  kind: "permission", status: "pending", text: "Sensitive command",
+                                  timestampMs: 95_000, actor: "provider")
+        let actor = String(repeating: "Long recipient ", count: 24)
+        let entries = AgentTimelineEntry.events([rows[1], request, rows[0], rows[2]], in: state, subject: actor)
+        #expect(entries.map(\.id) == ["permission", "result", "progress"])
+        #expect(entries.map(\.description) == ["Permission requested", "Result verified", AgentSample.update])
+        #expect(entries.map(\.subject) == ["Claude", "Details", actor])
+        #expect(entries.map(\.date) == [95, 95, 70].map { Date(timeIntervalSince1970: $0) })
+    }
+
+    @Test func allEntryPointsReopenChatWithTheSameWorkerAndDraft() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let worker = AgentSample.target
+        let node = fixture.selection.node
+        let task = try #require(node.task)
+        workspace.showAgent(node)
+        let buffer = workspace.chat.drafts.drafts(for: worker)
+        buffer.draft.text = "Keep the reviewer’s notes"
+        buffer.draft.attachments = [ChatAttachment(reference: "att_document")]
+        workspace.sheet?.agent?.workspaceTab = .timeline
+        workspace.sheet = nil
+        let taskRoute = WorkerChatTarget(task: task, statePath: fixture.snapshot.statePath)
+        let openedTask = workspace.showConversation(taskRoute)
+        #expect(openedTask)
+        #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+        #expect(workspace.sheet?.agent?.node.hostAgent?.target == worker)
+        workspace.sheet = nil
+        let openedInbox = workspace.showAgent(worker)
+        #expect(openedInbox)
+        #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+        #expect(workspace.chat.drafts.drafts(for: worker) === buffer)
+        #expect(buffer.draft.text == "Keep the reviewer’s notes")
+        #expect(buffer.draft.attachments.first?.reference == "att_document")
+        let mainDraft = workspace.chat.drafts.drafts(for: workspace.chat.main?.target).draft
+        #expect(mainDraft.text.isEmpty)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func retiredWorkerRecoversOnlyItsSavedTextWithoutSendingOrChangingTheArchive() async throws {
+        var state = AgentFixture.snapshot()
+        let worker = NativeAgent(target: AgentSample.target, name: "Details", role: "reviewer", provider: "claude",
+                                 state: "retired", parentID: "scope", projectID: "shop", archived: true)
+        state.agents[2] = worker
+        state.questions = []
+        state.workspaceSessionID = "main"
+        state.workspaceSessions = ["main", "other-session"].map {
+            NativeWorkspaceSession(id: $0, title: "Session", updatedAtMs: 1, activeCount: 0, pendingCount: 0)
+        }
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let chat = workspace.chat
+        let directory = fixture.scratch.appending(path: "Drafts")
+        let original = ChatDraftShelf(directory: directory)
+        let text = "  Retain the full draft\nincluding whitespace. 日本語\n"
+        original.drafts(for: worker.target).draft.text = text
+        original.drafts(for: state.agents[3].target).draft.text = "Another agent"
+        original.drafts(for: AgentFixture.target("leaf", revision: 1)).draft.text = "Earlier assignment"
+        ChatDrafts.flushPendingWrites()
+        let file = try ChatDraftKey(worker.target).file(in: directory)
+        let before = try Data(contentsOf: file)
+        #expect(ChatDrafts.counts(for: ChatDraftKey(worker.target), in: directory).count == 1)
+        let opened = workspace.showAgent(worker.target)
+        try #require(opened)
+        #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+        let modal = fixture.open()
+        defer { modal.close() }
+        try await modal.wait(for: "read-only draft") { modal.displayedText("Unsent draft") != nil }
+        #expect(modal.views(NSTextView.self).allSatisfy { !$0.isEditable })
+        #expect(modal.displayedText("Another agent") == nil)
+        #expect(modal.displayedText("Earlier assignment") == nil)
+        let saved = ReadOnlyChatDraft.saved(for: worker, in: chat)
+        #expect(saved.map(\.text) == [text])
+        let draft = try #require(saved.first)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try #require(board.setString("Keep clipboard", forType: .string))
+        let view = HostedView(NativeChatConversation(controller: chat, agent: worker, writable: false,
+                                                     draftPasteboard: board).environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "accessible copy action") {
+            view.widgetElements().contains { $0.id == "chat-copy-draft" && $0.label == "Copy draft" && $0.isEnabled }
+        }
+        let rejected = draft.copy(for: state.agents[3], in: chat, to: board)
+        #expect(!rejected)
+        #expect(board.string(forType: .string) == "Keep clipboard")
+        try await view.pressWidget("Copy draft")
+        try await view.wait(for: "exact text") { board.string(forType: .string) == text }
+        let after = try Data(contentsOf: file)
+        #expect(before == after)
+        #expect(chat.drafts.drafts(for: worker.target).draft.text == text)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func exactResultLinkScrollsToAnEarlierGroupedAnswerWithoutSavingOrReplaying() async throws {
+        var state = AgentFixture.snapshot()
+        let id = "original-execution:answer"
+        var worker = state.agents[2]
+        for number in 1...16 {
+            worker.messages.append(NativeMessage(id: "request-\(number)", role: "user", text: "Continue", status: "sent"))
+            if number == 4 {
+                worker.messages.append(NativeMessage(id: "tool-step", role: "system", text: "Finished", status: "completed"))
+            }
+            worker.messages.append(NativeMessage(id: number == 4 ? id : "answer-\(number)", role: "assistant",
+                                                 text: "Same result", status: "completed"))
+        }
+        state.agents[2] = worker
+        state.questions = []
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.resumePointsEnabled = false
+        workspace.showInbox()
+        let buffer = workspace.chat.drafts.drafts(for: worker.target)
+        buffer.draft.text = "Keep this follow-up"
+        let opened = workspace.showAgent(worker.target, finalMessageID: id)
+        try #require(opened)
+        let selection = try #require(workspace.sheet?.agent)
+        #expect(selection.workspaceTab == .transcript)
+        let visit = try #require(selection.visit(in: workspace, agent: worker))
+        #expect(visit.destination == id)
+        #expect(selection.visit(in: workspace, agent: state.agents[3]) == nil)
+        let view = HostedView(NativeChatConversation(controller: workspace.chat, agent: worker, writable: false,
+                                                    resumeVisit: visit), width: 720, height: 382)
+        defer { view.close() }
+        try await view.wait(for: "original reply above later follow-ups") {
+            guard let row = view.views(ChatMessageHitArea.Area.self).first(where: { $0.messageID == id }),
+                  let scroll = row.enclosingScrollView, let document = scroll.documentView else { return false }
+            let visible = scroll.contentView.bounds
+            return visit.destination == nil && visible.minY > 0 && visible.maxY < document.frame.height
+                && visible.contains(row.convert(row.bounds, to: document))
+        }
+        #expect(visit.scrollID(for: workspace.chat.transcript(for: worker)) == nil)
+        #expect(buffer.draft.text == "Keep this follow-up")
+        #expect(!workspace.resumePointsEnabled)
+        workspace.sheet = nil
+        let regular = workspace.showAgent(worker.target)
+        #expect(regular)
+        let ordinaryVisit = workspace.sheet?.agent?.visit(in: workspace, agent: worker)
+        #expect(ordinaryVisit == nil)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func resultRouteRejectsMissingUnfinishedAndAmbiguousDestinationsBeforeLeavingInbox() async throws {
+        var state = AgentFixture.snapshot()
+        state.agents[2].historyTruncated = true
+        state.agents[2].messages = [
+            NativeMessage(id: "user", role: "user", text: "Same", status: "completed"),
+            NativeMessage(id: "partial", role: "assistant", text: "Same", status: "sent"),
+            NativeMessage(id: "empty", role: "assistant", text: "", status: "completed"),
+            NativeMessage(id: "duplicate", role: "assistant", text: "Same", status: "completed"),
+            NativeMessage(id: "duplicate", role: "assistant", text: "Same", status: "completed"),
+            NativeMessage(id: "step", role: "system", text: "Work", status: "completed"),
+            NativeMessage(id: "answer", role: "assistant", text: "Same", status: "completed"),
+            NativeMessage(id: "activity:step", role: "user", text: "Next", status: "completed"),
+            NativeMessage(id: "last", role: "assistant", text: "Same", status: "completed")
+        ]
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showInbox()
+        for id in ["", "missing", "user", "partial", "empty", "duplicate", "answer", "activity:step"] {
+            #expect(!workspace.showAgent(AgentSample.target, finalMessageID: id))
+            #expect(workspace.sheet?.id == WorkspaceSheet.activity.id)
+        }
+        let old = AgentFixture.target("leaf", revision: 1)
+        #expect(!workspace.showAgent(old, finalMessageID: "last"))
+        #expect(workspace.sheet?.id == WorkspaceSheet.activity.id)
+        let legacy = workspace.showAgent(AgentSample.target, finalMessageID: nil)
+        #expect(legacy)
+        #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+        #expect(workspace.sheet?.agent?.resumeVisit == nil)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func agentNavigationExposesOnlyConversationTimelineTaskAndFiles() {
+        #expect(AgentWorkspaceTab.tabs.map(\.rawValue) == ["Chat", "Timeline"])
+        #expect(AgentWorkspaceTab.destinations == [.task, .files])
+        #expect(AgentWorkspaceTab.allCases == AgentWorkspaceTab.tabs + AgentWorkspaceTab.destinations)
+        for removed in ["Results", "Browser", "Details", "Activity"] {
+            #expect(AgentWorkspaceTab(rawValue: removed) == nil)
+        }
     }
 
     @Test func transcriptAndAllDataTabsStayOnOneAssignmentWithoutImplicitEffects() async throws {
@@ -216,18 +411,206 @@ struct AgentWorkspaceTests {
         }
         try await visit(.task, AgentSample.brief)
         #expect(view.displayedText("observed") != nil)
-        try await visit(.results, AgentSample.result)
+        #expect(view.displayedText("requested") != nil)
+        #expect(view.displayedText("Identity and ownership") == nil)
         try await visit(.timeline, AgentSample.update)
+        #expect(view.displayedText("Result verified") != nil)
+        #expect(view.displayedText("Mark read") == nil)
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let recorded = try #require(feed.rows.first { $0.category == "result" })
+        #expect(recorded.text == AgentSample.result)
+        #expect(!recorded.read)
         try await visit(.files, "Files and evidence")
-        try await visit(.activity, AgentSample.update)
-        try await visit(.browser, "https://store.example.org/receipt")
         try await visit(.transcript, "Include tax?")
         let reads = await fixture.peer.reads
-        #expect(!reads.isEmpty)
+        #expect(reads.count == 1)
         #expect(reads.allSatisfy { $0.target == AgentSample.target && $0.scoped == true })
         #expect(await fixture.peer.writes.isEmpty)
         #expect(worker.draft.text == "Only for the reviewer")
         #expect(main.draft.text == "Only for main")
+    }
+
+    @Test func enteringTimelineRecoversAnInterruptedFirstPageOnlyForTheSelectedWorker() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        await fixture.peer.interruptReads(1)
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.isEmpty {
+            try #require(ContinuousClock.now < deadline, "No initial worker read")
+            await Task.yield()
+        }
+        try await view.wait(for: "interrupted first page in Chat") {
+            feed.following && !feed.isLoading && view.displayedText("Include tax?") != nil
+        }
+        try #require(!feed.hasPage && feed.problem == nil)
+        for _ in 0..<2 {
+            fixture.selection.workspaceTab = .timeline
+            try await view.wait(for: "worker Timeline after interruption") {
+                feed.isCurrent && view.displayedText(AgentSample.update) != nil
+            }
+            #expect(view.displayedText("Result verified") != nil)
+            #expect(view.displayedText("Event history unavailable.") == nil)
+            fixture.selection.workspaceTab = .transcript
+            try await view.wait(for: "same worker Chat") { view.displayedText("Include tax?") != nil }
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+        #expect(feed.rows.allSatisfy { !$0.read && !$0.acknowledged })
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedReadSettlesWhileTimelineIsVisible(restored: Bool) async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(1, after: gate)
+        if restored { fixture.selection.workspaceTab = .timeline }
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.isEmpty {
+            try #require(ContinuousClock.now < deadline, "No pending read")
+            await Task.yield()
+        }
+        if !restored {
+            try await view.wait(for: "active worker Chat") { view.displayedText("Include tax?") != nil }
+            fixture.selection.workspaceTab = .timeline
+        }
+        try await view.wait(for: "Timeline awaiting worker events") {
+            feed.isLoading && view.displayedText("Include tax?") == nil && !view.views(NSScrollView.self).isEmpty
+        }
+        #expect(await fixture.peer.reads.count == 1)
+        release.finish()
+        try await view.wait(for: "same worker Timeline") {
+            feed.isCurrent && view.displayedText(AgentSample.update) != nil
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func repeatedlyInterruptedTimelineHasOneRecoveryPerVisit() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        await fixture.peer.interruptReads(2)
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.count < 2 {
+            try #require(ContinuousClock.now < deadline, "Missing single recovery")
+            await Task.yield()
+        }
+        try await view.wait(for: "quiet unavailable Timeline") {
+            !feed.isLoading && view.displayedText("Event history unavailable.") != nil
+        }
+        #expect(!feed.hasPage && feed.following)
+        fixture.selection.workspaceTab = .transcript
+        try await view.wait(for: "same worker Chat") { view.displayedText("Include tax?") != nil }
+        #expect(await fixture.peer.reads.count == 2)
+        fixture.selection.workspaceTab = .timeline
+        try await view.wait(for: "new visit can load again") {
+            feed.isCurrent && view.displayedText(AgentSample.update) != nil
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 3)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func resultDispositionStaysWithinTheSelectedAssignmentAndSession() throws {
+        var state = AgentFixture.snapshot()
+        let scope = try AgentSample.scope(state)
+        let verified = AgentSample.task()
+        let delivered = AgentSample.task(delivered: true)
+        #expect(scope.resultStatus(for: verified, in: state) == "Verified")
+        #expect(scope.resultStatus(for: delivered, in: state) == "Delivered")
+        state.agents[2].parentDelivered = false
+        #expect(scope.resultStatus(for: delivered, in: state) == nil)
+        state.agents[2].parentDelivered = true
+        #expect(scope.resultStatus(for: verified, in: state) == "Delivered")
+        #expect(!scope.matches(state))
+        #expect(scope.resultStatus(for: AgentSample.task(AgentFixture.target("leaf", revision: 1)), in: state) == nil)
+        #expect(scope.resultStatus(for: delivered, in: AgentFixture.snapshot(generation: 2)) == nil)
+        state.workspaceSessionID = "another-session"
+        #expect(scope.resultStatus(for: delivered, in: state) == nil)
+    }
+
+    @Test func restoredTaskShowsDeliveryWhileTheEventPageStillSaysVerified() async throws {
+        var state = AgentFixture.snapshot()
+        state.questions = []
+        state.agents[2] = NativeAgent(target: AgentSample.target, name: "Details", role: "reviewer",
+                                      provider: "claude", state: "completed", parentID: "scope", parentDelivered: false)
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .task
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "verified report awaiting acceptance") {
+            feed.isCurrent && view.displayedText("Verified") != nil
+        }
+        await fixture.peer.interruptReads(4)
+        func project(_ worker: NativeAgent, cursor: UInt64) async throws {
+            var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: cursor,
+                                          service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+            next.agents = state.agents
+            next.agents[2] = worker
+            await fixture.peer.publish(next)
+            await host.refresh()
+            try #require(host.snapshot?.cursor == cursor)
+        }
+        var worker = state.agents[2]
+        worker.parentDelivered = true
+        for (index, archived) in [false, true, false].enumerated() {
+            worker.archived = archived
+            try await project(worker, cursor: UInt64(index + 2))
+            try await view.wait(for: "accepted result during archive and restore") {
+                view.displayedText("Delivered") != nil && view.displayedText("Verified") == nil
+            }
+            #expect(feed.task?.delivered == false)
+        }
+        let next = NativeAgent(target: AgentFixture.target("leaf", revision: 3), name: "Details",
+                               role: "reviewer", provider: "claude", state: "idle", parentID: "scope")
+        try await project(next, cursor: 5)
+        try await view.wait(for: "no result carried into a new assignment") {
+            view.displayedText("Delivered") == nil && view.displayedText("Verified") == nil
+        }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func taskActionsStayCollapsedAndOpeningThemDoesNotActOnTheAssignment() async throws {
+        var state = AgentFixture.snapshot()
+        state.questions = []
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .task
+        let view = fixture.open()
+        defer { view.close() }
+        func hasAction(_ id: String) -> Bool { view.widgetElements().contains { $0.id == id } }
+        try await view.wait(for: "task actions") {
+            view.widgetElements().contains { $0.label == "Task actions" && $0.role == .button }
+        }
+        #expect(!hasAction("agent-check-delivery"))
+        #expect(!hasAction("agent-tab-details"))
+        #expect(!hasAction("agent-tab-activity"))
+        try await view.pressWidget("Task actions")
+        try await view.wait(for: "lifecycle controls") { hasAction("agent-check-delivery") }
+        #expect(view.displayedText("Identity and ownership") == nil)
+        #expect(fixture.selection.workspaceTab == .task)
+        try await view.pressWidget("Task actions")
+        try await view.wait(for: "lifecycle controls hidden") { !hasAction("agent-check-delivery") }
+        #expect(await fixture.peer.writes.isEmpty)
     }
 
     @Test func mainConversationHasItsOwnScopeAndNoImplicitAgentSelection() async throws {
@@ -254,9 +637,7 @@ struct AgentWorkspaceTests {
         let panes: [(AgentWorkspaceTab, String)] = [
             (.task, "Delegated to"),
             (.timeline, "No timed events recorded."),
-            (.results, "No results in these events."),
-            (.files, "No verified artifacts for this agent."),
-            (.activity, "No activity recorded.")
+            (.files, "No verified artifacts for this agent.")
         ]
         for (tab, expected) in panes {
             fixture.selection.workspaceTab = tab
@@ -282,8 +663,9 @@ struct AgentWorkspaceTests {
         defer { view.close() }
         try await view.wait(for: "verbatim permission") { view.displayedText(prompt) != nil }
         #expect(view.displayedText("Waiting for access") != nil)
-        fixture.selection.workspaceTab = .activity
-        try await view.wait(for: "queued item count") { view.displayedText("Queued messages (1)") != nil }
+        fixture.workspace.chat.drafts.drafts(for: target).expanded = true
+        fixture.selection.workspaceTab = .transcript
+        try await view.wait(for: "held queue in Chat") { view.displayedText("Preserve my edit") != nil }
         #expect(fixture.workspace.host.snapshot?.agents[2].queue == state.agents[2].queue)
         #expect(fixture.workspace.host.snapshot?.questions == state.questions)
         #expect(await fixture.peer.writes.isEmpty)
@@ -307,6 +689,110 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test(arguments: [0, 1, 2])
+    func scopedRefreshPreservesTheLastPageAndRecoversOncePerVisit(interruptions: Int) async throws {
+        let state = AgentFixture.snapshot()
+        let fixture = try await AgentWorkspaceFixture(state: state)
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "first verified result") {
+            feed.isCurrent && view.displayedText("Result verified") != nil
+        }
+        let old = try #require(feed.rows.first { $0.category == "result" })
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(interruptions, after: gate)
+        var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: 2,
+                                      service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+        next.agents = state.agents
+        next.questions = state.questions
+        var result = AgentSample.resultEvent(status: "delivered")
+        result.delivered = true
+        let page = NativeEventPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+            counts: NativeEventCounts(), events: [result], task: AgentSample.task(delivered: true))
+        await fixture.peer.publish(next, page: page)
+        await host.refresh()
+        try #require(host.snapshot?.cursor == next.cursor)
+        if interruptions > 0 {
+            try await view.wait(for: "refresh pending with previous result") {
+                feed.isLoading && feed.hasPage && view.displayedText("Result verified") != nil
+            }
+            #expect(feed.task?.delivered == false)
+            await #expect(throws: NativeHostError.stale) { try await feed.markRead(old) }
+            release.finish()
+        }
+        if interruptions == 2 {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while await fixture.peer.reads.count < 3 {
+                try #require(ContinuousClock.now < deadline, "Missing recovery for interrupted refresh")
+                await Task.yield()
+            }
+            try await view.wait(for: "last good result after second interruption") {
+                feed.following && !feed.isLoading && view.displayedText("Result verified") != nil
+            }
+            #expect(!feed.isCurrent && feed.task?.delivered == false)
+            await #expect(throws: NativeHostError.stale) { try await feed.acknowledge(old) }
+            fixture.selection.workspaceTab = .transcript
+            try await view.wait(for: "return to the same Chat") { view.displayedText("Include tax?") != nil }
+            #expect(await fixture.peer.reads.count == 3)
+            fixture.selection.workspaceTab = .timeline
+        }
+        try await view.wait(for: "delivered result at the same host cursor") {
+            feed.isCurrent && feed.task?.delivered == true && view.displayedText("Result delivered") != nil
+        }
+        #expect(view.displayedText("Result verified") == nil)
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2 + interruptions)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedRefreshDefersToNewerCursorOrReplacement(replaced: Bool) async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let host = fixture.workspace.host
+        let feed = host.events(for: AgentSample.target)
+        try await view.wait(for: "opening Timeline") { feed.isCurrent }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(1, after: gate)
+        for cursor in 2...4 {
+            let state = AgentFixture.snapshot(generation: replaced && cursor == 4 ? 2 : 1)
+            var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: UInt64(cursor),
+                                          service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+            next.agents = state.agents
+            next.questions = state.questions
+            let page = NativeEventPage(ownerID: next.ownerID, homeID: next.homeID, cursor: next.cursor,
+                                       counts: NativeEventCounts(), events: [])
+            await fixture.peer.publish(next, page: page)
+            await host.refresh()
+            try #require(host.snapshot?.cursor == next.cursor)
+            if cursor == 2 {
+                try await view.wait(for: "refresh awaiting the worker page") { feed.isLoading }
+            }
+        }
+        release.finish()
+        if replaced {
+            try await view.wait(for: "old assignment unsubscribed") { !feed.following && !feed.isLoading }
+            #expect(!feed.hasPage && feed.rows.isEmpty && feed.task == nil)
+        } else {
+            try await view.wait(for: "single catch-up to the latest projection") { feed.isCurrent }
+            #expect(feed.rows.isEmpty)
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == (replaced ? 2 : 3))
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func explicitReadAndAcknowledgementNeverApproveOrDeliver() async throws {
         let fixture = try await AgentWorkspaceFixture()
         defer { fixture.close() }
@@ -314,20 +800,10 @@ struct AgentWorkspaceTests {
         await feed.refresh()
         let events = feed.rows
         #expect(await fixture.peer.writes.isEmpty)
-        for category in ["result", "update"] {
-            let row = try #require(events.first { $0.category == category })
-            let view = HostedView(AgentWorkspaceMarker(feed: feed, event: row)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center))
-            defer { view.close() }
-            view.host.layoutSubtreeIfNeeded()
-            let reads = await fixture.peer.reads.count
-            try view.click(CGPoint(x: view.host.bounds.midX, y: view.host.bounds.midY))
-            let deadline = ContinuousClock.now + .seconds(3)
-            while await fixture.peer.reads.count == reads {
-                try #require(ContinuousClock.now < deadline, "No marker refresh for \(category)")
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
+        let result = try #require(events.first { $0.category == "result" })
+        let update = try #require(events.first { $0.category == "update" })
+        try await feed.markRead(result)
+        try await feed.acknowledge(update)
         let writes = await fixture.peer.writes
         #expect(writes.map(\.op) == ["mark_event", "mark_event"])
         #expect(writes.map(\.marker) == ["read", "acknowledged"])

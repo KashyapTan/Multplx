@@ -1,10 +1,44 @@
+import ScrollChrome
 import AppKit
 import SwiftUI
 
-private enum ComposerMetrics {
-    static let controlSize: CGFloat = 28
-    static let controlSpacing: CGFloat = 6
+enum ComposerMetrics {
+    static let homeWidth: CGFloat = 424
+    static let minimumEditorHeight: CGFloat = 28
+    // Draw a shorter visual row inside the same keyboard and pointer targets.
+    static let controlSize: CGFloat = 24
+    static let footerHeight: CGFloat = 18
+    static let iconSize: CGFloat = 9.75
+    static let chevronSize: CGFloat = 7.5
+    static let actionDiameter: CGFloat = 14.25
+    @MainActor static var controlFont: Font { .astra(size: 8.25, weight: .medium) }
+
+    static func fillOpacity(reduceTransparency: Bool, increasedContrast: Bool) -> Double {
+        reduceTransparency || increasedContrast ? 1 : 0.42
+    }
+    // Keep the placeholder legible even where bright stars cross the surface.
+    static func hintColor(_ scheme: ColorScheme) -> Color {
+        Color(white: scheme == .dark ? 200 / 255 : 84 / 255)
+    }
+
+    static let controlSpacing: CGFloat = 4
     static let verticalTextInset: CGFloat = 6
+}
+
+/// Only the surface is translucent. Keep text and controls above it opaque.
+struct ComposerBackdrop: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let tint = ComposerMetrics.fillOpacity(reduceTransparency: reduceTransparency,
+                                                increasedContrast: contrast == .increased)
+        RoundedRectangle(cornerRadius: 16)
+            .fill(LinearGradient(colors: [AstraStyle.card, AstraStyle.base],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .opacity(tint)
+            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+    }
 }
 
 /// State follows the original recipient when switching chats during an operation.
@@ -15,6 +49,7 @@ private enum ComposerMetrics {
     var missingAttachment = false { didSet { changed?() } }
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
     var sending = false
+    var changingSettings = false
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
@@ -51,12 +86,14 @@ struct ComposerStop {
 }
 
 struct MessageComposer: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
     static let draftChangeMessage = "Send or clear your draft, including attachments, before changing conversations."
 
     let placeholder: String
     let editorID: String
     var sendLabel = "Send"
+    var sendHelp: String? = nil
     var sendActionTitle = "Send message"
     var editorHeight: CGFloat? = nil
     var expandsEditor = false
@@ -67,6 +104,7 @@ struct MessageComposer: View {
     var retainedDraft: MessageDraft? = nil
     var recipient: NativeAgent? = nil
     var compact = false
+    var settingsWritable = true
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
     var onSent: (() -> Void)? = nil
@@ -99,7 +137,7 @@ struct MessageComposer: View {
     private var containsSkill: Bool { attachments.contains(where: \.isSkill) }
     private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
     private var ready: Bool {
-        !busy && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
+        !busy && !content.changingSettings && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
@@ -134,7 +172,7 @@ struct MessageComposer: View {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
-                .buttonStyle(.plain).font(.caption)
+                .buttonStyle(.plain).font(.astra(.caption))
                 .accessibilityIdentifier(editorID + "-active-skill")
             }
             if recipient?.provider == "claude" {
@@ -147,52 +185,45 @@ struct MessageComposer: View {
                     .transition(.identity)
             }
 
-            HStack(alignment: .bottom, spacing: ComposerMetrics.controlSpacing) {
-                if let recipient {
-                    if !compact { attachButton }
-                    toolsButton
-                        .foregroundStyle(AstraStyle.muted)
-                        .disabled(busy || content.unconfirmed)
-                        .popover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
-                                 arrowEdge: .bottom) {
-                            ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
-                        }
-                } else {
-                    attachButton
+            VStack(spacing: 2) {
+                editor.padding(.horizontal, 6)
+                HStack(spacing: ComposerMetrics.controlSpacing) {
+                    if let recipient {
+                        if !compact { attachButton }
+                        toolsButton
+                            .foregroundStyle(AstraStyle.text)
+                            .disabled(busy || content.unconfirmed)
+                            .astraPopover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
+                                     arrowEdge: .bottom) {
+                                ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
+                            }
+                        if let host {
+                            ComposerSessionFooter(host: host, recipient: recipient, draft: content,
+                                                  editorID: editorID, writable: settingsWritable)
+                        } else { Spacer(minLength: 0) }
+                    } else {
+                        attachButton
+                        Spacer(minLength: 0)
+                    }
+                    if onCancel == nil { sendButton }
+                    else if busy { sendingProgress }
                 }
-                editor
-                if onCancel == nil {
-                    sendButton
-                } else if busy {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
-                }
+                .frame(height: ComposerMetrics.footerHeight)
             }
-            .padding(8)
-            .background {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(LinearGradient(colors: [AstraStyle.card, AstraStyle.base],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-            }
+            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
+            .background { ComposerBackdrop() }
             .overlay {
-                RoundedRectangle(cornerRadius: 20)
+                RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(.primary.opacity(focused ? 0.36 : 0.14))
                     .allowsHitTesting(false)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(editorID + "-container")
-            .accessibilityActions {
-                if let stop, stop.enabled, content.hasContent, isEnabled {
-                    Button("Stop turn", action: stop.perform)
-                }
-            }
-
             if let error = content.error {
                 HStack(spacing: 7) {
                     AstraIcon("circle-alert")
                     Text(error).textSelection(.enabled).accessibilityIdentifier(editorID + "-error")
-                }.font(.callout).foregroundStyle(.orange)
+                }.font(.astra(.callout)).foregroundStyle(.orange)
             }
 
             if content.unconfirmed && !content.busy {
@@ -217,13 +248,13 @@ struct MessageComposer: View {
                         .accessibilityIdentifier(editorID + "-acknowledge")
                     }
                 }
-                .font(.callout)
+                .font(.astra(.callout))
             }
 
             if let onCancel {
                 HStack {
                     Text("⇧ Return for a new line")
-                        .font(.caption)
+                        .font(.astra(.caption))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel", role: .cancel) {
@@ -243,6 +274,7 @@ struct MessageComposer: View {
                 }
             }
         }
+        .font(.astra(.body))
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
@@ -277,7 +309,7 @@ struct MessageComposer: View {
                 .fixedSize().disabled(busy || content.unconfirmed)
                 .accessibilityIdentifier(editorID + "-command-convert")
             }
-            .font(.caption)
+            .font(.astra(.caption))
         }
     }
 
@@ -292,8 +324,8 @@ struct MessageComposer: View {
             .overlay(alignment: .topLeading) {
                 if draft.isEmpty {
                     Text(inputHint)
-                        .font(.system(size: textSize))
-                        .foregroundStyle(AstraStyle.muted)
+                        .font(.astra(size: textSize))
+                        .foregroundStyle(ComposerMetrics.hintColor(scheme))
                         .lineLimit(1)
                         .padding(.top, ComposerMetrics.verticalTextInset)
                         .allowsHitTesting(false)
@@ -308,65 +340,87 @@ struct MessageComposer: View {
         if compact {
             // Home has room for one leading control. Keep file selection
             // independent of opening the provider inventory.
-            Menu {
+            ComposerMenu {
                 Button("Attach files…", action: pickFiles)
                     .accessibilityIdentifier(editorID + "-attach")
                 Button("Skills and tools…", action: tools.show)
                     .accessibilityIdentifier(editorID + "-tools")
             } label: {
-                Image(systemName: "plus")
-                    .accessibilityLabel("Add files, skills or tools")
-                    .accessibilityIdentifier(editorID + "-add")
+                AstraIcon("plus", size: ComposerMetrics.iconSize)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-            .contentShape(Rectangle())
             .accessibilityLabel("Add files, skills or tools")
             .accessibilityIdentifier(editorID + "-add")
             .help("Add files, skills or tools. Type / or @ in chat to search.")
         } else {
-            AstraIconButton("Skills and tools", icon: "skill",
+            AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
                             help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .accessibilityIdentifier(editorID + "-tools")
         }
     }
 
     private var attachButton: some View {
-        AstraIconButton("Attach files", icon: "paperclip", action: pickFiles)
-            .foregroundStyle(AstraStyle.muted)
+        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize, action: pickFiles)
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .foregroundStyle(AstraStyle.text)
             .disabled(busy || content.unconfirmed)
             .accessibilityIdentifier(editorID + "-attach")
     }
 
+    private var sendingProgress: some View {
+        ProgressView()
+            .controlSize(.small)
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
+    }
+
     @ViewBuilder private var sendButton: some View {
-        if busy {
-            ProgressView()
-                .controlSize(.small)
-                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
-        } else if let stop, !content.hasContent {
+        if let stop {
+            // Never change the action under the pointer when text arrives.
+            // A separate, explicit Queue/Steer or Save edit action shares
+            // Return's submit path. Stop never reads or clears the draft.
+            if busy {
+                sendingProgress
+            } else if content.hasContent {
+                Button(action: submit) {
+                    Text(verbatim: sendLabel)
+                        .font(ComposerMetrics.controlFont)
+                        .fixedSize()
+                        .padding(.horizontal, 4)
+                        .frame(height: ComposerMetrics.controlSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .astraSelection(false)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!ready)
+                .help(sendHelp ?? sendLabel + " (Return)")
+                .accessibilityIdentifier(editorID + "-send")
+            }
             Button {
-                guard isEnabled, stop.enabled, !content.hasContent, !busy else { return }
+                guard isEnabled, stop.enabled else { return }
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 stop.perform()
             } label: {
-                RoundedRectangle(cornerRadius: 2).frame(width: 11, height: 11)
+                RoundedRectangle(cornerRadius: 1).frame(width: 6, height: 6)
             }
             .buttonStyle(ComposerSendStyle())
             .disabled(!stop.enabled)
             .keyboardShortcut(".", modifiers: .command)
-            .help("Stop this turn and pause the orchestrator’s queue (⌘.). Other agents continue.")
+            .help("Stop this turn and pause this conversation’s queue (⌘.). Other agents continue.")
             .accessibilityLabel("Stop turn")
             .accessibilityIdentifier("chat-stop")
             .id(stop.target)
+        } else if busy {
+            sendingProgress
         } else {
             Button(action: submit) {
-                AstraIcon("arrow-up", size: 16)
+                AstraIcon("arrow-up", size: 9)
             }
             .buttonStyle(ComposerSendStyle())
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(!ready)
-            .help(stop == nil ? sendLabel : "\(sendLabel) · Stop turn with ⌘.")
+            .help(sendLabel)
             .accessibilityLabel(sendLabel)
             .accessibilityIdentifier(editorID + "-send")
         }
@@ -374,7 +428,7 @@ struct MessageComposer: View {
 
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
-              let recipient, recipient.target == tools.target, let host, tools.context == LibraryContext(host),
+              let recipient, recipient.target == tools.target, let host, host.hasLiveSnapshot, tools.context == LibraryContext(host),
               host.snapshot?.agents.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
@@ -502,10 +556,11 @@ private struct ComposerSendStyle: ButtonStyle {
         let fill = isEnabled ? AstraStyle.text : AstraStyle.text.opacity(0.53)
         let ink = AstraStyle.base
         return configuration.label
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .frame(width: ComposerMetrics.actionDiameter, height: ComposerMetrics.actionDiameter)
             .foregroundStyle(ink)
             .background(fill, in: shape)
-            .contentShape(shape)
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
@@ -540,7 +595,7 @@ struct AttachmentRow: View {
                     .accessibilityIdentifier("chat-skill-remove")
             }
         }
-        .font(.system(size: 13, weight: .medium))
+        .font(.astra(size: 13, weight: .medium))
         .padding(.leading, 9).padding(.trailing, onRemove == nil ? 9 : 3)
         .frame(height: 28)
         .foregroundStyle(AstraStyle.text)
@@ -577,7 +632,7 @@ private struct AttachmentChip: View {
                         .astraSelection(false)
                         .help("Preview \(attachment.name)")
                         .accessibilityLabel("Preview \(attachment.name)")
-                        .popover(isPresented: $showingPreview, arrowEdge: .bottom) {
+                        .astraPopover(isPresented: $showingPreview, arrowEdge: .bottom) {
                             AttachmentPreview(attachment: attachment)
                         }
                 } else {
@@ -607,7 +662,7 @@ private struct AttachmentChip: View {
                 AstraIcon(attachment.isImage ? "image" : "file-text")
             }
             Text(attachment.name)
-                .font(.system(size: 13, weight: .medium))
+                .font(.astra(size: 13, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 150, alignment: .leading)
@@ -629,7 +684,7 @@ private struct AttachmentPreview: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 9) {
                 AstraIcon("image", size: 18)
-                Text(attachment.name).font(.system(size: 15, weight: .semibold))
+                Text(attachment.name).font(.astra(size: 15, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle).help(attachment.name).textSelection(.enabled)
                 Spacer()
                 WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
@@ -654,8 +709,9 @@ private struct AttachmentPreview: View {
             .frame(height: 248)
             .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 10))
             Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.byteCount), countStyle: .file))
-                .font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                .font(.astra(size: 12)).foregroundStyle(AstraStyle.muted)
         }
+        .font(.astra(.body))
         .padding(16).frame(width: 440)
         .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
         .task(id: attachment.id) {
@@ -692,13 +748,13 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.installAstraScrollers()
         scroll.borderType = .noBorder
 
-        let initialHeight = expands ? ComposerMetrics.controlSize : height ?? ComposerMetrics.controlSize
+        let initialHeight = expands ? ComposerMetrics.minimumEditorHeight : height ?? ComposerMetrics.minimumEditorHeight
         let initialWidth = scroll.contentView.bounds.width
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
         editor.isRichText = false
         editor.importsGraphics = false
         editor.drawsBackground = false
-        editor.font = .systemFont(ofSize: textSize)
+        editor.font = .astra(ofSize: textSize)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
         editor.allowsUndo = true
@@ -737,7 +793,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         // AppKit's plain text view can report disabled even while accepting keyboard input.
         editor.setAccessibilityEnabled(editor.isEditable)
         scroll.setAccessibilityEnabled(editor.isEditable)
-        if editor.font?.pointSize != textSize { editor.font = .systemFont(ofSize: textSize) }
+        if editor.font?.pointSize != textSize { editor.font = .astra(ofSize: textSize) }
         if editor.string != text {
             editor.string = text
             editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
@@ -754,17 +810,17 @@ private struct ComposerTextInput: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         if expands, let proposed = proposal.height, proposed.isFinite {
-            return CGSize(width: width, height: max(ComposerMetrics.controlSize, min(proposed, height ?? proposed)))
+            return CGSize(width: width, height: max(ComposerMetrics.minimumEditorHeight, min(proposed, height ?? proposed)))
         }
         if let height { return CGSize(width: width, height: height) }
         // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: textSize)]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.astra(ofSize: textSize)]
         let measured = (text + "\u{200B}").boundingRect(
             with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
         ).height
         let fullHeight = ceil(measured) + ComposerMetrics.verticalTextInset * 2
-        return CGSize(width: width, height: min(108, max(ComposerMetrics.controlSize, fullHeight)))
+        return CGSize(width: width, height: min(108, max(ComposerMetrics.minimumEditorHeight, fullHeight)))
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -777,10 +833,16 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         func textDidBeginEditing(_ notification: Notification) {
             parent.focused = true
+            #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+            RenderTrace.event("Composer focus", value: 1)
+            #endif
         }
 
         func textDidEndEditing(_ notification: Notification) {
             parent.focused = false
+            #if DEBUG || (MULTPLX_UI_TESTS && MX_RENDER_DEBUG)
+            RenderTrace.event("Composer focus", value: 0)
+            #endif
         }
 
         func textDidChange(_ notification: Notification) {
@@ -823,8 +885,8 @@ private struct ComposerTextInput: NSViewRepresentable {
         var onAttachments: (([ChatAttachmentSource]) -> Void)?
         var onStop: (() -> Void)?
 
-        // The send arrow stays available with a draft. Command-period still
-        // stops only the active Home turn without invoking submit or Escape.
+        // Command-period stops only this editor’s turn without invoking
+        // submit, dismissing the modal or disturbing text and attachments.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             guard let onStop, isEditable, let window, window.firstResponder === self, window.attachedSheet == nil,
                   event.type == .keyDown, event.charactersIgnoringModifiers == ".",

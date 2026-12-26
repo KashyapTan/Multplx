@@ -9,6 +9,7 @@ struct OrbitTaskTile: View {
     @Binding var inspector: WidgetInspector?
     @WidgetPreferences private var layout: WidgetLayout
     @State private var page = 0
+    @State private var resizing: WidgetKind?
 
     init(workspace: Workspace, snapshot: PortfolioSnapshot, expanded: Binding<WidgetKind?> = .constant(nil),
          inspector: Binding<WidgetInspector?> = .constant(nil)) {
@@ -32,6 +33,10 @@ struct OrbitTaskTile: View {
                 let plan = WidgetBoardPlan(area: area, items: compact ? [] : items, page: page)
                 let mounted = plan.including(expanded, items: items)
                 ZStack(alignment: .topLeading) {
+                    if resizing != nil && expanded == nil && !compact {
+                        WidgetResizeGrid(area: area)
+                            .offset(y: proxy.size.height - area.size.height)
+                    }
                     if compact && expanded == nil {
                         Menu("Widgets") {
                             ForEach(items) { item in
@@ -41,19 +46,22 @@ struct OrbitTaskTile: View {
                         .fixedSize().padding(12)
                     } else if crowded && expanded == nil { pager(plan) }
                     if expanded != nil {
-                        Color.black.opacity(0.56).onTapGesture { expanded = nil }
-                            .accessibilityHidden(true).zIndex(2)
+                        AstraModalBackdrop(color: AstraStyle.base.opacity(0.56), disabled: inspector != nil) {
+                            expanded = nil
+                        }.zIndex(2)
                     }
                     ForEach(mounted) { slot in
                         let enlarged = slot.id == expanded
-                        let active = expanded == nil || enlarged
+                        let active = (expanded == nil || enlarged) && inspector == nil
                         let container = enlarged ? bounds : area
-                        WidgetFrame(slot: slot, area: container, workspace: workspace, update: apply,
+                        WidgetFrame(slot: slot, area: container, workspace: workspace, update: apply, resizing: $resizing,
                                     expanded: enlarged, toggleExpansion: { expanded = enlarged ? nil : slot.id }) { available in
                             let context = WidgetContext(
                                 workspace: workspace, snapshot: snapshot, size: available, collapsed: !enlarged && slot.item.collapsed,
                                 stale: !workspace.store.hasLiveProjection || snapshot.freshness.partial, expanded: enlarged,
                                 present: { detail in
+                                    if let selected = workspace.host.snapshot?.workspaceSessionID,
+                                       snapshot.primary?.nativeTarget?.conversationID != selected { return }
                                     inspector = WidgetInspector(kind: slot.id, detail: detail)
                                 }
                             )
@@ -64,7 +72,7 @@ struct OrbitTaskTile: View {
                         .disabled(!active)
                         .allowsHitTesting(active)
                         .accessibilityHidden(!active)
-                        .zIndex(enlarged ? 3 : 0)
+                        .zIndex(enlarged ? 3 : slot.id == resizing ? 1 : 0)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -94,7 +102,7 @@ struct OrbitTaskTile: View {
                 Text("\(plan.page + 1) / \(plan.pageCount)").monospacedDigit()
                 AstraIcon("chevron-right", size: 12)
             }
-            .font(.caption.weight(.medium))
+            .font(.astra(.caption, weight: .medium))
             .padding(.horizontal, 8).frame(height: 24)
             .background(.regularMaterial, in: Capsule())
         }
@@ -151,10 +159,9 @@ struct WidgetInspectorOverlay: View {
         if let selection {
             GeometryReader { proxy in
                 ZStack(alignment: .trailing) {
-                    Color.black.opacity(0.22).ignoresSafeArea()
-                        .onTapGesture { close(selection.id) }
-                        .accessibilityHidden(true)
+                    AstraModalBackdrop { close(selection.id) }
                     selection.detail { close(selection.id) }
+                        .font(.astra(.body))
                         .padding(16)
                         .frame(width: min(640, max(340, proxy.size.width * 0.43), proxy.size.width - 24))
                         .frame(maxHeight: .infinity, alignment: .topLeading)

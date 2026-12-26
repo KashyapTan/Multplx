@@ -145,7 +145,7 @@ impl State {
     }
 
     pub(super) fn acknowledge_actor(&mut self, actor: &Target) -> Result<(), String> {
-        if actor.conversation_id != MAIN {
+        if !actor.is_main() {
             self.tree.startup(
                 actor,
                 &format!("ack-{}", actor.execution_id),
@@ -157,10 +157,19 @@ impl State {
     }
 
     pub(super) fn check_space(&self) -> Result<(), String> {
-        let mut used = serde_json::to_vec(&self.model_requests())
+        self.check_space_for(self.selected_session())
+    }
+
+    pub(super) fn check_space_for(&self, cid: &str) -> Result<(), String> {
+        // Retained queues and model pickers outside the acting session do not
+        // consume this graph's frame budget or block background activity.
+        let session = self.session_of(cid).ok_or("Missing session owner")?;
+        let visible = |target: &Target| self.session_of(&target.conversation_id) == Some(session);
+        let requests = self.model_requests_for(session);
+        let mut used = serde_json::to_vec(&requests)
             .map_err(|e| e.to_string())?
             .len();
-        for c in self.chats.values() {
+        for c in self.chats.values().filter(|c| visible(&c.agent.target)) {
             let mut agent = c.project(self);
             agent.messages.clear();
             used += serde_json::to_vec(&agent).map_err(|e| e.to_string())?.len();
@@ -348,8 +357,14 @@ impl State {
                 actual_model: None,
                 preferences: None,
                 usage: None,
+                context_window: None,
                 parent_delivered: None,
+                completed_at_ms: None,
+                reported_blocker: None,
+                pending_application_approval: None,
                 follow_up_message_id: None,
+                can_steer: false,
+                can_interrupt_and_follow_up: false,
                 paused: false,
                 archived: false,
                 graph_hidden: false,
@@ -372,6 +387,7 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    session_defaults: None,
                     follow_up: None,
                     assigned_permission: Some(permission),
                     initial_preference_revision: None,
@@ -581,7 +597,7 @@ impl State {
                 self.ledger
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
-                if actor.conversation_id == MAIN
+                if actor.is_main()
                     && let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
                     && !self.ledger.service_authored(&evidence)
                     && let Some(run) = &mut self.chat(actor)?.execution
@@ -767,7 +783,7 @@ impl Host {
                 .map(Some)
                 .map_err(|_| Fault("storage", "Invalid saved result".into()));
         }
-        let mut snapshot = self.snapshot();
+        let mut snapshot = self.snapshot_for(&actor.conversation_id);
         for provider in &mut snapshot.providers {
             provider.login_url = None;
             provider.account = None;
@@ -842,7 +858,7 @@ impl Host {
         } else {
             state.perform(&self.home, actor, &invocation.id, invocation.action)?
         };
-        state.check_space()?;
+        state.check_space_for(&actor.conversation_id)?;
         self.store
             .accept(&key, &intent, state, "saved", &value.to_string())?;
         self.schedule = true;

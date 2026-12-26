@@ -43,8 +43,6 @@ const SECTIONS: &[&str] = &[
     "tasks",
     "projects",
     "github",
-    "browser",
-    "terminal",
     "models",
     "library",
     "skills",
@@ -52,19 +50,14 @@ const SECTIONS: &[&str] = &[
     "usage",
     "preferences",
     "appearance",
+    "instructions",
     "notifications",
     "menuBar",
     "tools",
 ];
-const TOOLS: &[&str] = &["github", "terminal", "browser"];
+const TOOLS: &[&str] = &["github"];
 
 const OPERATIONS: &[Operation] = &[
-    op(
-        "review_history",
-        "",
-        "Open private history management. History stays in the app.",
-        Mac,
-    ),
     op(
         "review_connection",
         "provider",
@@ -127,7 +120,7 @@ const OPERATIONS: &[Operation] = &[
     ),
     op("recenter_graph", "", "Recenter the graph.", Mac),
     op("restore_menu_bar", "", "Restore the menu bar item.", Mac),
-    op("open_tool", "tool", "Open this tool in the app.", Mac),
+    op("open_tool", "tool", "Open GitHub in the app.", Mac),
     op(
         "set_background",
         "enabled",
@@ -137,7 +130,7 @@ const OPERATIONS: &[Operation] = &[
     op(
         "github_sign_in",
         "",
-        "Open GitHub sign-in. Check account and permissions in the app.",
+        "Open GitHub settings to choose a host and account. Review permissions before signing in.",
         Mac,
     ),
     op(
@@ -239,7 +232,7 @@ const OPERATIONS: &[Operation] = &[
     op(
         "save_concurrency",
         "expected limit",
-        "Change the active turn limit. Concurrent work may increase usage.",
+        "Change how many background agents can work at once. More agents may increase usage.",
         Settings,
     ),
     op(
@@ -454,8 +447,12 @@ pub(super) fn current_conversation_binding(
         return None;
     }
     let chat = state.chats.get(args.get("conversation_id")?.as_str()?)?;
-    let target = &state.chats[MAIN].agent.target;
-    let mut binding = json!({"request":[operation,args,target.home_id,target.generation,target.revision],
+    let target = &state
+        .chats
+        .get(state.session_of(&chat.agent.target.conversation_id)?)?
+        .agent
+        .target;
+    let mut binding = json!({"request":[operation,args,target.lease_id(),target.generation,target.revision],
         "conversation": digest(&chat.agent.target)});
     if operation == "cancel" {
         binding["queue"] = json!(digest(&chat.queue));
@@ -501,9 +498,9 @@ pub(super) fn registration(name: &str) -> bool {
     matches!(name, "add_mcp" | "library_add_local")
 }
 
-pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
-    let mut view = json!({"revision":config.revision,"schema":config.schema,
-    "permissions":{"scope":if caller.worker(){"preferences"}else{"workspace"},
+pub(super) fn discover(config: &Configuration, caller: &Caller, session: &str) -> Value {
+    let mut view = json!({"revision":config.revision,"schema":active_preferences(&config.schema),
+    "permissions":{"scope":if caller.worker(session){"preferences"}else{"workspace"},
         "native_only":["application.*","credentials","billing consent","approvals"],
         "approval":if *caller==Caller::Cli{"all edits"}else{"sensitive preferences and all host operations"}},
     "actions":{
@@ -514,7 +511,7 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
         "preview":"Pass operation and arguments. Use set/reset/undo or one of the write operations.",
         "validate":"Same parameters as preview. No write or approval.",
     }});
-    if !caller.worker() || config.worker_mcp() {
+    if !caller.worker(session) || config.worker_mcp() {
         view["actions"]["inspect"] =
             json!("Pass operation from inspections and optional arguments.");
         view["actions"]["invoke"] = json!(
@@ -526,7 +523,7 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
         view["operations"] = json!(
             OPERATIONS
                 .iter()
-                .filter(|op| caller.can_propose(config, op.name))
+                .filter(|op| caller.can_propose(config, session, op.name))
                 .map(|op| json!({"operation":op.name,
             "fields":op.fields.split_whitespace().collect::<Vec<_>>(),"summary":op.summary}))
                 .collect::<Vec<_>>()
@@ -544,7 +541,7 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
             "permission":["read_only","workspace_edit","full_access"], "member":"boolean","limit":"integer",
             "ids":"Use the exact registered project/group IDs, revisions and update bindings from inspect."
         });
-        if caller.worker() {
+        if caller.worker(session) {
             view["permissions"]["scope"] = json!("preferences and reviewed MCP additions");
             view["inspections"] = json!({"library_preview_local":"server"});
             view["parameters"] = json!({
@@ -557,7 +554,35 @@ pub(super) fn discover(config: &Configuration, caller: &Caller) -> Value {
     view
 }
 
-pub(super) fn handoff(state: &State, name: &str, args: &Values) -> Result<bool, String> {
+// Reject unknown and foreign conversation IDs before inspecting assignment
+// state. Even an unavailable lifecycle action can reveal another task's queue.
+fn check_scope(state: &State, session: &str, args: &Values) -> Result<(), String> {
+    let foreign = |cid: &str| state.session_of(cid) != Some(session);
+    let choices = args
+        .get("choices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    if args
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .is_some_and(foreign)
+        || choices
+            .filter_map(|choice| choice["conversation_id"].as_str())
+            .any(foreign)
+    {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
+pub(super) fn handoff(
+    state: &State,
+    session: &str,
+    name: &str,
+    args: &Values,
+) -> Result<bool, String> {
+    check_scope(state, session, args)?;
     let op = operation(name)?;
     if !matches!(op.route, Mac) {
         return Ok(false);
@@ -605,10 +630,27 @@ impl Host {
         name: &str,
         args: &Values,
     ) -> Result<(Request, String, Vec<Value>), String> {
+        self.effect_for(self.store.state().selected_session(), id, name, args)
+    }
+
+    pub(super) fn effect_for(
+        &self,
+        session: &str,
+        id: &str,
+        name: &str,
+        args: &Values,
+    ) -> Result<(Request, String, Vec<Value>), String> {
         let op = operation(name)?;
         check_fields(op.fields, args)?;
         let state = self.store.state();
-        let target = state.chats[MAIN].agent.target.clone();
+        check_scope(state, session, args)?;
+        let target = state
+            .chats
+            .get(session)
+            .ok_or(CHANGED)?
+            .agent
+            .target
+            .clone();
         let mut input = json!(args);
         let encoded = input.to_string();
         let invalid_input = "Use a smaller request without credentials.";
@@ -618,7 +660,7 @@ impl Host {
             return Err(invalid_input.into());
         }
         let mut binding =
-            json!({"request":[name,args,target.home_id,target.generation,target.revision]});
+            json!({"request":[name,args,target.lease_id(),target.generation,target.revision]});
         let invalid = "Check the argument types and required fields in discover.";
         let command = match op.route {
             Settings => {
@@ -633,7 +675,13 @@ impl Host {
                     input["choice"] = choice.clone();
                 }
                 input["kind"] = json!(name);
-                let action: SettingsAction = serde_json::from_value(input).map_err(|_| invalid)?;
+                let action: SettingsAction = serde_json::from_value(input).map_err(|_| {
+                    if name == "save_concurrency" {
+                        INVALID_CONCURRENCY
+                    } else {
+                        invalid
+                    }
+                })?;
                 match &action {
                     // Only decoded skill instructions can contain documentation
                     // references. Use the editor's scanner on the original text,
@@ -664,7 +712,7 @@ impl Host {
                         return Err(CHANGED.into());
                     }
                     SettingsAction::SaveConcurrency { expected, .. }
-                        if usize::from(*expected) != state.tree.concurrency() =>
+                        if *expected != state.tree.concurrency() =>
                     {
                         return Err(CHANGED.into());
                     }
@@ -800,10 +848,11 @@ impl Host {
     pub(super) fn inspect_application(
         &self,
         caller: &Caller,
+        session: &str,
         name: &str,
         args: &Values,
     ) -> Result<Value, String> {
-        if caller.worker() {
+        if caller.worker(session) {
             return Err(FORBIDDEN.into());
         }
         let state = self.store.state();
@@ -814,10 +863,7 @@ impl Host {
         check_fields(fields, args)?;
         match name {
             "permissions" => Ok(json!({"permission":state.default_permission})),
-            "concurrency" => Ok(
-                json!({"limit":state.tree.concurrency(),"active":state.tree.active(),
-                "min":MIN_ACTIVE_TURNS,"max":MAX_ACTIVE_TURNS}),
-            ),
+            "concurrency" => Ok(state.concurrency_settings()),
             "diagnostics" => {
                 let selection = args.get("provider").map(provider_key).transpose()?;
                 let mut rows = vec![];
@@ -865,7 +911,7 @@ impl Host {
                 "groups":state.projects.groups()}),
             ),
             "agents" => Ok(
-                json!({"agents":self.snapshot().agents.into_iter().map(|agent|json!({"id":agent.target.conversation_id,
+                json!({"agents":self.snapshot_for(session).agents.into_iter().map(|agent|json!({"id":agent.target.conversation_id,
                 "provider":agent.provider,"model":agent.requested_model,"role":agent.role,"state":agent.state,
                 "name":agent.name,"graph_hidden":agent.graph_hidden,"archived":agent.archived,"parent_delivered":agent.parent_delivered,
                 "retirement_blocker":agent.retirement_blocker,"completion_blocker":agent.completion_blocker,"cancellation_blocker":agent.cancellation_blocker,
@@ -913,7 +959,7 @@ pub(super) fn inspection_command(
         }
         _ => {}
     }
-    if target.conversation_id != MAIN {
+    if !target.is_main() {
         if !matches!(&action, SettingsAction::LibraryPreviewLocal { .. }) {
             return Err(FORBIDDEN.into());
         }

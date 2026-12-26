@@ -1,14 +1,38 @@
 import SwiftUI
 import HostBridge
 
+struct ProviderSupportTools: View {
+    let workspace: Workspace
+
+    var body: some View {
+        if !workspace.demo {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(ChatHarness.allCases) { provider in
+                    Divider()
+                    HStack(alignment: .top, spacing: 7) {
+                        ProviderMark(provider: provider).frame(height: 26)
+                        ProviderDiagnosticsView(connections: workspace.providerConnections, provider: provider,
+                                                title: provider.settingsName + " diagnostics")
+                    }
+                    .padding(.vertical, 12)
+                    .frame(minHeight: SettingsLayout.rowHeight)
+                    .settingsTarget("tools.provider." + provider.rawValue)
+                }
+            }
+        }
+    }
+}
+
 struct ProviderDiagnosticsView: View {
     @ObservedObject var connections: ProviderConnections
     let provider: ChatHarness
+    var title = "Provider diagnostics"
 
     var body: some View {
-        AstraDisclosure("Provider diagnostics") {
+        AstraDisclosure(title) {
             DiagnosticsPanel(connections: connections, provider: provider)
-                .id([provider.rawValue, connections.host?.snapshot?.ownerID, connections.diagnosticsAccount(provider),
+                .id([provider.rawValue, connections.host?.snapshot?.ownerID, connections.host?.snapshot?.main?.id,
+                     connections.diagnosticsAccount(provider),
                      connections.info(provider)?.version, connections.info(provider)?.authSource,
                      connections.info(provider)?.executionHold?.installationHold == true ? "held" : nil])
         }
@@ -39,7 +63,7 @@ private struct DiagnosticsPanel: View {
 
     private var info: NativeProviderInfo? { connections.info(provider) }
     private var available: Bool {
-        connections.host?.isReady == true && connections.active == nil && !connections.changingPlan &&
+        connections.host?.hasLiveSnapshot == true && connections.active == nil && !connections.changingPlan &&
         !connections.signingOut && connections.pendingSignOut == nil && connections.refreshingUsage == nil
     }
 
@@ -50,7 +74,7 @@ private struct DiagnosticsPanel: View {
                                             inventory: inventory, now: context.date)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        if working { ProgressView().controlSize(.small) }
+                        AstraRefreshIndicator(refreshing: working, label: "Checking provider")
                         Text(health.readiness).fontWeight(.semibold)
                             .accessibilityIdentifier("diagnostics-readiness-" + provider.rawValue)
                         Spacer()
@@ -64,12 +88,12 @@ private struct DiagnosticsPanel: View {
                                     .disabled(!canRun(check))
                             }
                         }
-                        .fixedSize()
+                        .font(.astra(.callout)).fixedSize()
                         .disabled(working || !available)
                         .accessibilityIdentifier("diagnostics-check-" + provider.rawValue)
                     }
                     Text("Checks never submit a prompt. Profile verification also checks initialization, account details and models.")
-                        .foregroundStyle(AstraStyle.muted).font(.caption)
+                        .foregroundStyle(AstraStyle.muted).font(.astra(.caption))
                     if let notice { Text(verbatim: notice).textSelection(.enabled) }
                     summary(health)
                     if let result {
@@ -98,13 +122,13 @@ private struct DiagnosticsPanel: View {
                         Spacer()
                         if let result {
                             Text("Checked " + ProviderDiagnostics.date(result.checkedAtMs))
-                                .font(.caption).foregroundStyle(AstraStyle.muted)
+                                .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
                         }
                     }
                 }
             }
         }
-        .font(.callout)
+        .font(.astra(.callout))
         .padding(10)
         .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
         .task { await refresh() }
@@ -165,14 +189,14 @@ private struct DiagnosticsPanel: View {
                  failure.safeCategory.replacingOccurrences(of: "_", with: " "))
             Text(verbatim: failure.recommendation).textSelection(.enabled)
             if failure.safeOperation == "execution" || failure.safeOperation == "recovery" {
-                Text("Review pending work before retrying.").font(.caption).foregroundStyle(AstraStyle.muted)
+                Text("Review pending work before retrying.").font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
             } else {
                 Text(failure.retryable ? "You can retry this check." : "Resolve the issue before retrying.")
-                    .font(.caption).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
             }
             AstraDisclosure("Technical details") {
                 Text(verbatim: failure.technicalDetails.joined(separator: "\n"))
-                    .font(.caption.monospaced()).textSelection(.enabled)
+                    .font(.astra(.caption)).textSelection(.enabled)
             }
         }
     }
@@ -211,9 +235,9 @@ private struct DiagnosticsPanel: View {
         guard connections.recovering != provider, info?.executionHold?.installationHold != true else { return false }
         switch check {
         case .recovery: return true
-        case .usage: return connections.canRefreshUsage(provider)
+        case .usage: return connections.showsRefreshUsage(provider)
         case .tools: return info?.state == "connected" && info?.account != nil
-        default: return connections.reviewAccount(provider) != nil || info?.canPreview == true
+        default: return connections.displayedAccount(provider) != nil || info?.canPreview == true
         }
     }
 
@@ -224,6 +248,11 @@ private struct DiagnosticsPanel: View {
         working = true
         notice = nil
         defer { working = false }
+        guard await host.readySnapshot(for: target) != nil, original == info, available,
+              check.map(canRun) != false else {
+            notice = "Review the current provider connection and try again."
+            return
+        }
         if let check {
             switch check {
             case .recovery: break
@@ -257,14 +286,14 @@ private struct DiagnosticsPanel: View {
         guard !Task.isCancelled, host.snapshot?.main?.target == target, original.account == info?.account else { return }
         do {
             let report = try await ProviderDiagnostics.read(host: host, target: target, provider: provider)
-            guard !Task.isCancelled, original.account == info?.account else { return }
+            guard !Task.isCancelled, host.snapshot?.main?.target == target, original.account == info?.account else { return }
             result = report
             if check == .recovery { notice = report.recovery }
             else if notice == nil, let check {
                 notice = feedback(check)
             }
             let catalog = try? await LibraryCatalog.read(host: host, target: target, projectID: nil)
-            guard !Task.isCancelled, original.account == info?.account else { return }
+            guard !Task.isCancelled, host.snapshot?.main?.target == target, original.account == info?.account else { return }
             inventory = catalog.flatMap { ProviderInventory($0, provider: provider) }
         } catch {
             notice = (error as? NativeHostError)?.message ?? "Couldn’t read provider diagnostics. Refresh to try again."
@@ -315,7 +344,7 @@ private struct DiagnosticCertificatePicker: View {
         .task(id: selected) {
             needsReview = await Task.detached(priority: .utility) { NativeCertificate.needsReview }.value
         }
-        .alert("Trust this certificate file?", isPresented: Binding(get: { pending != nil },
+        .astraAlert("Trust this certificate file?", isPresented: Binding(get: { pending != nil },
                 set: { if !$0 { pending = nil } }), presenting: pending) { url in
             Button("Trust certificate") { apply(url) }
             Button("Cancel", role: .cancel) {}

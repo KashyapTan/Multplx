@@ -2,7 +2,6 @@
 //! resolution cross the normal permission history boundary. Never turn a
 //! queued chat reply or a generic Allow into form data.
 use super::*;
-use crate::providers::policy::McpPolicy;
 use std::collections::VecDeque;
 
 pub(super) struct Prompt {
@@ -10,6 +9,7 @@ pub(super) struct Prompt {
     source: Option<Source>,
     fields: VecDeque<Field>,
     message: String,
+    review: Option<ReviewReason>,
     answers: Value,
     attempt: usize,
 }
@@ -314,7 +314,8 @@ fn decline(mcp: bool) -> Value {
 
 impl Prompt {
     fn new(adapter: &Adapter, id: &Value, p: &Value, mcp: bool) -> Option<Self> {
-        let (source, message, fields) = if mcp {
+        let policy = McpPolicy::for_config(&adapter.config);
+        let (source, message, fields, review) = if mcp {
             let server = display(&p["serverName"])?;
             if !matches!(
                 p["mode"].as_str(),
@@ -349,19 +350,17 @@ impl Prompt {
             let (item, call) = matching.next()?;
             // App-server provides no itemId here. Never guess which of two
             // concurrent calls to the same registration is requesting consent.
-            if matching.next().is_some() {
+            if matching.next().is_some() || !call.allows_prompt {
                 return None;
             }
             let tool = adapter.tools.get(item)?;
             if !visible(tool) {
                 return None;
             }
-            let policy = McpPolicy::for_config(&adapter.config);
-            let session_offer = policy.full() && call.session_offer(p, tool);
-            let reason = if fields.is_empty() {
-                "Codex requires confirmation"
+            let (review, session_offer) = if fields.is_empty() {
+                call.review(policy, p, tool)
             } else {
-                "Codex requires your input"
+                (Some(ReviewReason::Input), false)
             };
             (
                 Some(Source {
@@ -369,12 +368,9 @@ impl Prompt {
                     identity,
                     item: item.clone(),
                 }),
-                format!(
-                    "{} · {reason}\nMCP request from {tool}\n{}",
-                    policy.label(),
-                    display(&p["message"])?
-                ),
+                format!("MCP request from {tool}\n{}", display(&p["message"])?),
                 fields,
+                review,
             )
         } else {
             key(&p["itemId"]).ok()?;
@@ -390,7 +386,21 @@ impl Prompt {
             if fields.iter().any(|f| !names.insert(&f.name)) {
                 return None;
             }
-            (None, "Codex requests your input".into(), fields)
+            (None, String::new(), fields, Some(ReviewReason::Input))
+        };
+        let message = if source.as_ref().is_some_and(|s| s.session_offer) {
+            format!(
+                "{} · Multplx couldn’t verify the registration for automatic approval. Codex offers a choice of scope.\n{message}",
+                policy.label()
+            )
+        } else if let Some(reason) = review {
+            format!(
+                "{} · {}\n{message}",
+                policy.label(),
+                reason.summary("Codex")
+            )
+        } else {
+            message
         };
         if fields.iter().any(|f| message.len() + f.label.len() > 3900) {
             return None;
@@ -400,6 +410,7 @@ impl Prompt {
             source,
             fields,
             message,
+            review,
             answers: json!({}),
             attempt: 0,
         })
@@ -452,6 +463,13 @@ impl Adapter {
                 event(Event::Progress(INTERACTIVE_REFUSAL.into())),
             ]);
         };
+        if let Some(source) = &prompt.source {
+            let call = self.mcp_sources.get_mut(&source.item).ok_or(Error::Stale)?;
+            call.requested = true;
+            if prompt.review.is_none() {
+                return Ok(vec![reply(rpc, prompt.result())]);
+            }
+        }
         // One completion produces a decline and a resolution per outstanding
         // form, plus the closing Tool event. Reserve that space at intake.
         const MAX_FORMS_PER_CALL: usize = (crate::providers::driver::MAX_BATCH - 1) / 2;
@@ -505,8 +523,13 @@ impl Adapter {
         prompt.attempt += 1;
         let digest = Sha256::digest(prompt.rpc.to_string());
         let id = format!("{prefix}.{digest:x}.{}", prompt.attempt);
+        let reason = prompt.review.expect("only interactive requests are queued");
         self.requests.prompts.insert(id.clone(), prompt);
-        event(Event::Permission { id, summary })
+        event(Event::Permission {
+            id,
+            summary,
+            reason,
+        })
     }
 
     pub(in crate::providers::codex) fn answer_prompt(&mut self, id: &str, text: &str) -> Outputs {

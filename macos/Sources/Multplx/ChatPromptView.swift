@@ -24,7 +24,7 @@ struct ChatPromptView: View {
     private var currentRequest: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "\(agent.name) · \(agent.provider.capitalized) · Brief \(question.target.revision)")
-                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                .font(.astra(.caption, weight: .medium)).foregroundStyle(.secondary)
             PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
             if let reason = question.answerBlocker(for: agent) {
                 Text(verbatim: reason).foregroundStyle(.secondary).textSelection(.enabled)
@@ -35,10 +35,10 @@ struct ChatPromptView: View {
                 }
             } else if question.kind == "permission" {
                 OrbitInboxPermission(question: question, controller: controller)
-                    .disabled(!controller.canManageQueue(question.target))
+                    .disabled(!controller.canDisplayQueueManagement(question.target))
             } else if question.kind == "question" {
                 OrbitInboxReply(question: question, controller: controller)
-                    .disabled(!controller.canManageQueue(question.target))
+                    .disabled(!controller.canDisplayQueueManagement(question.target))
             }
         }
         .padding(14)
@@ -61,10 +61,10 @@ struct HistoricalChatRequest: View {
             AstraLabel(question.kind == "permission" ? "Unverified permission request" : "Unverified question",
                        icon: "circle-alert").foregroundStyle(.orange)
             Text(verbatim: "\(agent.name) · Brief \(target.revision) · Request \(question.id)")
-                .font(.caption.weight(.medium))
+                .font(.astra(.caption, weight: .medium))
             PermissionRequestText(text: question.text, review: CodexPermissionReview(question, provider: agent.provider))
             Text("This request is read-only. Its outcome is unknown.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.astra(.callout)).foregroundStyle(.secondary)
             AstraDisclosure("Original request details") {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                     identity("Workspace", target.homeID)
@@ -78,7 +78,7 @@ struct HistoricalChatRequest: View {
                     identity("Session", target.sessionID)
                     identity("Turn", target.turnID)
                 }
-                .font(.caption).padding(.vertical, 6)
+                .font(.astra(.caption)).padding(.vertical, 6)
             }
         }
         .padding(14)

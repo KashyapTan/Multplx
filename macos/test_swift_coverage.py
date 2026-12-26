@@ -133,6 +133,47 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.combine()
 
+    def test_companion_fixture_requires_every_signed_map_and_unions_all_lines(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            name = "Multplx/CompanionGitHubFixture.swift"
+            source = Path(tmp) / name
+            source.parent.mkdir()
+            source.write_text("#if MULTPLX_UI_TESTS\nfunc a() {}\nfunc b() {}\nfunc c() {}\n#endif\n")
+            _, sizes = coverage.inventory()
+            self.assertEqual(sizes, {name: 5})
+            self.sizes.update(sizes)
+            for suite in coverage.SUITES[1:]:
+                self.reports[suite]["files"][name] = {"hit": [], "miss": [2, 3, 4]}
+            self.reports["chat"]["files"][name] = {"hit": [2], "miss": [3]}
+            self.reports["workspace-2"]["files"][name] = {"hit": [3], "miss": [2]}
+            self.assertEqual(self.combine()[name], (2, 3))
+            for suite in coverage.SUITES[1:]:
+                files = self.reports[suite]["files"]
+                with self.subTest(suite=suite), patch.dict(files):
+                    del files[name]
+                    with self.assertRaisesRegex(ValueError, suite):
+                        self.combine()
+                    files[name] = {"hit": [], "miss": []}
+                    with self.assertRaisesRegex(ValueError, "invalid or empty"):
+                        self.combine()
+
+    def test_unit_requires_mixed_sources_and_unknown_ui_guards(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            folder = Path(tmp) / "Multplx"
+            folder.mkdir()
+            for filename, text in [
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS\na()\n#else\nb()\n#endif"),
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS || DEBUG\na()\n#endif"),
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS\na()\n#endif\nb()"),
+                ("Other.swift", "#if MULTPLX_UI_TESTS\na()\n#endif"),
+            ]:
+                with self.subTest(filename=filename, text=text):
+                    (folder / filename).write_text(text)
+                    name = "Multplx/" + filename
+                    sizes = {**self.sizes, name: len(text.splitlines())}
+                    with self.assertRaisesRegex(ValueError, "unit: missing"):
+                        coverage.validate(self.reports["unit"], "unit", "revision", sizes)
+
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(
             coverage, "inventory", return_value=("revision", {"View.swift": 30_000})
@@ -189,6 +230,14 @@ class SwiftProgressTests(unittest.TestCase):
             with patch.object(monitor, "__file__", str(root / "monitor.py")):
                 data = summary()
             self.assertEqual((data["failed"], len(data["failed_methods"])), (20, 10))
+            long_name = "Long" * 56 + ".swift"
+            (folder / long_name).write_text("func test() {}\n" * 8)
+            (root / "swiftpm-locations.json").write_text(json.dumps(
+                [[f"MultplxTests/{long_name}", line, 1] for line in range(1, 9)]))
+            with patch.object(monitor, "__file__", str(root / "monitor.py")):
+                bounded = summary()
+            self.assertEqual(bounded["failed_methods"], data["failed_methods"])
+            self.assertTrue(0 < len(bounded["issue_locations"]) < 8)
 
     def test_combined_and_split_streams_only_report_source_names(self):
         record = json.dumps({"kind": "event", "payload": {
@@ -279,7 +328,16 @@ class SwiftProgressTests(unittest.TestCase):
                         "fileID": "MultplxTests/Reader.swift", "filePath": "/private", "line": line, "column": 6}}
                 }}) + "\n" for line in [1, *range(1, 13)]) + "{")
                 with patch.object(monitor, "__file__", str(root / "monitor.py")), redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(monitor.result_status(command, 9, "private", root), 9)
+                    with patch.dict(monitor.os.environ, GITHUB_ACTIONS="true", RUNNER_TEMP=str(root)):
+                        self.assertEqual(monitor.result_status(command, 9, "private", root), 9)
+                    monitor.failure_artifact(root)
+                    artifact = (root / "swiftpm-failure.json").read_text()
+                    self.assertNotIn("private", artifact)
+                    self.assertNotIn("private", (root / "swiftpm-locations.json").read_text())
+                    self.assertEqual(json.loads(artifact), {
+                        "xunit": "failed", "cases": 1, "failed": 1, "skipped": 0, "failed_methods": [],
+                        "issue_locations": [{"file": "macos/Tests/MultplxTests/Reader.swift",
+                                             "line": n, "column": 6} for n in range(1, 9)]})
                 self.assertEqual(output.getvalue().splitlines(), [
                     "::error::SwiftPM status=9 xunit=failed cases=1 runStarted=0 runEnded=0 "
                     "testStarted=0 testEnded=0 issueRecorded=13",
@@ -293,6 +351,86 @@ class SwiftProgressTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(monitor.result_status(command, 0, "private", root), 0)
                     self.assertEqual(output.getvalue(), "")
+
+    def test_failure_artifact_rechecks_runner_coordinates_and_ignores_invalid_handoffs(self):
+        with TemporaryDirectory() as tmp, patch.object(monitor, "__file__", str(Path(tmp) / "monitor.py")):
+            root = Path(tmp)
+            source = root / "Tests/HostBridgeTests/Bridge.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text("func test() {}\n")
+            source.with_name("Alias.swift").symlink_to(source)
+            handoff = root / "swiftpm-locations.json"
+            artifact = root / "swiftpm-failure.json"
+
+            def summary():
+                monitor.failure_artifact(root)
+                data = json.loads(artifact.read_text())
+                artifact.unlink()
+                return data
+
+            baseline = summary()
+            file_id = "HostBridgeTests/Bridge.swift"
+            row = [file_id, 1, 3]
+            for data in (b"{", b"\xff", b"[" * 2000, b" " * 4096 + json.dumps([row]).encode(),
+                         json.dumps([row] * 9).encode(), b'{"messages":"private"}'):
+                handoff.write_bytes(data)
+                self.assertEqual(summary(), baseline)
+            handoff.write_text(json.dumps([row, row, ["HostBridgeTests/Alias.swift", 1, 1],
+                                           ["../private", 1, 1], [file_id, 1, True], [file_id, 2, 1],
+                                           [file_id, 1, 3, "private"], {"file": "private"}]))
+            self.assertEqual(summary(), dict(baseline, issue_locations=[
+                {"file": "macos/Tests/HostBridgeTests/Bridge.swift", "line": 1, "column": 3}]))
+            saved = root / "other"
+            handoff.rename(saved)
+            handoff.symlink_to(saved)
+            self.assertEqual(summary(), baseline)
+
+    def test_failure_artifact_rejects_non_failures_and_keeps_existing_handoff(self):
+        with TemporaryDirectory() as tmp, patch.object(monitor, "__file__", str(Path(tmp) / "monitor.py")):
+            root = Path(tmp)
+            source = root / "Tests/PowerLeaseTests/Lease.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text("func test() {}\n")
+            handoff = root / "swiftpm-locations.json"
+            command = ["--xunit-output", str(root / "swift.xml")]
+            issue = dict(isKnown=False, sourceLocation=dict(fileID="PowerLeaseTests/Lease.swift", line=1, column=3))
+            stream = root / "events.jsonl"
+            with redirect_stdout(io.StringIO()), patch.dict(
+                    monitor.os.environ, GITHUB_ACTIONS="true", RUNNER_TEMP=str(root)):
+                for item in (dict(issue, isKnown=True), dict(issue, severity="warning"), dict(issue, isFailure=False),
+                             issue):
+                    stream.write_text(json.dumps({"kind": "event", "payload": {"kind": "issueRecorded",
+                                                  "issue": item, "message": "private"}}))
+                    self.assertEqual(monitor.result_status(command, 17, "private", root), 17)
+                    if item != issue:
+                        self.assertFalse(handoff.exists())
+                self.assertEqual(json.loads(handoff.read_text()), [["PowerLeaseTests/Lease.swift", 1, 3]])
+                handoff.write_text("private")
+                self.assertEqual(monitor.result_status(command, 17, "private", root), 17)
+                self.assertEqual(handoff.read_text(), "private")
+
+    def test_only_actions_swift_report_can_leave_coordinates(self):
+        with TemporaryDirectory() as tmp, patch.object(monitor, "__file__", str(Path(tmp) / "monitor.py")):
+            root = Path(tmp)
+            source = root / "Tests/MultplxTests/Example.swift"
+            source.parent.mkdir(parents=True)
+            source.write_text("func test() {}\n")
+            issue = dict(isKnown=False, sourceLocation=dict(fileID="MultplxTests/Example.swift", line=1, column=1))
+            (root / "events.jsonl").write_text(json.dumps({
+                "kind": "event", "payload": {"kind": "issueRecorded", "issue": issue}}))
+            report = root / "swift.xml"
+            relative = Path(monitor.os.path.relpath(root))
+            for actions, runner, path in (("true", None, report), ("false", root, report),
+                                          ("true", root / "other", report), ("true", root, root / "local.xml"),
+                                          ("true", relative, relative / "swift.xml")):
+                env = {"GITHUB_ACTIONS": actions}
+                if runner is not None:
+                    env["RUNNER_TEMP"] = str(runner)
+                with self.subTest(env=env, path=path), redirect_stdout(io.StringIO()), \
+                        patch.dict(monitor.os.environ, env, clear=True):
+                    command = ["--xunit-output", str(path)]
+                    self.assertEqual(monitor.result_status(command, 4, "private", root), 4)
+                    self.assertFalse((root / "swiftpm-locations.json").exists())
 
     def test_issue_location_requires_real_test_source_and_valid_coordinates(self):
         with TemporaryDirectory() as tmp, patch.object(monitor, "__file__", str(Path(tmp) / "monitor.py")):

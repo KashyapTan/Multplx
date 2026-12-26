@@ -22,6 +22,20 @@ final class CompanionGitHubReader {
     private let cli: (GitHubSite) throws -> GitHubCLI
     private let bundledClient: String?
     private(set) var cliExecutable: URL?
+    private(set) var accounts: [GitHubCLIAccount] = []
+    private(set) var accountScan: Task<Void, Never>?
+    @ObservationIgnored private var changingIdentity = false
+    private var scanPending = false
+    var checkingAccounts: Bool { accountScan != nil || scanPending }
+    @ObservationIgnored private var session = UUID()
+    private(set) var scanIssue: GitHubError?
+    var cliMissing: Bool { scanIssue == .cliMissing }
+    private(set) var accountIssues: [String: GitHubError] = [:]
+    private(set) var connecting: GitHubCLIAccount?
+    // gh has one active login per host. Keep only confirmed identities and
+    // their allowlists in memory when the foreground reader changes hosts.
+    private var connected: [GitHubSite: Connection] = [:]
+    private var permissions: [GitHubAccount: Set<GitHubRepository>] = [:]
     private(set) var access: GitHubAccess?
     private(set) var allowed = Set<GitHubRepository>()
     private(set) var checkingAccess = false
@@ -72,22 +86,206 @@ final class CompanionGitHubReader {
         cache.values.first { $0.key.account == connection?.account && $0.key.pull == pull }
     }
 
-    private func start(_ work: @escaping @MainActor () async throws -> Void) {
+    func connectedAccount(for row: GitHubCLIAccount) -> Connection? {
+        guard let saved = connected[row.site], row.active,
+              saved.identity.user.login.lowercased() == row.login.lowercased() else { return nil }
+        return saved
+    }
+
+    func prepareManualSignIn() {
+        guard !busy, let current = connection, current.account.registration.usesCLI else { return }
+        permissions[current.account] = allowed
+        clearDetails()
+        selected = nil
+        connection = nil
+        api = nil
+        issue = nil
+    }
+
+    private func markCLIMissing() {
+        scanIssue = .cliMissing
+        accounts = []
+        if connection?.account.registration.usesCLI == true {
+            stale.formUnion(cache.keys.map(\.pull))
+        }
+    }
+
+    func refreshAccounts() {
+        // Status has its own read-only command and can overlap a widget read.
+        // Only a change of foreground identity makes a pending result unsafe.
+        if changingIdentity {
+            scanPending = true
+            return
+        }
+        guard accountScan == nil else { return }
+        scanPending = false
+        accountScan = Task {
+            defer { if !Task.isCancelled { accountScan = nil } }
+            do {
+                // The executable is shared. Status intentionally has no hostname filter.
+                let command = try cli(GitHubSite(GitHubSite.Kind.cloud.rawValue))
+                let rows = try await command.accounts()
+                try Task.checkCancellation()
+                scanIssue = nil
+                if issue == .cliMissing { issue = nil }
+                accounts = rows
+                accountIssues = accountIssues.filter { key, _ in rows.contains { $0.id == key } }
+                for (site, saved) in connected {
+                    let row = rows.first { $0.site == site && $0.active }
+                    if let row, row.state == .success, connectedAccount(for: row) == saved { continue }
+                    if let row, row.state == .timeout, connectedAccount(for: row) == saved {
+                        if saved == connection { stale.formUnion(cache.keys.map(\.pull)); issue = .offline }
+                        continue
+                    }
+                    // A concurrent CLI read can no longer represent the
+                    // selected identity. Fence late replies and failures.
+                    if saved == connection, busy { stopOperation() }
+                    invalidate(saved)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                let failure = error as? GitHubError ?? .cliStatus
+                if failure == .cliMissing { markCLIMissing() }
+                else { scanIssue = failure }
+            }
+        }
+    }
+
+    private func invalidate(_ saved: Connection) {
+        connected[saved.account.registration.site] = nil
+        permissions[saved.account] = nil
+        if connection == saved {
+            clearDetails()
+            selected = nil
+            connection = nil
+            api = nil
+            cliExecutable = nil
+            issue = .signIn
+        }
+    }
+
+    /// Publish an explicitly verified CLI identity immediately. Discovery may
+    /// be unsupported or spend time checking unrelated, unreachable hosts.
+    private func remember(_ verified: Connection) {
+        let site = verified.account.registration.site
+        let row = GitHubCLIAccount(site: site, login: verified.identity.user.login, active: true, state: .success)
+        if let previous = connected[site], previous != verified { invalidate(previous) }
+        connected[site] = verified
+        accountIssues[row.id] = nil
+        if !accounts.contains(row) {
+            for index in accounts.indices where accounts[index].site == site {
+                accounts[index].active = false
+            }
+            if let index = accounts.firstIndex(where: { $0.id == row.id }) { accounts[index] = row }
+            else { accounts.append(row) }
+        }
+    }
+
+    /// Connect is explicit consent to list repositories for the displayed
+    /// identity. Selecting a different host must not switch that host's login.
+    func connect(_ row: GitHubCLIAccount, switchCLI: Bool = false) {
+        guard !busy, removal == nil, candidate == nil, connection?.account.registration.usesCLI != false,
+              accounts.contains(row), row.active != switchCLI, row.state == .success else { return }
+        connecting = row
+        let previousIssue = issue
+        start(changesIdentity: true, refreshAccountsAfter: switchCLI) { [self] in
+            let client: GitHubAPI
+            let identity: GitHubAPI.Identity
+            let command: GitHubCLI
+            let previous = connected[row.site]
+            let expected = connectedAccount(for: row)
+            do {
+                command = try cli(row.site)
+                guard command.site == row.site else { throw GitHubError.configuration }
+                if switchCLI { try await command.activate(row) }
+                client = GitHubAPI(.init(cli: row.site), transport: command)
+                identity = try await client.verify(nil, expected: expected?.account)
+                guard identity.user.login.lowercased() == row.login.lowercased() else { throw GitHubError.signIn }
+                try Task.checkCancellation()
+            } catch {
+                // A failed check of a different host must never clear the
+                // foreground account, its watches, or its selected repositories.
+                guard !Task.isCancelled else { return }
+                let failure = error as? GitHubError ?? .cliStatus
+                issue = previousIssue
+                if failure == .cliMissing {
+                    markCLIMissing()
+                    return
+                }
+                accountIssues[row.id] = failure
+                if failure == .signIn { scanPending = true }
+                if let previous, switchCLI || failure == .signIn { invalidate(previous) }
+                return
+            }
+            let account = GitHubAccount(registration: client.registration, id: identity.user.id)
+            let verified = Connection(account: account, identity: identity)
+            remember(verified)
+            if let current = connection, current != verified {
+                permissions[current.account] = allowed
+                clearDetails()
+                selected = nil
+            }
+            if let selected, selected.site != row.site { self.selected = nil }
+            issue = nil
+            connection = verified
+            api = client
+            cliExecutable = command.executable
+            try await loadAccess(verified, client)
+        }
+    }
+
+    private func finishOperation() {
+        operation = nil
+        device = nil
+        refreshing = nil
+        checkingAccess = false
+        connecting = nil
+        changingIdentity = false
+        if scanPending { refreshAccounts() }
+    }
+
+    private func stopOperation() {
+        epoch = UUID()
+        operation?.cancel()
+        finishOperation()
+    }
+
+    private func start(changesIdentity: Bool = false, refreshAccountsAfter: Bool = false, pullSession: UUID? = nil,
+                       _ work: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
+        changingIdentity = changesIdentity
+        if changesIdentity, let scan = accountScan {
+            scan.cancel()
+            accountScan = nil
+            scanPending = true
+        }
+        if refreshAccountsAfter { scanPending = true }
         issue = nil
         let current = epoch
         operation = Task {
-            defer {
-                if epoch == current { operation = nil; device = nil; refreshing = nil; checkingAccess = false }
-            }
+            guard epoch == current else { return }
+            defer { if epoch == current { finishOperation() } }
             do { try await work() }
             catch {
                 guard epoch == current else { return }
                 let failure = error as? GitHubError ?? .invalid
+                if let pullSession, session != pullSession, failure != .signIn && failure != .privileges {
+                    // A late PR failure belongs to the old conversation.
+                    // Revoked credentials, however, affect the whole workspace.
+                    return
+                }
                 issue = failure
                 switch failure {
+                case .cliMissing:
+                    markCLIMissing()
                 case .signIn, .privileges:
                     clearDetails()
+                    if connection?.account.registration.usesCLI == true {
+                        selected = nil
+                        accountScan?.cancel()
+                        accountScan = nil
+                        scanPending = true
+                    }
                     candidate = nil
                     pendingTokens = nil
                     if let account = connection?.account {
@@ -113,7 +311,7 @@ final class CompanionGitHubReader {
         guard !busy, connection == nil, removal == nil, candidate == nil else { return }
         cliExecutable = nil
         if registration.usesCLI {
-            start { [self] in
+            start(changesIdentity: true, refreshAccountsAfter: login) { [self] in
                 let command = try cli(registration.site)
                 guard command.site == registration.site else { throw GitHubError.configuration }
                 cliExecutable = command.executable
@@ -158,7 +356,7 @@ final class CompanionGitHubReader {
 
     func confirm(discoverAccess: Bool = false) {
         guard !busy, let candidate, let api else { return }
-        start { [self] in
+        start(changesIdentity: candidate.account.registration.usesCLI) { [self] in
             if candidate.account.registration.usesCLI {
                 guard try await api.verify(nil, expected: candidate.account) == candidate.identity else {
                     throw GitHubError.signIn
@@ -170,6 +368,7 @@ final class CompanionGitHubReader {
                 defaults.set(String(candidate.account.id), forKey: index(candidate.account.registration))
             }
             try Task.checkCancellation()
+            if candidate.account.registration.usesCLI { remember(candidate) }
             connection = candidate
             self.candidate = nil
             pendingTokens = nil
@@ -189,6 +388,9 @@ final class CompanionGitHubReader {
         try Task.checkCancellation()
         guard self.connection == connection else { return }
         for repo in allowed.subtracting(result.repositories) { allow(repo, enabled: false) }
+        if let restored = permissions.removeValue(forKey: connection.account) {
+            allowed = restored.intersection(result.repositories)
+        }
         access = result
     }
 
@@ -200,13 +402,20 @@ final class CompanionGitHubReader {
         } else {
             allowed.remove(repository)
             if discovery?.repository == repository { discovery = nil }
+            if selected?.site == repository.site && selected?.repo == repository.name { selected = nil }
+            if notified?.pull.repo == repository.name { notified = nil }
+            watches = watches.filter { $0.key.repo != repository.name }
             for key in Array(cache.keys) where key.pull.repo == repository.name { discard(key.pull) }
+            publish()
         }
     }
 
     private func accessToken(_ account: GitHubAccount, _ api: GitHubAPI, repo: String? = nil) async throws -> String? {
         if account.registration.usesCLI {
-            if let repo, !allowed.contains(where: { $0.name == repo }) { throw GitHubError.selection }
+            guard connection?.account == account else { throw GitHubError.signIn }
+            if let repo, !allowed.contains(where: { $0.site == account.registration.site && $0.name == repo }) {
+                throw GitHubError.selection
+            }
             return nil
         }
         return try await credentials(account, api).access
@@ -226,6 +435,19 @@ final class CompanionGitHubReader {
     private func clearDetails() {
         access = nil
         allowed.removeAll()
+        clearPulls()
+    }
+
+    /// GitHub authorization belongs to the workspace. PR references,
+    /// observations and notification targets belong to the conversation.
+    func sessionChanged() {
+        session = UUID()
+        refreshing = nil
+        selected = nil
+        clearPulls()
+    }
+
+    private func clearPulls() {
         discovery = nil
         cache.removeAll()
         stale.removeAll()
@@ -236,11 +458,8 @@ final class CompanionGitHubReader {
 
     func cancel() {
         guard connection == nil, removal == nil, !(candidate != nil && busy) else { return }
-        epoch = UUID()
-        operation?.cancel()
-        operation = nil
+        stopOperation()
         cliExecutable = nil
-        device = nil
         candidate = nil
         pendingTokens = nil
         api = nil
@@ -249,14 +468,10 @@ final class CompanionGitHubReader {
 
     func disconnect() {
         guard let account = connection?.account ?? removal else { return }
-        epoch = UUID()
-        operation?.cancel()
-        operation = nil
+        stopOperation()
         connection = nil
         cliExecutable = nil
         removal = account
-        refreshing = nil
-        checkingAccess = false
         clearDetails()
         api = nil
         selected = nil
@@ -265,6 +480,8 @@ final class CompanionGitHubReader {
 
     private func forget(_ account: GitHubAccount) async throws {
         if account.registration.usesCLI {
+            connected[account.registration.site] = nil
+            permissions[account] = nil
             removal = nil
             return
         }
@@ -287,13 +504,15 @@ final class CompanionGitHubReader {
     /// verification, serialized rotation and disconnect fencing of PR refresh.
     func discover(_ repository: GitHubRepository) {
         guard !busy, let connection, let api, repository.site == connection.account.registration.site else { return }
-        discovery = nil
-        start { [self] in
+        if discovery?.repository != repository { discovery = nil }
+        let requestedSession = session
+        start(pullSession: requestedSession) { [self] in
             let token = try await accessToken(connection.account, api, repo: repository.name)
             let result = try await api.openPulls(repository, account: connection.account,
                                                  identity: connection.identity, token: token)
             try Task.checkCancellation()
-            guard self.connection == connection else { return }
+            guard session == requestedSession, self.connection == connection, result.account == connection.account,
+                  !connection.account.registration.usesCLI || allowed.contains(repository) else { return }
             discovery = result
         }
     }
@@ -301,10 +520,15 @@ final class CompanionGitHubReader {
     func refresh(_ pull: GitHubPull) {
         guard !busy, let connection, let api, connection.account.registration.site == pull.site else { return }
         refreshing = pull
-        start { [self] in
+        let requestedSession = session
+        start(pullSession: requestedSession) { [self] in
             let token = try await accessToken(connection.account, api, repo: pull.repo)
             let result = try await api.read(pull, account: connection.account, identity: connection.identity, token: token)
             try Task.checkCancellation()
+            guard session == requestedSession, self.connection == connection, result.key.account == connection.account,
+                  !connection.account.registration.usesCLI || allowed.contains(where: {
+                      $0.site == pull.site && $0.name == pull.repo
+                  }) else { return }
             cache = cache.filter { $0.key.pull != pull }
             if cache.count >= 32, let oldest = cache.values.min(by: { $0.observed < $1.observed }) {
                 watches[oldest.key.pull] = nil

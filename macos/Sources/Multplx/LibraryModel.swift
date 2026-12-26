@@ -174,7 +174,7 @@ struct LibraryContext: Equatable {
 
 /// Share one outstanding request per account and discovery mode. A pending
 /// receipt must be checked with the exact original payload and operation ID.
-@MainActor final class LibraryDiscovery {
+@MainActor @Observable final class LibraryDiscovery {
     private struct Request {
         let target: NativeTarget
         let account: String
@@ -182,9 +182,13 @@ struct LibraryContext: Equatable {
         var task: Task<NativeReceipt, Error>?
     }
 
-    private var requests: [String: Request] = [:]
+    @ObservationIgnored private var requests: [String: Request] = [:]
+    private(set) var changes: UInt64 = 0
+    func didChange() { changes &+= 1 }
+
     // One in-memory draft per host, including while visiting another settings pane.
-    lazy var library = LibraryModel()
+    @ObservationIgnored lazy var library = LibraryModel()
+    @ObservationIgnored lazy var mcp = MCPSettingsModel()
     var mcpFocus: String?
     var mcpRenewals = MCPDiscoverySchedule()
     private(set) var focusRequest: (id: String, projectID: String?)?
@@ -228,7 +232,8 @@ struct LibraryContext: Equatable {
 }
 
 struct LibraryCatalog: Decodable, Sendable {
-    let items: [LibraryItem]
+    private(set) var items: [LibraryItem]
+    private(set) var cachedIDs = Set<String>()
     let warnings: [String]
     let nativeObservedAt: [String: UInt64]?
     let nativeCursor: String?
@@ -345,6 +350,28 @@ struct LibraryCatalog: Decodable, Sendable {
                     nativeDiscovery: replacement.nativeDiscovery, nativeRevision: replacement.nativeRevision,
                     fileWarningCount: files.count, observedVersion: replacement.observedVersion,
                     observedContext: observedContext, observedProjectID: observedProjectID)
+    }
+
+    /// Only missing rows from a still incomplete source survive, and only
+    /// for display. Never carry a tool between accounts, targets or projects.
+    func retainingPending(from previous: LibraryCatalog?, loading: Set<String>) async -> Self {
+        guard let previous, let observedContext, previous.observedContext == observedContext,
+              observedProjectID == previous.observedProjectID else { return self }
+        let incomplete = ["discovering", "slow", "partial", "temporarily_unavailable", "failed"]
+        var pending = loading
+        for (provider, state) in nativeDiscovery ?? [:] {
+            if incomplete.contains(state) { pending.insert(provider) }
+            else { pending.remove(provider) }
+        }
+        guard !pending.isEmpty else { return self }
+        var copy = self
+        let present = Set(items.map(\.id))
+        for item in previous.items where !present.contains(item.id) {
+            guard let provider = item.native?.provider, pending.contains(provider) else { continue }
+            copy.items.append(item)
+            copy.cachedIDs.insert(item.id)
+        }
+        return copy
     }
 
     func directoryStatus(provider: String) -> String {
@@ -470,7 +497,11 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     var reviewExpanded = Set<String>()
     var anchor: String?
     var reviewAnchor: String?
+    // Keep the reviewed IDs in the same order while provider results arrive.
+    private var reviewOrder: [String] = []
     var pendingFocus: String?
+    var revealID: String?
+    private(set) var lastChange: UInt64 = 0
     private var version: LibraryVersion?
     private var staleScan = false
     @ObservationIgnored private var drafts: [String?: LibraryDraft] = [:]
@@ -487,11 +518,16 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                   let position = matches.rows.firstIndex(of: row) else { return }
             page = position / LibraryResults.pageSize
             anchor = item.id
+            revealID = item.id
         }
     }
 
     func toggleDetails(_ item: LibraryItem) {
         if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
+    }
+
+    func displaysLive(_ host: NativeHostStore) -> Bool {
+        target != nil && context == LibraryContext(host) && target == ExtensionSettings.liveTarget(host)
     }
 
     func current(_ host: NativeHostStore) -> Bool {
@@ -503,9 +539,9 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         guard let row = index.positions[id] else { return nil }
         return catalog?.items[row]
     }
-    var query = "" { didSet { updateResults() } }
-    var source = "" { didSet { updateResults() } }
-    var filters = LibraryFilters() { didSet { updateResults() } }
+    var query = "" { didSet { if oldValue != query { updateResults() } } }
+    var source = "" { didSet { if oldValue != source { updateResults() } } }
+    var filters = LibraryFilters() { didSet { if oldValue != filters { updateResults() } } }
     private(set) var index = LibraryIndex()
     private(set) var matches = LibraryResults()
     private(set) var searching = false
@@ -573,15 +609,18 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         // discovery finishes later, its counterpart can be on any page.
         let key = LibraryIndex.Name(provider: local.source, kind: local.kind, name: local.name)
         guard let rows = index.nativeNames[key], rows.count == 1,
-              let match = catalog?.items[rows[0]], local.nativeHint == nil || local.nativeHint == match.id else { return nil }
+              let match = catalog?.items[rows[0]], catalog?.cachedIDs.contains(match.id) == false,
+              local.nativeHint == nil || local.nativeHint == match.id else { return nil }
         return match
     }
 
     var review: [(item: LibraryItem, choice: LibraryChoice)] {
         guard let items = catalog?.items, !selected.isEmpty else { return [] }
-        return selected.keys.compactMap { index.positions[$0] }.sorted().compactMap { row in
+        let rows = reviewOrder.isEmpty ? selected.keys.compactMap { index.positions[$0] }.sorted()
+            : reviewOrder.compactMap { index.positions[$0] }
+        return rows.compactMap { row in
             let item = items[row]
-            guard held[item.id] == nil, let audience = selected[item.id] else { return nil }
+            guard catalog?.cachedIDs.contains(item.id) == false, held[item.id] == nil, let audience = selected[item.id] else { return nil }
             let excluding = item.native?.excludable == true && exclusions.contains(item.id)
             var choice = audience.choice(for: item, enable: !excluding)
             choice.approveEnvironment = choice.enabled && item.requiresApproval && approvals.contains(item.id)
@@ -613,7 +652,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         return notice
     }
 
-    var issue: String? {
+    var selectionLimit: String? {
         let entries = review
         let saved = index.savedFiles
         if saved + entries.filter({ $0.item.native == nil && !$0.item.imported }).count > 128 {
@@ -622,22 +661,37 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         if entries.filter({ $0.item.native != nil }).count > 2048 {
             return "Review up to 2,048 provider items at a time."
         }
-        var destinations: [String: Set<String>] = [:]
+        return nil
+    }
+
+    var conflicts: [String: String] {
+        let entries = review
+        let destinations = Dictionary(uniqueKeysWithValues: entries.compactMap { item, choice in
+            choice.enabled ? (item.id, Set(choice.providers)) : nil
+        })
+        var reasons = [String: String]()
         for (item, choice) in entries {
-            if item.compatible.isEmpty { return "Review \(item.name) or remove its saved assignment." }
-            if choice.providers.isEmpty || choice.roles.isEmpty {
-                return "Choose a compatible destination and a role for \(item.name)."
-            }
-            if choice.enabled {
-                for id in item.conflicts {
-                    if let prior = destinations[id], !prior.isDisjoint(with: choice.providers) {
-                        return "Choose one copy of \(item.name) or its conflicting tool per destination."
+            if item.compatible.isEmpty {
+                reasons[item.id] = "Review \(item.name) or remove its saved assignment."
+            } else if choice.providers.isEmpty || choice.roles.isEmpty {
+                reasons[item.id] = "Choose a compatible destination and a role for \(item.name)."
+            } else if choice.enabled {
+                for id in item.conflicts where id != item.id {
+                    if let other = destinations[id], !other.isDisjoint(with: choice.providers) {
+                        let message = "Choose one copy of \(item.name) per destination."
+                        reasons[id] = message
+                        reasons[item.id] = message
                     }
                 }
-                destinations[item.id] = Set(choice.providers)
             }
         }
-        return nil
+        return reasons
+    }
+
+    var issue: String? {
+        if let selectionLimit { return selectionLimit }
+        let reasons = conflicts
+        return review.lazy.compactMap { reasons[$0.item.id] }.first
     }
 
     var pendingApproval: LibraryItem? {
@@ -654,7 +708,8 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     func select(_ item: LibraryItem, _ value: Bool) {
         guard !reviewing, !busy, !value || item.imported || !item.compatible.isEmpty else { return }
         if value {
-            guard self.item(id: item.id)?.change(from: item) == nil, index.positions[item.id] != nil else { return }
+            guard catalog?.cachedIDs.contains(item.id) == false, selected[item.id] == nil,
+                  self.item(id: item.id)?.change(from: item) == nil, index.positions[item.id] != nil else { return }
             selected[item.id] = initialAudience(for: item)
         } else {
             discard(item.id)
@@ -677,7 +732,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     }
 
     func canReviewHeld(_ id: String) -> Bool {
-        guard !busy, let context, let pending = held[id], let item = item(id: id), !item.compatible.isEmpty,
+        guard !busy, catalog?.cachedIDs.contains(id) == false, let context, let pending = held[id], let item = item(id: id), !item.compatible.isEmpty,
               let intended = selected[id], !pending.excluding || item.native?.excludable == true else { return false }
         let providers = pending.original.native.map { [$0.provider] } ?? intended.choice(for: pending.original).providers
         return !providers.contains { context.waitingForAccount($0, from: pending.binding) }
@@ -709,6 +764,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         var nativeCount = review.filter { $0.item.native != nil }.count
         for row in matches.selectable {
             let item = items[row]
+            guard catalog?.cachedIDs.contains(item.id) == false else { continue }
             guard selected[item.id] == nil else {
                 if held[item.id] != nil && target != nil && !scanning &&
                     (!compatibleOnly || !audience.destinations.isDisjoint(with: item.compatible)) {
@@ -729,9 +785,20 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         selected = updated
     }
 
-    func selectPage() {
-        error = nil
-        for item in pageItems where selected[item.id] == nil { select(item, true) }
+    func showsCheckmark(_ item: LibraryItem) -> Bool {
+        item.alreadyAvailable && selected[item.id] == nil && !(filters.activation == .assigned && item.imported)
+    }
+
+    func canSelect(_ item: LibraryItem) -> Bool {
+        selected[item.id] != nil || (!showsCheckmark(item) && catalog?.cachedIDs.contains(item.id) == false &&
+            (item.imported || !item.compatible.isEmpty))
+    }
+
+    var selectablePage: [LibraryItem] { pageItems.filter(canSelect) }
+
+    func selectPage(_ value: Bool = true) {
+        guard !reviewing, !busy, !searching else { return }
+        for item in selectablePage where (selected[item.id] != nil) != value { select(item, value) }
     }
 
     func customize(_ value: LibraryAudience, item: LibraryItem? = nil) {
@@ -744,13 +811,18 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             }
             selected[item.id] = value
         } else {
-            guard !reviewing else { return }
             let previous = audience
             audience = value
             for id in selected.keys {
-                if value.destinations != previous.destinations { selected[id]?.destinations = value.destinations }
-                if value.recipients != previous.recipients { selected[id]?.recipients = value.recipients }
-                if value.conversationID != previous.conversationID { selected[id]?.conversationID = value.conversationID }
+                guard var next = selected[id], held[id] == nil else { continue }
+                if value.destinations != previous.destinations { next.destinations = value.destinations }
+                if value.recipients != previous.recipients { next.recipients = value.recipients }
+                if value.conversationID != previous.conversationID { next.conversationID = value.conversationID }
+                if selected[id] != next {
+                    selected[id] = next
+                    approvals.remove(id)
+                    fileApprovals.remove(id)
+                }
             }
         }
     }
@@ -758,11 +830,12 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
     func beginReview(of item: LibraryItem? = nil) {
         guard !busy, !reviewing else { return }
         if let item {
-            guard selected.isEmpty, !item.compatible.isEmpty else { return }
+            guard (selected.isEmpty || (selected.count == 1 && selected[item.id] != nil)), !item.compatible.isEmpty else { return }
             select(item, true)
         }
-        guard !review.isEmpty, issue == nil || item != nil else { return }
+        guard !review.isEmpty else { return }
         directReview = item != nil
+        reviewOrder = selected.keys.sorted { (index.positions[$0] ?? .max) < (index.positions[$1] ?? .max) }
         approvals = []
         fileApprovals = []
         exclusions.formUnion(review.map(\.item).filter(\.exclusionRequested).map(\.id))
@@ -790,12 +863,13 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         fileApprovals = []
         startup = []
         exclusions = []
-        if clear || directReview {
+        if clear {
             selected = [:]
             held = [:]
             discoveryNotice = nil
         }
         reviewAnchor = nil
+        reviewOrder = []
         reviewExpanded.removeAll()
         directReview = false
         reviewing = false
@@ -873,7 +947,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                 context: context, originals: originals, selected: selected, held: held,
                 audience: audience, query: query, source: source, filters: filters,
                 expanded: expanded, accessExpanded: accessExpanded, reviewExpanded: reviewExpanded,
-                exclusions: exclusions, anchor: anchor, reviewAnchor: reviewAnchor, page: page,
+                exclusions: exclusions, anchor: anchor, reviewAnchor: reviewAnchor, reviewOrder: reviewOrder, page: page,
                 reviewing: reviewing, directReview: directReview
             )
         }
@@ -894,6 +968,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         exclusions = draft.exclusions
         anchor = draft.anchor
         reviewAnchor = draft.reviewAnchor
+        reviewOrder = draft.reviewOrder
         page = draft.page
         reviewing = draft.reviewing
         directReview = draft.directReview
@@ -905,6 +980,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         invalidateConnection()
         context = nil
         catalog = nil
+        updateResults()
         index = LibraryIndex()
         statuses.removeAll()
         expanded.removeAll()
@@ -924,7 +1000,9 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         startup.removeAll()
     }
 
-    private func install(_ snapshot: LibraryCatalog, host: NativeHostStore, scope: LibraryContext, read: UUID) async throws {
+    private func install(_ incoming: LibraryCatalog, host: NativeHostStore, scope: LibraryContext, read: UUID) async throws {
+        let pending = loadingProviders.filter { statuses[$0] != "available" && statuses[$0] != "connected" }
+        let snapshot = await incoming.retainingPending(from: catalog, loading: pending)
         let currentIndex = await LibraryIndex.build(snapshot.items)
         var results: LibraryResults
         while true {
@@ -932,7 +1010,9 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             let activeFilters = filters
             let selectedSource = source
             results = await LibraryResults.backgroundSearch(snapshot.items, source: selectedSource,
-                                                           query: search, filters: activeFilters)
+                                                           query: search, filters: activeFilters,
+                                                           previous: context == scope && !searching ? catalog : nil,
+                                                           order: matches.rows)
             guard readID == read, !Task.isCancelled, scope == LibraryContext(host),
                   let expected = scope.target, expected == ExtensionSettings.current(host) else {
                 throw NativeHostError.stale
@@ -960,6 +1040,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             if let position = results.rows.firstIndex(of: row) {
                 page = position / LibraryResults.pageSize
                 anchor = id
+                revealID = id
                 return
             }
         }
@@ -996,7 +1077,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             }
             // A saved rule can precede provider discovery after a restart.
             // Keep the last verified row and binding through every placeholder.
-            let current = replacement(id)
+            let current = snapshot.cachedIDs.contains(id) ? nil : replacement(id)
             let verifying = current?.native != nil && (current?.savedOnly == true || current?.native?.preview == true)
             if let pending = held[id] {
                 if pending.interrupted && !waiting && accountChanged {
@@ -1125,6 +1206,11 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         }
     }
 
+    func notifyChange(_ host: NativeHostStore) {
+        host.toolDiscovery.didChange()
+        lastChange = host.toolDiscovery.changes
+    }
+
     func apply(host: NativeHostStore) async {
         guard canApply else { return }
         let count = review.count
@@ -1157,14 +1243,23 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
 
     private func save(_ entries: [(item: LibraryItem, choice: LibraryChoice)], host: NativeHostStore,
                       remove: Bool = false, message: String) async {
-        guard !busy, let target, let binding = context, current(host), !entries.isEmpty,
-              entries.allSatisfy({ item(id: $0.item.id)?.revision == $0.choice.revision && held[$0.item.id] == nil })
-        else { return }
+        guard !busy, let target, let binding = context, !entries.isEmpty, displaysLive(host),
+              entries.allSatisfy({ catalog?.cachedIDs.contains($0.item.id) == false &&
+                  item(id: $0.item.id)?.change(from: $0.item) == nil && held[$0.item.id] == nil &&
+                  item(id: $0.item.id)?.revision == $0.choice.revision }) else { return }
         let id = scanID
         readID = UUID()
         busy = true
-        defer { busy = false }
         var confirmed = 0
+        defer {
+            busy = false
+            if confirmed > 0 { notifyChange(host) }
+        }
+        guard await host.readySnapshot(for: target) != nil, scanID == id, current(host),
+              !reviewing || entries.map(\.choice) == review.map(\.choice) else {
+            error = "The workspace changed. Check the selection and try again."
+            return
+        }
         var notices = [message]
         do {
             let native = entries.filter { $0.item.native != nil }.map {

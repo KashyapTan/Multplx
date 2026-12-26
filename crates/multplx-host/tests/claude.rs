@@ -5,6 +5,11 @@ use multplx_host::providers::{
 };
 use serde_json::{Value, json};
 
+#[path = "claude/authority.rs"]
+mod authority;
+#[path = "claude/steer.rs"]
+mod steer;
+
 const MODEL: &str = "claude-sonnet-4-6";
 const SESSION: &str = "1d2d6934-b046-4cac-80a3-d734682c14bf";
 
@@ -33,7 +38,12 @@ fn reply(id: &str, value: Value) -> Value {
 }
 fn frame(a: &mut Adapter, mut value: Value) -> Result<Vec<Output>, Error> {
     if value.get("session_id").is_none() {
-        value["session_id"] = json!(SESSION);
+        let args = a.args();
+        let session = args
+            .windows(2)
+            .find(|pair| pair[0] == "--session-id")
+            .map_or(SESSION, |pair| pair[1].as_str());
+        value["session_id"] = json!(session);
     }
     a.handle(Input::Frame(value))
 }
@@ -177,11 +187,11 @@ fn running() -> (Adapter, String) {
     assert_eq!(user["client_composed"], true);
     let id = user["uuid"].as_str().unwrap().to_owned();
     frame(&mut a, lifecycle(&id, "queued")).unwrap();
-    let out = frame(&mut a, lifecycle(&id, "started")).unwrap();
+    assert!(frame(&mut a, lifecycle(&id, "started")).unwrap().is_empty());
+    assert!(!a.can_steer());
+    let out = frame(&mut a, steer::system_init()).unwrap();
     assert!(matches!(&out[0],Output::Event(Event::Started{turn}) if turn==&id));
-    frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-        "permissionMode":"default","tools":["Read"],"mcp_servers":[],"claude_code_version":"2.1.332",
-        "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
+    assert!(a.can_steer());
     (a, id)
 }
 fn result(id: &str, reason: &str) -> Value {
@@ -441,6 +451,15 @@ mod native {
         if index == 1 || index == 4 {
             assert!(messages.last().unwrap().to_string().contains("inspection"));
         }
+        if index == 1 {
+            assert!(
+                messages
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("follow-up while tool runs")
+            );
+        }
         if index == 2 {
             assert!(messages[0].to_string().contains("first question"));
         }
@@ -519,6 +538,8 @@ mod native {
         let mut turn = String::new();
         let mut approved = false;
         let mut called = false;
+        let mut pending_tool = None;
+        let mut accepted = false;
         let mut done = false;
         let mut partial = String::new();
         let mut final_seen = false;
@@ -551,11 +572,40 @@ mod native {
                         assert_eq!(name, "mx_list_capabilities");
                         assert_eq!(id, if first { "toolu_0" } else { "toolu_3" });
                         called = true;
-                        next = Some(Input::ToolResult {
+                        let result = Input::ToolResult {
                             id,
                             result: json!("inspection"),
                             error: false,
-                        });
+                        };
+                        if first {
+                            assert!(adapter.can_steer());
+                            pending_tool = Some(result);
+                            next = Some(Input::Steer {
+                                id: "live".into(),
+                                text: "follow-up while tool runs".into(),
+                                session: session.clone(),
+                                turn: turn.clone(),
+                                attachments: vec![],
+                            });
+                        } else {
+                            next = Some(result);
+                        }
+                    }
+                    Output::Event(Event::Steer {
+                        id,
+                        turn: target,
+                        status,
+                    }) => {
+                        assert_eq!(id, "live");
+                        assert_eq!(turn, target);
+                        match status {
+                            SteerStatus::Submitted => next = Some(pending_tool.take().unwrap()),
+                            SteerStatus::Accepted => {
+                                assert!(!accepted);
+                                accepted = true;
+                            }
+                            _ => panic!("Unexpected live input disposition {status:?}"),
+                        }
                     }
                     Output::Event(Event::Delta { item, .. }) => {
                         partial = item;
@@ -622,6 +672,7 @@ mod native {
         drop(stdin);
         process.wait().unwrap();
         assert_eq!(called, !stop);
+        assert_eq!(accepted, first);
         assert!(stop || final_seen);
         session
     }
@@ -853,17 +904,24 @@ fn sdk_routes_library_tools_through_role_inventory_and_one_shot_approval() {
             ("mx_list_capabilities", json!({})),
             (
                 "mx_read_skill",
-                json!({"id":"fixture","reference":"guide.md"}),
+                json!({"id":"a".repeat(64),"reference":"guide.md"}),
             ),
-            ("mx_list_mcp_tools", json!({"id":"fixture"})),
+            ("mx_list_mcp_tools", json!({"id":"a".repeat(64)})),
             (
                 "mx_call_mcp",
-                json!({"id":"fixture","tool":"sample","arguments":"{}","schema_digest":"a".repeat(64)}),
+                json!({"id":"a".repeat(64),"tool":"sample","arguments":"{}","schema_digest":"a".repeat(64)}),
             ),
         ] {
             approved_call(c.clone(), name, args, Some(true));
         }
-        approved_call(c, "mx_call_mcp", json!({"id":"fixture"}), Some(false));
+        approved_call(
+            c,
+            "mx_call_mcp",
+            json!({
+                "id":"a".repeat(64),"tool":"sample","arguments":"{}","schema_digest":"b".repeat(64)
+            }),
+            Some(false),
+        );
     }
 }
 
@@ -994,7 +1052,8 @@ fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
         let request = frame(
         &mut a,
         json!({"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool",
-        "tool_name":full,"tool_use_id":"tool_1","input":args}}),
+        "tool_name":full,"tool_use_id":"tool_1","input":args,
+        "decision_reason":c.full_access.then_some("Independent provider check")}}),
     )
     .unwrap();
         assert!(matches!(

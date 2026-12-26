@@ -9,7 +9,8 @@ fn reviewed_path_fixture() -> (TempDir, Host, Target) {
 }
 
 fn app(host: &mut Host, id: &str, input: Value) -> Result<Reply, String> {
-    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let state = host.store.state();
+    let target = state.chats[state.selected_session()].agent.target.clone();
     let bytes = serde_json::to_vec(&json!({"v":VERSION,"id":id,"target":target,"op":"settings",
         "action":{"kind":"application","request":input}}))
     .unwrap();
@@ -318,7 +319,7 @@ fn operations_do_not_accept_credentials_approvals_or_caller_control() {
             "verify_account",
             json!({"provider":"codex","account":"attacker"}),
         ),
-        ("save_concurrency", json!({"expected":8,"limit":500})),
+        ("save_concurrency", json!({"expected":8,"limit":0})),
     ] {
         denied(
             &mut host,
@@ -969,7 +970,7 @@ fn provider_inspection_and_local_handoffs_do_not_reveal_private_context() {
     assert!(detection["candidates"].is_array());
     assert!(!detection.to_string().contains("path"));
     for (operation, args) in [
-        ("review_history", json!({})),
+        ("open_tool", json!({"tool":"github"})),
         ("review_session", json!({"conversation_id":"main"})),
         ("review_connection", json!({"provider":"codex"})),
     ] {
@@ -1177,12 +1178,19 @@ fn stale_permission_and_concurrency_approvals_cannot_overwrite_new_defaults() {
             json!("workspace_edit"),
             json!("read_only"),
         ),
-        ("concurrency", "limit", json!(8), json!(6), json!(4)),
+        ("concurrency", "limit", json!(8), json!(101), json!(500)),
     ] {
         let operation = format!("save_{setting}");
         let inspect = json!({"action":"inspect","operation":setting});
         let initial = agent(&mut host, &main, setting, inspect.clone());
         assert_eq!(initial[key], old);
+        if setting == "concurrency" {
+            assert_eq!(
+                initial["active"], 0,
+                "the main never consumes a worker slot"
+            );
+            assert!(initial.get("max").is_none());
+        }
         let request =
             json!({"action":"invoke","operation":operation,"arguments":{"expected":old,key:first}});
         let pending = agent(
@@ -1374,3 +1382,7 @@ mod lifecycle;
 mod mcp_proposals;
 #[path = "application/reads.rs"]
 mod reads;
+#[path = "application/retired_destinations.rs"]
+mod retired_destinations;
+#[path = "application/sessions.rs"]
+mod sessions;

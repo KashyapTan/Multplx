@@ -76,6 +76,10 @@ private extension NativeHostSnapshot {
         }
         return NativeHostSnapshot(ownerID: ownerID, homeID: homeID, cursor: cursor, service: "recovery",
                                   readOnly: true, observedAtMs: observedAtMs, agents: offline, questions: questions,
-                                  evidence: evidence, projects: projects, groups: groups)
+                                  evidence: evidence, projects: projects, groups: groups,
+                                  workspaceSessionID: workspaceSessionID, workspaceSessions: workspaceSessions,
+                                  workspaceSessionsBefore: workspaceSessionsBefore,
+                                  workspaceBackgroundActiveCount: workspaceBackgroundActiveCount,
+                                  workspaceBackgroundPendingCount: workspaceBackgroundPendingCount)
     }
 }

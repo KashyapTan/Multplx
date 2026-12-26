@@ -28,6 +28,13 @@ fn count(value: &Value) -> Option<u64> {
     }
 }
 
+fn measured_zero(value: &Value, input: &str, output: &str, total: &str) -> bool {
+    match value.get(total) {
+        Some(n) if !n.is_null() => n.as_u64() == Some(0),
+        _ => value[input].as_u64() == Some(0) && value[output].as_u64() == Some(0),
+    }
+}
+
 fn cost(amount: f64) -> Option<f64> {
     (0.0..=1_000_000_000.).contains(&amount).then_some(amount)
 }
@@ -164,6 +171,9 @@ impl Session {
         scan.events.entry(key).or_insert(Event {
             at,
             tokens,
+            // Missing counters and synthetic updates do not establish zero.
+            has_tokens: tokens.total() > 0
+                || measured_zero(last, "input_tokens", "output_tokens", "total_tokens"),
             estimated: tokens.estimate(&self.model, 0),
             reported: None,
             tools: 0,
@@ -246,6 +256,7 @@ impl Scan {
         self.events.entry(format!("tool:{id}")).or_insert(Event {
             at,
             tools: 1,
+            has_tokens: false,
             tokens: Tokens::default(),
             estimated: None,
             reported: None,
@@ -282,6 +293,8 @@ impl Scan {
                 Event {
                     at,
                     tokens,
+                    has_tokens: tokens.total() > 0
+                        || measured_zero(u, "input_tokens", "output_tokens", "total_tokens"),
                     estimated: tokens.estimate(short(&msg["model"]).unwrap_or_default(), long),
                     reported: None,
                     tools: 0,
@@ -314,6 +327,7 @@ impl Scan {
             at,
             tokens,
             reported,
+            has_tokens: tokens.total() > 0 || measured_zero(u, "input", "output", "totalTokens"),
             estimated: tokens.estimate(short(&msg["model"]).unwrap_or_default(), 0),
             tools,
         });
@@ -348,14 +362,25 @@ impl Scan {
         if at < self.start || at > self.now {
             return Some(());
         }
-        let reported = get("Cost")
-            .and_then(|v| v.trim_start_matches('$').parse::<f64>().ok())
+        // A bare amount or a dollar sign does not identify the currency.
+        // Leave unpriced rows in token totals, never sum mixed currencies.
+        let reported = get("Cost (USD)")
+            .or_else(|| get("Cost"))
+            .filter(|v| match get("Currency") {
+                Some(code) => code.eq_ignore_ascii_case("USD"),
+                None => get("Cost (USD)").is_some() || v.starts_with("USD "),
+            })
+            .and_then(|v| {
+                let n = v.strip_prefix("USD ").unwrap_or(v).trim();
+                n.strip_prefix('$').unwrap_or(n).parse::<f64>().ok()
+            })
             .and_then(cost);
         self.events.insert(
             index.to_string(),
             Event {
                 at,
                 tokens,
+                has_tokens: true,
                 reported,
                 estimated: None,
                 tools: 0,

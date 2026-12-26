@@ -106,6 +106,30 @@ struct ModelRequestTests {
         return try (chat, #require(ModelReview(request, in: chat.snapshot)))
     }
 
+    @Test func modalLaterKeepsDraftWithoutSubmittingOrReusingChangedAuthority() async throws {
+        let peer = ModelPeer(fixture())
+        let (chat, review) = try await open(peer)
+        let decisions = chat.modelDecisions
+        var draft = decisions.draft(for: review)
+        for choice in choices { draft[choice.taskID] = choice }
+        decisions.postpone(draft)
+        #expect(decisions.draft(for: review).choices == choices)
+        #expect(decisions.isCurrent(review))
+        #expect(await peer.writes.isEmpty)
+
+        let changed = try current(fixture(account: "different-binding"))
+        #expect(decisions.draft(for: changed).choices == [choices[0]])
+        let replaced = try current(fixture(generation: 2))
+        #expect(decisions.draft(for: replaced).choices.isEmpty)
+
+        var resolved = fixture()
+        resolved.modelRequests = []
+        await peer.publish(resolved)
+        await chat.refresh()
+        #expect(decisions.draft(for: review).choices.isEmpty)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func dynamicControlsKeepIndependentIDsAndGroupLabels() throws {
         let model = ModelControl(id: "thinking", name: "Thinking", category: "thought_level",
             current: "true", values: ["true", "false"], groups: ["true": ["Modes", "Recommended"]])

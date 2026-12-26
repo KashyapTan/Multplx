@@ -6,33 +6,46 @@ struct ChatQueueComposer: View {
     let canSend: Bool
     let onDraftStateChanged: (Bool) -> Void
     let compact: Bool
+    let inChatModal: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
     private let stopTarget: NativeTarget?
     @State private var stopping: NativeTarget?
     @State private var stopFailure: (target: NativeTarget, message: String)?
     @AppStorage private var busyMode: String
 
     init(controller: ChatController, agent: NativeAgent?, canSend: Bool,
-         onDraftStateChanged: @escaping (Bool) -> Void, compact: Bool = false, stopTarget: NativeTarget? = nil) {
+         onDraftStateChanged: @escaping (Bool) -> Void, compact: Bool = false, stopTarget: NativeTarget? = nil,
+         inChatModal: Bool = false) {
         self.controller = controller
         self.agent = agent
         self.canSend = canSend
         self.onDraftStateChanged = onDraftStateChanged
         self.compact = compact
         self.stopTarget = stopTarget
+        self.inChatModal = inChatModal
         let key = agent.map { BusyFollowUp.preferenceKey(for: $0.target) } ?? "busyFollowUp"
         _busyMode = AppStorage(wrappedValue: "queue", key)
     }
 
     // Stop stays available when quota prevents new submissions. Recheck
     // the captured turn even if a shortcut is delivered after a refresh.
-    private var homeStop: ComposerStop? {
-        guard compact, let target = stopTarget, target == agent?.target,
-              target.taskID == "main", target.turnID?.isEmpty == false,
-              let current = controller.main, current.target == target, current.canInterrupt,
-              !current.paused, controller.canDisplayQueue(target), stopping != target else { return nil }
-        return ComposerStop(target: target, enabled: controller.canDisplayStop(target)) {
-            guard stopping != target, let main = controller.main, main.target == target,
-                  main.canInterrupt, !main.paused, controller.canDisplayStop(target) else { return }
+    private var turnStop: ComposerStop? {
+        guard let agent, agent.canInterrupt, !agent.paused, !agent.archived,
+              controller.hasLiveSnapshot, controller.agent(for: agent.target)?.target == agent.target else { return nil }
+        let target = agent.target
+        if compact {
+            guard stopTarget == target, target.taskID == "main", controller.main?.target == target,
+                  agent.hasActiveTurn else { return nil }
+        }
+        // An in-flight Stop or follow-up can temporarily lock writes. Keep
+        // the square in place until the host actually changes turn state.
+        let interruptible = !compact || target.turnID?.isEmpty == false
+        let available = interruptible && controller.canDisplayStop(target) && stopping != target
+        return ComposerStop(target: target, enabled: available) {
+            guard available, stopping != target, controller.canDisplayStop(target),
+                  let live = controller.agent(for: target), live.target == target, !live.paused,
+                  !compact || controller.main?.target == target else { return }
             stopping = target
             stopFailure = nil
             Task {
@@ -46,6 +59,19 @@ struct ChatQueueComposer: View {
         }
     }
 
+    @ViewBuilder private var activity: some View {
+        let primaryVisible = enabled && inChatModal && !compact && agent?.target.taskID == "main"
+            && controller.main?.target == agent?.target
+        let active = agent?.hasActiveTurn == true && controller.hasLiveSnapshot
+        if ChatActivityIndicator.shouldShow(active: active, primaryVisible: primaryVisible, reduceMotion: reduceMotion) {
+            ChatActivityIndicator().frame(maxWidth: .infinity)
+        } else if active && primaryVisible && reduceMotion {
+            Text("Orchestrator is working").font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("chat-working-static")
+        }
+    }
+
     var body: some View {
         let drafts = controller.drafts.drafts(for: agent?.target)
         // A held edit belongs to the full transcript. Closing it leaves the
@@ -54,8 +80,9 @@ struct ChatQueueComposer: View {
         let editing = drafts.edit === message
         let held = editing ? agent?.queue.first { $0.id == drafts.heldID && $0.held && $0.userEditable } : nil
         let active = agent?.canInterrupt == true
-        let mode = active && busyMode == "steer" ? "steer" : "queue"
-        let label = editing ? "Save edit" : active ? mode.capitalized : "Send"
+        let mode = BusyFollowUp.effectiveMode(for: agent, preference: busyMode)
+        let hint = active && !editing ? BusyFollowUp.help(for: agent, preference: busyMode) : nil
+        let label = editing ? "Save edit" : active ? BusyFollowUp.title(for: mode) : "Send"
         let main = agent?.target.taskID == "main" || agent == nil
         let cancel: (() -> Void)? = held.map { item in
             { QueueChange.cancel.perform(item, for: agent, controller: controller, drafts: drafts) }
@@ -80,21 +107,23 @@ struct ChatQueueComposer: View {
             if let issue = drafts.storageProblem {
                 Text(issue).foregroundStyle(.orange).textSelection(.enabled)
             }
+            activity
             MessageComposer(
                 placeholder: editing ? "Edit queued message" : main ? "Message the orchestrator"
                     : "Message \(agent?.name ?? "agent")",
                 editorID: main ? "chat-composer" : "worker-composer",
-                sendLabel: label, focusOnAppear: true, onEscape: cancel, stop: homeStop,
+                sendLabel: label, sendHelp: hint, focusOnAppear: true, onEscape: cancel, stop: turnStop,
                 canSend: { _, _ in
                     guard let agent, !drafts.managing, (compact ? drafts.draft : drafts.current) === message,
                           controller.agent(for: agent.target)?.target == agent.target else { return false }
                     if editing {
-                        return held != nil && controller.canManageQueue(agent.target)
+                        return held != nil && controller.canDisplayQueueManagement(agent.target)
                             && (agent.paused || controller.usageDeniedUntil(agent) == nil)
                     }
                     return canSend
                 },
-                retainedDraft: message, recipient: agent, compact: compact, onQueue: onQueue,
+                retainedDraft: message, recipient: agent, compact: compact,
+                settingsWritable: !compact || (stopTarget != nil && stopTarget == agent?.target), onQueue: onQueue,
                 onCheckDelivery: {
                     if let target = agent?.target { controller.checkDraftDelivery(message, for: target) }
                 },
@@ -105,6 +134,9 @@ struct ChatQueueComposer: View {
                       controller.agent(for: target)?.target == target else { throw NativeHostError.stale }
                 if let issue = drafts.storageProblem { throw ChatFailure.unavailable(issue) }
                 guard editing, let held, held.id == drafts.heldID else { throw NativeHostError.stale }
+                try await controller.prepareChatAction(target)
+                guard drafts.current === message, message.deliveryID == id,
+                      held.id == drafts.heldID, !drafts.managing else { throw NativeHostError.stale }
                 drafts.endOperation(for: target)
                 try await controller.edit(held, target: target, text: text, attachments: files, id: id)
                 drafts.finishEditing(held.id)
@@ -113,7 +145,7 @@ struct ChatQueueComposer: View {
             .id(ObjectIdentifier(message))
             .disabled(drafts.managing && editing)
         }
-        .font(.callout)
+        .font(.astra(.callout))
     }
 }
 
@@ -130,7 +162,7 @@ struct ChatPendingMessages: View {
 
     var body: some View {
         let drafts = controller.drafts.drafts(for: agent.target)
-        let allowed = controller.canManageQueue(agent.target) && !drafts.managing &&
+        let allowed = controller.canDisplayQueueManagement(agent.target) && !drafts.managing &&
             !drafts.draft.busy && !drafts.current.busy && drafts.edit?.deliveryID == nil
         VStack(alignment: .leading, spacing: 6) {
             if !agent.queue.isEmpty {
@@ -166,7 +198,7 @@ struct ChatPendingMessages: View {
                     .accessibilityIdentifier("queue-error")
             }
         }
-        .font(.callout)
+        .font(.astra(.callout))
         .onChange(of: agent.queue.isEmpty) { _, empty in
             if empty { drafts.expanded = false }
         }
@@ -175,7 +207,7 @@ struct ChatPendingMessages: View {
     @ViewBuilder private func attachments(skill: String?, total: Int) -> some View {
         if let skill {
             AstraLabel(skill, icon: "skill")
-                .font(.caption).lineLimit(1).frame(maxWidth: 120)
+                .font(.astra(.caption)).lineLimit(1).frame(maxWidth: 120)
                 .accessibilityLabel("Skill \(skill)")
         }
         let files = total - (skill == nil ? 0 : 1)
@@ -274,7 +306,7 @@ struct ChatPendingMessages: View {
     case hold, cancel, delete
 
     func perform(_ item: NativeQueueItem, for agent: NativeAgent?, controller: ChatController, drafts: ChatDrafts) {
-        guard item.userEditable, let target = agent?.target, controller.canManageQueue(target),
+        guard item.userEditable, let target = agent?.target, controller.canDisplayQueueManagement(target),
               controller.drafts.drafts(for: target) === drafts,
               !drafts.managing, !drafts.draft.busy, !drafts.current.busy, drafts.edit?.deliveryID == nil else { return }
         if self == .cancel && drafts.heldID != item.id { return }
@@ -287,6 +319,12 @@ struct ChatPendingMessages: View {
         drafts.beginOperation(operation, for: target)
         Task {
             do {
+                try await controller.prepareChatAction(target)
+                guard controller.canManageQueue(target), controller.drafts.drafts(for: target) === drafts,
+                      controller.agent(for: target)?.queue.contains(item) == true,
+                      !drafts.draft.busy, !drafts.current.busy, drafts.edit?.deliveryID == nil,
+                      self != .cancel || drafts.heldID == item.id,
+                      self != .hold || drafts.edit == nil else { throw NativeHostError.stale }
                 switch self {
                 case .hold:
                     let result = try await controller.hold(item, target: target)
@@ -326,7 +364,7 @@ private struct PreviousChatDrafts: View {
             .accessibilityIdentifier("chat-previous-drafts")
             .sheet(isPresented: $reviewing) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Previous assignment").font(.headline)
+                    Text("Previous assignment").font(.astra(.headline))
                     Text("This assignment changed. Review any unsent text before copying it to a new draft.")
                         .foregroundStyle(.secondary)
                     AstraScrollView {
@@ -364,9 +402,11 @@ private struct PreviousChatDrafts: View {
                     }
                     Button("Done") { reviewing = false }.keyboardShortcut(.cancelAction)
                 }
+                .font(.astra(.body))
                 .frame(width: 430, height: 320)
                 .padding(20)
                 .astraPanel()
+                .astraModalClose { reviewing = false }
             }
     }
 

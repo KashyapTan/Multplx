@@ -29,10 +29,10 @@ fn delivered_results_do_not_repeat_after_verified_parent_reply() {
     let mut state = host.store.state().clone();
     assert_eq!(state.chats[MAIN].queue.items().len(), 2);
     let facts = json!(state.tree);
-    // A Steer accepted during delivery must survive even if the original
-    // provider races with it and reports success.
+    // A steer is bound to this turn and cannot reappear as queued input
+    // when the original provider races with it and reports success.
     let mut steering = state.clone();
-    steering
+    let effect = steering
         .chat(&main)
         .unwrap()
         .apply(
@@ -45,10 +45,16 @@ fn delivered_results_do_not_repeat_after_verified_parent_reply() {
             },
         )
         .unwrap_or_else(|e| panic!("{}", e.1));
-    let pending = steering.chats[MAIN].queue.items();
+    assert!(
+        matches!(effect, Some(QueueEffect::Steer { message, .. }) if message.text == "One more thing")
+    );
+    assert_eq!(
+        steering.chats[MAIN].queue.items(),
+        state.chats[MAIN].queue.items()
+    );
     steering.fixture_exit(&main, Outcome::Completed, true, true);
-    assert_eq!(steering.chats[MAIN].queue.items(), pending);
-    assert_eq!(pending[0].text, "One more thing");
+    assert!(steering.chats[MAIN].queue.items().is_empty());
+    assert!(!steering.chats[MAIN].queue.ready());
     for (outcome, answer, confirmed) in [
         (Outcome::Interrupted, true, true),
         (Outcome::Failed, true, true),

@@ -7,6 +7,8 @@ pub struct ModelRequest {
     pub id: String,
     pub revision: String,
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<u64>,
     pub items: Vec<UnresolvedModel>,
     pub options: Vec<ModelOption>,
 }

@@ -58,9 +58,9 @@ private struct ControlFixture {
         HostedView(content.environment(host).environment(store).environmentObject(chat), width: 1080, height: 760)
     }
 
-    func modal(current: GraphNode?, focus: @escaping () -> Void = {}) -> AgentModal {
+    func modal(current: GraphNode?, readOnly: Bool = false, focus: @escaping () -> Void = {}) -> AgentModal {
         AgentModal(selection: selection, current: current, model: model, snapshot: snapshot,
-            readOnly: false, stale: false, submissions: GraphAnswerSubmissions(),
+            readOnly: readOnly, stale: false, submissions: GraphAnswerSubmissions(),
             send: { _, _, _ in Issue.record("Unexpected message") },
             answer: { _, _ in Issue.record("Unexpected submission") }, focus: focus, openTask: nil)
     }
@@ -68,48 +68,20 @@ private struct ControlFixture {
 
 @MainActor @Suite(.serialized)
 struct AgentControlTests {
-    // At the fixed 1080-point test width the modal uses a single header row.
-    private enum Tab: CGFloat {
-        case tasks = 823, activity = 887, details = 947
-        var point: CGPoint { CGPoint(x: rawValue, y: 31) }
-    }
-
-    @Test func modalShowsBothModelsAndRevealsOnlyTheSelectedAgentIdentity() async throws {
+    @Test func standaloneModalKeepsDirectChatWithoutAnIdentityInspector() async throws {
         let fixture = try await ControlFixture()
         defer { fixture.close() }
-        // Expose the SwiftUI label to the local text selector. The native
-        // disclosure and its binding still receive the click.
         let view = fixture.show(fixture.modal(current: fixture.selection.node).textSelection(.enabled))
         defer { view.close() }
         try await view.wait(for: "conversation question") { view.displayedText("Include tax?") != nil }
-        try view.click(Tab.details.point)
-        try await view.wait(for: "reported model") { view.displayedText("observed") != nil }
-        #expect(view.displayedText("requested") != nil)
-        #expect(view.displayedText("Launch") != nil)
-        #expect(view.displayedText("Blocked") != nil)
+        #expect(fixture.selection.workspaceTab == .transcript)
+        #expect(view.displayedText("Identity and ownership") == nil)
         #expect(view.displayedText("attempt-leaf") == nil)
-
-        let identity = try #require(view.displayedText("Identity and ownership"))
-        // SwiftUI gives the arrow its own focus frame beside the label.
-        // Locate that leading sibling in the same row, even if the text
-        // has a backing view nested inside a selection overlay.
-        func disclosureFrame(beside label: NSView) -> CGRect? {
-            let row = label.convert(label.bounds, to: view.host)
-            var child = label
-            while let parent = child.superview, child !== view.host {
-                let frames = parent.subviews.filter { $0 !== child && !$0.isHidden }
-                    .map { $0.convert($0.bounds, to: view.host) }
-                    .filter { !$0.isEmpty && $0.maxX <= row.minX && row.minY...row.maxY ~= $0.midY }
-                if let arrow = frames.max(by: { $0.maxX < $1.maxX }) { return arrow }
-                child = parent
-            }
-            return nil
-        }
-        let arrow = try #require(disclosureFrame(beside: identity))
-        try view.click(CGPoint(x: arrow.midX, y: arrow.midY))
-        try await view.wait(for: "selected attempt") { view.displayedText("attempt-leaf") != nil }
-        #expect(view.displayedText("session-leaf") != nil)
-        #expect(view.displayedText("attempt-scope") == nil)
+        #expect(view.displayedText("session-leaf") == nil)
+        #expect(fixture.selection.node.hostAgent?.requestedModel == "requested")
+        #expect(fixture.selection.node.hostAgent?.actualModel == "observed")
+        fixture.selection.workspaceTab = .timeline
+        try await view.wait(for: "empty timeline") { view.displayedText("No timed events recorded.") != nil }
         #expect(await fixture.peer.writes.isEmpty)
     }
 
@@ -126,8 +98,14 @@ struct AgentControlTests {
         try await view.wait(for: "changed assignment") {
             view.displayedText { $0.contains("assignment or owner changed") } != nil
         }
-        try view.click(CGPoint(x: 1014, y: 31)) // Center this agent is disabled on a replaced assignment.
-        try view.click(Tab.tasks.point)
+        // The center control now lives inside the recipient popover.
+        let center = fixture.show(fixture.modal(current: node, readOnly: true, focus: { focused = true }).centerControl
+            .environment(\.accessibilityEnabled, true))
+        defer { center.close() }
+        try await center.wait(for: "disabled center control") {
+            center.widgetElements().contains { $0.label == "Center this agent" && !$0.isEnabled }
+        }
+        fixture.selection.workspaceTab = .task
         try await view.wait(for: "detached answer") { view.displayedText("Only the earlier quote") != nil }
         #expect(!focused)
         #expect(fixture.selection.hasDraft)
@@ -139,69 +117,40 @@ struct AgentControlTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
-    @Test func modalActivityExpandsAndCollapsesTheOriginalLongReport() async throws {
+    @Test func modalTaskExpandsAndCollapsesTheOriginalLongReport() async throws {
         var state = AgentFixture.snapshot()
         let report = "Check the pricing draft.\n\n" + String(repeating: "Fees  ¥25   🎟️ ", count: 180) + "End of report"
         state.agents[2].reason = report
         let fixture = try await ControlFixture(state)
         defer { fixture.close() }
-        let view = fixture.show(fixture.modal(current: fixture.selection.node))
+        let view = fixture.show(fixture.modal(current: fixture.selection.node)
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "conversation") { view.displayedText("Include tax?") != nil }
-        try view.click(Tab.activity.point)
+        fixture.selection.workspaceTab = .task
         let preview = try #require(AgentDisclosure.preview(report))
-        try await view.wait(for: "collapsed activity") { view.displayedText(preview) != nil }
-        let activity = try #require(view.displayedText(preview)?.enclosingScrollView)
-        // Chat stays mounted behind Activity with another copy of the report.
-        // This fixture's only Activity action is the report disclosure.
-        func shows(_ text: String) -> Bool { view.displayedText(text, in: activity) != nil }
+        try await view.wait(for: "collapsed report") { view.displayedText(preview) != nil }
+        let reader = try #require(view.displayedText(preview)?.enclosingScrollView)
+        func shows(_ text: String) -> Bool { view.displayedText(text, in: reader) != nil }
         #expect(!shows(report))
-        func toggle() throws {
-            let controls = view.views(NSButton.self).filter {
-                $0.enclosingScrollView === activity && $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor
-            }
-            try #require(controls.count == 1)
-            let button = controls[0]
-            let rect = button.convert(button.bounds, to: view.host)
-            let point = CGPoint(x: rect.midX, y: rect.midY)
-            let hit = try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)))
-            try #require(hit.isDescendant(of: button))
-            try view.click(point)
-        }
-        try toggle()
-        try await view.wait(for: "full activity") { shows(report) && !shows(preview) }
-        try toggle()
+        try await view.pressWidget("Show full summary")
+        try await view.wait(for: "full report") { shows(report) && !shows(preview) }
+        try await view.pressWidget("Show less")
         try await view.wait(for: "collapsed again") { shows(preview) && !shows(report) }
         #expect(fixture.host.snapshot?.agents[2].reason == report)
     }
 
-    @Test func taskActionsRouteToTheExactQuestionAndRecipient() async throws {
+    @Test func taskCardRoutesToOnlyTheReviewedRecipient() async throws {
         let fixture = try await ControlFixture()
         defer { fixture.close() }
-        var replies: [PortfolioAttention] = []
-        var messages: [GraphComposeRequest] = []
-        var agents: [String] = []
-        let view = fixture.show(TaskDetail(task: fixture.leaf, snapshot: fixture.snapshot, readOnly: false,
-            reply: { replies.append($0) }, open: { _ in Issue.record("Unexpected preview") },
-            message: { messages.append($0) }, showAgent: { agents.append($0) },
-            showTask: { _ in Issue.record("Unexpected navigation") }))
+        var opened = [NativeTarget]()
+        let target = try #require(fixture.leaf.nativeTarget)
+        let card = TaskBoardCard(task: fixture.leaf, selected: true, toggle: {}, chat: { opened.append(target) })
+        let view = fixture.show(card.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "task decision") { view.displayedText("Include tax?") != nil }
-        let question = try #require(view.displayedText("Include tax?"))
-        let rect = question.convert(question.bounds, to: view.host)
-        try view.click(CGPoint(x: rect.minX + 64, y: rect.maxY + 28))
-        // The task column is centered at a maximum width of 742.
-        let edge = view.host.bounds.midX + 371
-        try view.click(CGPoint(x: edge - 55, y: 33))
-        try view.click(CGPoint(x: edge - 17, y: 33))
-        try await view.wait(for: "three task actions") { replies.count == 1 && messages.count == 1 && agents.count == 1 }
-        #expect(replies[0].nativeQuestion == fixture.snapshot.attention.first?.nativeQuestion)
-        guard case .managedTask(let recipient) = messages[0].recipient else {
-            Issue.record("Worker message was redirected to main")
-            return
-        }
-        #expect(recipient.nativeTarget == fixture.leaf.nativeTarget)
-        #expect(agents == [fixture.leaf.key])
+        try await view.pressInboxButton("task-view-agent")
+        try await view.wait(for: "one exact chat action") { opened == [target] }
+        #expect(view.window.attachedSheet == nil)
         #expect(await fixture.peer.writes.isEmpty)
     }
 
@@ -209,14 +158,14 @@ struct AgentControlTests {
         let fixture = try await ControlFixture()
         defer { fixture.close() }
         let agent = try #require(fixture.leaf.nativeAgent)
-        let view = fixture.show(AgentInspection(agent: agent, snapshot: fixture.snapshot, readOnly: false))
+        let view = fixture.show(AgentLifecycle(agent: agent, readOnly: false)
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "pending decision") { view.displayedText("Include tax?") != nil }
+        try await view.wait(for: "check delivery") {
+            view.widgetElements().contains { $0.id == "agent-check-delivery" }
+        }
         await fixture.peer.publish(AgentFixture.snapshot(generation: 2))
-        let question = try #require(view.displayedText("Include tax?"))
-        let rect = question.convert(question.bounds, to: view.host)
-        // Check delivery follows Identity and Review work.
-        try view.click(CGPoint(x: rect.midX, y: rect.maxY + 111))
+        try await view.pressWidget("Check delivery")
         try await view.wait(for: "unverified delivery") { view.displayedText("Delivery remains unverified.") != nil }
         #expect(fixture.host.snapshot?.agents[2].target.generation == 2)
         #expect(await fixture.peer.writes.isEmpty)
@@ -312,22 +261,20 @@ struct AgentControlTests {
         #expect(fixture.host.snapshot?.questions.first?.kind == "permission")
     }
 
-    @Test func workerComposerLosesItsRecipientInsteadOfWritingToMainAfterReassignment() async throws {
+    @Test func staleCardCannotOpenTheReplacementOrFallBackToMain() async throws {
         let fixture = try await ControlFixture()
         defer { fixture.close() }
-        let request = GraphComposeRequest(mode: .message, recipient: .managedTask(fixture.leaf),
-            title: fixture.leaf.title, symbol: "message-square")
-        let view = fixture.show(GraphComposeSheet(request: request, workspaceHome: fixture.host.home.path) {
-            _, _, _ in Issue.record("Unexpected fallback send")
-        })
-        defer { view.close() }
-        try await view.wait(for: "worker's pending question") { view.displayedText("Include tax?") != nil }
+        let workspace = Workspace(demo: false, host: fixture.host)
+        await fixture.host.refresh()
+        workspace.showTask(fixture.leaf.key)
         await fixture.peer.publish(AgentFixture.snapshot(generation: 2))
         await fixture.host.refresh()
-        try await view.wait(for: "prior conversation detached") { view.displayedText("Include tax?") == nil }
-        #expect(fixture.chat.main != nil)
-        #expect(view.views(NSTextView.self).allSatisfy { !$0.isEditable })
-        #expect(view.views(NSTextField.self).allSatisfy { !$0.isEditable })
+        let current = try #require(workspace.store.snapshot?.tasks.first { $0.key == fixture.leaf.key })
+        #expect(current.nativeTarget != fixture.leaf.nativeTarget)
+        workspace.openTaskChat(fixture.leaf, in: fixture.snapshot)
+        #expect(workspace.sheet?.id == WorkspaceSheet.tasks.id)
+        #expect(workspace.chat.main != nil)
+        #expect(workspace.chatSelection.selectedWorker == nil)
         #expect(await fixture.peer.writes.isEmpty)
     }
 }

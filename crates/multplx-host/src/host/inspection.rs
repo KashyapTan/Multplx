@@ -7,7 +7,9 @@ mod library_tests;
 
 pub(super) struct Settings {
     native: native::Inventory,
+    usage: usage::History,
     home: PathBuf,
+    main: String,
     projects: Vec<multplx_domain::project_registry::ProjectBinding>,
 }
 
@@ -16,7 +18,9 @@ impl Settings {
         let projects = host.store.state().projects.bindings();
         Self {
             home: host.home.clone(),
+            main: host.store.state().selected_session().to_owned(),
             native: native::Inventory::display(host),
+            usage: Default::default(),
             projects,
         }
     }
@@ -37,7 +41,19 @@ impl Settings {
             | McpPage { .. } => Self::capture(host),
             _ => Self {
                 home: host.home.clone(),
+                main: host.store.state().selected_session().to_owned(),
                 native: Default::default(),
+                usage: if matches!(
+                    action,
+                    Usage {
+                        cursor_csv: None,
+                        ..
+                    }
+                ) {
+                    host.store.state().usage_history.clone()
+                } else {
+                    Default::default()
+                },
                 projects: host.store.state().projects.bindings(),
             },
         }
@@ -51,6 +67,17 @@ impl Settings {
         use SettingsAction::*;
         match action {
             NativeProgress {} => Ok(self.native.progress()),
+            Usage {
+                days,
+                cursor_csv: None,
+            } => {
+                let mut report = settings::local_usage(&self.home, *days)?;
+                self.usage.include_in(&mut report);
+                settings::bounded(
+                    serde_json::to_value(report)
+                        .map_err(|_| "Could not prepare local activity.")?,
+                )
+            }
             Mcp | McpRefresh {} | McpPage { .. } => {
                 if matches!(action, McpRefresh {}) {
                     self.native.invalidate_files();
@@ -82,6 +109,18 @@ impl Settings {
                 }
                 crate::library::auth::request(&self.home, id, revision, step)
             }
+            ViewSkill {
+                library: true,
+                skill_id,
+                revision: Some(revision),
+                project_id,
+            } => crate::library::view_skill(
+                &self.home,
+                &self.projects,
+                project_id.as_deref(),
+                skill_id,
+                revision,
+            ),
             LibraryPreviewLocal { .. }
             | LibraryAddLocal { .. }
             | LibraryReadLocal { .. }
@@ -126,15 +165,19 @@ impl Settings {
                 };
                 self.native.append(value, project_id.as_deref(), None)
             }
-            _ => settings::execute(
+            _ => settings::execute_for_session(
                 &self.home,
                 &self.home.join("artifacts/providers"),
                 &self
                     .projects
                     .iter()
+                    .filter(|p| {
+                        !matches!(action, Skills | ViewSkill { .. }) || p.at_registered_location()
+                    })
                     .map(|p| p.canonical_path.clone())
                     .collect::<Vec<_>>(),
                 action,
+                &self.main,
             ),
         }
     }
@@ -242,7 +285,7 @@ impl Host {
         // Session credentials are never staged, journaled, or replayed.
         // Forget immediately, including while all background readers are busy.
         if let Command::Settings { action, .. } = &req.command
-            && target.conversation_id == MAIN
+            && target.is_main()
             && let SettingsAction::LibraryForgetEnvironment { id, revision } = action
         {
             crate::library::secrets::revoke(&self.home, id, revision);
@@ -261,7 +304,7 @@ impl Host {
                 },
             ..
         } = &req.command
-            && target.conversation_id == MAIN
+            && target.is_main()
         {
             return Ok(Reply::Settings {
                 id: req.id.clone(),
@@ -278,7 +321,7 @@ impl Host {
                         values,
                     },
                 ..
-            } if target.conversation_id == MAIN => {
+            } if target.is_main() => {
                 let check = crate::library::secrets::prepare(
                     &self.home,
                     id,
@@ -295,9 +338,7 @@ impl Host {
                     })
                 })
             }
-            Command::Settings { action, .. }
-                if target.conversation_id == MAIN && action.is_read() =>
-            {
+            Command::Settings { action, .. } if target.is_main() && action.is_read() => {
                 let settings = Settings::for_read(self, &action);
                 let id = req.id.clone();
                 Box::new(move || {
@@ -314,7 +355,7 @@ impl Host {
                 self.check_project(&target, &project_id)?;
                 let projects = self.store.state().projects.clone();
                 let id = req.id.clone();
-                let main = target.conversation_id == MAIN;
+                let main = target.is_main();
                 Box::new(move || {
                     let changes =
                         projects.read_changes(&target, main, project_id, comparison, file)?;
@@ -495,6 +536,16 @@ impl Host {
             .state()
             .check(&target)
             .and_then(|_| {
+                if !self
+                    .store
+                    .state()
+                    .in_selected_session(&target.conversation_id)
+                {
+                    return Err(Fault(
+                        "stale_target",
+                        "The selected session changed.".into(),
+                    ));
+                }
                 let mut reply = result.map_err(Fault::from)?;
                 if let Reply::Settings { value, .. } = &mut reply
                     && let Some(stamp) =
@@ -530,6 +581,8 @@ fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
     let temp = tempfile::tempdir().unwrap();
     let settings = Settings {
         home: temp.path().join("absent"),
+        main: MAIN.into(),
+        usage: Default::default(),
         projects: vec![],
         native: Default::default(),
     };

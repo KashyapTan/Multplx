@@ -105,7 +105,7 @@ struct PerformanceWidgetContent: View {
                     height: graphHeight,
                     detail: detail)
                 if detail {
-                    Text(metric.explanation).font(.caption).foregroundStyle(.secondary)
+                    Text(metric.explanation).font(.astra(.caption)).foregroundStyle(.secondary)
                     if !app.points.isEmpty && !hot { temperature }
                 }
             }
@@ -122,7 +122,7 @@ struct PerformanceWidgetContent: View {
     }
 
     private var temperature: some View {
-        Text("Mac thermal state: \(thermalLabel)").font(.caption).foregroundStyle(hot ? Color.orange : .secondary)
+        Text("Mac thermal state: \(thermalLabel)").font(.astra(.caption)).foregroundStyle(hot ? Color.orange : .secondary)
     }
 
     private var thermalLabel: String {

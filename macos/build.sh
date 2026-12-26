@@ -56,10 +56,8 @@ version=${MULTPLX_VERSION:-$(awk '/^version = / {gsub(/"/,"",$3); print $3; exit
 mkdir -p "$output"
 stage=$(mktemp -d "$output/.multplx-build.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-scratch="$PWD/.build"
 if [[ $channel == release ]]; then
-  scratch="$stage/swift"
-  swift_args+=(--scratch-path "$scratch")
+  swift_args+=(--scratch-path "$stage/swift")
   export CARGO_TARGET_DIR="$stage/target"
 fi
 app="$stage/Multplx.app"
@@ -71,11 +69,16 @@ mkdir -p "$contents/MacOS" "$resources" "$stage/Multplx.iconset"
 # SwiftPM and this group use disjoint products.
 build_runtime() {
   if [[ $channel == testing ]]; then
-    (cd "$root" && bash crates/multplx-host/tests/host_e2e.sh --build-only) > "$stage/paths"
-    host=$(sed -n '1p' "$stage/paths")
-    peer=$(sed -n '2p' "$stage/paths")
-    [[ -x "$host" && -x "$peer" ]]
-    cp "$peer" "$stage/codex"
+    (cd "$root" && bash crates/multplx-host/tests/host_e2e.sh --build-ui-peers) > "$stage/paths"
+    {
+      IFS= read -r host
+      [[ -x "$host" ]]
+      for name in codex claude cursor-agent; do
+        IFS= read -r peer
+        [[ -f "$peer" && -x "$peer" && ! -L "$peer" ]]
+        cp "$peer" "$stage/$name"
+      done
+    } < "$stage/paths"
   else
     cargo build --locked --release -p multplx-host --bin multplx-host
     host="$CARGO_TARGET_DIR/release/multplx-host"
@@ -110,16 +113,11 @@ bin=$(swift build "${swift_args[@]}" --show-bin-path)
 cp "$bin/Multplx" "$bin/MultplxService" "$contents/MacOS/"
 cp Info.plist "$contents/"
 cp Sources/Multplx/Resources/multplx-orbit{,-white}.svg "$resources/"
-cp -R Sources/Multplx/Resources/{NativeKit,Reservoir} "$resources/"
+cp -R Sources/Multplx/Resources/{Fonts,NativeKit,Reservoir} "$resources/"
+(cd "$resources/Fonts" && shasum -a 256 -c "$root/macos/Packaging/Montserrat.sha256")
+(cd "$resources/NativeKit/Providers" && shasum -a 256 -c "$root/macos/Packaging/Providers.sha256")
 cp -R Runtime "$resources/"
 cp ../LICENSE "$resources/Multplx-LICENSE"
-for dependency in SwiftTerm h swift-png; do
-  cp "$scratch/checkouts/$dependency/LICENSE" "$resources/$dependency-LICENSE"
-  if [[ -f "$scratch/checkouts/$dependency/NOTICE" ]]; then
-    cp "$scratch/checkouts/$dependency/NOTICE" "$resources/$dependency-NOTICE"
-  fi
-done
-cp "$scratch/checkouts/swift-argument-parser/LICENSE.txt" "$resources/swift-argument-parser-LICENSE"
 swift Icon.swift "$resources/multplx-orbit-white.svg" "$stage/Multplx.iconset" "$resources/StatusLogo.png"
 iconutil -c icns "$stage/Multplx.iconset" -o "$resources/Multplx.icns"
 if [[ $channel == homebrew ]]; then

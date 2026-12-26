@@ -32,11 +32,19 @@ fn prefix(name: &str) -> String {
     format!("mcp__{}__", normalized(name))
 }
 
+struct Assignment {
+    name: String,
+    source: String,
+    tools: HashSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Native {
     entries: Vec<NativeCapability>,
     ids: HashSet<String>,
-    assigned_servers: HashMap<String, HashSet<String>>,
+    assigned_servers: HashMap<String, Assignment>,
+    prefixes: HashSet<String>,
+    boundaries: HashMap<String, usize>,
     confirmed_tools: HashSet<String>,
     blocked_tools: HashSet<String>,
     writes: HashSet<String>,
@@ -53,6 +61,7 @@ impl Native {
         }
     }
     pub(super) fn initialize(&mut self, r: &Value) {
+        let mut unavailable = HashSet::new();
         for (field, kind) in [
             ("skills", "skill"),
             ("commands", "command"),
@@ -77,14 +86,30 @@ impl Native {
                 entry.enabled = Some(true);
                 entry.accessible = Some(true);
                 if kind == "skill" {
+                    if command.get("enabled").is_some_and(|v| v != true)
+                        || command.get("restricted").is_some_and(|v| v != false)
+                        || command.get("accessible").is_some_and(|v| v != true)
+                    {
+                        unavailable.insert(name);
+                    }
                     entry.invocation = Some(format!("/{name}"));
                     entry.selectable = true;
                 } else if kind == "command" {
+                    unavailable.insert(name);
                     // Built-ins include session reset and account/config commands.
                     // The catalog does not assert they are safe prompt expansions.
                     entry.description = "Built-in command available in Claude Code".into();
                 }
                 self.add(entry);
+            }
+        }
+        // Skills and commands can report the same name. A restriction or
+        // built-in command must take precedence over an earlier entry.
+        for entry in &mut self.entries {
+            if entry.kind == "skill" && unavailable.contains(entry.name.as_str()) {
+                entry.restricted = true;
+                entry.accessible = Some(false);
+                entry.selectable = false;
             }
         }
     }
@@ -100,12 +125,14 @@ impl Native {
         }
     }
     pub(super) fn hooks(&mut self, r: &Value) {
-        for hook in r["hooks"].as_array().into_iter().flatten() {
+        let Some(hooks) = r["hooks"].as_array() else {
+            return;
+        };
+        let enabled = callback::hooks_enabled(r);
+        for hook in callback::hook_rows(hooks) {
             if let Some(event) = hook["event"].as_str() {
                 let mut entry = item("hook", event);
-                entry.enabled = r["policy"]["allDisabled"]
-                    .as_bool()
-                    .map(|disabled| !disabled);
+                entry.enabled = enabled;
                 entry.organization = hook["source"] == "policySettings";
                 entry.description = if entry.organization {
                     "Managed hook"
@@ -123,16 +150,31 @@ impl Native {
         // Detect collisions before publishing or assigning either registration.
         let mut mapped = HashSet::new();
         let mut ambiguous = HashSet::new();
-        for name in servers
-            .iter()
-            .filter_map(|s| s["name"].as_str())
-            .filter(|s| public(s))
-        {
+        let mut duplicate_names = HashSet::new();
+        for server in servers {
+            let Some(name) = server["name"]
+                .as_str()
+                .filter(|name| name.chars().count() <= 256)
+            else {
+                continue;
+            };
             let key = prefix(name);
             if !mapped.insert(key.clone()) {
-                ambiguous.insert(key);
+                ambiguous.insert(key.clone());
+            }
+            // A delimiter in a tool can also make two different registrations
+            // produce the same wire identity. Include unselected sources here.
+            for item in server["tools"].as_array().into_iter().flatten() {
+                if let Some(tool) = item["name"].as_str().filter(|tool| tool.len() <= 256) {
+                    let wire = format!("{key}{tool}");
+                    if self.boundaries.insert(wire.clone(), key.len()).is_some() {
+                        duplicate_names.insert(wire);
+                    }
+                }
             }
         }
+        self.prefixes = mapped;
+        self.blocked_tools.extend(duplicate_names.iter().cloned());
         for server in servers {
             let Some(name) = server["name"].as_str().filter(|s| public(s)) else {
                 self.partial = true;
@@ -171,7 +213,9 @@ impl Native {
             entry.installed = Some(true);
             let status = server["status"].as_str();
             entry.enabled = status.map(|s| s != "disabled");
-            entry.restricted = matches!(status, Some("blocked" | "restricted"));
+            entry.restricted = matches!(status, Some("blocked" | "restricted"))
+                || server.get("enabled").is_some_and(|v| v != true)
+                || server.get("restricted").is_some_and(|v| v != false);
             entry.authenticated = match status {
                 Some("connected") => Some(true),
                 Some("needs-auth" | "unauthenticated") => Some(false),
@@ -183,6 +227,9 @@ impl Native {
             };
             entry.partial = matches!(status, Some("pending") | None)
                 || (!server["tools"].is_null() && !server["tools"].is_array());
+            if entry.restricted {
+                entry.accessible = Some(false);
+            }
             if ambiguous.contains(&prefix) {
                 entry.restricted = true;
                 entry.accessible = Some(false);
@@ -199,16 +246,22 @@ impl Native {
                     .collect();
                 let server_wide = selections.contains(&entry.id);
                 if server_wide || !tools.is_empty() {
-                    // Only an exact assignment on a connected registration
-                    // of known origin can settle the local check. Selecting
-                    // its parent as well does not erase that assignment.
+                    // The current connection must attest to the individual
+                    // tool even for a grant covering the whole server.
                     let known = status == Some("connected")
                         && !entry.partial
                         && matches!(
                             source,
-                            "user" | "plugin" | "claudeai" | "claude.ai" | "claudeAi"
+                            "user"
+                                | "plugin"
+                                | "local"
+                                | "project"
+                                | "managed"
+                                | "policy"
+                                | "claudeai"
+                                | "claude.ai"
+                                | "claudeAi"
                         );
-                    let mut seen = HashSet::new();
                     for item in server["tools"].as_array().into_iter().flatten() {
                         let Some(tool) = item["name"].as_str().filter(|name| public(name)) else {
                             continue;
@@ -217,17 +270,22 @@ impl Native {
                         if crate::providers::policy::McpPolicy::reports_write(item) {
                             self.writes.insert(key.clone());
                         }
-                        if !seen.insert(tool)
-                            || item.get("enabled").is_some_and(|v| v != true)
+                        if item.get("enabled").is_some_and(|v| v != true)
                             || item.get("restricted").is_some_and(|v| v != false)
                         {
                             self.blocked_tools.insert(key);
-                        } else if known && tools.contains(tool) {
+                        } else if known && (server_wide || tools.contains(tool)) {
                             self.confirmed_tools.insert(key);
                         }
                     }
-                    self.assigned_servers
-                        .insert(prefix, if server_wide { HashSet::new() } else { tools });
+                    self.assigned_servers.insert(
+                        prefix.clone(),
+                        Assignment {
+                            name: name.into(),
+                            source: source.into(),
+                            tools: if server_wide { HashSet::new() } else { tools },
+                        },
+                    );
                 }
             }
             self.add(entry.clone());
@@ -235,14 +293,9 @@ impl Native {
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let mut seen = HashSet::new();
-            let duplicates: HashSet<_> = items
-                .iter()
-                .filter_map(|item| item["name"].as_str())
-                .filter(|name| !seen.insert(*name))
-                .collect();
             for metadata in items {
                 if let Some(tool) = metadata["name"].as_str().filter(|s| public(s)) {
+                    let collision = duplicate_names.contains(&format!("{prefix}{tool}"));
                     let title = format!("{name}: {tool}");
                     let mut child = item("tool", if public(&title) { &title } else { tool });
                     child.id = format!("{}:{tool}", entry.id);
@@ -257,13 +310,13 @@ impl Native {
                     child.organization = entry.organization;
                     child.project_scoped = entry.project_scoped;
                     child.partial = entry.partial
-                        || duplicates.contains(tool)
+                        || collision
                         || ["enabled", "restricted"]
                             .iter()
                             .any(|&key| metadata.get(key).is_some_and(|v| !v.is_boolean()));
                     child.authenticated = entry.authenticated;
                     child.restricted = entry.restricted
-                        || duplicates.contains(tool)
+                        || collision
                         || metadata.get("restricted").is_some_and(|v| v != false);
                     child.accessible = if child.restricted || child.enabled == Some(false) {
                         Some(false)
@@ -301,7 +354,7 @@ impl Native {
         self.skills.extend(
             self.entries
                 .iter()
-                .filter(|e| e.kind == "skill" && selections.contains(&e.id))
+                .filter(|e| e.kind == "skill" && e.selectable && selections.contains(&e.id))
                 .map(|e| e.name.clone()),
         );
     }
@@ -316,12 +369,94 @@ impl Native {
             .is_some_and(|name| self.skills.contains(name))
     }
 
-    pub(super) fn integration(&self, name: &str) -> Option<Integration> {
-        let (server, tool) = name.rsplit_once("__")?;
-        let key = format!("{server}__");
-        if !self.assigned_servers.contains_key(&key) {
+    // The turn's later system/init can revoke an earlier discovery. Absent
+    // fields add no authority. Never promote a new server or tool here.
+    pub(super) fn recheck(&mut self, servers: &[Value]) -> Result<(), Error> {
+        let mut seen = HashSet::new();
+        let mut wires = HashSet::new();
+        for server in servers {
+            let name = server["name"].as_str().ok_or(Error::Policy)?;
+            if name.chars().count() > 256 {
+                continue;
+            }
+            let key = prefix(name);
+            self.prefixes.insert(key.clone());
+            let unavailable = |item: &Value| {
+                item.get("enabled").is_some_and(|v| v != true)
+                    || item.get("restricted").is_some_and(|v| v != false)
+            };
+            let changed = self.assigned_servers.get(&key).is_some_and(|assigned| {
+                assigned.name != name
+                    || server
+                        .get("source")
+                        .or_else(|| server.get("scope"))
+                        .is_some_and(|value| value != assigned.source.as_str())
+            });
+            if unavailable(server)
+                || changed
+                || !seen.insert(key.clone())
+                || server
+                    .get("status")
+                    .is_some_and(|status| status != "connected")
+            {
+                if name == "multplx" {
+                    return Err(Error::Policy);
+                }
+                self.assigned_servers.remove(&key);
+            }
+            for item in server["tools"].as_array().into_iter().flatten() {
+                let Some(tool) = item["name"].as_str().filter(|s| s.len() <= 256) else {
+                    continue;
+                };
+                let wire = format!("{key}{tool}");
+                if crate::providers::policy::McpPolicy::reports_write(item) {
+                    self.writes.insert(wire.clone());
+                }
+                if unavailable(item)
+                    || !wires.insert(wire.clone())
+                    || self
+                        .boundaries
+                        .get(&wire)
+                        .is_some_and(|len| *len != key.len())
+                {
+                    if name == "multplx" {
+                        return Err(Error::Policy);
+                    }
+                    self.blocked_tools.insert(wire);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // The delimiter is legal inside server and tool names. Retain the
+    // boundary from the authenticated inventory rather than guessing it.
+    pub(super) fn registration<'a>(&self, name: &'a str) -> Option<(&'a str, &'a str)> {
+        if self.blocked_tools.contains(name) {
             return None;
         }
+        let boundary = if let Some(index) = self.boundaries.get(name) {
+            *index
+        } else {
+            // A listing can still be pending. An unreported name must map
+            // to one registration and can only proceed with manual review.
+            let mut candidates = self
+                .prefixes
+                .iter()
+                .filter(|key| name.starts_with(key.as_str()));
+            let key = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            key.len()
+        };
+        let (key, tool) = name.split_at(boundary);
+        let allowed = &self.assigned_servers.get(key)?.tools;
+        (!tool.is_empty() && (allowed.is_empty() || allowed.contains(tool))).then_some((key, tool))
+    }
+
+    pub(super) fn integration(&self, name: &str) -> Option<Integration> {
+        let (key, tool) = self.registration(name)?;
         let mut entries = self.entries.iter().filter(|entry| {
             matches!(entry.kind.as_str(), "mcp" | "connector") && prefix(&entry.name) == key
         });
@@ -342,7 +477,7 @@ impl Native {
     }
 
     pub(super) fn confirmed_tool(&self, name: &str) -> bool {
-        self.confirmed_tools.contains(name) && !self.blocked_tools.contains(name)
+        self.confirmed_tools.contains(name) && self.registration(name).is_some()
     }
 
     pub(super) fn authorized(&self, name: &str, input: &Value) -> bool {
@@ -351,17 +486,7 @@ impl Native {
                 .as_str()
                 .is_some_and(|s| self.skills.contains(s));
         }
-        if self.blocked_tools.contains(name) {
-            return false;
-        }
-        // Check the full server segment, including the trailing delimiter.
-        name.rsplit_once("__").is_some_and(|(server, tool)| {
-            !tool.is_empty()
-                && self
-                    .assigned_servers
-                    .get(&format!("{server}__"))
-                    .is_some_and(|allowed| allowed.is_empty() || allowed.contains(tool))
-        })
+        self.registration(name).is_some()
     }
 }
 
@@ -380,6 +505,10 @@ fn observations_require_unique_assigned_claude_registration() {
     assert!(source.organization);
     assert!(runtime.integration("mcp__multplx__find").is_none());
     assert!(runtime.integration("mcp__A__find").is_none());
+    runtime
+        .recheck(&[json!({"name":"A_B","source":"managed","status":"connected"})])
+        .unwrap();
+    assert!(!runtime.authorized("mcp__A_B__find", &Value::Null));
     let mut ambiguous = Native::default();
     ambiguous.servers(
         &[
@@ -434,10 +563,90 @@ fn exact_assignment_survives_parent_selection_but_never_overrides_restrictions()
     );
     assert!(runtime.confirmed_tool("mcp__Remote__lookup"));
     assert!(runtime.authorized("mcp__Remote__other", &Value::Null));
-    assert!(!runtime.confirmed_tool("mcp__Remote__other"));
+    assert!(runtime.confirmed_tool("mcp__Remote__other"));
+    assert!(!runtime.confirmed_tool("mcp__Remote__unlisted"));
     for tool in ["disabled", "blocked", "malformed", "duplicate"] {
         let name = format!("mcp__Remote__{tool}");
         assert!(!runtime.confirmed_tool(&name));
         assert!(!runtime.authorized(&name, &Value::Null));
     }
+}
+
+#[test]
+fn native_tool_identity_must_be_unique_across_server_boundaries() {
+    let mut native = Native::default();
+    let id = format!(
+        "mcp:{:x}",
+        Sha256::digest(json!(["user", "A__B"]).to_string())
+    );
+    native.servers(&[
+        json!({"name":"A","source":"project","status":"connected","tools":[{"name":"B__find"}]}),
+        json!({"name":"A__B","source":"user","status":"connected","tools":[{"name":"find"},{"name":"other"}]}),
+    ], &[id]);
+    assert!(!native.confirmed_tool("mcp__A__B__find"));
+    assert!(!native.authorized("mcp__A__B__find", &Value::Null));
+    assert!(native.confirmed_tool("mcp__A__B__other"));
+}
+
+#[test]
+fn skill_assignment_never_overrides_disabled_or_builtin_entries() {
+    let mut native = Native::default();
+    native.initialize(&json!({
+        "skills":["read-docs","reset","restricted",{"name":"disabled","enabled":false}],
+        "commands":[{"name":"reset","builtin":true},{"name":"restricted","restricted":true}]
+    }));
+    let names = ["read-docs", "reset", "restricted", "disabled"];
+    native.select_skills(&names.map(|name| format!("skill:{name}")));
+    for name in names {
+        let allowed = name == "read-docs";
+        assert_eq!(native.authorized("Skill", &json!({"skill":name})), allowed);
+        assert_eq!(native.invocation(&json!(format!("/{name}"))), allowed);
+    }
+}
+
+#[test]
+fn embedded_delimiters_use_inventory_identity_for_both_grants_and_observations() {
+    let mut native = Native::default();
+    let id = format!("mcp:{:x}", Sha256::digest(json!(["user", "A"]).to_string()));
+    let wire = "mcp__A__B__find";
+    native.servers(&[
+        json!({"name":"A","source":"user","status":"connected","tools":[{"name":"B__find"}]}),
+        json!({"name":"A__B","source":"project","status":"connected","tools":[{"name":"other"}]}),
+    ], &[format!("{id}:B__find")]);
+    for _ in 0..2 {
+        native.recheck(&[json!({"name":"A"})]).unwrap();
+        assert!(native.authorized(wire, &Value::Null));
+        assert!(native.confirmed_tool(wire));
+        let observation = native.integration(wire).unwrap();
+        assert_eq!(observation.server, "A");
+        assert_eq!(observation.tool, "B__find");
+        assert_eq!(observation.native_tool, Some(format!("{id}:B__find")));
+        assert!(!native.authorized("mcp__A__B__other", &Value::Null));
+    }
+    native
+        .recheck(&[json!({"name":"A__B","tools":[{"name":"find"}]})])
+        .unwrap();
+    assert!(!native.authorized(wire, &Value::Null));
+    assert!(native.integration(wire).is_none());
+}
+
+#[test]
+fn hook_inventory_preserves_managed_provenance_and_only_proven_disabled_state() {
+    let mut listing = json!({"policy":{"allDisabled":true,"policyHookCount":0},
+        "safeMode":{"managedHooksStillApply":false},
+        "hooks":[{"event":"PermissionRequest","source":"userSettings"}]});
+    let mut personal = Native::default();
+    personal.hooks(&listing);
+    assert_eq!(personal.entries[0].enabled, Some(false));
+    listing["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"event":"PermissionRequest","source":"policySettings"}));
+    listing["policy"]["policyHookCount"] = json!(1);
+    listing["safeMode"]["managedHooksStillApply"] = json!(true);
+    let mut mixed = Native::default();
+    mixed.hooks(&listing);
+    assert_eq!(mixed.entries.len(), 1);
+    assert!(mixed.entries[0].organization);
+    assert_ne!(mixed.entries[0].enabled, Some(false));
 }

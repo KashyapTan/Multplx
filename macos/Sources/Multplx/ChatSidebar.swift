@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Reuse the graph's validated parent links, including native children and
@@ -34,7 +35,6 @@ struct ChatSidebar: View {
     let showTask: (String) -> Void
     let showAgents: (String?) -> Void
     let refresh: () async -> Void
-    let newTask: () -> Void
     @State private var collapsed = Set<String>()
     @State private var choosingProject = false
 
@@ -43,7 +43,7 @@ struct ChatSidebar: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Agents")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.astra(size: 12, weight: .medium))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("chat-agents-heading")
                 Spacer()
@@ -71,26 +71,15 @@ struct ChatSidebar: View {
                     .astraSelection(selection == nil)
                     if rows.isEmpty {
                         Text("No agents are running")
-                            .font(.callout).foregroundStyle(AstraStyle.muted).padding(10)
+                            .font(.astra(.callout)).foregroundStyle(AstraStyle.muted).padding(10)
                     }
                     ForEach(rows) { row in agentRow(row) }
                 }
-                .font(.system(size: 14, weight: .regular))
+                .font(.astra(size: 14, weight: .regular))
                 .padding(AstraScrollGutter.reserved.insets(12))
             }
             Divider().padding(.horizontal, 12).opacity(0.6)
             VStack(spacing: 4) {
-                Button(action: newTask) {
-                    HStack(spacing: 10) {
-                        AstraIcon("plus")
-                        Text("New task")
-                        Spacer()
-                        AstraIcon("chevron-right", size: 12)
-                    }.padding(9).contentShape(Rectangle())
-                }
-                .disabled(snapshot == nil)
-                .accessibilityIdentifier("chat-new-task")
-                .astraSelection(false)
                 Button { choosingProject = true } label: {
                     HStack(spacing: 10) {
                         AstraIcon("folder")
@@ -103,11 +92,11 @@ struct ChatSidebar: View {
                 .astraSelection(false)
                 .accessibilityIdentifier("chat-project-picker")
                 .disabled(snapshot == nil)
-                .popover(isPresented: $choosingProject) {
+                .astraPopover(isPresented: $choosingProject) {
                     ProjectChooser(projects: snapshot?.projects ?? [], selection: $project, readOnly: false, refresh: refresh)
                 }
             }
-            .font(.system(size: 13))
+            .font(.astra(size: 13))
             .padding(12)
         }
         .buttonStyle(.plain)
@@ -160,7 +149,7 @@ struct ChatSidebar: View {
         .padding(.trailing, 5)
         .astraSelection(selection == node.id)
         .contextMenu {
-            if task != nil { Button("Open task details") { showTask(node.id) } }
+            if task != nil { Button("Open in Tasks") { showTask(node.id) } }
             Button("Show in hierarchy") { showAgents(node.id) }
         }
         .overlay(alignment: .leading) {
@@ -191,6 +180,7 @@ private struct SidebarHighlight: ViewModifier {
             .background(selected ? AstraStyle.selection : hovered ? AstraStyle.hover : .clear,
                         in: RoundedRectangle(cornerRadius: 10))
             .onHover { if hovered != $0 { hovered = $0 } }
+            .astraRenderTrace(.selection)
     }
 }
 
@@ -211,7 +201,7 @@ struct SidebarBrand: View {
                 .accessibilityLabel("Multplx Orbit")
                 .accessibilityIdentifier("\(scope)-brand-mark")
             Text("Multplx")
-                .font(.title3.weight(.semibold))
+                .font(.astra(.title3, weight: .semibold))
                 .accessibilityIdentifier("\(scope)-brand-title")
         }
     }

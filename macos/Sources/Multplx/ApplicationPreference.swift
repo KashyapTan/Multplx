@@ -3,24 +3,30 @@ import Foundation
 /// The defaults domain also contains private data. Only typed control bindings
 /// belong in the host schema. Never enumerate defaults or send widget payloads.
 enum MacPreference: String, CaseIterable {
-    case chatTextSize, chatReadingWidth, consoleFontSize, orbitReduceMotion, alertsEnabled
-    case workspaceTheme, menuBarAttention, privateChatLinks, workspaceZoom, busyFollowUp
+    case notificationSounds, automaticUpdateChecks
+    case chatTextSize, chatReadingWidth, orbitReduceMotion, alertsEnabled
+    case workspaceTheme, menuBarAttention, workspaceZoom, busyFollowUp
+    case chatTextRGB, chatBackgroundRGB
 
-    static let shellSizes = 9...20
-    static let shellDefault = 13
     static let busyModes = ["queue", "steer"]
 
     var definition: PreferenceDefinition {
         switch self {
+        case .chatTextRGB:
+            .size("chat.text_rgb", -1, -1...0xFFFFFF, "Chat text color as 24-bit sRGB. Use -1 for automatic.")
+        case .chatBackgroundRGB:
+            .size("chat.background_rgb", -1, -1...0xFFFFFF, "Chat background as 24-bit sRGB. Use -1 for automatic.")
         case .chatTextSize:
             .size("chat.text_size", ChatLayout.defaultTextSize, ChatLayout.textSizes, "Chat text size in points")
         case .chatReadingWidth:
             .choice("chat.reading_width", ChatReadingWidth.comfortable.rawValue,
                     ChatReadingWidth.allCases.map(\.rawValue), "Conversation width")
-        case .consoleFontSize:
-            .size("terminal.text_size", Self.shellDefault, Self.shellSizes, "Manual terminal text size in points")
         case .orbitReduceMotion:
             .toggle("graph.pause_orbits", "Pause orbits. macOS Reduce Motion and VoiceOver take precedence.")
+        case .notificationSounds:
+            .toggle("notifications.sounds", "Play sounds for desktop alerts.", enabled: true, sensitive: true)
+        case .automaticUpdateChecks:
+            .toggle("updates.automatic", "Check the public \(HomebrewUpdateCheck.channelName) formula when opening Updates & recovery.", sensitive: true)
         case .alertsEnabled:
             .toggle("notifications.enabled", "Send workspace notifications with macOS permission.", sensitive: true)
         case .workspaceTheme:
@@ -28,14 +34,12 @@ enum MacPreference: String, CaseIterable {
                     WorkspaceTheme.allCases.map(\.rawValue), "Workspace background")
         case .menuBarAttention:
             .toggle("menu_bar.attention", "Show an attention dot in the menu bar.", enabled: true, sensitive: true)
-        case .privateChatLinks:
-            .toggle("browser.private_chat_links", "Open supported chat links in private Multplx tabs.", sensitive: true)
         case .workspaceZoom:
             PreferenceDefinition(key: "workspace.zoom", type: "integer", default: .integer(100),
                                  values: WorkspaceZoom.levels.map(ApplicationValue.integer),
                                  description: "Workspace zoom percentage")
         case .busyFollowUp:
-            .choice("chat.when_busy", "queue", Self.busyModes, "Steer interrupts the current turn.", sensitive: true)
+            .choice("chat.when_busy", "queue", Self.busyModes, "Steer guides a supported turn. Cursor can cancel and continue in the same conversation.", sensitive: true)
         }
     }
 }

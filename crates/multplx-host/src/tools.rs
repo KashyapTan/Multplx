@@ -2,6 +2,7 @@
 //! authenticating the provider, turn and home through its live custody ticket.
 //! There is no public transport, independent state writer or command runner.
 
+mod authority;
 mod mcp;
 mod schema;
 mod scope;
@@ -17,6 +18,25 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+/// Called only after an adapter authenticates its private SDK connection
+/// and exact role inventory. The owner still resolves the live target.
+pub(crate) fn can_submit(role: &str, name: &str, args: &Value) -> bool {
+    schema::validate(role, name, args).is_ok_and(|capability| {
+        capability.can_submit()
+            && (capability.operation != authority::Operation::Application
+                || application_request(args).is_ok())
+    })
+}
+
+fn application_request(args: &Value) -> Result<crate::application::Request, String> {
+    let request = args["request"]
+        .as_str()
+        .ok_or("missing application request")?;
+    crate::application::Request::untrusted(
+        serde_json::from_str(request).map_err(|_| "Expected a JSON object string.")?,
+    )
+}
 
 pub(crate) const MAX_INSPECT_BYTES: usize = 128 * 1024;
 
@@ -328,27 +348,26 @@ pub(crate) fn dispatch_with_repair(
     {
         return Err("invalid provider call".into());
     }
-    schema::validate(&scope.actor.role, name, &args)?;
+    use authority::Operation;
+    let capability = schema::validate(&scope.actor.role, name, &args)?;
+    let child = capability.resolve(&scope, &args)?;
     // The closed schema has already established field presence and types.
     let string = |key: &str| args[key].as_str().map(str::to_owned);
     let required = |key: &str| string(key).ok_or("missing required tool field");
-    let action = match name {
-        "mx_inspect" => Action::Inspect(scope.inspect()?),
-        "mx_application" => Action::Application(Box::new(crate::application::Request::untrusted(
-            serde_json::from_str(&required("request")?)
-                .map_err(|_| "Expected a JSON object string.")?,
-        )?)),
-        "mx_list_capabilities" => Action::Library(LibraryAction::Inventory),
-        "mx_read_skill" => Action::Library(LibraryAction::Read {
+    let action = match capability.operation {
+        Operation::Inspect => Action::Inspect(scope.inspect()?),
+        Operation::Application => Action::Application(Box::new(application_request(&args)?)),
+        Operation::ListCapabilities => Action::Library(LibraryAction::Inventory),
+        Operation::ReadSkill => Action::Library(LibraryAction::Read {
             id: required("id")?,
             reference: string("reference"),
         }),
-        "mx_list_mcp_tools" => Action::Library(LibraryAction::List {
+        Operation::ListMcpTools => Action::Library(LibraryAction::List {
             id: required("id")?,
             query: string("query"),
             cursor: string("cursor"),
         }),
-        "mx_call_mcp" => {
+        Operation::CallMcp => {
             let arguments: Value = serde_json::from_str(&required("arguments")?)
                 .map_err(|_| "Expected one JSON object in arguments.")?;
             if !arguments.is_object() || arguments.to_string().len() > 4096 {
@@ -361,16 +380,20 @@ pub(crate) fn dispatch_with_repair(
                 schema_digest: required("schema_digest")?,
             })
         }
-        "mx_delegate" => batch(&scope, &args)?,
-        "mx_revise" if required("binding")?.starts_with(REPAIR_PREFIX) => {
+        Operation::Delegate => batch(&scope, &args)?,
+        Operation::Revise if required("binding")?.starts_with(REPAIR_PREFIX) => {
             repair(&required("binding")?, &required("text")?)?
         }
-        "mx_send" | "mx_revise" | "mx_cleanup" | "mx_deliver" | "mx_cancel"
-        | "mx_read_evidence" => {
-            let child = scope.child(&required("binding")?)?;
+        Operation::Send
+        | Operation::Revise
+        | Operation::Cleanup
+        | Operation::Deliver
+        | Operation::Cancel
+        | Operation::ReadEvidence => {
+            let child = child.ok_or("missing child binding")?;
             let target = child.target.clone();
-            match name {
-                "mx_cancel"
+            match capability.operation {
+                Operation::Cancel
                     if matches!(
                         child.state.as_str(),
                         "idle" | "starting" | "busy" | "blocked" | "interrupted"
@@ -378,7 +401,7 @@ pub(crate) fn dispatch_with_repair(
                 {
                     Action::Cancel { target }
                 }
-                "mx_read_evidence" => {
+                Operation::ReadEvidence => {
                     let evidence_id = required("evidence_id")?;
                     if !current.evidence.iter().any(|e| {
                         e.verified
@@ -394,7 +417,7 @@ pub(crate) fn dispatch_with_repair(
                         evidence_id,
                     }
                 }
-                "mx_send"
+                Operation::Send
                     if !matches!(child.state.as_str(), "completed" | "cancelled" | "failed") =>
                 {
                     Action::Send {
@@ -402,7 +425,7 @@ pub(crate) fn dispatch_with_repair(
                         text: required("text")?,
                     }
                 }
-                "mx_revise"
+                Operation::Revise
                     if target.turn_id.is_none()
                         && child.queue.is_empty()
                         && !child.paused
@@ -413,13 +436,13 @@ pub(crate) fn dispatch_with_repair(
                         text: required("text")?,
                     }
                 }
-                "mx_deliver" if target.turn_id.is_none() && child.state == "completed" => {
+                Operation::Deliver if target.turn_id.is_none() && child.state == "completed" => {
                     Action::Deliver {
                         target,
                         text: required("text")?,
                     }
                 }
-                "mx_cleanup"
+                Operation::Cleanup
                     if target.turn_id.is_none()
                         && child.queue.is_empty()
                         && matches!(child.state.as_str(), "completed" | "cancelled" | "failed") =>
@@ -429,7 +452,7 @@ pub(crate) fn dispatch_with_repair(
                 _ => return Err("child is ineligible for this operation".into()),
             }
         }
-        "mx_ask" => {
+        Operation::Ask => {
             let choices: Vec<String> = args
                 .get("choices")
                 .cloned()
@@ -443,16 +466,16 @@ pub(crate) fn dispatch_with_repair(
                 choices,
             }
         }
-        "mx_reply" => Action::Reply {
+        Operation::Reply => Action::Reply {
             answer_message_id: required("answer_message_id")?,
             text: required("text")?,
         },
-        "mx_wait" => Action::Wait {
+        Operation::Wait => Action::Wait {
             trigger: required("trigger")?,
             deadline_ms: args["deadline_ms"].as_u64(),
         },
-        "mx_start_hold" => Action::StartHold,
-        "mx_record_evidence" => Action::Record {
+        Operation::StartHold => Action::StartHold,
+        Operation::RecordEvidence => Action::Record {
             // Keep one persisted representation for both legacy tool schemas
             // and newer callers. Existing ledger digests remain unchanged.
             summary: match string("no_change_reason") {
@@ -470,7 +493,7 @@ pub(crate) fn dispatch_with_repair(
                 .collect(),
             limitations: string("limitations").unwrap_or_default(),
         },
-        "mx_report_status" => {
+        Operation::ReportStatus => {
             let status = required("status")?;
             let text = required("text")?;
             let evidence_id = string("evidence_id");
@@ -494,7 +517,6 @@ pub(crate) fn dispatch_with_repair(
                 evidence_id,
             }
         }
-        _ => return Err("tool unavailable".into()),
     };
     Ok(Invocation {
         id: request_id(actor, call_id),

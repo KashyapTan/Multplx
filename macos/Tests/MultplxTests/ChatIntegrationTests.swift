@@ -79,11 +79,12 @@ actor ChatPeer: NativeHostTransport {
 
 enum ChatFixture {
     static func agent(_ name: String = "main", state: String = "busy", revision: UInt64 = 2,
-                      turn: String? = "turn", provider: String = "codex") -> NativeAgent {
+                      turn: String? = "turn", provider: String = "codex", canSteer: Bool = false) -> NativeAgent {
         let target = NativeTarget(homeID: name, ownerID: "owner", epoch: 1, conversationID: name,
                                   taskID: name == "main" ? "main" : "task", attemptID: "a", generation: 3,
                                   revision: revision, executionID: "exec", sessionID: name + "-session", turnID: turn)
-        return NativeAgent(target: target, name: name, role: "researcher", provider: provider, state: state)
+        return NativeAgent(target: target, name: name, role: "researcher", provider: provider, state: state,
+                           canSteer: canSteer)
     }
 
     static func projection(_ agents: [NativeAgent], questions: [NativeQuestion] = [],
@@ -114,8 +115,8 @@ enum ChatFixture {
 
 @Suite @MainActor struct NativeChatTests {
     @Test func steerAndStopSendOneExactIntentWithoutASecondTurnOrCascade() async throws {
-        let main = ChatFixture.agent()
-        let writer = ChatFixture.agent("writer")
+        let main = ChatFixture.agent(canSteer: true)
+        let writer = ChatFixture.agent("writer", canSteer: true)
         let other = ChatFixture.agent("other")
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main, writer, other]))
         try await chat.send("stop", attachments: [], target: main.target, mode: "queue")

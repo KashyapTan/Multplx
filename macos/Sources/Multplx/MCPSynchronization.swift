@@ -15,6 +15,7 @@ struct MCPScope: Equatable {
     let sources: [String: MCPSource]
     let live: Bool
     let projects: [NativeProject]
+    let changes: UInt64
     let application, native: UInt64?
     private let agents: [Agent]
     private let accounts: [String: String]
@@ -27,6 +28,7 @@ struct MCPScope: Equatable {
         })
         live = host.hasLiveSnapshot
         projects = snapshot?.projects ?? []
+        changes = host.toolDiscovery.changes
         application = snapshot?.applicationRevision
         native = snapshot?.nativeRevision
         agents = (snapshot?.agents ?? []).map {
@@ -57,10 +59,24 @@ extension MCPInventory {
             warnings += page.warnings.filter { !warnings.contains($0) }
             next = page.cursor
         }
-        guard Set(servers.map(\.identity)).count == servers.count else { throw NativeHostError.invalidFrame }
+        servers = try uniqueServers(servers)
         return Self(servers: servers, warnings: warnings, nativeRevision: first.nativeRevision,
                     nativeDiscovery: first.nativeDiscovery,
                     nativeObservedAt: first.nativeObservedAt)
+    }
+
+    // Page boundaries can overlap while discovery advances. Coalesce only
+    // identical evidence. Conflicting revisions must be read again together.
+    static func uniqueServers(_ servers: [Server]) throws -> [Server] {
+        var seen: [String: Server] = [:]
+        return try servers.filter { server in
+            if let prior = seen[server.identity] {
+                guard server == prior else { throw NativeHostError.invalidFrame }
+                return false
+            }
+            seen[server.identity] = server
+            return true
+        }
     }
 
     static let discoveryTTL: UInt64 = 300_000

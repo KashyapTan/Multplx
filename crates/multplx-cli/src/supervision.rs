@@ -2526,6 +2526,41 @@ impl BoundedCommandResult {
     }
 }
 
+fn drain_command_pipes(
+    pipes: &mut Vec<rustix::event::PollFd<'_>>,
+    output: &mut Vec<u8>,
+) -> rustix::io::Result<()> {
+    use rustix::io::{Errno, read};
+
+    const OUTPUT_LIMIT: usize = 1024 * 1024;
+    const READ_BUDGET_PER_POLL: usize = 64 * 1024;
+    let mut result = Ok(());
+    // Retire EOF pipes so a persistent hangup cannot spin the wait loop.
+    // Keep draining past the capture limit, but give each stream a bounded turn.
+    pipes.retain(|pipe| {
+        let mut buffer = [0_u8; 8192];
+        let mut drained = 0;
+        while drained < READ_BUDGET_PER_POLL {
+            let chunk = buffer.len().min(READ_BUDGET_PER_POLL - drained);
+            match read(pipe, &mut buffer[..chunk]) {
+                Ok(0) => return false,
+                Ok(count) => {
+                    let available = OUTPUT_LIMIT.saturating_sub(output.len());
+                    output.extend_from_slice(&buffer[..count.min(available)]);
+                    drained += count;
+                }
+                Err(Errno::AGAIN | Errno::INTR) => return true,
+                Err(error) => {
+                    result = Err(error);
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    result
+}
+
 pub(crate) fn run_bounded_command_result(
     command: &mut Command,
     timeout: Duration,
@@ -2533,8 +2568,10 @@ pub(crate) fn run_bounded_command_result(
     interrupt: Option<&std::sync::atomic::AtomicBool>,
     capture_stderr: bool,
 ) -> BoundedCommandResult {
-    const OUTPUT_LIMIT: usize = 1024 * 1024;
-    const READ_BUDGET_PER_POLL: usize = 64 * 1024;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::io::Errno;
+
     command
         .stdout(Stdio::piped())
         .stderr(if capture_stderr {
@@ -2547,41 +2584,29 @@ pub(crate) fn run_bounded_command_result(
         Ok(child) => child,
         Err(error) => return BoundedCommandResult::SpawnFailed(error.to_string()),
     };
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take();
-    if let Ok(flags) = rustix::fs::fcntl_getfl(&stdout) {
-        let _ = rustix::fs::fcntl_setfl(&stdout, flags | rustix::fs::OFlags::NONBLOCK);
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take();
+    let mut pipes = vec![PollFd::new(&stdout, PollFlags::IN)];
+    if let Some(stderr) = &stderr {
+        pipes.push(PollFd::new(stderr, PollFlags::IN));
     }
-    if let Some(stderr) = stderr.as_ref()
-        && let Ok(flags) = rustix::fs::fcntl_getfl(stderr)
-    {
-        let _ = rustix::fs::fcntl_setfl(stderr, flags | rustix::fs::OFlags::NONBLOCK);
-    }
-    let mut output = Vec::new();
-    let drain_pipe = |pipe: &mut dyn Read, output: &mut Vec<u8>| -> bool {
-        let mut buffer = [0_u8; 8192];
-        let mut drained = 0;
-        loop {
-            match pipe.read(&mut buffer) {
-                Ok(0) => return true,
-                Ok(count) => {
-                    let available = OUTPUT_LIMIT.saturating_sub(output.len());
-                    output.extend_from_slice(&buffer[..count.min(available)]);
-                    drained += count;
-                    if drained >= READ_BUDGET_PER_POLL {
-                        return false;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
-                Err(_) => return true,
-            }
+    for pipe in &pipes {
+        if fcntl_getfl(pipe)
+            .and_then(|flags| fcntl_setfl(pipe, flags | OFlags::NONBLOCK))
+            .is_err()
+        {
+            // The child has already started and may have had external effects.
+            terminate_group(&mut child);
+            return BoundedCommandResult::Interrupted;
         }
-    };
+    }
+
+    let mut output = Vec::new();
     let started = std::time::Instant::now();
     let result = loop {
-        let _ = drain_pipe(&mut stdout, &mut output);
-        if let Some(stderr) = stderr.as_mut() {
-            let _ = drain_pipe(stderr, &mut output);
+        if drain_command_pipes(&mut pipes, &mut output).is_err() {
+            terminate_group(&mut child);
+            return BoundedCommandResult::Interrupted;
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -2602,7 +2627,18 @@ pub(crate) fn run_bounded_command_result(
                 terminate_group(&mut child);
                 return BoundedCommandResult::TimedOut;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                // Wake immediately on output, even when the writer fills a small
+                // pipe between reads. Limit idle waits to 10 ms for shutdown.
+                let interval =
+                    Duration::from_millis(10).min(timeout.saturating_sub(started.elapsed()));
+                let wait = Timespec::try_from(interval).expect("at most 10 ms");
+                if pipes.is_empty()
+                    || poll(&mut pipes, Some(&wait)).is_err_and(|err| err != Errno::INTR)
+                {
+                    std::thread::sleep(interval.min(timeout.saturating_sub(started.elapsed())));
+                }
+            }
             Err(_) => {
                 terminate_group(&mut child);
                 break None;
@@ -2611,11 +2647,10 @@ pub(crate) fn run_bounded_command_result(
     };
     let drain_deadline = std::time::Instant::now() + Duration::from_millis(50);
     while std::time::Instant::now() < drain_deadline {
-        let stdout_done = drain_pipe(&mut stdout, &mut output);
-        let stderr_done = stderr
-            .as_mut()
-            .is_none_or(|stderr| drain_pipe(stderr, &mut output));
-        if stdout_done && stderr_done {
+        if drain_command_pipes(&mut pipes, &mut output).is_err() {
+            return BoundedCommandResult::Interrupted;
+        }
+        if pipes.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -5802,13 +5837,7 @@ mod tests {
         excessive.args(["-c", "dd if=/dev/zero bs=1048576 count=2 2>/dev/null"]);
         let excessive =
             run_bounded_command_result(&mut excessive, Duration::from_secs(2), None, None, false);
-        assert!(matches!(
-            excessive,
-            BoundedCommandResult::Completed {
-                success: true,
-                output
-            } if output.len() == 1024 * 1024
-        ));
+        assert_capped_zero_output(excessive);
 
         let mut endless_output = std::process::Command::new("sh");
         endless_output.args(["-c", "while :; do printf 0123456789abcdef; done"]);
@@ -5822,6 +5851,53 @@ mod tests {
             ),
             BoundedCommandResult::TimedOut
         );
+    }
+
+    #[test]
+    fn bounded_command_pipe_distinguishes_eof_from_read_failure() {
+        use rustix::event::{PollFd, PollFlags};
+        let eof = fs::File::open("/dev/null").unwrap();
+        let write_only = fs::File::options().write(true).open("/dev/null").unwrap();
+        let mut pipes = vec![PollFd::new(&eof, PollFlags::IN)];
+        let mut output = Vec::new();
+        super::drain_command_pipes(&mut pipes, &mut output).unwrap();
+        assert!(pipes.is_empty());
+        pipes.push(PollFd::new(&write_only, PollFlags::IN));
+        assert_eq!(
+            super::drain_command_pipes(&mut pipes, &mut output),
+            Err(rustix::io::Errno::BADF)
+        );
+    }
+
+    fn assert_capped_zero_output(result: BoundedCommandResult) {
+        let BoundedCommandResult::Completed { success, output } = result else {
+            panic!("expected completed command, got {result:?}");
+        };
+        assert!(
+            success,
+            "command failed after retaining {} bytes",
+            output.len()
+        );
+        assert_eq!(output.len(), 1024 * 1024);
+        assert!(output.bytes().all(|byte| byte == 0));
+    }
+
+    #[test]
+    fn bounded_commands_drain_large_stderr_after_stdout_closes() {
+        // A fixed 10 ms sleep per 64 KiB drain would take over 2.5 s,
+        // even if the writer always had the full budget ready.
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            "exec 1>&-; dd if=/dev/zero bs=1048576 count=16 >&2 2>/dev/null",
+        ]);
+        assert_capped_zero_output(run_bounded_command_result(
+            &mut command,
+            Duration::from_secs(2),
+            None,
+            None,
+            true,
+        ));
     }
 
     #[test]

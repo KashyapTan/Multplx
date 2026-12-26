@@ -90,21 +90,23 @@ extension ChatMessage {
 
     var deliveryLabel: String? {
         switch localDelivery {
-        case .pending: "Pending"
-        case .sending: "Sending…"
-        case .queued: "Queued"
-        case .accepted: "Accepted"
+        // Keep the user prompt visually stable throughout ordinary submission.
+        // Queue membership is available on demand in the details tray.
+        case .pending, .sending, .queued, .accepted: nil
         case .checking: "Checking…"
         case .uncertain: "Delivery unconfirmed"
         case .failed: "Failed"
         case nil:
             switch status {
-            case "starting" where role == .user: "Accepted"
             case "uncertain": "Delivery unconfirmed"
-            case "sending", "failed", "interrupted", "held", "queued": status?.capitalized
-            default: nil
+            case "failed", "interrupted", "held": status?.capitalized
+            default: steerStatus?.label
             }
         }
+    }
+
+    private var steerStatus: SteerStatus? {
+        role == .user ? status.flatMap(SteerStatus.init(rawValue:)) : nil
     }
 
     var needsRecovery: Bool {
@@ -112,7 +114,12 @@ extension ChatMessage {
     }
 
     var showsProgress: Bool {
-        !needsRecovery && (localDelivery != nil || status == "starting")
+        // Only an explicit Check delivery action shows its progress.
+        localDelivery == .checking
+    }
+
+    var inQueue: Bool {
+        role == .user && (localDelivery == .queued || status == "queued")
     }
 }
 
@@ -126,17 +133,6 @@ private extension ChatMarkdownBlock {
     }
 }
 
-private enum OpenChatLink: EnvironmentKey {
-    static let defaultValue: @MainActor @Sendable (URL) -> Bool = { _ in false }
-}
-
-extension EnvironmentValues {
-    var openChatLink: @MainActor @Sendable (URL) -> Bool {
-        get { self[OpenChatLink.self] }
-        set { self[OpenChatLink.self] = newValue }
-    }
-}
-
 struct ChatMessageView<Actions: View>: View {
     let group: ChatMessageGroup
     let assistant: String
@@ -145,10 +141,11 @@ struct ChatMessageView<Actions: View>: View {
     var homeStrip = false
     @ViewBuilder var actions: () -> Actions
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.chatPalette) private var palette
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
-    @Environment(\.openChatLink) private var openChatLink
     @State private var expanded = false
     @State private var lastLink: Date?
 
@@ -156,7 +153,7 @@ struct ChatMessageView<Actions: View>: View {
     private var isUser: Bool { message.role == .user }
     private var compact: Bool { openConversation != nil }
     private var details: Bool { active.wrappedValue == message.id }
-    private var size: CGFloat { max(12, textSize - (compact ? 4 : 3)) }
+    private var size: CGFloat { compact ? max(12, textSize - 4) : textSize }
 
     // SwiftUI merges a single child into its accessibility container.
     // Labeling that container with the speaker erases the reply button's
@@ -208,18 +205,18 @@ struct ChatMessageView<Actions: View>: View {
                             expandedPrompt
                         } else {
                             Text(verbatim: message.promptPreview)
-                                .font(.system(size: size))
+                                .font(.astra(size: size))
                                 .lineLimit(1).truncationMode(.tail)
                                 .frame(minHeight: compact ? 22 : 26, alignment: .leading)
                         }
                     }
                 }
                 if !expanded && !message.attachments.isEmpty && !message.text.isEmpty {
-                    AstraIcon("paperclip", size: 13).foregroundStyle(AstraStyle.muted).padding(.top, 5)
+                    AstraIcon("paperclip", size: 13).foregroundStyle(palette?.text.color ?? AstraStyle.muted).padding(.top, 5)
                 }
                 Button { expanded.toggle() } label: {
                     AstraIcon(expanded ? "chevron-up" : "chevron-down", size: compact ? 12 : 14)
-                        .foregroundStyle(AstraStyle.muted)
+                        .foregroundStyle(palette?.text.color ?? AstraStyle.muted)
                         .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
                         .contentShape(Rectangle())
                 }
@@ -235,10 +232,10 @@ struct ChatMessageView<Actions: View>: View {
                     HStack(spacing: 10) { status; actions() }
                     VStack(alignment: .leading, spacing: 4) { status; actions() }
                 }
-                .font(.callout)
+                .font(.astra(.callout))
                 if let detail = message.deliveryDetail {
                     Text(verbatim: detail)
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.astra(.caption)).foregroundStyle(palette?.text.color ?? Color.secondary)
                         .lineLimit(expanded ? nil : 2)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("chat-delivery-detail")
@@ -249,12 +246,12 @@ struct ChatMessageView<Actions: View>: View {
         }
         .padding(.leading, compact ? 10 : 13).padding(.trailing, compact ? ChatLayout.compactPromptInset : 6)
         .padding(.vertical, compact ? 0 : 7)
-        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
+        .background(palette?.bubble.color ?? AstraStyle.hover, in: RoundedRectangle(cornerRadius: compact ? 11 : 15))
     }
 
     @ViewBuilder private var expandedPrompt: some View {
         let text = Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text)
-            .font(.system(size: size)).lineSpacing(size * 0.28)
+            .font(.astra(size: size)).lineSpacing(size * 0.28)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: compact ? 22 : 26, alignment: .leading)
             .accessibilityIdentifier("chat-message-full")
@@ -270,8 +267,8 @@ struct ChatMessageView<Actions: View>: View {
     }
 
     private var compactAnswer: some View {
-        Text(homeStrip ? message.homeAnswerPreview : message.answerPreview)
-            .font(.system(size: size)).lineLimit(1).truncationMode(.tail)
+        Text((homeStrip ? message.homeAnswerPreview : message.answerPreview).chatInlineText)
+            .font(.astra(size: size)).lineLimit(1).truncationMode(.tail)
             .frame(minHeight: 20, alignment: .leading)
     }
 
@@ -283,21 +280,24 @@ struct ChatMessageView<Actions: View>: View {
                 // native track. Keep it outside the reply's hit area without
                 // moving the text or changing the streaming background.
                 let inset = ChatLayout.compactPromptInset
+                // Pair the automatic surface with the same appearance as
+                // Color.primary. A custom palette already validates both.
+                let surface = palette?.background.color ?? Color(white: scheme == .dark ? 0.06 : 0.94)
                 messageText {
                     compactAnswer
                         .padding(.leading, 10).padding(.trailing, 10 - inset)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.trailing, inset)
-                .background(Color(white: 0.06), in: RoundedRectangle(cornerRadius: 10))
+                .background(surface, in: RoundedRectangle(cornerRadius: 10))
             } else {
                 messageText {
                     if compact {
                         compactAnswer
                     } else if group.hasAnswer {
-                        ChatMarkdown(source: message.text, size: size).equatable()
+                        ChatMarkdown(source: message.text, size: size, palette: palette).equatable()
                     } else {
-                        Text(verbatim: message.promptPreview).font(.system(size: size))
+                        Text(verbatim: message.promptPreview).font(.astra(size: size))
                     }
                 }
             }
@@ -319,14 +319,17 @@ struct ChatMessageView<Actions: View>: View {
                                        openConversation: openConversation, close: { active.wrappedValue = nil },
                                        actions: actions)
         return content()
+            .foregroundStyle(palette?.text.color ?? Color.primary)
+            .tint(palette?.text.color ?? Color.accentColor)
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
-                #if MULTPLX_UI_TESTS
-                ChatClickDiagnostics.record(.linked)
-                #endif
                 lastLink = .now
                 active.wrappedValue = nil
-                if !openChatLink(url) { openURL(url) }
+                #if MULTPLX_UI_TESTS
+                ChatClickDiagnostics.recordLink(url)
+                #else
+                openURL(url)
+                #endif
                 return .handled
             })
             .background(ChatMessageHitArea(messageID: message.id) {
@@ -352,8 +355,8 @@ struct ChatMessageView<Actions: View>: View {
     @ViewBuilder private var status: some View {
         if let label = message.deliveryLabel {
             Text(verbatim: label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(message.showsProgress ? AstraStyle.muted : Color.orange)
+                .font(.astra(size: 12, weight: .medium))
+                .foregroundStyle(palette?.text.color ?? (message.showsProgress ? AstraStyle.muted : Color.orange))
                 .fixedSize()
                 .frame(minHeight: compact ? 22 : 26)
                 .accessibilityIdentifier("chat-message-status")
@@ -383,7 +386,7 @@ struct ChatMessageDetails<Actions: View>: View {
                 AstraScrollView { Text(verbatim: group.copyText).textSelection(.enabled) }.frame(height: 72)
             }
         }
-        .font(.system(size: 12))
+        .font(.astra(size: 12))
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 13))
         .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(AstraStyle.line))
@@ -401,6 +404,9 @@ struct ChatMessageDetails<Actions: View>: View {
     private var metadata: some View {
         HStack(spacing: 6) {
             Text(verbatim: isUser ? "You" : assistant).lineLimit(2)
+            if group.first.inQueue {
+                Text("Queued").accessibilityIdentifier("chat-message-queued")
+            }
             if let date = group.timestamp {
                 Text(date.formatted(date: .omitted, time: .shortened))
                     .monospacedDigit()
@@ -440,7 +446,12 @@ struct ChatMessageDetails<Actions: View>: View {
                 }
                 .accessibilityIdentifier("chat-message-open")
             }
-            if isUser && group.first.localDelivery == nil && !group.first.showsProgress { actions() }
+            // Keep a manual check available for acknowledged submissions
+            // without showing delivery bookkeeping beside the prompt.
+            if isUser, group.first.localDelivery == .accepted || group.first.localDelivery == .queued ||
+                (group.first.localDelivery == nil && group.first.status != "starting" && !group.first.showsProgress) {
+                actions()
+            }
         }
         .buttonStyle(.plain)
     }

@@ -132,14 +132,14 @@ import Testing
 
     @Test func turnChangeAllowsOnlyQueueAndNeverRetargetsSteer() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        let agent = ChatFixture.agent()
+        let agent = ChatFixture.agent(canSteer: true)
         let peer = DeliveryPeer([agent], pause: true)
         let chat = await open(peer)
         let first = try chat.enqueue("One", attachments: [], target: agent.target, mode: "queue")
-        let steer = try chat.enqueue("Stop", attachments: [], target: agent.target, mode: "steer")
+        let steer = try chat.enqueue("Focus on tests", attachments: [], target: agent.target, mode: "steer")
         let followUp = try chat.enqueue("Three", attachments: [], target: agent.target, mode: "queue")
         try await wait { await peer.sends.count == 1 }
-        await peer.replace(ChatFixture.agent(turn: "next"))
+        await peer.replace(ChatFixture.agent(turn: "next", canSteer: true))
         await peer.release()
         try await first.value
         await #expect(throws: NativeHostError.self) { try await steer.value }
@@ -559,6 +559,9 @@ import Testing
             try await wait { reopened.messages.first?.localDelivery == expected }
             #expect(reopened.messages.first?.text == "Final")
             #expect(reopened.messages.first?.attachments.first?.reference == "final-file")
+            if state == "uncertain" {
+                #expect(reopened.messages.first?.deliveryDetail == "Message saved. Delivery remains unconfirmed.")
+            }
         }
         await peer.inspect("saved", state: "settled")
         reopened.checkDelivery(row, for: agent)
@@ -715,7 +718,11 @@ private struct LiveControls: View {
     @ObservedObject var chat: ChatController
     var body: some View {
         if let agent = chat.main {
-            ChatSessionControls(controller: chat, agent: agent, writable: true)
+            VStack(spacing: 0) {
+                ChatSessionControls(controller: chat, agent: agent, writable: true)
+                ChatQueueComposer(controller: chat, agent: agent, canSend: chat.canDisplaySend(agent),
+                                  onDraftStateChanged: { _ in })
+            }
         }
     }
 }

@@ -6,12 +6,11 @@ struct MCPSettings: View {
 
     var body: some View {
         if !workspace.demo, workspace.home == workspace.host.home {
-            MCPSettingsPane(model: MCPSettingsModel(), host: workspace.host, navigate: navigate).id(workspace.host.home)
+            MCPSettingsPane(model: workspace.host.toolDiscovery.mcp, host: workspace.host, navigate: navigate).id(workspace.host.home)
         } else {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("MCPs & integrations").font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            SettingsPage(.mcp) {
                 Text("Connect a workspace to manage MCP servers.").foregroundStyle(AstraStyle.muted)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
     }
 }
@@ -20,52 +19,65 @@ struct MCPSettingsPane: View {
     @State var model: MCPSettingsModel
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
-    private var active: Bool { enabled && phase == .active }
+    @Environment(\.settingsPageActive) private var pageActive
+    @Environment(\.settingsReveal) private var reveal
+    @FocusState private var searchFocused: Bool
+    @State private var firstVisible: String?
+    private var active: Bool { pageActive && enabled && phase == .active }
     let host: NativeHostStore
     var navigate: ((SetupSection) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        SettingsPage(.mcp) {
             if case .list = model.screen {
-                HStack(spacing: 10) {
-                    title("MCPs & integrations").lineLimit(2)
-                    Spacer(minLength: 0)
-                    AstraRefreshIndicator(refreshing: model.busy || (model.loading && model.index == nil),
-                                          label: "Updating servers and tools")
-                    AstraIconButton("Refresh servers and tools", icon: "refresh") {
-                        Task {
-                            if !host.isReady { await host.refresh() }
-                            await model.refresh(host: host, explicit: true)
-                        }
-                    }.disabled(model.loading).accessibilityIdentifier("mcp-refresh")
-                    Button { model.show(.add) } label: {
-                        AstraLabel(model.draft.name.isEmpty ? "Add server" : "Resume draft", icon: "plus")
-                    }
-                        .buttonStyle(AstraButtonStyle(primary: true))
-                        .fixedSize().disabled(!model.editable(host))
-                        .accessibilityIdentifier("mcp-add")
-                }.disabled(model.busy)
-                AstraScrollView(gutter: .reserved) {
-                    inventory.frame(maxWidth: .infinity, alignment: .leading)
+                GeometryReader { bounds in
+                    inventory(compact: bounds.size.width < 500)
                 }
             } else {
-                edit
+                VStack(alignment: .leading, spacing: 14) { edit }
+            }
+        } actions: {
+            if case .list = model.screen { actions }
+        }
+        .sheet(isPresented: Binding(
+            get: { pageActive && model.expandedID != nil },
+            set: { if !$0 { model.expandedID = nil } }
+        )) {
+            if let row = model.index?.rows.first(where: { $0.id == model.expandedID }) {
+                MCPPreviewSheet(row: row, title: row.name) { card(row, expanded: true) }
             }
         }
-        .onAppear { model.active = active }
-        .onDisappear { model.active = false }
+        .onAppear {
+            model.active = active
+            if active && model.scope != nil && model.scope == MCPScope(host) {
+                Task { await model.checkFiles(host: host) }
+            }
+        }
+        .onKeyPress("/") {
+            guard !searchFocused, pageActive, model.browsing, model.expandedID == nil else { return .ignored }
+            searchFocused = true
+            return .handled
+        }
+        .onDisappear { model.close() }
+        .onChange(of: reveal, initial: true) { _, request in
+            if request?.target.hasPrefix("mcp.") == true { model.revealList() }
+        }
         .onChange(of: active) { _, value in
             model.active = value
             if value { Task { await model.checkFiles(host: host) } }
         }
-        .onChange(of: MCPScope(host), initial: true) { _, _ in
+        .onChange(of: pageActive ? MCPScope(host) : nil, initial: true) { _, scope in
+            guard scope != nil else { return }
             Task {
                 if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
                 await model.synchronize(host: host)
             }
         }
+        .onChange(of: pageActive && model.waitingForCursor && host.isReady) { _, ready in
+            if ready { Task { await model.synchronize(host: host) } }
+        }
         .onChange(of: model.browsing) { _, browsing in
-            if browsing { Task { await model.synchronize(host: host) } }
+            if pageActive && browsing { Task { await model.synchronize(host: host) } }
         }
         .task(id: active && model.browsing) {
             // Local edits and changes at the provider can be silent. Check files
@@ -85,11 +97,11 @@ struct MCPSettingsPane: View {
     }
 
     private func title(_ text: String) -> some View {
-        Text(text).font(.system(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        Text(text).font(.astra(size: 22, weight: .semibold)).accessibilityAddTraits(.isHeader)
     }
 
     private func note(_ text: String) -> some View {
-        Text(verbatim: text).font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+        Text(verbatim: text).font(.astra(size: 13)).foregroundStyle(AstraStyle.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -100,61 +112,136 @@ struct MCPSettingsPane: View {
         }
     }
 
-    private var inventory: some View {
-        @Bindable var model = model
-        let rows = model.index?.rows ?? []
-        let query = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let visible = query.isEmpty ? rows : rows.filter { $0.matches(query) }
-        let editable = model.editable(host)
-        return VStack(alignment: .leading, spacing: 14) {
+    private var actions: some View {
+        HStack(spacing: 10) {
+            AstraRefreshIndicator(refreshing: model.busy || model.trackingProgress || (model.loading && model.index == nil),
+                                  label: "Updating servers and tools")
+            AstraIconButton("Refresh servers and tools", icon: "refresh",
+                            help: model.discoveryStatus.isEmpty ? nil : model.discoveryStatus) {
+                Task {
+                    if !host.isReady { await host.refresh() }
+                    await model.refresh(host: host, explicit: true)
+                }
+            }
+            .accessibilityIdentifier("mcp-refresh").settingsTarget("mcp.refresh")
+            Button { model.show(.add) } label: {
+                AstraLabel(model.suspendedDraft == nil && model.draft.name.isEmpty ? "Add server" : "Resume draft", icon: "plus")
+            }
+            .buttonStyle(AstraButtonStyle(primary: true))
+            .fixedSize().disabled(!model.editable(host))
+            .accessibilityIdentifier("mcp-add").settingsTarget("mcp.add")
+        }.disabled(model.busy)
+    }
+
+    private func inventory(compact: Bool) -> some View {
+        // Change the arrangement in place so resizing keeps the same search editor.
+        let controls = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                               : AnyLayout(HStackLayout(spacing: 10))
+        let rows = model.visibleRows
+        return VStack(alignment: .leading, spacing: 16) {
+            controls {
+                HStack(spacing: 8) {
+                    AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
+                    TextField("Search integrations…", text: $model.search).font(SettingsLayout.rowFont)
+                        .focused($searchFocused).textFieldStyle(.plain).accessibilityIdentifier("mcp-search")
+                    if !model.search.isEmpty {
+                        AstraIconButton("Clear search", icon: "circle-x", size: 13) { model.search = "" }
+                    } else if !searchFocused {
+                        Text("/").font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                            .frame(width: 18, height: 18)
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AstraStyle.line))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 10).frame(maxWidth: 380, minHeight: 36).astraCard(radius: 8)
+                .settingsTarget("mcp.search")
+                HStack(spacing: 10) {
+                    filters.fixedSize().accessibilityIdentifier("mcp-filters").settingsTarget("mcp.filters")
+                    Spacer(minLength: 0)
+                    if model.index != nil {
+                        Text(rows.count == 1 ? "1 result" : "\(rows.count) results")
+                            .font(SettingsLayout.secondaryFont).monospacedDigit().foregroundStyle(AstraStyle.muted)
+                            .lineLimit(1).fixedSize()
+                    }
+                }
+            }
             error
             if let result = model.result {
                 AstraLabel(result, icon: "circle-check").fontWeight(.medium)
             }
-            if let index = model.index, !rows.isEmpty {
-                note(model.inventory == nil ? "Last known integrations · Refresh to verify access" : index.counts)
-            }
-            if !model.discoveryStatus.isEmpty {
-                note(model.discoveryStatus).accessibilityIdentifier("mcp-discovery")
-            }
-            ForEach(AstraStringItem.rows(model.inventory?.warnings ?? [])) { warning in
-                AstraLabel(warning.text, icon: "triangle-alert").font(.system(size: 13))
-            }
-            if !rows.isEmpty {
-                HStack {
-                    AstraIcon("search").foregroundStyle(AstraStyle.muted)
-                    TextField("Search integrations, providers or tools", text: $model.search)
-                        .accessibilityIdentifier("mcp-search")
-                    if !model.search.isEmpty {
-                        AstraIconButton("Clear search", icon: "circle-x") { model.search = "" }
-                    }
-                }.textFieldStyle(.plain).padding(.horizontal, 10).frame(height: 36).astraCard(radius: 9)
-                if visible.isEmpty { note("No matching integrations or tools.") }
+            AstraScrollView(gutter: .reserved) {
                 LazyVStack(spacing: 0) {
-                    ForEach(visible) { row in
-                        MCPServerCard(row: row, expanded: model.expandedID == row.id, busy: !editable,
-                                      toggle: { model.expandedID = model.expandedID == row.id ? nil : row.id },
-                                      changeCodex: { server in Task { await model.reviewCodex(server, host: host) } },
-                                      remove: { model.show(.remove($0)) },
-                                      agents: host.snapshot?.agents ?? [], search: query, stale: model.inventory == nil,
-                                      openLibrary: { id, project in
-                                          host.toolDiscovery.focus(id: id, projectID: project)
-                                          navigate?(.library)
-                                      }, openProviders: { navigate?(.models) },
-                                      edit: { Task { await model.edit(row.server, host: host) } },
-                                      retry: retryAction(for: row.server),
-                                      retrying: model.discovering.contains(row.server.discoveryProvider ?? ""))
-                        if row.id != visible.last?.id { Divider().padding(.horizontal, 14) }
+                    ForEach(rows) { row in
+                        card(row, expanded: false).overlay(alignment: .bottom) { Divider() }
                     }
-                }.astraCard()
-            } else if model.inventory != nil && !model.trackingProgress {
-                VStack(spacing: 8) {
-                    AstraIcon("server", size: 28)
-                    Text("No integrations found").fontWeight(.semibold)
-                    note("Connect a provider in Models & accounts or add an MCP server.")
-                }.frame(maxWidth: .infinity).padding(24).astraCard()
+                }.scrollTargetLayout()
+                if rows.isEmpty { empty }
             }
+            .scrollPosition(id: $firstVisible, anchor: .top)
+            .settingsTarget("mcp.results")
         }
+    }
+
+    @ViewBuilder private var empty: some View {
+        if model.index?.rows.isEmpty == false {
+            VStack(spacing: 10) {
+                note("No matching integrations or tools.")
+                Button("Clear search and filters") { model.search = ""; model.filters = MCPFilters() }
+            }.frame(maxWidth: .infinity).padding(24)
+        } else if model.trackingProgress || model.loading {
+            note("Finding integrations…").frame(maxWidth: .infinity).padding(24)
+        } else if model.inventory != nil {
+            VStack(spacing: 8) {
+                AstraIcon("server", size: 28)
+                Text("No integrations found").fontWeight(.semibold)
+                note("Connect a provider in Models & accounts or add an MCP server.")
+            }.frame(maxWidth: .infinity).padding(24)
+        }
+    }
+
+    private var filters: some View {
+        ToolFilterButton(count: model.filters.count, clear: { model.filters = MCPFilters() }) {
+            options("Provider", choices: model.index?.providers ?? [], selection: $model.filters.provider,
+                    label: LibraryAudience.label, product: ProviderProduct.init(source:))
+            options("Source", choices: model.index?.origins ?? [], selection: $model.filters.origin)
+            options("Status", choices: model.index?.statuses ?? [], selection: $model.filters.status)
+        }
+    }
+
+    private func options(_ title: String, choices: Set<String>, selection: Binding<String?>,
+                         label: @escaping (String) -> String = { $0 },
+                         product: @escaping (String) -> ProviderProduct? = { _ in nil }) -> some View {
+        let values = choices.union([selection.wrappedValue].compactMap { $0 }).sorted()
+        return ToolFilterGroup(title) {
+            ForEach(values, id: \.self) { value in
+                let selected = value == selection.wrappedValue
+                ToolFilterChip(label(value), selected: selected, product: product(value)) {
+                    selection.wrappedValue = selected ? nil : value
+                }
+            }
+            if values.isEmpty { note("No choices available") }
+        }
+    }
+
+    private func card(_ row: MCPServerRow, expanded: Bool) -> some View {
+        MCPServerCard(row: row, expanded: expanded, busy: !model.editable(host),
+                      toggle: { model.expandedID = row.id },
+                      changeCodex: { server in
+                          model.expandedID = nil
+                          Task { await model.reviewCodex(server, host: host) }
+                      }, remove: { model.expandedID = nil; model.show(.remove($0)) },
+                      agents: expanded ? host.snapshot?.agents ?? [] : [], search: model.search,
+                      stale: model.inventory == nil,
+                      openLibrary: { id, project in
+                          model.expandedID = nil
+                          host.toolDiscovery.focus(id: id, projectID: project)
+                          navigate?(.library)
+                      }, openProviders: { model.expandedID = nil; navigate?(.models) },
+                      edit: {
+                          model.expandedID = nil
+                          Task { await model.edit(row.server, host: host) }
+                      }, retry: expanded ? retryAction(for: row.server) : nil,
+                      retrying: model.discovering.contains(row.server.discoveryProvider ?? ""))
     }
 
     private func retryAction(for server: MCPInventory.Server) -> (() -> Void)? {
@@ -253,7 +340,7 @@ struct MCPSettingsPane: View {
                             }
                             if let digest = review.digest {
                                 AstraDisclosure("Executable SHA-256") {
-                                    Text(verbatim: digest).textSelection(.enabled).font(.system(.callout, design: .monospaced))
+                                    Text(verbatim: digest).textSelection(.enabled).font(.astra(.callout))
                                 }
                             }
                         }
@@ -277,7 +364,7 @@ struct MCPSettingsPane: View {
 
     private func libraryReview(_ review: MCPLocalReview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            AstraLabel(review.server.name, icon: "square-terminal").font(.headline)
+            AstraLabel(review.server.name, icon: "square-terminal").font(.astra(.headline))
             Text("Tool library · This workspace only")
             Text(LibraryAudience.names(review.choice.providers)).fontWeight(.medium)
             Text(LibraryAudience.names(review.choice.roles)).foregroundStyle(AstraStyle.muted)

@@ -10,7 +10,18 @@ struct UpdateComponent: Decodable, Sendable, Identifiable {
         case canRecover = "can_recover", canRollback = "can_rollback", canDefer = "can_defer"
     }
 
-    var title: String { component == "app" ? "Multplx" : component.capitalized }
+    var title: String {
+        if component == "app" { return "Multplx" }
+        return ChatHarness(rawValue: component)?.settingsName ?? component.capitalized
+    }
+
+    var status: String {
+        switch state {
+        case "missing": return "No verified installation"
+        case "current": return needsAttention ? "Review" : "Ready"
+        default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
     var needsAttention: Bool {
         if candidate != nil || !actions.isEmpty { return true }
         if state == "missing" && ["codex", "claude", "cursor"].contains(component) { return false }
@@ -59,6 +70,36 @@ struct UpdateRequest: Encodable, Sendable {
     let action: Action
 }
 
+struct UpdatesRecoverySettings<Support: View>: View {
+    let workspace: Workspace
+    @Binding var chooseUpdate: Bool
+    @Binding var inspectLegacy: Bool
+    @ViewBuilder let supportTools: () -> Support
+
+    var body: some View {
+        SettingsPage(.tools) {
+            AstraScrollView(gutter: .reserved) {
+                VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
+                    SettingsGroup("Updates") {
+                        MacAppUpdateView(workspace: workspace, requested: $chooseUpdate)
+                    }
+                    SettingsGroup("Recovery") {
+                        UpdateSettings(host: workspace.host)
+                            .settingsTarget("tools.recovery")
+                    }
+                    SettingsGroup("Earlier workspaces") {
+                        LegacySettings(host: workspace.host, requested: $inspectLegacy)
+                            .settingsTarget("tools.legacy")
+                    }
+                    supportTools()
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .defaultAppStorage(workspace.widgetDefaults)
+        .onAppear { MacAppUpdateLaunch.reviewAfterLaunch = false }
+    }
+}
+
 struct UpdateSettings: View {
     private struct Reply: Decodable, Sendable {
         struct Status: Decodable, Sendable { let components: [UpdateComponent] }
@@ -71,36 +112,37 @@ struct UpdateSettings: View {
     @State private var confirm: UpdateRequest.Action?
     @State private var message: String?
 
+    private var available: Bool {
+        host.hasLiveSnapshot && host.snapshot?.readOnly == false && host.snapshot?.main?.archived == false
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            AstraSettingRow(title: "Installed software", detail: summary, icon: "library") {
-                AstraIconButton("Check again", icon: "refresh") { Task { await check(.init(kind: "recheck")) } }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                AstraIcon("folder").foregroundStyle(AstraStyle.muted)
+                Text("Workspace")
+                Spacer(minLength: 6)
+                AstraRefreshIndicator(refreshing: busy, label: "Checking versions")
+                Button("Run checks") { Task { await check(.init(kind: "recheck")) } }
+                    .accessibilityIdentifier("settings-run-checks")
+                    .disabled(busy || !available)
             }
-            if busy { ProgressView().controlSize(.small) }
-            if let message { Text(verbatim: message).textSelection(.enabled) }
-            ForEach(components.filter(\.needsAttention)) { item in
-                componentRow(item).padding(14).astraCard()
+            .frame(minHeight: SettingsLayout.rowHeight)
+            if let message {
+                Text(verbatim: message).textSelection(.enabled).padding(.bottom, 12)
+                    .font(SettingsLayout.secondaryFont)
             }
-            let other = components.filter { !$0.needsAttention }
-            if !other.isEmpty {
-                AstraDisclosure("Versions and availability") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(other) { item in
-                            HStack {
-                                Text(item.title)
-                                Spacer()
-                                let fallback = item.state == "missing" ? "No verified installation" : "Unavailable"
-                                Text(verbatim: item.version ?? fallback).foregroundStyle(AstraStyle.muted)
-                            }
-                        }
-                    }.padding(.top, 10)
-                }
-                .accessibilityIdentifier("settings-update-versions")
+            if let blocker {
+                Text(verbatim: blocker).foregroundStyle(AstraStyle.muted)
+                    .font(SettingsLayout.secondaryFont).padding(.bottom, 12)
+            }
+            ForEach(components) { item in
+                Divider()
+                componentRow(item)
             }
         }
-        .disabled(busy || !host.isReady)
         .task { await check(.init(kind: "status")) }
-        .alert(item: $confirm) { action in
+        .astraAlert(item: $confirm) { action in
             Alert(title: Text("\(action.title) \(action.component?.capitalized ?? "component")?"),
                   message: Text(verbatim: action.confirmation),
                   primaryButton: .default(Text(action.title)) { Task { await check(action.confirmed()) } },
@@ -108,35 +150,64 @@ struct UpdateSettings: View {
         }
     }
 
-    private var summary: String {
-        guard inspected == host.snapshot?.main?.target, !components.isEmpty else {
-            return busy ? "Checking versions…" : "Versions unavailable. Refresh to retry."
+    private var blocker: String? {
+        if !available { return "Reconnect a writable workspace to run checks." }
+        if !busy && (components.isEmpty || inspected != host.snapshot?.main?.target) {
+            return "Versions unavailable or out of date. Run checks before recovery."
         }
-        return components.contains(where: \.needsAttention)
-            ? "Review changes before restoring access."
-            : "No changes to review."
+        return nil
     }
 
     private func componentRow(_ item: UpdateComponent) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(item.title).fontWeight(.semibold)
-                if let version = item.version { Text(verbatim: version) }
-                Spacer()
-                Text(item.state.capitalized).foregroundStyle(AstraStyle.muted)
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    componentLabel(item)
+                    Spacer(minLength: 6)
+                    actions(item)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    componentLabel(item)
+                    VStack(alignment: .trailing, spacing: 6) { actions(item) }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            if let candidate = item.candidate { Text("Detected version · \(candidate)") }
-            if let reason = item.reason { Text(verbatim: reason).textSelection(.enabled) }
-            if !item.actions.isEmpty {
-                HStack {
-                    ForEach(item.actions) { action in
-                        Button(action.title) {
-                            if action.kind == "defer" { Task { await check(action) } }
-                            else { confirm = action }
-                        }
-                    }
-                }.disabled(inspected != host.snapshot?.main?.target)
+            if let candidate = item.candidate { Text("Detected version · \(candidate)").font(SettingsLayout.secondaryFont) }
+            if let reason = item.reason {
+                Text(verbatim: reason).textSelection(.enabled).font(SettingsLayout.secondaryFont)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .padding(.vertical, 10)
+        .frame(minHeight: SettingsLayout.rowHeight)
+    }
+
+    private func componentLabel(_ item: UpdateComponent) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if let provider = ChatHarness(rawValue: item.component) {
+                    ProviderMark(provider: provider)
+                } else {
+                    AstraIcon(item.component == "app" ? "download" : "library")
+                }
+            }.foregroundStyle(AstraStyle.muted).accessibilityHidden(true)
+            Text(verbatim: item.title)
+            if let version = item.version {
+                Text(verbatim: version).font(SettingsLayout.secondaryFont)
+                    .foregroundStyle(AstraStyle.muted).textSelection(.enabled)
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ item: UpdateComponent) -> some View {
+        Text(verbatim: item.status).font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+        ForEach(item.actions) { action in
+            Button(action.kind == "recover" ? "Recover installation" : action.title) {
+                if action.kind == "defer" { Task { await check(action) } }
+                else { confirm = action }
+            }
+            .accessibilityIdentifier("settings-update-" + item.component + "-" + action.kind)
+            .disabled(busy || !available || inspected != host.snapshot?.main?.target)
         }
     }
 
@@ -146,14 +217,19 @@ struct UpdateSettings: View {
         defer { busy = false }
         message = nil
         do {
-            guard host.isReady, let target = host.snapshot?.main?.target,
-                  action.component == nil || target == inspected else { throw host.problem ?? NativeHostError.stale }
+            guard available, let target = host.snapshot?.main?.target,
+                  action.component == nil || target == inspected,
+                  let snapshot = await host.readySnapshot(for: target), !snapshot.readOnly,
+                  snapshot.main?.target == target, snapshot.main?.archived == false else {
+                throw host.problem ?? NativeHostError.stale
+            }
             if action.kind != "status" {
                 let receipt: NativeReceipt = try await host.request("update", UpdateRequest(target: target, action: action))
                 guard receipt.status == "saved" else { throw NativeHostError.disconnected }
                 message = receipt.message
             }
             let reply: Reply = try await host.request("update", UpdateRequest(target: target, action: .init(kind: "status")))
+            guard host.snapshot?.main?.target == target else { throw NativeHostError.stale }
             inspected = target
             components = reply.value.components
         } catch {

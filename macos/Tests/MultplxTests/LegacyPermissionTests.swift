@@ -161,51 +161,60 @@ struct LegacyPermissionTests {
         #expect(await peer.pins.isEmpty)
     }
 
-    /// Exercise the real SwiftUI actions in a detached view, without opening a
-    /// window or sending accessibility events to another process.
+    /// Exercise the real scrollable sheet and its native discard prompt in
+    /// the same isolated host used for the other Settings interactions.
     @Test func limitingWorkersRequiresSaveAndIsVisibleOnReopening() async throws {
         let peer = LegacyAccessPeer()
         let host = await connect(peer)
         var saves = 0
-        func openEditor() throws -> NSView {
+        func openEditor() throws -> HostedView<some View> {
             let agent = try review(host)
             let editor = ModelEditor(role: .current, host: host, target: agent.id, defaults: .init(), review: agent) { _ in
                 saves += 1
             }
-            let root = NSHostingView(rootView: editor.environment(\.accessibilityEnabled, true))
-            root.frame = CGRect(origin: .zero, size: root.fittingSize)
-            return root
+            return HostedView(editor.environment(\.accessibilityEnabled, true), width: 480, height: 560)
         }
-        func control(_ id: String, in root: NSView) -> AnyObject? {
-            func find(_ nodes: [Any]) -> AnyObject? {
-                for case let node as AnyObject in nodes {
-                    if node.accessibilityIdentifier?() == id { return node }
-                    if let child = find(node.accessibilityChildren?() ?? []) { return child }
-                }
-                return nil
+        func control(_ id: String, in view: HostedView<some View>) -> HostedWidgetElement? {
+            view.widgetElements(scanVisibleContent: true).first { $0.id == id }
+        }
+        func summary(_ view: HostedView<some View>) -> String? {
+            control("models-worker-access", in: view)?.value
+        }
+        func revealPermissions(_ view: HostedView<some View>) async throws {
+            try await view.wait(for: "model editor document") {
+                view.views(NSScrollView.self).first?.documentView?.bounds.isEmpty == false
             }
-            root.layoutSubtreeIfNeeded()
-            return find(root.accessibilityChildrenInNavigationOrder() ?? [])
-        }
-        func summary(_ root: NSView) -> String? {
-            (control("models-worker-access", in: root)?.accessibilityValue?() as Any?) as? String
+            let document = try #require(view.views(NSScrollView.self).first?.documentView)
+            let bottom = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
+            document.scrollToVisible(CGRect(x: 0, y: bottom, width: 1, height: 1))
+            try await view.wait(for: "worker access summary") { summary(view) != nil }
         }
         for action in ["models-cancel", "models-save"] {
             let root = try openEditor()
+            defer { root.close() }
+            try await revealPermissions(root)
             #expect(summary(root) == "New workers · Full access (workspace default)")
-            try #require(control("models-limit-workers", in: root)?.accessibilityPerformPress?() == true)
-            let pending = ContinuousClock.now + .seconds(3)
-            while summary(root)?.contains("Save") != true && ContinuousClock.now < pending {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(summary(root)?.contains("Save") == true)
+            try #require(control("models-limit-workers", in: root)).press()
+            try await root.wait(for: "unsaved worker limit") { summary(root)?.contains("Save") == true }
             #expect(await peer.pins.isEmpty)
-            try #require(control(action, in: root)?.accessibilityPerformPress?() == true)
+            try #require(control(action, in: root)).press()
             if action == "models-save" {
-                let deadline = ContinuousClock.now + .seconds(3)
-                while saves == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try await root.wait(for: "saved worker limit") { saves == 1 }
             } else {
-                await Task.yield()
+                try await root.wait(for: "discard confirmation") { root.window.attachedSheet?.contentView != nil }
+                let sheet = try #require(root.window.attachedSheet)
+                sheet.ignoresMouseEvents = true
+                sheet.alphaValue = 0
+                func discard(_ node: NSView) -> NSButton? {
+                    if let button = node as? NSButton, button.title == "Discard changes" { return button }
+                    for child in node.subviews {
+                        if let button = discard(child) { return button }
+                    }
+                    return nil
+                }
+                let content = try #require(sheet.contentView)
+                try #require(discard(content)).performClick(nil)
+                try await root.wait(for: "discarded worker limit") { root.window.attachedSheet == nil }
                 #expect(saves == 0)
                 #expect(await peer.pins.isEmpty)
             }
@@ -213,6 +222,8 @@ struct LegacyPermissionTests {
         #expect(saves == 1)
         #expect(await peer.pins == [true])
         let reopened = try openEditor()
+        defer { reopened.close() }
+        try await revealPermissions(reopened)
         #expect(summary(reopened) == "New workers · Read only (chat limit)")
         #expect(control("models-limit-workers", in: reopened) == nil)
     }

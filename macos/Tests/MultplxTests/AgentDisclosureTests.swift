@@ -25,7 +25,7 @@ struct AgentDisclosureTests {
         #expect(snapshot.attention.first?.taskKey == task.key)
     }
 
-    @Test func decisionHistoryOnlyFoldsSettledQuestions() throws {
+    @Test func decisionHistoryPreservesEveryStateButOnlyPendingQuestionsRequireAction() throws {
         var state = AgentFixture.snapshot()
         let target = state.agents[2].target
         state.questions = ["pending", "saved", "sent", "answered", "superseded", "unknown"].map {
@@ -33,8 +33,8 @@ struct AgentDisclosureTests {
         }
         let snapshot = try PortfolioSnapshot(native: state, home: AgentFixture.home)
         let decisions = snapshot.tasks.flatMap(\.decisions)
-        #expect(decisions.filter(\.isSettled).map(\.state) == ["answered", "superseded"])
-        #expect(decisions.filter { !$0.isSettled }.map(\.state) == ["pending", "saved", "sent", "unknown"])
+        #expect(decisions.map(\.state) == ["pending", "saved", "sent", "answered", "superseded", "unknown"])
+        #expect(decisions.filter(\.isOpen).map(\.state) == ["pending"])
         #expect(snapshot.attention.map(\.decision?.id) == ["pending"])
     }
 

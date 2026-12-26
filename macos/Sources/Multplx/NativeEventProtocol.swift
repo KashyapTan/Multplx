@@ -40,10 +40,11 @@ struct NativeApplicationAction: Codable, Hashable, Sendable {
 /// whether a choice was made or whether a tool ran.
 struct NativePermissionAudit: Codable, Hashable, Sendable {
     var choice: String?
+    var reason: String?
     var decidedAtMs, closedAtMs: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case choice, decidedAtMs = "decided_at_ms", closedAtMs = "closed_at_ms"
+        case choice, reason, decidedAtMs = "decided_at_ms", closedAtMs = "closed_at_ms"
     }
 
     var decision: String? {
@@ -75,10 +76,14 @@ struct NativeEvent: Identifiable, Codable, Hashable, Sendable {
     var applicationAction: NativeApplicationAction?
     var permissionAudit: NativePermissionAudit?
     var acceptedByUser: Bool?
+    var answer: String?
+    /// Exact assistant transcript row for this result's original execution.
+    /// A navigation hint only. Never use it to address an operation.
+    var finalMessageID: String?
 
     enum CodingKeys: String, CodingKey {
         case applicationAction = "application_action", permissionAudit = "permission_audit"
-        case acceptedByUser = "accepted_by_user"
+        case acceptedByUser = "accepted_by_user", answer, finalMessageID = "final_message_id"
         case id, origin, target, category, kind, status, text, actor, verified, delivered, read, acknowledged
         case timestampMs = "timestamp_ms", actorID = "actor_id", parentID = "parent_id"
         case correlationID = "correlation_id", questionID = "question_id", evidenceID = "evidence_id"

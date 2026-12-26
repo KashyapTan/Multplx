@@ -45,7 +45,7 @@ import SwiftUI
             AstraScrollView {
                 VStack(alignment: .leading, spacing: context.compact ? 6 : 10) {
                     header
-                    if context.stale || !host.isReady {
+                    if context.stale || !host.hasLiveSnapshot {
                         Text("Reconnect the workspace to inspect Git.").foregroundStyle(.secondary)
                     } else if let agent {
                         if pulls {
@@ -68,7 +68,7 @@ import SwiftUI
                         Text("Assignment changed. Choose a current checkout.").foregroundStyle(.secondary)
                     }
                 }
-                .font(.callout)
+                .font(.astra(.callout))
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .task(id: Refresh(scope: scope, reload: reload)) { await refresh(scope) }
@@ -117,18 +117,20 @@ import SwiftUI
             Button { pulls.toggle() } label: {
                 HStack(spacing: 4) {
                     WidgetSymbol(pulls ? .branch : .pullRequest, label: label)
-                    if context.size.width >= 295 { Text(pulls ? "Git" : "Pull requests").font(.callout) }
+                    if context.size.width >= 295 { Text(pulls ? "Git" : "Pull requests").font(.astra(.callout)) }
                 }
                 .frame(minWidth: 22, minHeight: 22).contentShape(Rectangle())
             }
             .accessibilityLabel(label).help(label)
-            if loading {
-                ProgressView().controlSize(.small).frame(width: 22, height: 22)
-            } else if !pulls, scope != nil {
+            if !pulls, scope != nil {
                 Button { statusOnly = nil; reload = UUID() } label: {
-                    WidgetSymbol(.retry, label: "Refresh local Git status")
-                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                    ZStack {
+                        WidgetSymbol(.retry, label: "Refresh local Git status").opacity(loading ? 0 : 1)
+                        AstraRefreshIndicator(refreshing: loading, label: "Refreshing Git status")
+                    }
+                    .frame(width: 22, height: 22).contentShape(Rectangle())
                 }
+                .disabled(loading)
                 .accessibilityLabel("Refresh local Git status").help("Refresh local Git status")
             }
         }.fixedSize()
@@ -138,7 +140,7 @@ import SwiftUI
         let data = value.data
         HStack(spacing: 5) {
             WidgetSymbol(.branch, label: "Branch").foregroundStyle(.secondary)
-            Text(verbatim: data.branchLabel).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: data.branchLabel).font(.astra(.headline)).lineLimit(1).truncationMode(.middle)
                 .help(data.branchLabel).textSelection(.enabled)
             Spacer(minLength: 0)
             if context.compact && data.conflicts > 0 {
@@ -150,17 +152,17 @@ import SwiftUI
             Text("Refresh to load file totals.").foregroundStyle(.secondary)
         }
         if !context.compact {
-            LabeledContent("Working tree", value: data.status).font(.callout)
+            LabeledContent("Working tree", value: data.status).font(.astra(.callout))
             AstraDisclosure("Commit IDs") {
                 GitRevisions(data: data)
             }
         } else if data.untracked > 0 || data.conflicts > 0 {
             Text(data.conflicts > 0 ? "Resolve conflicts in the checkout." : "Also has untracked files.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(.secondary)
         }
         Text("Checked \(value.observed.formatted())")
             .help("Checked \(value.observed.formatted()). Submodules excluded.")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.astra(.caption)).foregroundStyle(.secondary)
         if value.scope.managed {
             ProjectWorkReview(target: value.scope.target).buttonStyle(.link).environment(host)
         }
@@ -175,7 +177,7 @@ import SwiftUI
         } label: {
             HStack(spacing: 6) {
                 WidgetSymbol(.changes, label: "Open Changes")
-                Text(data.actionTitle).font(.callout.weight(.medium))
+                Text(data.actionTitle).font(.astra(.callout, weight: .medium))
                 Spacer(minLength: 0)
                 AstraIcon("chevron-right", size: 12)
             }
@@ -195,7 +197,7 @@ import SwiftUI
     private func refresh(_ scope: GitWidgetScope?) async {
         guard !Task.isCancelled else { return }
         failure = nil
-        observation = nil
+        if observation?.scope != scope { observation = nil }
         loading = scope != nil
         guard let scope else { return }
         defer { if !Task.isCancelled { loading = false } }
@@ -203,6 +205,7 @@ import SwiftUI
             observation = try await scope.read(host, comparison: scope == statusOnly ? .status : scope.initial)
         } catch {
             guard !Task.isCancelled, scope.current(host) else { return }
+            observation = nil
             failure = error.localizedDescription
         }
     }
@@ -215,7 +218,7 @@ struct GitRevisions: View {
         VStack(alignment: .leading, spacing: 3) {
             revision("HEAD", data.head)
             if let base = data.base { revision("Base", base) }
-        }.font(.caption.monospaced()).foregroundStyle(.secondary)
+        }.font(.astra(.caption)).foregroundStyle(.secondary)
     }
 
     private func revision(_ label: String, _ sha: String) -> some View {

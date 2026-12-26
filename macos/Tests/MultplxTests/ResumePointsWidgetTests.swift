@@ -90,19 +90,66 @@ import Testing
         workspace.resumePointsEnabled = true
         await host.refresh()
         let agent = state.agents[2]
-        let point = ResumePoint(id: ResumePoint.key(agent, in: state), tab: AgentWorkspaceTab.results.rawValue,
+        let point = ResumePoint(id: ResumePoint.key(agent, in: state), tab: AgentWorkspaceTab.files.rawValue,
                                 message: "answer", date: Date())
         #expect(!point.open(state.agents[3].target, in: workspace))
         #expect(workspace.sheet == nil)
         #expect(point.open(agent.target, in: workspace))
         #expect(workspace.sheet?.agent?.node.hostAgent?.target == agent.target)
-        #expect(workspace.sheet?.agent?.workspaceTab == .results)
+        #expect(workspace.sheet?.agent?.workspaceTab == .files)
         #expect(workspace.sheet?.agent?.resumeVisit?.destination == "answer")
         let selection = try #require(workspace.sheet?.agent)
         #expect(selection.visit(in: workspace, agent: agent)?.destination == "answer")
         selection.resumeVisit = ResumePointsVisit(id: "another binding", message: "answer")
         #expect(selection.visit(in: workspace, agent: agent) == nil)
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func removedPagesResumeOnlyTheOriginalConversationWithoutChangingItsData() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = AgentFixture.snapshot()
+        state.agents[2].messages = [NativeMessage(id: "answer", role: "assistant", text: "X", status: "completed")]
+        let peer = ChatPeer(state)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host)
+        workspace.resumePointsEnabled = true
+        await host.refresh()
+        let agent = state.agents[2]
+        let key = ResumePoint.key(agent, in: state)
+        let draft = workspace.chat.drafts.drafts(for: agent.target).draft
+        draft.text = "Unsent question"
+        let defaults = try #require(UserDefaults(suiteName: root.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
+        let routes: [(String, AgentWorkspaceTab)] = [
+            ("Activity", .timeline), ("Details", .transcript), ("Results", .timeline), ("Browser", .transcript)
+        ]
+        for (old, expected) in routes {
+            #expect(AgentWorkspaceTab(rawValue: old) == nil)
+            let point = ResumePoint(id: key, tab: old, message: "answer", date: Date())
+            let raw = try JSONEncoder().encode(point)
+            defaults.set(raw, forKey: "widgets.resume." + key)
+            let pair = try #require(ResumePointsStore().points(in: state, defaults: defaults).first)
+            let restored = pair.1
+            #expect(restored.destinationTab == expected)
+            #expect(restored.resolve(in: state, agent: agent) == expected)
+            let removed = ResumePoint(id: key, tab: old, message: "missing", date: Date())
+            #expect(!removed.open(agent.target, in: workspace))
+            #expect(!restored.open(state.agents[3].target, in: workspace))
+            #expect(!restored.open(AgentFixture.target("leaf", revision: 1), in: workspace))
+            #expect(workspace.sheet == nil)
+            #expect(restored.open(agent.target, in: workspace))
+            let selected = try #require(workspace.sheet?.agent)
+            #expect(selected.node.hostAgent?.target == agent.target)
+            #expect(selected.workspaceTab == expected)
+            #expect(selected.resumeVisit?.destination == "answer")
+            #expect(defaults.data(forKey: "widgets.resume." + key) == raw)
+            #expect(draft.text == "Unsent question")
+            #expect(host.snapshot?.agents == state.agents)
+            #expect(host.snapshot?.questions == state.questions)
+            #expect(await peer.writes.isEmpty)
+            workspace.sheet = nil
+        }
     }
 
     @Test func returnsToOneExactRowWithoutFallingBackToSimilarText() {

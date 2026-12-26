@@ -120,6 +120,7 @@ struct LibraryDraft {
     let filters: LibraryFilters
     let expanded, accessExpanded, reviewExpanded, exclusions: Set<String>
     let anchor, reviewAnchor: String?
+    let reviewOrder: [String]
     let page: Int
     let reviewing, directReview: Bool
 }

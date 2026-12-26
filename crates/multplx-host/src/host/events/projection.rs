@@ -2,6 +2,28 @@
 use super::*;
 
 impl State {
+    fn final_message_id(&self, origin: &Target, evidence_id: &str) -> Option<String> {
+        if self.ledger.service_authored(evidence_id) || !self.history.completed_turn(origin) {
+            return None;
+        }
+        // Chat::append namespaces assistant rows by execution, including
+        // streamed updates. Never jump to a later reply in the same chat.
+        let messages = &self.chats.get(&origin.conversation_id)?.agent.messages;
+        let row = messages.iter().rev().find(|m| {
+            m.role == "assistant"
+                && m.id
+                    .strip_prefix(&origin.execution_id)
+                    .is_some_and(|suffix| suffix.starts_with(':'))
+        })?;
+        if row.status != "completed"
+            || row.text.trim().is_empty()
+            || messages.iter().filter(|m| m.id == row.id).nth(1).is_some()
+        {
+            return None;
+        }
+        Some(row.id.clone())
+    }
+
     pub(super) fn project_entry(&self, entry: Entry<'_>, questions: &[Question]) -> InboxEvent {
         let origin = entry.origin();
         let bound = self.bound(origin);
@@ -19,14 +41,14 @@ impl State {
             }
             .into(),
             text: String::new(),
-            timestamp_ms: entry
-                .stamp_ns
-                .and_then(|ns| u64::try_from(ns / 1_000_000).ok()),
+            timestamp_ms: entry.stamp_ns.and_then(timestamp_ms),
             actor: "host".into(),
             actor_id: None,
             parent_id: None,
             correlation_id: None,
             question_id: None,
+            answer: None,
+            final_message_id: None,
             evidence_id: None,
             verified: false,
             delivered: false,
@@ -76,6 +98,7 @@ impl State {
                 row.correlation_id = Some(permission_id(origin, &p.id));
                 row.target = bound.filter(|t| *t == origin).cloned();
                 row.permission_audit = Some(PermissionAudit {
+                    reason: p.reason,
                     choice: p.choice.map(|(choice, _)| choice),
                     decided_at_ms: p.choice.map(|(_, ns)| ns / 1_000_000),
                     closed_at_ms: p.resolved_ms,
@@ -128,6 +151,7 @@ impl State {
                 match entry.kind {
                     "question" => {
                         row.question_id = row.correlation_id.clone();
+                        row.answer = self.tree.saved_answer(f).map(str::to_owned);
                         let q = questions.iter().find(|q| {
                             q.kind == "question"
                                 && q.id == e.correlation_id
@@ -173,6 +197,10 @@ impl State {
                         });
                 }
                 if entry.kind == "result" {
+                    row.final_message_id = row
+                        .evidence_id
+                        .as_deref()
+                        .and_then(|id| self.final_message_id(origin, id));
                     row.status = if bound.is_none() {
                         "superseded"
                     } else if !row.verified {
@@ -197,20 +225,14 @@ impl State {
                     }
                     "cancellation" if f.declined_by_user() => row.actor = "human".into(),
                     "cancellation" | "retirement" | "note" => {}
-                    "blocked" | "failed" => {
-                        match self
-                            .history
-                            .issues
-                            .get(&key("issue", &[&origin.home_id, &e.correlation_id]))
-                        {
-                            Some(Reporter::Host) => {}
-                            Some(Reporter::Agent) => {
-                                row.actor = "agent".into();
-                                row.actor_id = Some(origin.conversation_id.clone());
-                            }
-                            None => row.actor = "unknown".into(),
+                    "blocked" | "failed" => match self.history.reporter(f) {
+                        Some(Reporter::Host) => {}
+                        Some(Reporter::Agent) => {
+                            row.actor = "agent".into();
+                            row.actor_id = Some(origin.conversation_id.clone());
                         }
-                    }
+                        None => row.actor = "unknown".into(),
+                    },
                     "evidence" | "result"
                         if row
                             .evidence_id

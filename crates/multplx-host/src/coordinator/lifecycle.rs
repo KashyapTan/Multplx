@@ -134,10 +134,11 @@ impl Tree {
     }
 
     pub fn evidence(&self) -> Vec<Evidence> {
-        self.artifact_order
-            .iter()
-            .map(|id| self.artifacts[id].clone())
-            .collect()
+        self.evidence_rows().cloned().collect()
+    }
+
+    pub(crate) fn evidence_rows(&self) -> impl Iterator<Item = &Evidence> {
+        self.artifact_order.iter().map(|id| &self.artifacts[id])
     }
 
     fn verify_artifact(&self, actor: &Target, id: &str) -> Result<()> {
@@ -561,6 +562,9 @@ impl Tree {
         isolated: bool,
     ) -> Result<Target> {
         check_id(id)?;
+        if !self.same_session(target, new_parent) {
+            return Err("The new parent belongs to another session.".into());
+        }
         let old_parent = self.parent(target)?.ok_or("cannot replace main")?.clone();
         let node = self.node(target)?;
         let parent = self.open(new_parent)?;
@@ -595,7 +599,7 @@ impl Tree {
                 reason: "explicit ownership transfer".into(),
             });
             a.task.parent_id = Some(new_parent.conversation_id.clone());
-            a.task.parent_home = Some(new_parent.home_id.clone());
+            a.task.parent_home = Some(new_parent.lease_id().to_owned());
             node.parent.clone_from(&a.task.parent_id);
         }
         if let Some(domain) = &mut a.task.domain {

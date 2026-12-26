@@ -25,15 +25,15 @@ Keep macOS security checks enabled.
 
 ## First conversation
 
-1. Open setup or **Workspace settings → Models & accounts** and choose a provider.
-   **Set up later** lets you explore first.
+1. On first launch, review the provider shown or select one under **Choose a provider**.
+   To explore first, choose **Set up later** and return through **Settings → Models & accounts**.
 2. [Verify the CLI and connect](#packages-and-sign-in).
-   Confirm the account, organization and [billing terms](#costs-and-limits) before proceeding.
+   Check the provider’s CLI for the active account and organization and review the [billing terms](#costs-and-limits).
 3. If prompted, choose a model under **Current chat**.
    Review [session permissions](#session-permissions) before sending a request.
    **Full access** is the default.
 4. Choose **Skip** when offered or **Browse** to [review tools](#skills-and-mcp).
-   For repository work, add a local checkout with a commit under **Workspace settings → Projects**.
+   For repository work, add a local checkout with a commit under **Settings → Projects**.
 5. Send a request from Home, such as “Investigate why the export test fails in Atlas and report the cause before making changes.”
 
 ## Packages and sign-in
@@ -50,17 +50,20 @@ A newer build can qualify if its package and required protocol features pass ver
 
 - If setup detects your CLI, check the path and choose **Verify** for that provider if offered.
   Cursor verification may download the matching release for comparison.
-  Review **Other installations** or use **More options** to choose the original executable instead of a launcher script.
+  Check **Skipped installations** for rejected copies.
+  Use **Other installations** or **More options → Choose CLI…** when available to select the original executable instead of a launcher script.
 - If the CLI is missing, choose **Install** when offered to install a Homebrew cask available in Terminal.
-  Otherwise follow the provider's installation instructions or update the CLI through its original installer, then choose **Check again**.
+  Otherwise follow the provider's installation instructions or update the CLI through its original installer, then use the **Check again** refresh button.
   Review Cursor's installer before running it because it may replace `agent` and `cursor-agent` links used by another vendor's CLI.
   If several tools share those names, select the verified Cursor Agent executable using **Other installations**.
   The Mac app supports only the three providers listed above.
-- If already signed in, review the detected account and **Which profile settings apply?** before choosing **Connect**.
-  On first launch, use **Also connect** to select additional verified accounts.
+- If already signed in, review [what the CLI shares](#sharing-a-cli-profile) and the billing notices before connecting.
+  To check the account first, use the provider’s CLI or choose **Set up later** and open **Settings → Models & accounts**.
+  In **Models & accounts**, look for **Which profile settings apply?** when offered.
+  Choose **Connect** for that provider or select additional verified accounts under **Also connect** on first launch.
   Extras start unchecked.
-  Confirm the selected accounts together and review each result.
-  Finish any incomplete connections in **Models & accounts**.
+  Confirm the selected accounts together and check each result.
+  Choose **Review** for a failed connection or finish it later in **Models & accounts**.
   Migration, sign-in and Cursor spending approval remain separate.
 - If signed out, choose **Sign in** for the official CLI login and follow any browser or SSO prompts.
   Cancelling a check does not close an open browser or undo a completed login.
@@ -72,7 +75,8 @@ Connecting allows agents to use that CLI's account, settings and integrations un
 The CLI can refresh credentials, record new chats in its history and run trusted or mandatory hooks, plugins and servers.
 Even checks that send no prompt can run provider code or contact services.
 Only connect installations and profiles you trust.
-To see old CLI chats here, [import read-only copies](#imported-chats) separately.
+Earlier CLI chats stay with the provider.
+[Chat history](#start-or-revisit-a-session) lists your Multplx sessions.
 
 The provider interprets its configuration, including managed settings and marketplaces.
 Multplx applies session permissions and controls delegation.
@@ -98,7 +102,7 @@ The native CLI must still recognize the saved session to resume it.
 
 ### If sign-in fails
 
-Expand **Provider diagnostics** in **Models & accounts**.
+Open **Settings → Updates & recovery → Support** and expand the affected provider’s diagnostics.
 Check the version, executable, profile, last verification and failed operation.
 Open **Technical details** for the stage, error code, timing where available and suggested next step.
 Choose **Copy diagnostics** before disconnecting or restarting, which clears recent failures.
@@ -124,13 +128,13 @@ Refreshing tools can start configured servers or contact services.
 
 - If asked to restore a saved session, restore the original CLI and login first.
   **Recheck installation** checks the installation without restoring the CLI or switching accounts.
-  If you cannot restore the session, review [New session](#updates-and-recovery) where offered.
+  If you cannot restore the session, review [Reset provider context](#updates-and-recovery) where offered.
 - For an installation change, choose **Recheck installation** if offered.
   Review the component and version before confirming **Recover installation** or **Recover Multplx**.
   Recovery checks saved work with the original account and leaves messages paused for [review](#updates-and-recovery).
-- For a Cursor runtime marker error, let active work finish, close Cursor Agent and recheck the installation.
+- If Cursor Agent reports that runtime markers failed verification, let active work finish before closing Cursor Agent and rechecking the installation.
   If package verification still fails, repair the installation through its original installer.
-- For a usage limit, check the provider's terms and choose **Refresh usage** after the limit changes.
+- For a usage limit, check the provider's terms and refresh the affected account in **Settings → Usage** after the limit changes.
 - For a model restriction, choose a model the account can use.
   If access is managed, ask your administrator about model availability.
 
@@ -171,11 +175,14 @@ Keep mandatory hooks in place.
 ### Codex personal instructions
 
 Codex can include its profile's `AGENTS.md` in requests for the main conversation and workers, including resumed chats.
-Open **Workspace settings → User Preferences → Edit instructions** to review the file.
-**Saving changes the same file used by Codex outside Multplx.**
+Open **Settings → Personal instructions** to review the file and use the info button to check its scope.
+Your draft stays in the editor when you switch Settings pages.
+Use **Revert** to discard unsaved edits or **Save** to write them.
+**When the editor says Shared with Codex CLI, saving also changes instructions outside Multplx.**
 Wait for active Codex work to finish before saving.
 Saving empty text clears the contents and leaves the file in place.
-If the file or account changed, copy edits you want to keep, cancel and reopen the file.
+If the file changed or the save could not be confirmed, copy any edits you want to keep before choosing **Revert** to reopen the file.
+If you change accounts, reconnect the original profile to see its draft.
 
 Keep secrets out of these instructions.
 Existing conversations can retain earlier instructions in their history.
@@ -196,7 +203,10 @@ A login, model listing or usage reading cannot guarantee a free turn or impose a
 Multplx does not enable extra usage or purchase credits.
 The provider enforces billing, rate limits and organization policies.
 
-**Usage** shows available readings and their age.
+**Settings → Usage** shows daily token totals by provider over 7, 14 or 30 days.
+Check for missing or partial data when comparing days.
+Refresh **Account limits** for each provider separately.
+A quota reading cannot tell you how much you spent.
 Missing windows or balances establish neither available funds nor exhaustion.
 Authorized usage can proceed unless a required check fails or a restriction applies.
 An explicit spending or rate limit can pause work even while the account stays signed in.
@@ -214,26 +224,44 @@ An explicit spending or rate limit can pause work even while the account stays s
 
 ## Home and direct conversations
 
-The compact composer on Home always addresses the orchestrator.
-Select the orchestrator or press **⌘1** to open the full conversation.
-Select a worker on the graph to read its assignment and send a direct message.
+The composer on Home addresses the orchestrator.
+Graph labels appear only when you hover over an agent or move keyboard focus to it.
+The center animates during the orchestrator’s turn, or shows a static cue with Reduce Motion.
+Hover over or focus the center to see the **Working** label during that turn.
+VoiceOver can read each agent’s name and status even when the label is hidden.
 
-Home counts workers and coordinators with current work, even when they are waiting for a decision or parent acceptance.
+Select the orchestrator or press **⌘1** to open the full conversation.
+Select a worker on the graph to message that agent directly.
+With the graph focused, use the arrow keys to move between agents and Return to open Chat.
+Switch between **Chat** and **Timeline** to see messages and recent events without losing your draft.
+The newest events appear first.
+Close Chat with the close button, Escape or a click outside the panel.
+Work continues when you close it.
+
+Check permissions on the left of the composer and the model and reasoning effort on the right.
+A model change applies to the next turn and keeps your draft.
+The pie chart shows tokens used and remaining in this conversation’s context window.
+If the provider does not report capacity, the chart shows **Unavailable**.
+Check [Usage](#costs-and-limits) separately for account limits.
+
+Drag the graph to look around or choose **Recenter**.
+Use **Search agents** (**⌘F**) to find a name or task title in the current session.
+Select a result to open the agent’s chat, even for a hidden agent.
+Opening a chat leaves graph visibility unchanged.
 Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
 By default, a coordinator stays visible while a child still has work.
-Results stay in **Inbox**.
-
-Use **Find Agent** (**⌘F**) to search by name, task or role, or **Recenter** to reset the view.
-Open **Previous agents** to browse earlier work or turn on **Show history on graph** to see it alongside current work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
 
-Choose **Hide from graph** in an agent's toolbar or task details to hide only that agent, even in history.
-Work continues, the assignment stays in **Tasks** and decisions still reach **Inbox**.
-Use **Find Agent → Hidden from graph** to open it and choose **Restore to graph**.
-Restoring follows the usual history filter and leaves the assignment unchanged.
+### Start or revisit a session
 
-Open **Navigate → Conversation history** to search saved chats without starting a turn.
-Choose **Open conversation** to return to a chat.
+Choose **New session → Start new session** on Home to start with just the orchestrator, an empty Chat and a fresh Timeline.
+Earlier work can continue and may still need your input.
+Settings, connected accounts and registered projects remain available across sessions.
+
+Open **Chat history** (**⇧⌘H**) and choose a session to return to its graph, tasks, Inbox and conversations.
+The selected session is marked **Current**.
+Switching sessions leaves drafts with their original conversations and does not resend messages.
+Within the selected session, use **Search agents** (**⌘F**) to reopen a conversation.
 To continue, the provider must recognize the saved session in its original workspace and account.
 Multplx also checks that the selected model and permissions still fit the assignment.
 
@@ -242,27 +270,36 @@ Multplx also checks that the selected model and permissions still fit the assign
 Check the recipient and assignment before sending.
 Multplx saves drafts, attachments and queued messages locally for their original conversation.
 Switching agents or reopening the app preserves saved drafts.
-Press Return or choose **Send** to see the message while Multplx submits it.
+Press Return or choose **Send** to see your message and continue typing immediately.
+Its appearance in the conversation doesn't confirm delivery.
 
-- **Pending** or **Sending…** means Multplx is still submitting the message.
-- **Queued** means it is waiting for a turn.
-  **Accepted** confirms the workspace received the message, even if the provider hasn't started yet.
+- Open a message's details to see whether it is **Queued** for another turn.
+- **Guidance rejected** means the provider didn't accept it into that turn.
+  Open the message to review it before choosing **Retry message** to send a new request.
+- For **Guidance unconfirmed**, review the conversation before sending the same instructions again.
 - For **Delivery unconfirmed**, choose **Check delivery** on that message once connected.
   Sending the same text again creates another request.
 - For a **Failed** submission, choose **Retry** to queue it, **Edit** to correct it or replace missing attachments, or **Remove** to discard it.
-  Retrying a failed Steer queues a follow-up so it can't interrupt a different turn.
+  Retrying a failed Steer queues a new request.
 
-Open the conversation's settings and choose **Chat → When busy** to set how follow-ups work.
+Choose **Settings → Chat → When busy** to set how follow-ups work.
 The orchestrator and each worker have separate settings.
 
 | Action | Effect in the selected conversation |
 | --- | --- |
 | **Queue** (default) | Saves the message for a later turn in arrival order. |
-| **Steer** | Requests an interruption of this recipient's active turn and starts a replacement only after the stop is confirmed. |
+| **Steer** | Guides an active Codex or Claude turn, or cancels the current Cursor request and continues in the same conversation. |
 | **Stop turn** | Requests a stop without a replacement and pauses this queue until you resume it. |
 
 Steer keeps the earlier queue intact.
-On Home, an empty composer shows a square **Stop turn** button when the orchestrator can be interrupted.
+Claude reads guidance between tool rounds or after its current response.
+On supported Cursor connections, Steer pauses briefly and cancels the current request.
+Only after Cursor confirms cancellation does your guidance start a new turn in the same conversation, ahead of earlier queued messages.
+If cancellation is unconfirmed, the queue pauses with your message and attachments saved at the front.
+Review the conversation and queue before resuming.
+When Steer is unavailable, the composer shows **Queue** and Return queues your message.
+If the turn changes before Multplx can accept the request, check the conversation before trying again.
+The square **Stop turn** button remains available while you type in an active conversation.
 While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
 Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
 A held edit keeps its place and blocks later messages.
@@ -270,36 +307,69 @@ If the assignment changes, open **Review previous drafts** where offered.
 Use **Check delivery** before copying unsent text to a new draft.
 
 Stopping or steering a parent leaves its workers running.
-To stop several turns, choose **Stop Team…** and review the list before confirming.
+To stop several turns, click the coordinator’s name in Chat and choose **Task → Task actions → Stop Team…** where available.
+Review the list before confirming.
 A saved message can still be waiting for capacity, provider access or a decision.
 
-### Simultaneous turns
+### Concurrent agents
 
-Codex's `agents.max_threads` applies only to its native subagents.
-Multplx launches separate sessions for its workers and sets its own limit on concurrent turns.
-In **Workspace settings → Workspace → Advanced**, set **Simultaneous turns** from 1 to 20.
-The default is 8, with one slot reserved for the orchestrator and up to seven shared by workers and scoped coordinators.
-At any limit of 2 or more, one slot stays available for the orchestrator even when its queue is empty.
-At 2, a coordinator must finish its turn before a child can use the same background slot.
-At 1, the orchestrator and background work take turns when both are ready.
-Lowering the limit lets existing turns finish.
-Unconfirmed stops still count, so a new turn may have to wait while the workspace returns to the new limit.
-Increasing the limit can increase usage, and provider limits still apply.
+In **Settings → Preferences → Agents**, type or paste a positive whole number in **Concurrent agents** and press Return or choose **Save**.
+The workspace keeps your saved number across restarts and upgrades.
+The default of 8 now allows eight background agents plus the main orchestrator.
+The orchestrator stays available even at 1.
+Each active worker or delegated coordinator uses one spot across all sessions.
+Idle agents, saved chats and queued requests use none.
+At 1, a coordinator must finish its turn before its child can use the same spot.
+
+Increasing the number lets eligible work start immediately and can increase usage.
+Lowering it lets current work finish.
+New agents start as soon as the active count falls below the limit.
+An unconfirmed stop still occupies a spot.
+Check the waiting task for constraints such as dependencies, provider availability or approvals.
+This setting is independent of Codex’s native subagent setting, `agents.max_threads`.
 
 ## Review work and decisions
 
-Open the **Tasks** widget on Home to check an assignment, its revision and the available evidence.
-Drag the Tasks panel to move it or drag a corner to resize it.
-Use **Inbox** to review **Questions**, **Approvals**, **Updates** and **Results** together.
-Choose a category or search loaded items, then open a row to review it above the list.
-Press Escape to close the review without responding.
-After you submit an answer or decision, you can continue with the list in place.
-If submission fails, the review stays open with the reason.
+To start a task, ask the orchestrator in chat and name the project if needed.
+To track it, open the **Tasks** widget or press **⌘3** on Home.
+Scroll horizontally to see tasks grouped by status.
+Questions, approvals and blockers appear in separate columns.
+Look in **Needs review** for reports awaiting acceptance.
+**Completed** starts with the ten most recent completions.
+Choose **Load more** for older tasks.
 
-Check the sender and current assignment before using **Answer**, **Allow** or **Decline**.
-A chat reply cannot approve a tool request.
-A recorded approval shows what you allowed.
-Check the agent's activity for the outcome.
+Select a task title to see the provider icon and reported model when available.
+**Model not reported** means the provider hasn’t confirmed which model handled the task.
+Choose **Open chat** (↗) to reach the same conversation and draft as on the graph.
+For files across tasks, choose **Browse artifacts** in the board toolbar.
+
+In Chat, click the agent’s name for more options.
+
+- **Task** shows the assignment, pending decisions and [available actions](#finish-or-keep-an-assignment).
+  Compare **Requested model** with **Actual model** when both appear.
+  Choose **Open in Tasks** to find the assignment on the board.
+  For a question, select a suggested answer or type your own, then choose **Answer**.
+  The question shares its reply draft with Inbox, where the button is called **Reply**.
+- **Files** shows the agent’s evidence and **Review work** when available.
+- Use **Hide from graph** or **Restore to graph** to change visibility.
+  A hidden agent keeps working and its decisions still reach Inbox.
+
+Use the circled check at the top of Home for **Inbox → All events**, newest first.
+Search loaded events or filter by **Questions**, **Approvals**, **Updates** or **Results**.
+Select a row to expand it in place.
+Use its arrow to open the conversation or close Inbox to leave a decision pending.
+
+- **Questions** show an answer field or choices.
+  Check the sender and assignment, then choose **Reply**.
+- **Approvals** show the requested operation and scope.
+  Review both before choosing **Allow** or **Decline**.
+  A chat reply cannot approve a tool request.
+  Check the recorded decision and the agent's activity for the outcome.
+- In **Results**, expand a report and use the arrow to jump to the original message when available.
+  The agent’s **Timeline** also lists result events.
+  Use the **Acknowledge result** checkbox in Inbox to record that you saw the report.
+  Review the work separately before accepting it.
+
 For a live Codex input request, review the source and enter only the requested nonsecret value.
 The provider receives the answer and can retain it.
 Decline requests for secrets and use the service's own login instead.
@@ -311,7 +381,9 @@ If delivery is uncertain, choose **Check delivery** before responding again.
 To choose in chat, name the task, provider and full model name or ID.
 Include the reasoning effort if you want a particular level.
 When your request matches one available model and supported effort on a connected provider, Multplx skips model confirmation.
+You can name the provider first (`Use [provider] for [model]`) or the model first (`Use [model] through [provider]`).
 For several workers, say which choice applies to each task.
+If several providers qualify and you leave the provider unclear, Multplx asks you to choose even under **Full access**.
 
 Open **Inbox → Questions** if a choice is unclear or unavailable, if you request additional provider controls or if you ask to pick in the app.
 Check the provider, model and available options for each pending task.
@@ -330,10 +402,10 @@ Only humans merge pull requests.
 A template describes stages and decisions.
 Its presence in the bundle does not start a workflow.
 
-In the agent's details, review the effect before confirming an action.
+In Chat, click the agent’s name and choose **Task → Task actions**.
+Review the effect of each available action before confirming it.
 
 - **Mark complete** records your acceptance of a verified result.
-  **Inbox → Results** distinguishes **Accepted by you** from **Accepted by parent**.
   For a standalone researcher without a project, an eligible final reply can serve as the report if the parent can still receive it.
 - **Cancel assignment** stops remaining work on that task and keeps its history.
   Resolve live permission requests and send or delete queued drafts first.
@@ -345,47 +417,57 @@ In the agent's details, review the effect before confirming an action.
   Check **Review work** for the location.
 
 To send a follow-up or resume a queue, restore any archived coordinators above the worker first.
-If a coordinator has closed, review the worker's result in **Tasks** and use **Mark complete** or **Cancel assignment** where offered.
+If a coordinator has closed, review the worker’s result and use **Mark complete** or **Cancel assignment** where offered.
 Accepting the result keeps it in history without reopening the closed coordinator.
 Ask the orchestrator for a new assignment to continue the work.
-To clear space while work continues, [hide the agent](#home-and-direct-conversations).
+To clear space while work continues, [hide the agent](#review-work-and-decisions).
 
 ## Workspace settings
 
-From Home, open **Workspace settings** for the orchestrator.
-Inside a conversation, use **Agent settings** and confirm the name at the top.
+Open **Settings** on Home for the orchestrator, or press **⌘,** in a conversation and check the recipient under **Chat → Current conversation**.
+In Settings, press **⌘K** to search for a page or control.
+Use the arrow keys and Return to reveal a match without changing its value.
+For example, search for “permissions” to see the current chat and new session defaults separately.
+Clear the search to restore the sidebar.
+Closing Settings returns you to the workspace.
 
 - **Chat** controls the selected conversation's model, reasoning effort, permissions and busy behavior where available.
   Wait for the current turn and queue to finish before changing the model or [session permissions](#session-permissions).
+- **Chat appearance** lets you preview text size, text color and background.
+  When the colors have too little contrast, Multplx automatically uses black or white text for readability.
+  **Reset colors** restores automatic colors and keeps your text size and conversation width.
+- **Personal instructions** lets you [edit Codex personal instructions](#codex-personal-instructions).
+- **Widgets** controls which [widgets](#home-widgets) appear on Home.
+- **Projects** manages local checkouts.
+  Select a row for details or use **Filters** to find a group.
+  Changing the selected project leaves previous assignments bound to their original checkout.
+- **GitHub** manages [accounts and repository access](#github).
 - **Models & accounts** shows provider connections and **Current chat**.
   Saving a choice links that chat to the selected account.
   Existing sessions and workers keep their provider.
-  **Model defaults** for **Orchestrator**, **Workers** and **Researchers** apply to new sessions.
+  **Current chat** shares the selection in **Chat**.
+  Under **Defaults for new sessions**, choose models for **Orchestrator**, **Workers** and **Researchers** separately.
   Multplx checks the package, account, model and plan consent for each role, including coordinators, sub-orchestrators, reviewers and implementers.
   If a usage limit or unfinished upgrade blocks a provider, resolve it before assigning work.
-- **User Preferences** lets you [edit Codex personal instructions](#codex-personal-instructions).
-- **Workspace** shows connection state, background controls and advanced options.
-- **Projects** manages local checkouts.
-  Changing the selected project leaves previous assignments bound to their original checkout.
 - **Tool library** lets you share reviewed [skills and MCP servers](#skills-and-mcp) across providers.
 - In **Skills**, choose **Add skill** to import a trusted skill manually.
   Select `SKILL.md` for instructions alone or its folder to include [scripts and supporting files](#using-a-skill).
   For library skills, return to **Tool library** to edit access.
-  Open the imported skill to **Edit** its instructions, then choose **Save**.
-  **Use in main chat** attaches the current version to your draft without sending it.
+  Open a skill in **Skills** or **Tool library** to read its `SKILL.md` and any **References** without running it.
+  To change an imported copy, choose **Edit skill** and then **Save**.
+  To attach a skill, use the skill control next to the file attachment in Chat.
   If you edit a skill already in your draft, remove the old attachment and choose the skill again.
   Turn off the switch to disable a skill in Multplx while keeping its files.
   Providers can still discover skills independently.
   **Remove** archives the imported copy and leaves the original in place.
   Multplx keeps previous versions and removed copies in the private workspace outside the active catalog.
   Only imports that Multplx can verify support editing and removal.
-- **MCP** lets you [find and manage integrations](#find-and-manage-integrations) or [add a local server](#adding-a-local-server).
-- **Usage** shows available observations.
-  Confirm billing with the provider.
+- **MCPs & integrations** lets you [find and manage integrations](#find-and-manage-integrations) or [add a local server](#adding-a-local-server).
+- **Usage** shows [token activity and account limits](#costs-and-limits).
+- **Preferences** includes [concurrent agents](#concurrent-agents), [worker access](#ask-an-agent-to-change-settings), notifications, menu bar options and [background work](#closing-the-window-and-quitting).
 - **Updates & recovery** shows component status and any available recovery actions.
 
-Personal browser, GitHub and shell tools are optional.
-They do not control agent sessions or establish ownership.
+Web links you open from chat use your default browser.
 Review the destination before sharing files or authorizing third-party access.
 
 ### Assign work across providers
@@ -421,9 +503,12 @@ If the target or tool details have changed, decline and ask for a fresh proposal
 If a decision is unconfirmed, use **Check decision** before trying again.
 Sign-in, credential entry, spending consent and approvals stay with you.
 
-Manage access and inspect past changes in **Workspace settings → User Preferences → Agent changes**.
-**Worker access** is off by default and lets workers read and change supported preferences when enabled.
-[Command line access](commands.md#configure-the-running-mac-app) is a separate choice.
+Manage access under **Settings → Preferences → Agents** and inspect **Change history** on the same page.
+New workspaces start with **Worker access** on so workers can read and change ordinary preferences.
+Upgrades preserve your existing choice.
+Sensitive changes still need your review in Inbox.
+[Command line access](commands.md#configure-the-running-mac-app) stays off until you enable it and pair the local CLI.
+Pairing lets the CLI request changes for your review without granting shell permissions.
 
 **Change history** keeps the latest 64 entries, including declined changes.
 A submitted request can still fail, so check the outcome before relying on it.
@@ -432,7 +517,7 @@ This cannot undo external actions.
 
 #### Let workers propose new servers
 
-Turn on **Worker access** to reveal **Worker MCP proposals**.
+Turn on **Worker access** before enabling **Worker MCP proposals**.
 The second switch defaults to off, including when upgrading with **Worker access** already on.
 Turn it on only if you want workers to propose new servers.
 It does not grant permission to browse the server inventory, edit existing entries, manage credentials or enable automatic startup.
@@ -445,14 +530,16 @@ To withdraw access already granted, [manage the server](#find-and-manage-integra
 
 ### GitHub
 
-Open **Workspace settings → GitHub → Sign in with GitHub**.
-Review the host and account before choosing **Connect**.
+Open **Settings → GitHub** to see the accounts detected by GitHub CLI, including enterprise accounts.
+Check the hostname and username before choosing **Connect**.
+Multplx can reuse a verified active login.
+For an inactive account, **Switch…** asks whether to change the account used by other GitHub CLI commands on that host.
+Under **Repositories**, check **Account** before turning on access for each repository.
 The reader can show pull requests and checks.
 It cannot publish or merge.
 Access is independent of provider sign-in and local project registration.
 
 - Without a bundled GitHub App registration, Multplx uses the active GitHub CLI account on the selected host.
-  Choose repositories to read for this connection.
   If prompted, install GitHub CLI or choose **Continue in browser** after reviewing the permissions.
   This changes the active CLI login.
   GitHub CLI requests repository, organization and gist permissions including write access, and may save credentials in plain text if secure storage fails.
@@ -460,20 +547,20 @@ Access is independent of provider sign-in and local project registration.
 - A distribution with a registered GitHub App can use browser device authorization and private Keychain storage.
   Enter the device code only on the indicated GitHub host.
   The App needs device authorization and read access to metadata, checks, commit statuses and pull requests on selected repositories.
-- For Enterprise Cloud or Server, use **Advanced**, check the HTTPS host and start your organization's SSO session.
+- For a missing Enterprise Cloud or Server host, choose **Add another host**, check the HTTPS host and start your organization's SSO session.
   If required, enter the public client ID of an approved GitHub App.
   Never enter a token or client secret.
 
-Choose **Refresh access** after changes to permissions or SSO.
+Choose **Refresh GitHub accounts and access** after sign-in, permission or SSO changes.
 Large repository lists can be incomplete.
-Disconnect locally or use **Review or revoke on GitHub** to withdraw the grant.
+Disconnect locally or open **Review GitHub access → Review or revoke on GitHub** to withdraw the grant.
 Revoking GitHub CLI access affects other CLI sessions.
 
 ### Session permissions
 
-Open **Workspace settings → Chat → Permissions for new sessions**, choose a mode and click **Save default**.
-This applies to new agents and a new orchestrator before its first use.
-Existing chats, assignments and explicitly saved choices keep their permissions.
+Open **Settings → Chat → Permissions for new sessions**, choose a mode and click **Save default**.
+The default applies to agents and orchestrator sessions created after you save.
+Existing conversations keep their permissions, even before their first message.
 
 - **Full access** is the default for all roles, including researchers and reviewers.
   Agents can run commands, change files outside the assigned checkout and use the network without asking first.
@@ -494,10 +581,10 @@ If a launch fails and **Permissions** offers a lower setting, you can save it wi
 Review those messages before you select **Resume queue**.
 A Cursor session cannot switch into or out of **Full access** after it starts.
 Choose the desired default before starting a new session.
-The same session permissions apply to MCP tools, including calls made while following skill instructions.
+The same session permissions apply to provider and shared MCP tools, including calls made through plugins or while following skill instructions.
 Delegating again cannot raise access above a saved parent limit.
 Review any individual tool requests in **Inbox → Approvals** and answer questions separately under **Questions**.
-Claude Code can require a decision for a server-wide assignment or an extra policy check.
+Claude Code can require a decision when it cannot verify an assigned tool or an additional rule requires review.
 Cursor can require confirmation for individual actions even in **Full access**.
 With **Read only**, Claude Code and Cursor may ask for one-time access to an external service.
 That decision can affect remote data outside local file limits.
@@ -506,7 +593,7 @@ Decline if you cannot verify what the action will do.
 Multplx rejects requests marked as destructive or potentially writing data in this mode.
 See [Approving server access](#approving-server-access) for review options and permission limits.
 
-If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open **Models & accounts → Cursor → Workspace trust**.
+If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open the Cursor Agent account details in **Models & accounts** and look for **Workspace trust**.
 Select the conversation, choose **Review folder…** and check the exact assigned worktree or Multplx working directory.
 Choose **Trust this folder** only if you trust its contents.
 At the next launch Cursor can save trust for that folder, its descendants and possibly folders with similar paths.
@@ -519,23 +606,20 @@ Return to Multplx and review the queue before resuming.
 
 ## Skills and MCP
 
-Choose **Browse** after connecting or open **Workspace settings → Tool library**.
+Choose **Browse** after connecting or open **Settings → Tool library**.
 A skill gives an agent instructions and supporting files.
 A Model Context Protocol (MCP) server supplies tools through a program or service.
 
-1. Search or filter by provider, source, type, access, authentication or compatibility.
-   Use **Include project** to see project items.
-   Refresh to check connected providers and local files.
-   Codex checks installed tools first so you can send messages without waiting for its full app directory.
-   Choose **Load full directory** to include the other Codex listings.
-   A cached listing is for reference until you choose **Refresh full directory** to check current access.
+1. Search by name or use **Filters** to combine type, provider, source and status.
+   Under **Scope**, choose a project to include its tools.
    Provider discovery can contact services and start configured servers.
-   Results appear as providers respond.
-   Use **Provider discovery and retry** to refresh one provider if a check stalls or fails.
-2. Expand a result to check its source, status and permissions.
-   For a native item, choose **Assign…** or **Review…** where offered.
-   For a local definition, choose **Add…**.
-   To review a batch, select items or **Select all compatible**, then choose **Review**.
+   Saved results appear while Multplx checks the connected providers.
+   Open **About tool discovery** beside the title for details.
+   For Codex, choose **Load full directory** there to look beyond installed tools or **Refresh full directory** to check a cached listing.
+2. Select a row to inspect its contents and source.
+   A check without a checkbox means the tool is already available.
+   Use the checkboxes to select individual items or choose **Select all on page**.
+   Check the count and choose **Review**.
 3. Check destinations and roles, including orchestrator, workers and researchers.
    Choose **Agent** where offered to restrict access to one conversation.
    Workspace assignments can cover all matching chats in this workspace only.
@@ -543,9 +627,9 @@ A Model Context Protocol (MCP) server supplies tools through a program or servic
    Only local definitions from the project are automatically limited to it.
 4. Review dependencies, permissions, scripts, commands, service addresses and [credential requests](#signing-in-to-a-service).
    Approve only inputs you trust the server to receive.
-   Choose **Add** or **Apply**.
-   Return to **Edit access…** to change an assignment.
-   If a batch stops midway, refresh to see which changes were saved before retrying.
+   Choose **Apply** to confirm or **Cancel** to keep the selection for later.
+   If a batch stops midway, check which changes were saved before retrying.
+   To change existing assignments, filter by **Added**, select the items and choose **Review**.
 
 Tool library keeps separate working selections for each project while the app is open.
 After a refresh or reconnection, check your selections and wait for access verification before applying changes.
@@ -578,7 +662,7 @@ If a turn is in progress, stop it and check the provider for completed actions b
 Where the provider controls loading, assignments guide agents and unassigning an item cannot revoke native access.
 **Unassign** or remove selected assignments to change Multplx access while retaining the original integration.
 Use the provider's controls to withdraw native access.
-After reconnecting or upgrading, refresh discovery to recheck saved assignments.
+After reconnecting or upgrading, wait for discovery to recheck saved assignments.
 Prefer an existing native integration to registering the same server twice.
 Only share a file-based definition across providers when its dependencies, access rules and credentials support that use.
 
@@ -626,7 +710,7 @@ Use one native command at the start of a direct message.
   Replace the attachment after editing the skill.
 
 Agents may also discover and use skills automatically.
-**History** shows recorded activity in the chat, including attachments, reported tool calls and errors.
+Check **Chat** for the sent attachment and **Timeline** for recorded activity.
 A selected or mentioned skill does not confirm execution.
 Providers may omit skill activity.
 
@@ -651,12 +735,12 @@ Move embedded credentials to an approved external file or provider-managed refer
 
 ### Find and manage integrations
 
-Open **Workspace settings → MCP** and search by integration, provider or tool name.
-This includes servers added through chat and integrations reported by connected providers.
-**Config file** shows a definition found on disk.
-**CLI** shows what a provider reported.
-Both may appear under the same name, and unrelated servers can also share a name.
-Expand **Access & source** to check the provider, project and chat before changing an entry.
+Open **Settings → MCPs & integrations** and search by integration, provider or tool name.
+Use **Filters** to narrow the list.
+An integration available from a provider or plugin can appear here without another import.
+Select a row to preview the origin and configuration with private values masked.
+Different sources can use the same server name.
+Check **Access & source** where available for the provider, project and chat before changing an entry.
 
 - **Available natively** means the provider offers the integration through its own account.
   Check the chat's access and any required assignment, then ask the agent to use it by name.
@@ -685,7 +769,7 @@ An approved edit leaves the updated local command disabled or turns off Codex st
 Review access separately before enabling it again.
 Edit commands that use environment variables directly in Settings.
 
-To edit the server yourself, open **Workspace settings → MCP**, expand the server and choose **Edit…** where offered.
+To edit the server yourself, open **Settings → MCPs & integrations**, select the server and choose **Edit…** where offered.
 Keep the name and leave secrets out of URLs and command arguments.
 
 - For a local command added to **Tool library**, check the program, arguments, working directory, variable names, destinations and roles.
@@ -702,7 +786,7 @@ Removing a workspace entry leaves the original CLI configuration in place.
 
 ### Adding a local server
 
-1. Open **Workspace settings → MCP → Add server**.
+1. Open **Settings → MCPs & integrations → Add server**.
    Name the server and choose **Local command → Tool library**.
 2. Enter the executable name or choose its absolute path.
    Use **Add argument** once per argument.
@@ -729,7 +813,10 @@ Once you enable a server, an eligible agent can start its program or contact its
 Use **Open chat** to choose an eligible conversation without sending a request.
 Under **Full access**, an agent can call an authorized shared tool without an extra Multplx prompt when the source allows it.
 The host checks the service identity, tool list, schema and current assignment again before each shared call.
-A source rule can still require approval, including when Multplx cannot verify whether a tool changes data.
+A shared server’s default automatic mode follows the conversation grant.
+Explicit approval rules still apply, including rules that require checking whether a tool changes data.
+For a verified Codex registration, Multplx can approve an ordinary tool call under **Full access** when Codex identifies the exact operation and offers a reusable decision.
+Multplx checks each call separately without saving a wider grant.
 Check **Inbox → Approvals** for the reason, destination and requested operation.
 If Codex offers **Allow for session** under **Full access**, it may reuse that decision for the same tool with different arguments during the current provider session.
 Choose **Allow once** to limit consent to the displayed request.
@@ -843,7 +930,7 @@ Revoke a token at its service to withdraw access there.
   Try the task with a new agent that has the appropriate access.
 - For native items, check the provider account and any policy notice.
   Install, enable or authorize the integration in its original provider as needed, then choose **Retry verification**.
-  If the same service also appears under **MCP**, review the workspace entry before adding another connection.
+  If the same service also appears under **MCPs & integrations**, review the workspace entry before adding another connection.
 - For **Needs changes**, expand the item and check each destination's explanation.
   Correct the original file, restore any missing working directory or enable the item at its source, then choose **Rescan after changes**.
   A missing, disabled or changed source makes the saved copy unavailable.
@@ -861,24 +948,6 @@ Revoke a token at its service to withdraw access there.
   If a call was interrupted, check the program or service for the result before trying again.
   Repeating a call can duplicate an action.
 
-## Imported chats
-
-Open **Workspace settings → Tool library → Imported chats…** to save read-only copies separately from [conversation history](#home-and-direct-conversations).
-If the button is hidden, finish or clear your tool selection first.
-Choose a provider, click **Choose files…**, select up to 16 local `.jsonl` transcripts and click **Review**.
-Check the source, project and visible messages, select the chats you want and choose **Import selected**.
-Keep files with private information out of the import even if some values appear masked.
-
-Multplx reads supported user and assistant messages from Codex, Claude Code and Cursor Agent.
-For Cursor, choose a compatible chat file or a saved `stream-json` transcript.
-The importer cannot read Cursor's databases.
-Choose files up to 16 MiB with at most 4 MiB per line.
-Each copy can hold up to 4,096 messages and 512 KiB of data.
-The workspace holds up to 128 imported chats.
-A copy does not sync, resume a provider session, execute tool records or become an agent's instructions.
-In **Imported chats…**, enter a project name or message text and press **Return** to search.
-Choose **Remove… → Remove copy** to delete it from Multplx and leave the source intact.
-
 ## Closing the window and quitting
 
 Closing the workspace window can leave Multplx running.
@@ -888,24 +957,35 @@ For active foreground attempts, review the list before choosing **Quit & Stop** 
 Quit & Stop pauses admission and requests a checkpoint.
 An unconfirmed stop needs review.
 
-Use **Enable Background Work** only when offered by an eligible signed installation.
+In **Settings → Preferences**, look for **Keep active work running after Quit**.
+Choose **Enable** only when offered by an eligible signed installation.
 macOS may ask you to approve the service in Login Items.
-Wait for **Background host connected** before relying on **Quit** to leave work running.
+Wait for **On** before relying on **Quit** to leave work running.
 Permission alone does not verify the active service.
-**Run While App Is Open** switches back to foreground operation when safe.
+Choose **Turn off** to return to foreground operation when safe.
 A development signature, closing the window or a successful foreground test does not demonstrate continuity across Quit, logout, sleep or restart.
 
 ## Home widgets
 
-**Tasks** starts at the bottom left. To add a widget, open **Workspace settings → Widgets** and turn it on.
-Widgets use recorded activity or local data. Turning one on never starts an agent or sends a message.
+**Tasks** starts at the bottom left.
+To show a widget, turn it on in **Settings → Widgets**.
+Use the three-dot menu for that widget’s layout options.
+Widgets use recorded activity or local data.
+Turning one on never starts an agent or sends a message.
 
-Drag the title to move a widget and any corner to resize it. Use the chevron for a one-line summary or the diagonal arrows for a larger view.
-Hover over a control for its name. With the title focused, use the arrow keys to move, **Shift** and arrows to resize, or **Option** and a horizontal arrow to change sides.
-Return to **Widgets** to show a hidden widget or reset the layout.
+On Home, drag the title to move a widget or drag a corner to resize it.
+The grid shows available space and a badge shows the size.
+Release to keep the new size or press Escape to cancel.
+Use the chevron for a one-line summary or the diagonal arrows for a larger view.
+Hover over a control for its name.
+With the title focused, use the arrow keys to move, **Shift** and arrows to resize, or **Option** and a horizontal arrow to change sides.
 
-- **Questions** lets you select questions and send the same answer to each. Check every recipient first. Use **Inbox → Approvals** for tool requests.
-- **Review Groups** can alert you when all selected results are delivered. Enable alerts in **Workspace settings → Notifications**. The original results stay in Inbox.
+- **Questions** lets you select questions and send the same answer to each.
+  Check every recipient first.
+  Use **Inbox → Approvals** for tool requests.
+- **Review Groups** can alert you when all selected results are delivered.
+  Enable alerts in **Settings → Preferences → Notifications**.
+  The original results stay in Inbox.
 - **Git & Pull Requests** uses your selected checkout.
   Connect [GitHub](#github) separately for pull requests.
 - **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
@@ -918,7 +998,8 @@ This needs administrator approval and affects the whole Mac. It can block manual
 Lid behavior varies by Mac. Keep it ventilated and out of bags.
 
 Choose the open laptop to restore normal lid behavior and keep the timer running. Choose **Stop**, hide the widget or turn it off to end the timer.
-An interruption can leave sleep disabled across restarts. If a red **!** appears, click it or open **Workspace settings → Widgets**, even if the widget is hidden.
+An interruption can leave sleep disabled across restarts.
+If a red **!** appears, click it or open **Settings → Widgets**, even if the widget is hidden.
 Check whether another app needs to prevent sleep before choosing **Open lid** to restore sleep for the whole Mac.
 
 ## Updates and recovery
@@ -928,7 +1009,7 @@ Refresh the affected view or retry just that provider.
 
 Multplx tries to reconnect automatically after a temporary interruption.
 Wait for the current workspace to return, then check the conversation, assignment and draft.
-If an open conversation still reports a changed owner or assignment, close that view and reopen the agent from **Find Agent**.
+If an open conversation still reports a changed owner or assignment, close that view and reopen the agent from **Search agents**.
 For the orchestrator, return to Home and press **⌘1**.
 Check [message status](#queue-steer-and-stop) before sending anything again.
 
@@ -948,22 +1029,23 @@ If a turn or stop is unconfirmed, choose **Check delivery** when offered.
 Inspect changes already made before retrying any action.
 **Recover conversation… → Verify and recover** checks that the prior run ended before closing its session.
 Recovery leaves drafts saved and the queue paused without replaying requests.
-If the provider cannot load the original session, **New session…** where available replaces it with a fresh session for the same provider and account.
-History stays on this Mac without being replayed.
+If the provider cannot load the original session, choose **Reset provider context…** where offered to start fresh with the same provider and account.
+The graph and local history stay in place without replaying messages.
 Review the queue before resuming.
+To start a separate graph, use [New session](#start-or-revisit-a-session) on Home.
 
 ### Before updating
 
 1. Review active attempts, held edits and outstanding decisions before an update.
    Preserve unpublished work and allow active operations to settle.
-2. Open **Workspace settings → Updates & recovery** and choose **Check again**.
+2. Open **Settings → Updates & recovery** and choose **Run checks**.
    Review the affected component and version.
    Use **Later**, **Recover** or **Roll back** only when available for that component.
    A changed CLI can require [session verification](#updating-provider-clis).
 3. If another installer changed the app, host or provider, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
    A missing connection does not prove that a request failed.
    Keep uncertain messages and evidence in place without sending duplicates.
-4. If recovery remains unavailable, keep the original files and export diagnostics from **Workspace settings → Workspace → Advanced** for review.
+4. If recovery remains unavailable, keep the original files and export diagnostics from **Settings → Updates & recovery → Support** for review.
    Check the report before sharing it.
    Never delete workspace state or launch a second writer to clear a warning.
 
@@ -972,7 +1054,7 @@ Review the queue before resuming.
 Where **Choose Update…** is available, select a local copy of Multplx from a verified distribution.
 There is no automatic download feed.
 The updater requires a writable standalone release in Applications, the same notarized Developer ID team and product, compatible workspace and host versions, and a newer build.
-Return to **Run While App Is Open** before starting.
+If background work is enabled, choose **Turn off** beside **Keep active work running after Quit** in **Settings → Preferences** before starting.
 Resolve queued requests, held edits, unanswered questions and unfinished operations first.
 Close other copies of the app.
 
@@ -983,7 +1065,10 @@ A failed launch may allow the app to restore the previous pair before the handof
 After the handoff, recover the current installation instead of opening an older copy against newer data.
 Homebrew and development builds do not use this distribution updater.
 
-For Homebrew installations, finish active work and quit the app before running `brew update` and `brew upgrade multplx`.
+In an installed Homebrew build, **Check for updates** compares the local formula version with the public Multplx tap on GitHub.
+Enable **Automatic checks** to make this comparison when you open **Updates & recovery**.
+These checks read only the formula and never install software.
+To install a Homebrew update, finish active work and quit the app before running `brew update` and `brew upgrade multplx`.
 Reopen with `multplx --app` so you use the current installation.
 The workspace stays in Application Support outside the Homebrew installation.
 If an update cannot be verified, preserve that workspace and check the selected installation.
@@ -992,7 +1077,7 @@ If an update cannot be verified, preserve that workspace and check the selected 
 
 Update the CLI through its usual installer after active work settles.
 Check the detected path and version in **Models & accounts** and verify the new executable if requested.
-Use **Updates & recovery → Check again** to review changes.
+Use **Updates & recovery → Run checks** to review changes.
 Choose **Recover** where offered to check compatible saved work with the original account.
 This can run provider hooks or connect to tools without sending a prompt.
 Review the conversation, model, permissions and paused messages before resuming.

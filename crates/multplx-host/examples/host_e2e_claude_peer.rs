@@ -108,11 +108,45 @@ fn main() {
         assert!(!full_access && tools.is_empty());
     }
     let mut mcp = false;
+    let mut waiting = false;
     let mut inventory = vec![];
     while let Some(v) = read() {
         let req = &v["request"];
         if v["type"] == "user" {
             assert_eq!(v["session_id"], trace.session);
+            if waiting {
+                assert_eq!(v["client_composed"], true);
+                assert_eq!(v["priority"], "next");
+                assert_eq!(v["origin"], json!({"kind":"human"}));
+                let uuid = v["uuid"].as_str().unwrap();
+                assert_ne!(trace.turn, uuid);
+                let text = v["message"]["content"].as_str().unwrap();
+                trace.record("turn/steer", json!(text));
+                frame(
+                    &trace,
+                    json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}),
+                );
+                frame(
+                    &trace,
+                    json!({"type":"user","uuid":uuid,"isReplay":true,"message":v["message"]}),
+                );
+                frame(
+                    &trace,
+                    json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}),
+                );
+                assistant(
+                    &trace,
+                    "reply",
+                    json!({"type":"text","text":format!("Received: {text}")}),
+                );
+                frame(
+                    &trace,
+                    json!({"type":"command_lifecycle","command_uuid":uuid,"state":"completed"}),
+                );
+                finish(&trace, false, Some(uuid));
+                waiting = false;
+                continue;
+            }
             trace.turn = v["uuid"].as_str().unwrap().to_owned();
             let text = v["message"]["content"].as_str().unwrap();
             let invoked = text == "/example check" && tools.split(',').any(|t| t == "Skill");
@@ -131,16 +165,20 @@ fn main() {
                 &trace,
                 json!({"type":"system","subtype":"init","model":MODEL,"cwd":env::current_dir().unwrap(),
                 "permissionMode":mode,"tools":tools.split(',').collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
-                "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]}),
+                "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1","interrupt_cancel_queued_v1"]}),
             );
             if text == "wait" {
+                waiting = true;
                 continue;
             }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
                 assert!(mcp);
                 sequence += 1;
-                let result = use_tool(&trace, name, args, !full_access, sequence);
+                // Exercise the SDK's ordinary permission callback even when
+                // the effective mode permits automatic execution.
+                let ask = !full_access || text.starts_with("assignment ");
+                let result = use_tool(&trace, name, args, ask, sequence);
                 (
                     result["isError"] == false,
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
@@ -163,7 +201,7 @@ fn main() {
                 use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true, 2);
             }
             assistant(&trace, "reply", json!({"type":"text","text":answer}));
-            finish(&trace, false);
+            finish(&trace, false, None);
             continue;
         }
         assert_eq!(v["type"], "control_request");
@@ -249,7 +287,7 @@ fn main() {
             }
             "interrupt" => {
                 trace.record("interrupt", json!(true));
-                finish(&trace, true);
+                finish(&trace, true, None);
                 json!({"still_queued":[]})
             }
             other => panic!("unexpected request {other}"),
@@ -273,13 +311,14 @@ fn lifecycle(trace: &Trace, state: &str) {
     );
 }
 
-fn finish(trace: &Trace, interrupted: bool) {
+fn finish(trace: &Trace, interrupted: bool, steer: Option<&str>) {
+    let ids: Vec<_> = std::iter::once(trace.turn.as_str()).chain(steer).collect();
     trace.record("terminal", json!(interrupted));
     frame(
         trace,
         json!({"type":"result","terminal_reason":if interrupted {"aborted_streaming"} else {"completed"},
         "subtype":"success","is_error":false,"stop_reason":"end_turn","queued_turn_count":0,
-        "usage":{"input_tokens":20,"output_tokens":3},"user_message_uuid":trace.turn,"user_message_uuids":[trace.turn]}),
+        "usage":{"input_tokens":20,"output_tokens":3},"user_message_uuid":trace.turn,"user_message_uuids":ids}),
     );
     lifecycle(
         trace,

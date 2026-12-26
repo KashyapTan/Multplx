@@ -6,6 +6,9 @@ use extensions::read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+#[path = "library/assignment.rs"]
+mod assignment;
+
 #[path = "library/compatibility.rs"]
 mod compatibility;
 
@@ -637,6 +640,8 @@ fn project_skills_are_local_to_the_assigned_project_and_read_only_excludes_stdio
         "choices":[local,choice(item(&view,"lookup-codex"))]}}),
     );
     h.main(json!({"op":"settings","action":{"kind":"save_permissions","expected":"full_access","permission":"read_only"}}));
+    let before = h.read("snapshot");
+    sessions::create(&mut h, &before);
     inventory(&mut h, "Inventory [] []");
     h.main(batch("library inventory"));
     answer(&mut h, "leaf", "Inventory [] []");

@@ -146,7 +146,7 @@ fn save(home: &Path, desired: &Value, expected: &Value) -> Result<Value, String>
     Ok(Value::Null)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Selection {
     pub provider: String,
     pub model: Option<String>,
@@ -224,6 +224,24 @@ pub(crate) fn delegation_defaults(choices: &Defaults, parent_provider: &str) -> 
     json!({"workers":route("implementer"),"researchers":route("researcher")})
 }
 
+pub(crate) fn local_usage(root: &Path, days: u16) -> Result<usage::Report, String> {
+    workspace(root, false)?;
+    if !(1..=365).contains(&days) {
+        return Err("Choose between 1 and 365 days.".into());
+    }
+    let paths = profiles(root)?;
+    Ok(usage::report_for(
+        days,
+        OffsetDateTime::now_utc(),
+        |id, _, _| {
+            paths
+                .iter()
+                .find(|(provider, _)| *provider == id)
+                .map(|(_, path)| path.clone())
+        },
+    ))
+}
+
 fn report(root: &Path, days: u16, csv: Option<&str>) -> Result<Value, String> {
     if !(1..=365).contains(&days) {
         return Err("Choose between 1 and 365 days.".into());
@@ -234,13 +252,7 @@ fn report(root: &Path, days: u16, csv: Option<&str>) -> Result<Value, String> {
             |_| "Choose a readable Cursor usage CSV with dated token rows, up to 16 MiB.",
         )?
     } else {
-        let paths = profiles(root)?;
-        usage::report_for(days, now, |id, _, _| {
-            paths
-                .iter()
-                .find(|(provider, _)| *provider == id)
-                .map(|(_, path)| path.clone())
-        })
+        local_usage(root, days)?
     };
     serde_json::to_value(result).map_err(|_| ENCODE.into())
 }
@@ -263,6 +275,16 @@ pub fn execute(
     projects: &[PathBuf],
     action: &SettingsAction,
 ) -> Result<Value, String> {
+    execute_for_session(root, providers, projects, action, "main")
+}
+
+pub(crate) fn execute_for_session(
+    root: &Path,
+    providers: &Path,
+    projects: &[PathBuf],
+    action: &SettingsAction,
+    main: &str,
+) -> Result<Value, String> {
     use SettingsAction::*;
     if providers != root.join("artifacts/providers") {
         return Err(UNSAFE.into());
@@ -276,7 +298,13 @@ pub fn execute(
         | HistoryRead { .. }
         | HistoryRemove { .. }
         | HistoryList { .. } => history::execute(&home, action)?,
-        Skills => skills::list(root, &home, projects)?,
+        Skills => skills::list(root, &home, projects, main)?,
+        ViewSkill {
+            skill_id,
+            library: false,
+            revision,
+            project_id: None,
+        } => skills::view(root, &home, projects, skill_id, revision.as_deref())?,
         ImportSkill { path } => skills::import(root, &home, Path::new(path))?,
         ReviewSkill { skill_id, revision }
         | EditSkill {
@@ -312,6 +340,10 @@ pub fn execute(
         #[allow(unreachable_patterns)]
         _ => return Err("This settings operation requires a separate host handler.".into()),
     };
+    bounded(value)
+}
+
+pub(crate) fn bounded(value: Value) -> Result<Value, String> {
     if serde_json::to_vec(&value).map_err(|_| ENCODE)?.len() > MAX_FRAME_BYTES - 4096 {
         return Err("This inventory is too large to display safely.".into());
     }

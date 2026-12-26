@@ -61,34 +61,6 @@ impl Chat {
             })
     }
 
-    // A new workspace creates main before Settings can open. The first
-    // explicit access change or assignment removes it from the default.
-    pub(super) fn update_unused_main(&mut self, permission: FileAccess) -> Result<(), String> {
-        let target = &self.agent.target;
-        if self
-            .assigned_permission
-            .is_some_and(|current| current != permission)
-            && self.initial_preference_revision.is_some()
-            && self.agent.messages.is_empty()
-            && self.execution.is_none()
-            && self.queue.items().is_empty()
-            && self.queue.active().is_none()
-            && target.session_id.is_none()
-            && target.execution_id == "initial"
-        {
-            let revision = self.preference_revision().checked_add(1).ok_or(STALE)?;
-            self.assigned_permission = Some(permission);
-            let effective = self.permission();
-            if let Some(choice) = &mut self.agent.preferences {
-                choice.revision = revision;
-                choice.permission = effective;
-            } else {
-                self.initial_preference_revision = Some(revision);
-            }
-        }
-        Ok(())
-    }
-
     fn store_preferences(&mut self, choice: Preferences, pin_read_only: bool) {
         // Read only may just reflect the actor's role. Keep that distinction
         // for model saves, but honor a deliberate reselection.
@@ -140,13 +112,10 @@ impl Chat {
         checkout: Option<&crate::projects::Checkout>,
     ) -> Result<(), String> {
         let agent = &self.agent;
-        let valid = if agent.target.conversation_id == MAIN {
+        let valid = if agent.target.is_main() {
             // SelectProject changes delegation context. Main always starts
             // and recovers in its private scratch directory, never a lease.
-            agent.target.task_id == MAIN
-                && agent.role == "orchestrator"
-                && agent.parent_id.is_none()
-                && checkout.is_none()
+            agent.role == "orchestrator" && agent.parent_id.is_none() && checkout.is_none()
         } else {
             agent.parent_id.is_some()
                 && agent.role != "orchestrator"
@@ -457,8 +426,7 @@ impl State {
                 .as_ref()
                 .is_none_or(|pin| p.account.as_ref() == Some(pin));
         }
-        t.conversation_id == MAIN
-            && t.task_id == MAIN
+        t.is_main()
             && agent.role == "orchestrator"
             && t.session_id.is_none()
             && chat.account.is_none()
@@ -567,7 +535,7 @@ impl Host {
             }
             let selection = defaults
                 .as_ref()
-                .map(|d| settings::selected(d, &agent.role, &agent.provider))
+                .map(|d| state.chats[&agent.target.conversation_id].launch_defaults(d))
                 .unwrap_or_default();
             let account = state.verified_account(&agent.provider);
             let (model, effort) = agent.next_choice(
@@ -577,6 +545,20 @@ impl Host {
                     .assigned_effort
                     .as_ref(),
             );
+            let model = model.cloned();
+            // An unchanged session can still have a different next model.
+            // Keep the stored reading but never attribute it to that choice.
+            if agent.target.session_id.is_none()
+                || agent.actual_model.is_none()
+                || model != agent.actual_model
+                || agent.question_account_matches != Some(true)
+                || !matches!(
+                    agent.turn_verification,
+                    None | Some(TurnVerification::AwaitingExit)
+                )
+            {
+                agent.context_window = None;
+            }
             let access = self.preference_access(state, agent, &snapshot.providers);
             let (providers, reduce_only) = access.as_ref().cloned().unwrap_or_default();
             let reason = access
@@ -588,7 +570,7 @@ impl Host {
             agent.preferences = Some(Preferences {
                 providers,
                 options: agent.model_options(&selection, chat.assigned_effort.as_ref()),
-                model: model.cloned(),
+                model,
                 effort,
                 permission: chat.permission(),
                 permissions,
@@ -635,6 +617,9 @@ impl Host {
                 }
                 verify_choice(account, model, None)?;
                 let chat = state.chat(target)?;
+                if chat.agent.actual_model.as_ref() != Some(model) {
+                    chat.agent.context_window = None;
+                }
                 chat.agent.requested_model = Some(model.clone());
                 if let Some(assigned) = chat.assigned_effort.as_mut() {
                     assigned.implicit_model = false;
@@ -661,7 +646,7 @@ impl Host {
                 let chat = &state.chats[&target.conversation_id];
                 if reduce_only {
                     let defaults = settings::defaults(&self.home)?;
-                    let choice = settings::selected(&defaults, &agent.role, &agent.provider);
+                    let choice = chat.launch_defaults(&defaults);
                     let prior = agent.launch_preferences(
                         account,
                         &choice,
@@ -704,6 +689,11 @@ impl Host {
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
                 let chat = state.chat(target)?;
                 chat.account.get_or_insert_with(|| expected.clone());
+                if chat.agent.provider != *provider
+                    || chat.agent.actual_model.as_ref() != Some(model)
+                {
+                    chat.agent.context_window = None;
+                }
                 chat.agent.provider = provider.clone();
                 chat.agent.requested_model = Some(model.clone());
                 // Availability is computed on each projection, never persisted
@@ -923,7 +913,7 @@ fn old_chats_keep_their_scope_and_new_delegations_respect_explicit_parent_limits
     prior.migrate_permissions().unwrap();
     assert_eq!(prior.default_permission, Some(FullAccess));
     let chat = prior.chats.get_mut(MAIN).unwrap();
-    chat.update_unused_main(FullAccess).unwrap();
+    assert_eq!(chat.selected_permission(), None);
     assert_eq!(chat.permission(), ReadOnly);
     assert_eq!(chat.delegation_permission(FullAccess), FullAccess);
     chat.agent.role = "implementer".into();

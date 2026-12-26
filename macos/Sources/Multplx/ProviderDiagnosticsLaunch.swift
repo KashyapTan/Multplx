@@ -126,9 +126,10 @@ struct DiagnosticLaunchSettings: View {
                 }
                 if let message { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) }
             }
+            .font(.astra(.callout))
             .onAppear { synchronize() }
             .onReceive(NotificationCenter.default.publisher(for: Self.proxySaved)) { _ in synchronize() }
-            .alert(item: $pending) { change in
+            .astraAlert(item: $pending) { change in
                 Alert(title: Text(change.title), message: Text(change.explanation(provider: provider)),
                       primaryButton: .default(Text("Apply after restart")) { apply(change) },
                       secondaryButton: .cancel())

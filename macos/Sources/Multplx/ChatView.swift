@@ -72,7 +72,6 @@ struct ChatView: View {
     var settingsEnvironment = PortfolioRuntime.environment
     @Environment(\.openModelSettings) private var openModelSettings
     @Environment(\.displayScale) private var displayScale
-    @State private var newTask = false
     @State private var switchFailed = false
 
     private var worker: WorkerChatTarget? { selection.selectedWorker }
@@ -88,8 +87,15 @@ struct ChatView: View {
             VStack(spacing: 0) {
                 header
                 if worker != nil && selected == nil {
-                    ContentUnavailableView("Assignment changed", systemImage: "person.crop.circle.badge.exclamationmark",
-                                           description: Text("Select the current assignment in Agents to continue."))
+                    ContentUnavailableView {
+                        Label {
+                            Text("Assignment changed").font(.astra(.headline))
+                        } icon: {
+                            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                        }
+                    } description: {
+                        Text("Select the current assignment in Agents to continue.").font(.astra(.body))
+                    }
                 } else {
                     let route = selection.routeID
                     NativeChatConversation(controller: controller, agent: selected, writable: true,
@@ -101,10 +107,10 @@ struct ChatView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .font(.astra(.body))
         .background(AstraStyle.base)
         .foregroundStyle(AstraStyle.text)
-        .sheet(isPresented: $newTask) { TaskCreationSheet() }
-        .alert("Couldn’t open this conversation", isPresented: $switchFailed) {
+        .astraAlert("Couldn’t open this conversation", isPresented: $switchFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Check the latest assignment and make sure the previous draft is saved.")
@@ -114,7 +120,7 @@ struct ChatView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text(verbatim: selected?.name ?? worker?.task.title ?? "Orchestrator")
-                .font(.system(size: 19, weight: .semibold)).tracking(-0.45).lineLimit(1)
+                .font(.astra(size: 19, weight: .semibold)).tracking(-0.45).lineLimit(1)
             if let agent = selected {
                 HStack(spacing: 6) {
                     Circle().frame(width: 6, height: 6)
@@ -122,13 +128,13 @@ struct ChatView: View {
                     if let model = agent.actualModel { Text(verbatim: "· " + model) }
                     else if let requested = agent.requestedModel { Text(verbatim: "· Requested " + requested) }
                 }
-                .font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                .font(.astra(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
                 .help("Requested model · \(agent.requestedModel ?? "Account default")\nEffective model · \(agent.actualModel ?? "Awaiting provider confirmation")")
             }
             Spacer(minLength: 0)
             HStack(spacing: worker == nil ? 0 : 6) {
                 if let worker {
-                    AstraIconButton("Open task details", icon: "details") { onWorker(worker.id) }
+                    AstraIconButton("Open in Tasks", icon: "arrow-right") { onWorker(worker.id) }
                     Button("Done") { selection.showPrimary() }.buttonStyle(AstraButtonStyle())
                 } else if let openModelSettings {
                     WorkspaceToolbarButton(symbol: "settings", label: "Models and accounts", action: openModelSettings)
@@ -159,9 +165,7 @@ struct ChatView: View {
                         select: { target in
                             if let target { switchFailed = !selection.select(target, in: controller) }
                             else { selection.showPrimary() }
-                        }, showTask: onWorker, showAgents: showAgents, refresh: refresh) {
-                newTask = true
-            }
+                        }, showTask: onWorker, showAgents: showAgents, refresh: refresh)
         }
         .frame(width: ChatLayout.sidebarWidth)
         .padding(.trailing, 1 / displayScale)
@@ -177,6 +181,8 @@ struct NativeChatConversation: View {
     @Environment(Workspace.self) private var workspace: Workspace?
     var resumeVisit: ResumePointsVisit?
     var connections: ProviderConnections?
+    var inChatModal = false
+    var draftPasteboard: NSPasteboard?
     var onDraftStateChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
@@ -189,11 +195,11 @@ struct NativeChatConversation: View {
                 if agent.target.taskID == "main", let connections = connections ?? workspace?.providerConnections,
                    !controller.providerReady(agent) {
                     ChatConnection(connections: connections, provider: controller.suggestedHarness ?? .codex)
-                        .disabled(!controller.isReady || !writable)
+                        .disabled(!controller.hasLiveSnapshot || !writable)
                         .chatConversationColumn().padding(.vertical, 10)
                 }
                 if let warning = controller.snapshot?.providers.first(where: { $0.id == agent.provider })?.approvalWarning {
-                    Text(verbatim: warning).font(.callout).textSelection(.enabled)
+                    Text(verbatim: warning).font(.astra(.callout)).textSelection(.enabled)
                         .chatConversationColumn().padding(.vertical, 10)
                         .accessibilityIdentifier("chat-approval-warning")
                 }
@@ -231,21 +237,23 @@ struct NativeChatConversation: View {
                                 .accessibilityIdentifier("failed-worker-orchestrator")
                         }
                     }
-                    .font(.callout).buttonStyle(AstraButtonStyle())
+                    .font(.astra(.callout)).buttonStyle(AstraButtonStyle())
                     .chatConversationColumn().padding(.bottom, 16)
                 }
             }
             if writable, agent.map({ controller.showsComposer(for: $0) }) ?? true {
                 ChatQueueComposer(controller: controller, agent: agent, canSend: agent.map(controller.canDisplaySend) ?? false,
-                                  onDraftStateChanged: onDraftStateChanged)
-                    .chatConversationColumn().padding(.bottom, 25)
+                                  onDraftStateChanged: onDraftStateChanged, inChatModal: inChatModal)
+                    .chatConversationColumn().padding(.bottom, inChatModal ? 20 : 25)
             }
         }
+        .font(.astra(.body))
         .modelRequestSheet(decisions: controller.modelDecisions)
     }
 
     private func transcript(_ agent: NativeAgent) -> some View {
         let messages = controller.transcript(for: agent)
+        let saved = writable ? [] : ReadOnlyChatDraft.saved(for: agent, in: controller)
         let questions = controller.questions(for: agent)
         let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []
         return GeometryReader { geometry in
@@ -256,15 +264,16 @@ struct NativeChatConversation: View {
                     if agent.awaitingModel {
                         Text("Choose a model in Inbox to start this task.")
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                    } else if messages.isEmpty && questions.isEmpty && modelRequests.isEmpty && !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
+                    } else if messages.isEmpty && questions.isEmpty && modelRequests.isEmpty && saved.isEmpty,
+                              !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
                         VStack(spacing: 10) {
                             Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
-                                .font(.system(size: 23, weight: .semibold))
+                                .font(.astra(size: 23, weight: .semibold))
                             if let account = controller.snapshot?.providers.first(where: { $0.id == agent.provider }),
                                controller.providerReady(agent) {
                                 let display = ProviderAccount(account).display
                                 Text(verbatim: "\(display) · \(agent.requestedModel ?? "Account default")")
-                                    .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                                    .font(.astra(.callout)).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -285,7 +294,12 @@ struct NativeChatConversation: View {
                     }
                     ForEach(questions, id: \.chatIdentity) { question in
                         ChatPromptView(question: question, agent: agent, controller: controller)
-                            .disabled((!writable || !controller.isReady) && question.status != "uncertain")
+                            .disabled((!writable || !controller.hasLiveSnapshot) && question.status != "uncertain")
+                    }
+                    ForEach(saved) { draft in
+                        ReadOnlyChatDraftRow(draft: draft) {
+                            draft.copy(for: agent, in: controller, to: draftPasteboard ?? .general)
+                        }
                     }
                 }
                 // Measure actual content before the viewport adds blank space.
@@ -298,6 +312,7 @@ struct NativeChatConversation: View {
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)
             }
             .chatMessageSurface()
+            .chatAppearance()
         }
     }
 }
@@ -331,7 +346,7 @@ struct ChatConnection: View {
             ProviderSetupControls(connections: connections, context: .chat, provider: provider)
         } else {
             Text("\(provider.displayName) is unavailable. Review the provider in Settings.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.astra(.callout)).foregroundStyle(.secondary)
         }
     }
 }

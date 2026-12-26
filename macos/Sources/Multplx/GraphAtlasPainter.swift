@@ -124,7 +124,7 @@ final class GraphAtlasPainter {
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: NSColor(white: ink, alpha: 1),
+                .font: NSFont.astra(ofSize: size, weight: weight), .foregroundColor: NSColor(white: ink, alpha: 1),
                 .paragraphStyle: style,
             ]
             let value = title as NSString

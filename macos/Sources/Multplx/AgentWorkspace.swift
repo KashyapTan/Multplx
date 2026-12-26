@@ -1,23 +1,33 @@
+import ScrollChrome
 import SwiftUI
 
 /// A live agent and the main conversation share this workspace. The shell
 /// owns selection, so opening a relative never retargets a mounted composer.
-struct AgentWorkspace<Details: View>: View {
+struct AgentWorkspace: View {
     let workspace: Workspace
     let scope: AgentWorkspaceScope
     let focus: () -> Void
     let openTask: ((String) -> Void)?
     @Binding var tab: AgentWorkspaceTab
     let resumeVisit: ResumePointsVisit?
-    @ViewBuilder let details: () -> Details
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(NativeHostStore.self) private var host
     @EnvironmentObject private var controller: ChatController
-    @State private var inspecting = false
+    @State private var optionsOpen = false
     @State private var gallery = false
     @State private var artifact: PortfolioArtifact?
-    @FocusState private var focusedTab: AgentWorkspaceTab?
+    @State private var restartEvents = false
+    @State private var recoveredPage: Recovery?
+
+    private struct Recovery: Equatable {
+        let target: NativeTarget
+        let cursor: UInt64
+    }
+
+    private struct EventSubscription: Equatable {
+        let target: NativeTarget?
+        let restart: Bool
+    }
 
     private var agent: NativeAgent { scope.agent }
     private var feed: NativeEventFeed { host.events(for: scope.target) }
@@ -25,21 +35,19 @@ struct AgentWorkspace<Details: View>: View {
     private var writable: Bool { current && !scope.readOnly && host.hasLiveSnapshot }
     private var canControl: Bool { writable && scope.canControlConversation(in: host.snapshot) }
     private var editing: Bool {
-        guard tab == .transcript, !inspecting, canControl else { return false }
+        guard tab == .transcript, canControl else { return false }
         let drafts = controller.drafts.drafts(for: scope.target)
         return drafts.edit != nil && agent.queue.contains { $0.held && $0.id == drafts.heldID }
     }
 
     var body: some View {
-        let task = feed.task.flatMap { $0.target == scope.target ? $0 : nil }
-        let rows = scope.records(feed.rows)
-        let links = AgentWebResource.links(in: scope, task: task, rows: rows)
-        let tabs = AgentWorkspaceTab.visible(browser: !links.isEmpty)
         VStack(spacing: 0) {
-            header
-            sections(tabs)
+            AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
+                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close) {
+                options
+            }
             Divider()
-            if !inspecting, let failure = host.graphVisibility.errors[agent.target] {
+            if let failure = host.graphVisibility.errors[agent.target] {
                 notice(failure)
             }
             if scope.changed {
@@ -56,30 +64,33 @@ struct AgentWorkspace<Details: View>: View {
             } else if !writable {
                 notice("Read only. Check the assignment and workspace connection to make changes.")
             }
-            if !inspecting && tab == .transcript {
+            if tab == .transcript {
                 transcript
             } else {
                 AstraScrollView(gutter: .reserved) {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if inspecting {
-                            details()
-                        } else {
-                            pane(task, rows: rows, links: links)
-                        }
+                        pane
                     }
                     .frame(maxWidth: 780, alignment: .leading)
                     .padding(AstraScrollGutter.reserved.insets(24)).padding(.vertical, 22)
                     .frame(maxWidth: .infinity)
                 }
-                .id(inspecting ? "details" : tab.id)
+                .id(tab)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .astraPanel()
         .interactiveDismissDisabled()
-        .task(id: current ? scope.target : nil) {
-            guard current else { return }
+        .task(id: EventSubscription(target: current ? scope.target : nil, restart: restartEvents)) {
+            guard !Task.isCancelled, current else { return }
             await feed.follow()
+        }
+        .onChange(of: tab) { _, destination in
+            if destination != .timeline && destination != .task { recoveredPage = nil }
+            recoverEventsIfNeeded()
+        }
+        .onChange(of: feed.interruptedFirstPage) { _, interrupted in
+            if interrupted != nil { recoverEventsIfNeeded() }
         }
         .onDisappear {
             guard let resumeVisit, workspace.resumePointsEnabled, current, host.hasLiveSnapshot,
@@ -88,107 +99,73 @@ struct AgentWorkspace<Details: View>: View {
                                     message: resumeVisit.message, date: Date())
             workspace.resumePoints.record(point, defaults: workspace.widgetDefaults)
         }
-        .onChange(of: tabs) { _, visible in
-            if !visible.contains(tab) { tab = .transcript }
-        }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
     }
 
-    private var header: some View {
+    // Recover once per interrupted cursor and visit. A page still catching
+    // up through normal invalidations is not a reason to restart the feed.
+    private func recoverEventsIfNeeded() {
+        guard tab == .timeline || tab == .task, current, host.isReady, let cursor = host.snapshot?.cursor,
+              !feed.isLoading, feed.problem == nil,
+              !feed.hasPage || feed.interruptedFirstPage == cursor else { return }
+        let page = Recovery(target: scope.target, cursor: cursor)
+        guard recoveredPage != page else { return }
+        recoveredPage = page
+        restartEvents.toggle()
+    }
+
+    private func close() {
+        workspace.sheet = nil
+    }
+
+    @ViewBuilder private var options: some View {
         let index = scope.model.orbitIndex(for: scope.node.id)
-        let title = scope.recipient(scope.node)
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Button { gallery = true } label: {
                 OrbitAvatar(index: index, size: 38).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Inspect \(OrbitCatalog.name(index: index))")
             .help("Inspect \(OrbitCatalog.name(index: index))")
-            .popover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }
+            .astraPopover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: title)
-                    .font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                    .help(title).accessibilityLabel("Recipient").accessibilityValue("To \(title)")
-                    .accessibilityIdentifier("graph-message-recipient")
+                Text(verbatim: scope.recipient(scope.node)).font(.astra(.headline))
                 let state = [scope.node.role, scope.parent.map { "Reports to " + scope.recipient($0) }, agent.portfolioLabel]
-                    .compactMap { $0 }.joined(separator: "  ·  ")
-                Text(verbatim: state).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(state)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 0) {
-                let pending = workspace.inbox.pendingCount(for: agent.target, in: workspace)
-                if pending > 0 {
-                    WorkspaceToolbarButton(symbol: "inbox", label: "Review pending decisions",
-                                           count: pending) { workspace.showInbox() }
-                        .accessibilityIdentifier("agent-open-inbox")
-                        .accessibilityValue("\(pending) pending")
+                    .compactMap { $0 }.joined(separator: " · ")
+                Text(verbatim: state).font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
+            }.lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 4) {
+            let pending = workspace.inbox.pendingCount(for: agent.target, in: workspace)
+            if pending > 0 {
+                WorkspaceToolbarButton(symbol: "inbox", label: "Review pending decisions", count: pending) {
+                    optionsOpen = false
+                    workspace.showInbox()
                 }
-                AgentGraphControl(agent: agent, readOnly: !writable, compact: true)
-                WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") { focus(); dismiss() }
-                    .disabled(scope.changed || (host.graphVisibility.pending[agent.target] ?? agent.graphHidden))
-                WorkspaceToolbarButton(symbol: "details", label: "Agent details",
-                                       help: inspecting ? "Return to \(tab.rawValue)" : "Inspect the agent and manage its session") { inspecting.toggle() }
-                    .accessibilityIdentifier("agent-tab-details")
-                    .accessibilityAddTraits(inspecting ? .isSelected : [])
-                    .astraSelection(inspecting)
-                WorkspaceToolbarButton(symbol: "settings", label: "Agent settings") { workspace.sheet = .modelSetup }
-                    .disabled(!writable || !agent.allowsConversation)
-                WorkspaceToolbarButton(symbol: "x", label: "Close details") { dismiss() }
-                    .keyboardShortcut(editing ? nil : .cancelAction)
+                .accessibilityIdentifier("agent-open-inbox")
+                .accessibilityValue("\(pending) pending")
             }
-            .foregroundStyle(AstraStyle.muted)
-        }
-        .padding(.leading, 19).padding(.trailing, 12).padding(.top, 15).padding(.bottom, 9)
-    }
-
-    private func sections(_ tabs: [AgentWorkspaceTab]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    ForEach(tabs) { section in
-                        let selected = !inspecting && section == tab
-                        Button {
-                            inspecting = false
-                            tab = section
-                        } label: {
-                            Text(section.rawValue)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
-                                .padding(.horizontal, 11).frame(height: 36)
-                                .overlay(alignment: .bottom) {
-                                    if selected { Rectangle().frame(height: 2) }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("agent-tab-" + section.id)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .focused($focusedTab, equals: section)
-                        .id(section)
-                        .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { press in
-                            guard let position = tabs.firstIndex(of: section) else { return .ignored }
-                            let offset = press.key == .leftArrow ? -1 : 1
-                            let next = press.key == .home ? 0 : press.key == .end ? tabs.count - 1
-                                : (position + offset + tabs.count) % tabs.count
-                            inspecting = false
-                            tab = tabs[next]
-                            focusedTab = tab
-                            return .handled
-                        }
-                    }
-                }.padding(.horizontal, 11)
+            AgentGraphControl(agent: agent, readOnly: !writable, compact: true)
+            WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") {
+                optionsOpen = false
+                focus()
+                close()
             }
-            .scrollIndicators(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
-            .onChange(of: tab, initial: true) { _, selected in proxy.scrollTo(selected, anchor: .center) }
-        }
+            .disabled(scope.changed || (host.graphVisibility.pending[agent.target] ?? agent.graphHidden))
+            WorkspaceToolbarButton(symbol: "settings", label: "Agent settings") {
+                optionsOpen = false
+                workspace.sheet = .modelSetup
+            }
+            .disabled(!writable || !agent.allowsConversation)
+        }.foregroundStyle(AstraStyle.muted)
     }
 
     @ViewBuilder private var transcript: some View {
         if current {
             NativeChatConversation(controller: controller, agent: agent, writable: canControl,
-                                   resumeVisit: resumeVisit, connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil)
+                                   resumeVisit: resumeVisit,
+                                   connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil,
+                                   inChatModal: true)
         } else {
             // Never join a stale selection to the successor's live prompts.
             AstraScrollView {
@@ -197,48 +174,36 @@ struct AgentWorkspace<Details: View>: View {
                     ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title)
                 }.chatConversationColumn().padding(.vertical, 22)
             }
-            .chatMessageSurface()
+            .chatMessageSurface().chatAppearance()
         }
     }
 
-    @ViewBuilder private func pane(_ task: NativeEventTask?, rows: [NativeEvent], links: [AgentWebResource]) -> some View {
+    @ViewBuilder private var pane: some View {
         if let problem = feed.problem {
             AgentDisclosure(text: problem.message, subject: "error")
             Button("Retry") { Task { await feed.refresh() } }.disabled(!current || feed.isLoading)
         }
         switch tab {
         case .task:
-            let progress = rows.first { $0.kind == "progress" && $0.target == scope.target && !$0.text.isEmpty }
-            AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable && host.isReady,
-                               openTask: openTask, showDetails: { inspecting = true })
+            let task = feed.task.flatMap { $0.target == scope.target ? $0 : nil }
+            let progress = scope.records(feed.rows).first {
+                $0.kind == "progress" && $0.target == scope.target && !$0.text.isEmpty
+            }
+            AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable,
+                               openTask: openTask)
         case .files:
             AgentWorkspaceFiles(scope: scope, writable: writable, open: { artifact = $0 })
-        case .activity, .timeline, .results:
-            AgentWorkspaceEvents(scope: scope, feed: feed, tab: tab, rows: rows, task: task,
-                                 writable: writable, open: { artifact = $0 }, showDecision: { tab = .task })
-        case .browser:
-            Text("Assignment links").font(.title3.weight(.semibold))
-            ForEach(links) { link in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(link.source).font(.headline)
-                        Text(verbatim: link.url.absoluteString).textSelection(.enabled)
-                    }
-                    Spacer()
-                    AstraIconButton("Open in Browser", icon: "browser") {
-                        guard current, feed.isCurrent, CompanionBrowserLink.allows(link.url),
-                              AgentWebResource.links(in: scope, task: feed.task, rows: feed.rows).contains(link) else { return }
-                        workspace.openBrowserLink(link.url)
-                    }.disabled(!writable || !feed.isCurrent)
-                }
-            }
+        case .timeline:
+            AgentTimelineFeed(scope: scope, feed: feed)
         case .transcript: EmptyView()
         }
-        if !feed.hasPage && feed.isLoading { ProgressView().controlSize(.small) }
+        if !feed.hasPage {
+            AstraRefreshIndicator(refreshing: feed.isLoading, label: "Loading events")
+        }
     }
 
     private func notice(_ value: String) -> some View {
-        Text(verbatim: value).font(.callout).textSelection(.enabled)
+        Text(verbatim: value).font(.astra(.callout)).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 10)
             .background(AstraStyle.rail)

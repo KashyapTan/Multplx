@@ -29,9 +29,17 @@ The package identity matters because newer CLIs may use the same names.
 
 The [runtime marker check](../../crates/multplx-host/src/providers/registry/package/runtime.rs) handles Cursor's temporary `.running/<pid>` files separately from the verified package contents.
 Only the package root can contain this marker directory.
-The check requires safe permissions, current-user ownership and empty regular files with one link and a positive decimal process ID as the name.
+The check requires safe permissions, current-user ownership and regular files with one link and a positive decimal process ID as the name.
+It accepts an empty file, the initial `executableName|` or a populated `executableName|processStartTime` with a C-locale process start time.
+Each read is capped at 512 bytes plus an overflow check.
+The host opens the file relative to the checked directory without following links and rechecks a replacement if the opened file was unlinked.
 A marker can outlive its process and grants no authority.
 Run `cargo test --locked -p multplx-host --lib cursor_` for the [concurrent package checks](../../crates/multplx-host/src/providers/registry/package/disk/linked/tests.rs), including invalid markers, changed scripts and redirected aliases.
+
+On December 25, 2026, the signed December 15 public package passed the pinned package tree check and ran `--version` with a disposable home, file credential store and network access denied.
+The observed marker contained `node|`, had mode 0644 and a single link, and disappeared at exit.
+The sandbox prevented the bundled code from invoking the system `ps` for its second write.
+The [controlled host test](../../crates/multplx-host/tests/host_e2e/controlled/workflow.rs) exercises two concurrent workers with populated markers and a synthetic model.
 
 On December 20, 2026, both 2026.10.01-e373342 and the SHA-256 verified 2026.12.15-99da7c2 download ran on macOS with network access denied.
 Each run used a disposable HOME, an isolated CURSOR_CONFIG_DIR and the file credential store.

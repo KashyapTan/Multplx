@@ -24,7 +24,8 @@ import Testing
             let logical = CGSize(width: size.width / zoom, height: size.height / zoom)
             let panel = GraphAgentSelection.size(in: logical)
             #expect(panel.width * zoom < size.width && panel.height * zoom < size.height)
-            #expect(panel.width >= logical.width * 0.7 - 1 && panel.height >= logical.height * 0.7 - 1)
+            #expect(panel.width == min(720, floor(logical.width * 0.92)))
+            #expect(panel.height == min(620, floor(logical.height * 0.92)))
         }
     }
 }

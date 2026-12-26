@@ -176,7 +176,12 @@ private final class RowFrames {
                         .onAppear { frames.actions.insert(row.id) }
                         .onDisappear { frames.actions.remove(row.id) }
                 }
-                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("rows")) }) {
+                // Keep the named origin for clicking, but compare the local
+                // size. Converting both edges and subtracting can change the
+                // reported height by one ULP when a preceding row moves.
+                .onGeometryChange(for: CGRect.self, of: { geometry in
+                    CGRect(origin: geometry.frame(in: .named("rows")).origin, size: geometry.size)
+                }) {
                     frames.frames[row.id] = $0
                 }
             }

@@ -323,7 +323,10 @@ fn decisions_use_wire_id_type_and_allow_only_once() {
     for (id, allow, choice) in [(json!("1"), true, "single"), (json!(1), false, "no")] {
         let mut a = begin();
         let ask = a.handle(permission(id.clone())).unwrap();
-        let Output::Event(Event::Permission { id: token, summary }) = &ask[1] else {
+        let Output::Event(Event::Permission {
+            id: token, summary, ..
+        }) = &ask[1]
+        else {
             panic!()
         };
         assert!(summary.contains("/checkout/Cargo.toml"));
@@ -391,6 +394,44 @@ fn crossing_sessions_and_racing_completions_do_not_release_a_turn() {
 }
 
 #[test]
+fn generic_acp_image_support_does_not_imply_steering() {
+    let mut a = begin();
+    a.handle(chunk("same")).unwrap();
+    assert!(!a.can_steer());
+    assert!(!a.can_interrupt_and_follow_up());
+    let steer = Input::Steer {
+        id: "guide".into(),
+        session: "same".into(),
+        turn: "turn-1".into(),
+        text: String::new(),
+        attachments: vec![Attachment {
+            name: "image.png".into(),
+            mime: "image/png".into(),
+            bytes: vec![42],
+        }],
+    };
+    let rejected = vec![Output::Event(Event::Steer {
+        id: "guide".into(),
+        turn: "turn-1".into(),
+        status: SteerStatus::Rejected,
+    })];
+    assert_eq!(a.handle(steer.clone()).unwrap(), rejected);
+    assert_eq!(
+        sent(&a.handle(stop("turn-1")).unwrap())["method"],
+        "session/cancel"
+    );
+    assert_eq!(a.handle(steer).unwrap(), rejected);
+    assert_eq!(
+        a.handle(frame("turn-1", json!({"stopReason":"cancelled"})))
+            .unwrap(),
+        [Output::Event(Event::Ended {
+            turn: "turn-1".into(),
+            status: End::Interrupted,
+        })]
+    );
+}
+
+#[test]
 fn attachment_and_reverse_rpc_capabilities_are_explicit() {
     let mut a = ready();
     let request = |mime: &str| Input::StartAttached {
@@ -422,5 +463,50 @@ fn attachment_and_reverse_rpc_capabilities_are_explicit() {
             json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Execute","kind":"execute"})
         )),
         Err(Error::Policy)
+    );
+}
+
+#[test]
+fn context_window_cannot_start_an_acp_turn_or_cross_sessions() {
+    let mut adapter = begin();
+    let report = json!({"sessionUpdate":"usage_update","used":7,"size":10,
+                        "cost":{"amount":12.5,"currency":"USD"}});
+    assert_eq!(
+        begin().handle(update("other", report.clone())),
+        Err(Error::Stale)
+    );
+    assert!(adapter.handle(update("same", report)).unwrap().is_empty());
+    assert_eq!(adapter.handle(stop("turn-1")), Err(Error::Stale));
+    let observed = adapter.handle(chunk("same")).unwrap();
+    assert!(matches!(
+        &observed[..],
+        [
+            Output::Event(Event::Started { .. }),
+            Output::Event(Event::ContextWindow(Some(
+                multplx_host::protocol::ContextWindow {
+                    used_tokens: 7,
+                    capacity_tokens: 10
+                }
+            ))),
+            Output::Event(Event::Delta { .. })
+        ]
+    ));
+    let unknown = update("same", json!({"sessionUpdate":"usage_update","used":7}));
+    assert_eq!(
+        adapter.handle(unknown).unwrap(),
+        [Output::Event(Event::ContextWindow(None))]
+    );
+    let empty = update(
+        "same",
+        json!({"sessionUpdate":"usage_update","used":0,"size":10}),
+    );
+    assert_eq!(
+        adapter.handle(empty).unwrap(),
+        [Output::Event(Event::ContextWindow(Some(
+            multplx_host::protocol::ContextWindow {
+                used_tokens: 0,
+                capacity_tokens: 10,
+            }
+        )))]
     );
 }

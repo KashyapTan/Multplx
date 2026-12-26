@@ -166,3 +166,43 @@ struct WidgetLayout: Equatable {
         }
     }
 }
+
+extension WidgetItem {
+    enum Action: String {
+        case hide = "Hide on graph"
+        case show = "Show on graph"
+        case disable = "Turn off"
+        case collapse = "Collapse"
+        case expand = "Expand"
+        case left = "Move to left"
+        case right = "Move to right"
+        case reset = "Reset position and size"
+    }
+
+    // A hidden widget can keep a subscription. Turning it off also stops that work.
+    var actions: [Action] {
+        var result: [Action] = []
+        if visible { result.append(.hide) }
+        if enabled && hidden { result += [.show, .disable] }
+        result.append(collapsed ? .expand : .collapse)
+        result.append(placement.right ? .left : .right)
+        result.append(.reset)
+        return result
+    }
+}
+
+extension WidgetLayout {
+    mutating func apply(_ action: WidgetItem.Action, to kind: WidgetKind) {
+        guard self[kind].actions.contains(action) else { return }
+        switch action {
+        case .hide, .show: self[kind].hidden = action == .hide
+        case .disable: enable(kind, false)
+        case .collapse, .expand: self[kind].collapsed = action == .collapse
+        case .reset: place(kind, at: kind.initial)
+        case .left, .right:
+            var destination = self[kind].placement
+            destination.right = action == .right
+            place(kind, at: destination)
+        }
+    }
+}

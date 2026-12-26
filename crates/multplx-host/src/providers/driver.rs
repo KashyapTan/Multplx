@@ -311,6 +311,17 @@ impl Session {
                 }
                 self.phase = Phase::Submitted;
             }
+            Input::Steer {
+                session,
+                turn,
+                id: message,
+                text,
+                attachments,
+            } if self.phase == Phase::Active
+                && self.session.as_ref() == Some(session)
+                && self.turn.as_ref() == Some(turn)
+                && id(message)
+                && (!text.is_empty() || !attachments.is_empty()) => {}
             Input::Interrupt { session, turn }
                 if self.phase == Phase::Active
                     && self.session.as_ref() == Some(session)
@@ -566,7 +577,10 @@ impl Session {
             Event::Delta { item, .. } | Event::Final { item, .. } if running && id(item) => {}
             Event::FinalAnswer { item, .. }
                 if running && id(item) && self.config.provider == "codex" => {}
-            Event::Usage { .. } if running => {}
+            Event::Steer {
+                id: message, turn, ..
+            } if running && id(message) && self.turn.as_ref() == Some(turn) => {}
+            Event::Usage { .. } | Event::ContextWindow(_) if running => {}
             Event::Progress(_) if self.phase != Phase::Terminal => {}
             Event::CommandRefused(_) if running && self.config.provider == "codex" => {}
             Event::Ended { turn, .. } if running && self.turn.as_ref() == Some(turn) => {
@@ -592,6 +606,18 @@ pub struct Driver {
 }
 
 impl Driver {
+    pub(super) fn can_steer(&self) -> bool {
+        self.adapter.can_steer()
+    }
+
+    pub(super) fn can_interrupt_and_follow_up(&self) -> bool {
+        self.adapter.can_interrupt_and_follow_up()
+    }
+
+    pub(super) fn can_follow_up_with_images(&self) -> bool {
+        self.adapter.can_follow_up_with_images()
+    }
+
     pub fn spawn(config: Config) -> Result<Self, Error> {
         Self::spawn_with(
             &std::env::current_exe().map_err(|_| Error::Transport)?,
@@ -665,6 +691,23 @@ impl Driver {
 
     pub fn input(&mut self, input: Input) -> Result<Vec<Event>, Error> {
         self.state.request(&input)?;
+        if let Input::Steer { id, turn, .. } = &input {
+            // Recheck the same pinned profile as the initial input, before
+            // changing adapter state. Refusal leaves the current turn intact.
+            let config = &self.state.config;
+            let check = if config.provider == "codex" && config.existing_codex.is_none() {
+                super::personal::check_private(config)
+            } else {
+                super::Registry::check_cli_launch(config)
+            };
+            if !self.can_steer() || check.is_err() {
+                return Ok(vec![Event::Steer {
+                    id: id.clone(),
+                    turn: turn.clone(),
+                    status: super::SteerStatus::Rejected,
+                }]);
+            }
+        }
         self.apply(input)
     }
 
@@ -673,6 +716,12 @@ impl Driver {
             return Err(Error::Stale);
         }
         let result = self.read_frame(timeout).and_then(|mut events| {
+            if self.state.phase == Phase::Active {
+                let outputs = self.adapter.active_tick(std::time::Instant::now())?;
+                if !outputs.is_empty() {
+                    events.extend(self.apply_outputs(outputs)?);
+                }
+            }
             if self.state.phase == Phase::Opening
                 && (self.state.config.discovery || !self.state.config.mcp_servers.is_empty())
             {
@@ -1063,6 +1112,7 @@ mod tests {
     fn permission_and_tool_effects_must_be_settled_on_the_selected_turn() {
         let mut s = active();
         let ask = Event::Permission {
+            reason: crate::protocol::ReviewReason::Provider,
             id: "p".into(),
             summary: "Write?".into(),
         };
@@ -1076,6 +1126,7 @@ mod tests {
         assert_eq!(s.request(&allow), Err(Error::Stale));
         assert_eq!(s.observe(&ask), Err(Error::Protocol));
         s.observe(&Event::Permission {
+            reason: crate::protocol::ReviewReason::Provider,
             id: "q".into(),
             summary: "Again?".into(),
         })

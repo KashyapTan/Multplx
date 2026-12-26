@@ -8,14 +8,15 @@ extension View {
     }
 
     func astraPanel() -> some View {
-        font(.system(size: 13))
+        font(.astra(size: 13))
             .foregroundStyle(AstraStyle.text)
             .tint(AstraStyle.text)
             .background(AstraStyle.base)
+            .astraRenderTrace(.panel)
     }
 
     func astraField() -> some View {
-        textFieldStyle(.plain).padding(10).astraCard(radius: 9)
+        textFieldStyle(.plain).padding(10).astraCard(radius: 9).astraRenderTrace(.field)
     }
 }
 
@@ -63,48 +64,13 @@ struct AstraSettingRow<Action: View>: View {
         HStack(alignment: .top, spacing: 10) {
             if let icon { AstraIcon(icon).foregroundStyle(AstraStyle.muted) }
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 13, weight: .medium))
+                Text(title).font(.astra(size: 13, weight: .medium))
                 if let detail {
-                    Text(verbatim: detail).font(.system(size: 12)).foregroundStyle(AstraStyle.muted)
+                    Text(verbatim: detail).font(.astra(size: 12)).foregroundStyle(AstraStyle.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-    }
-}
-
-struct AstraTextSize: View {
-    let scope: String
-    let value: Int
-    let range: ClosedRange<Int>
-    let defaultSize: Int
-    let set: (Int) -> Void
-
-    var body: some View {
-        HStack(spacing: 0) {
-            adjust(-1, "Decrease")
-            Button { set(defaultSize) } label: {
-                Text("\(value) pt").monospacedDigit().frame(width: 48, height: 28).contentShape(Rectangle())
-            }
-            .help("Reset \(scope) text size")
-            .accessibilityLabel("Reset \(scope) text size")
-            .accessibilityValue("\(value) points")
-            .accessibilityIdentifier("\(scope)-font-size")
-            .astraSelection(false)
-            adjust(1, "Increase")
-        }
-        .buttonStyle(.plain).padding(2).astraCard(radius: 9)
-    }
-
-    private func adjust(_ delta: Int, _ title: String) -> some View {
-        Button { set(value + delta) } label: {
-            AstraIcon(delta < 0 ? "minus" : "plus", size: 14)
-                .frame(width: 30, height: 28).contentShape(Rectangle())
-        }
-        .astraSelection(false)
-        .disabled(!range.contains(value + delta))
-        .help("\(title) \(scope) text size")
-        .accessibilityLabel("\(title) \(scope) text size")
     }
 }
 
@@ -116,7 +82,7 @@ struct AstraSegment: View {
     var body: some View {
         Button(action: choose) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(.astra(size: 13, weight: .medium))
                 .foregroundStyle(selected ? AstraStyle.text : AstraStyle.muted)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.horizontal, 10).frame(minHeight: 30)

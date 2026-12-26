@@ -25,13 +25,17 @@ struct LibraryMenus: View {
             }
             Divider()
             ForEach(options, id: \.self) { key in
-                Toggle(LibraryAudience.label(key), isOn: Binding(get: { selected.contains(key) }, set: { on in
+                Toggle(isOn: Binding(get: { selected.contains(key) }, set: { on in
                     var value = audience
                     if on { value[keyPath: path].insert(key) } else { value[keyPath: path].remove(key) }
                     update(value)
-                }))
+                })) {
+                    ProviderMenuLabel(title: LibraryAudience.label(key),
+                                      product: path == \.destinations ? ProviderProduct(source: key) : nil)
+                }
             }
         }
+        .font(SettingsLayout.secondaryFont)
         .menuStyle(.borderlessButton).fixedSize()
         .accessibilityIdentifier("library-" + title.lowercased() + (item.map { "-" + $0.name } ?? ""))
         .help(LibraryAudience.names(options.filter(selected.contains)))
@@ -57,19 +61,26 @@ struct LibraryRow: View {
     let scope: String
     let rescan: @MainActor () -> Void
     var navigate: ((SetupSection) -> Void)?
-    private var expanded: Bool { model.expanded.contains(item.id) }
-    private var connected: Bool { model.current(workspace.host) }
+    var expanded = false
+    var protection = LibraryDraftProtection()
+    @State private var showConfiguration = false
+    private var connected: Bool { model.displaysLive(workspace.host) }
     private var selection: LibraryAudience? { model.selected[item.id] }
-    private var selected: Binding<Bool> {
-        Binding(get: { selection != nil }, set: { model.select(item, $0) })
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            header
-            if item.section != .marketplace || expanded {
-                notices.font(.callout).padding(.leading, 24)
+            HStack {
+                Text(item.originLabel + " · " + scope).foregroundStyle(AstraStyle.muted)
+                Spacer(minLength: 0)
+                Text(item.status).font(.astra(.callout, weight: .medium)).accessibilityIdentifier("library-status-" + item.name)
             }
+            if item.kind == "mcp" {
+                Button("View configuration") { showConfiguration = true }
+                    .accessibilityIdentifier("library-config-" + item.name)
+                    .sheet(isPresented: $showConfiguration) {
+                        MCPLibraryPreview(item: item, host: workspace.host)
+                    }
+            }
+            notices.font(.astra(.callout)).disabled(protection.protected)
             if let selection, !item.compatible.isEmpty {
                 let choice = selection.choice(for: item)
                 let menus = LibraryMenus(audience: selection, item: item) { model.customize($0, item: item) }
@@ -79,7 +90,7 @@ struct LibraryRow: View {
                     AstraDisclosure(choice.accessSummary, isExpanded: model.disclosure(item.id)) {
                         menus
                     }
-                    .font(.callout)
+                    .font(.astra(.callout))
                 }
             }
             if expanded {
@@ -90,29 +101,35 @@ struct LibraryRow: View {
                     LibraryAccess(effective: effective, agents: workspace.host.snapshot?.agents ?? [], liveChats: item.liveChats)
                         .accessibilityIdentifier("library-access-" + item.name)
                 }
-                if item.imported && !item.active && !item.exclusionRequested && !item.assigned {
+                if item.imported || item.enabled || item.exclusionRequested {
                     grantedAccess
                 }
-                LibraryDetails(item: item, includeDestinations: item.providerPluginOnly || !item.blockedDestinations)
+                LibraryDetails(item: item, includeDestinations: item.providerPluginOnly || !item.blockedDestinations,
+                               editingCredentials: protection.enteringSecrets)
                 linkedFiles
                 if let native = item.native, native.available && (!native.selectable || item.effective?["assigned"]?.isEmpty == false)
                     && !item.enabled && !item.exclusionRequested {
                     LibraryChatUse(workspace: workspace, item: item, catalog: model.catalog?.items ?? [], projectID: model.projectID)
                 }
             }
+            if item.native != nil && !item.imported && !item.enabled && item.alreadyAvailable && !item.compatible.isEmpty {
+                Button("Edit access…") { model.beginReview(of: item) }
+                    .disabled(!model.selected.isEmpty).accessibilityIdentifier("library-edit-" + item.name)
+            }
             if item.imported || (item.native != nil && item.enabled) {
                 if item.native == nil && item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
-                    LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model)
+                    LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model,
+                                          protection: protection)
                         .disabled(!connected)
                 }
                 if item.native == nil && item.serviceAuth != nil {
-                    LibraryServiceAuthentication(workspace: workspace, item: item, model: model)
+                    LibraryServiceAuthentication(workspace: workspace, item: item, model: model, protection: protection)
                         .disabled(!connected)
                 }
-                management
+                management.disabled(protection.protected)
             }
         }
-        .font(.system(size: 13))
+        .font(.astra(size: 13))
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading).astraCard()
     }
@@ -171,7 +188,7 @@ struct LibraryRow: View {
             if let navigate, native.recovery != nil || item.blocked != nil {
                 Button("Models & accounts…") { navigate(.models) }
             }
-            if native.recovery != nil || item.blocked != nil || expanded {
+            if native.recovery != nil || item.blocked != nil {
                 let full = native.provider == "codex" && item.isMarketplace
                 Button(full ? "Refresh full directory" : "Retry verification") {
                     Task { await model.discover(host: workspace.host, force: true, provider: native.provider, full: full) }
@@ -208,47 +225,11 @@ struct LibraryRow: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Toggle(item.name, isOn: selected).toggleStyle(.checkbox).labelsHidden()
-                    .disabled(selection == nil && item.compatible.isEmpty && !item.imported).accessibilityIdentifier("library-select-" + item.name)
-                    .accessibilityLabel("Select \(item.name) from \(LibraryAudience.label(item.source))")
-                    .help("Select \(item.name) for review with other tools")
-                ExtensionDisclosure(name: item.name, status: nil, attention: false, expanded: expanded) {
-                    model.toggleDetails(item)
-                }
-                .accessibilityIdentifier("library-details-" + item.name)
-                Text(item.status).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(item.active ? AstraStyle.text : AstraStyle.muted)
-                    .accessibilityIdentifier("library-status-" + item.name)
-            }
-            HStack {
-                let origin = item.originLabel
-                HStack(spacing: 8) {
-                    AstraIcon(item.kind == "mcp" ? "server" : "skill")
-                    ViewThatFits(in: .horizontal) {
-                        Text("\(origin) · \(scope)").fixedSize()
-                        Text("\(origin)\n\(scope)").fixedSize(horizontal: false, vertical: true)
-                    }
-                }.font(.callout).foregroundStyle(AstraStyle.muted)
-                Spacer(minLength: 0)
-                if !item.imported && !(item.native != nil && item.enabled) && !item.compatible.isEmpty && model.selected.isEmpty {
-                    Button(item.native == nil ? "Add…" : item.native?.excludable == true ? "Review…" : "Assign…") { model.beginReview(of: item) }
-                        .fixedSize().help("Review \(item.name) and choose who can use it")
-                        .accessibilityLabel("Review and add \(item.name)")
-                        .accessibilityIdentifier("library-add-" + item.name)
-                }
-            }.padding(.leading, 24)
-            if item.active || (item.native != nil && item.assigned) || item.exclusionRequested { grantedAccess.padding(.leading, 24) }
-        }
-    }
-
     private var grantedAccess: some View {
         ViewThatFits(in: .horizontal) {
             HStack { accessLabels }.fixedSize()
             VStack(alignment: .leading, spacing: 3) { accessLabels }
-        }.font(.callout)
+        }.font(.astra(.callout))
     }
 
     @ViewBuilder private var accessLabels: some View {
@@ -318,6 +299,7 @@ struct LibraryRow: View {
 struct LibraryDetails: View {
     let item: LibraryItem
     var includeDestinations = true
+    var editingCredentials = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -341,10 +323,11 @@ struct LibraryDetails: View {
                     }
                 }
                 if let invocation = native.invocation {
-                    Text(verbatim: invocation).font(.system(.callout, design: .monospaced))
+                    Text(verbatim: invocation).font(.astra(.callout))
                 }
             } else {
-                ToolDetail(item: item)
+                // During entry the same command or endpoint is shown beside the trust notice.
+                if !editingCredentials { ToolDetail(item: item) }
                 if item.kind == "mcp" && item.active {
                     Text("Shared MCP connection · Full access permits validated calls. Provider and organization rules still apply.")
                 }
@@ -368,7 +351,7 @@ struct LibraryDetails: View {
                 }
             }
             if includeDestinations { LibraryDestinationIssues(item: item) }
-        }.textSelection(.enabled).font(.callout)
+        }.textSelection(.enabled).font(.astra(.callout))
     }
 }
 

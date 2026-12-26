@@ -77,6 +77,11 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var projects: [NativeProject] = []
     @NativeList var groups: [NativeProjectGroup] = []
     var inboxCounts: NativeEventCounts?
+    // Missing on pre-session hosts. Never infer switch authority from a provider session ID.
+    var workspaceSessionID: String?
+    @NativeList var workspaceSessions: [NativeWorkspaceSession] = []
+    var workspaceSessionsBefore: String?
+    var workspaceBackgroundActiveCount, workspaceBackgroundPendingCount: UInt64?
     var applicationRevision: UInt64?
     var nativeRevision: UInt64?
 
@@ -86,13 +91,17 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case agents, questions, evidence, providers, projects, groups
         case modelRequests = "model_requests"
         case inboxCounts = "inbox_counts"
+        case workspaceSessionID = "workspace_session_id", workspaceSessions = "workspace_sessions"
+        case workspaceSessionsBefore = "workspace_sessions_before"
+        case workspaceBackgroundActiveCount = "workspace_background_active_count"
+        case workspaceBackgroundPendingCount = "workspace_background_pending_count"
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
 
     func validate() throws {
-        guard !ownerID.isEmpty, !homeID.isEmpty,
+        guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory,
               Set(agents.map(\.target.conversationID)).count == agents.count,
               Set(modelRequests.map(\.id)).count == modelRequests.count,
               modelRequests.allSatisfy(\.isWellFormed),
@@ -114,8 +123,13 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeList var messages: [NativeMessage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
+    var reportedContext: NativeContextWindow?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
+    /// Completion of this revision only. Older hosts may not report a time.
+    var completedAtMs: UInt64?
+    /// Display hints from scoped host facts. They never authorize a decision.
+    var reportedBlocker, pendingApplicationApproval: Bool?
     var acceptedByUser: Bool?
     /// Only supplied for the user Send which opened this exact revision.
     var followUpMessageID: String?
@@ -130,22 +144,31 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var historyTruncated: Bool = false
     var hasPendingEffects: Bool?
     var turnVerification: String?
+    /// Host capability for this exact live turn. Older hosts default to Queue.
+    @NativeFlag var canSteer: Bool = false
+    /// Cursor may instead offer a host-managed cancel and same-session follow-up.
+    @NativeFlag var canInterruptAndFollowUp: Bool = false
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
     var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
+        case reportedContext = "context_window"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case turnVerification = "turn_verification"
+        case canSteer = "can_steer"
+        case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
         case parentDelivered = "parent_delivered", followUpMessageID = "follow_up_message_id"
         case acceptedByUser = "accepted_by_user"
+        case completedAtMs = "completed_at_ms"
+        case reportedBlocker = "reported_blocker", pendingApplicationApproval = "pending_application_approval"
     }
 }
 
@@ -434,7 +457,7 @@ extension NativeHostSnapshot {
     // An uncertain message may be isolated history. Missing proof is not idle.
     var permitsIdleTransition: Bool {
         let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable", "retired"]
-        guard modelRequests.isEmpty, agents.allSatisfy({ agent in
+        guard !otherSessionsNeedAttention, modelRequests.isEmpty, agents.allSatisfy({ agent in
             agent.hasPendingEffects == false && agent.target.turnID == nil && agent.queue.isEmpty
                 && idle.contains(agent.state)
         }), providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else { return false }

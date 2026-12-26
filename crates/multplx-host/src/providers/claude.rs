@@ -1,4 +1,4 @@
-//! One guarded Claude Code process per turn. Only the host may queue work.
+//! One guarded Claude Code process per host turn, including its live input.
 //! The registry gates real deployments separately from protocol qualification.
 //! The installed CLI owns sign-in, history, settings and refresh.
 use super::common::*;
@@ -8,12 +8,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 mod account;
+mod callback;
 mod catalog;
 mod control;
 mod native;
 mod profile;
 mod usage;
 pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
+mod steer;
 mod stream;
 
 type Reply = Result<Vec<Output>, Error>;
@@ -48,11 +50,11 @@ pub struct Adapter {
     interrupt: Option<String>,
     interrupt_confirmed: bool,
     result: Option<End>,
-    lifecycle: Option<End>,
+    commands: steer::Commands,
     initialized: bool,
     mcp: Mcp,
     listed: bool,
-    local_mcp_check: bool,
+    checks: callback::Checks,
     tools: HashMap<String, control::Tool>,
     pending: HashMap<String, String>,
     calls: HashMap<String, (String, Value)>,
@@ -194,6 +196,19 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn can_steer(&self) -> bool {
+        self.phase == Phase::Running
+            && self.initialized
+            && self.commands.enabled
+            && self.interrupt.is_none()
+            && self.result.is_none()
+    }
+
+    fn active_tick(&mut self, now: std::time::Instant) -> Reply {
+        self.commands.check_deadline(now)?;
+        Ok(vec![])
+    }
+
     fn frame_limit(&self) -> usize {
         self.inventory_limit()
     }
@@ -317,43 +332,27 @@ impl AdapterProtocol for Adapter {
                 id,
                 text,
                 attachments,
-            } => {
-                let mut content = vec![json!({"type":"text","text":text})];
-                let mut remaining = 512 * 1024usize;
-                for file in attachments {
-                    remaining = remaining
-                        .checked_sub(file.bytes.len())
-                        .ok_or(Error::Oversize)?;
-                    let kind = match file.mime.as_str() {
-                        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => "image",
-                        "application/pdf" => "document",
-                        "text/plain" => {
-                            let body =
-                                String::from_utf8(file.bytes).map_err(|_| Error::InvalidConfig)?;
-                            content.push(
-                                json!({"type":"text","text":format!("{}\n{}",file.name,body)}),
-                            );
-                            continue;
-                        }
-                        _ => return Err(Error::Unsupported),
-                    };
-                    content.push(
-                        json!({"type":kind,"source":{"type":"base64","media_type":file.mime,
-                        "data":crate::attachments::base64(&file.bytes)}}),
-                    );
-                }
-                self.start(id, Value::Array(content))
-            }
+            } => self.start(id, steer::attached(text, attachments)?),
+            Input::Steer {
+                id,
+                text,
+                attachments,
+                session,
+                turn,
+            } => self.steer(id, text, attachments, session, turn),
             Input::Interrupt { session, turn }
                 if session == self.session
                     && turn == self.turn
                     && self.phase == Phase::Running
-                    && self.interrupt.is_none()
-                    && self.result.is_none() =>
+                    && self.interrupt.is_none() =>
             {
                 let id = format!("stop-{turn}");
                 self.interrupt = Some(id.clone());
-                Ok(vec![rpc(&id, json!({"subtype":"interrupt"}))])
+                let mut request = json!({"subtype":"interrupt"});
+                if self.commands.has_steers() {
+                    request["cancel_queued"] = json!(true);
+                }
+                Ok(vec![rpc(&id, request)])
             }
             Input::Decide { id, allow } => self.decision(id, allow),
             Input::ToolResult { id, result, error } => self.tool_result(id, result, error),
@@ -455,6 +454,7 @@ impl Adapter {
         }
         let digest = Sha256::digest(format!("{}\0{id}", self.session));
         self.turn = uuid(&digest, 8);
+        self.commands.submit(&self.turn, &id);
         self.phase = Phase::Sent;
         let invoke = self.config.native_command_message.as_ref() == Some(&id)
             && self.native.invocation(&content);
@@ -558,7 +558,7 @@ impl Adapter {
         if !self.config.probe {
             let expected = self.launch_settings();
             profile::managed::effective(r, &expected, self.full_access())?;
-            self.local_mcp_check = control::local_check(r, &expected);
+            self.checks.settings(r, &expected);
         }
         self.native.settings(r);
         self.phase = Phase::Hooks;
@@ -567,7 +567,7 @@ impl Adapter {
 
     fn hooks(&mut self, r: &Value) -> Reply {
         // A provider hook can independently require a human decision.
-        self.local_mcp_check &= r["hooks"] == json!([]) && r["policy"]["policyHookCount"] == 0;
+        self.checks.hooks(r);
         self.native.hooks(r);
         if self.config.model_labels_only {
             return Ok(self.probed());

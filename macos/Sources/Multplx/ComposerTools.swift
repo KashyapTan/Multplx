@@ -33,6 +33,7 @@ import SwiftUI
     private var lastPermission: String?
     private var lastProject: String?
     private var lastProvider: String?
+    private var lastRole: String?
     private(set) var discoveryStatus: String?
 
     var open: Bool { presented || token != nil }
@@ -58,9 +59,9 @@ import SwiftUI
     func load(host: NativeHostStore?, agent: NativeAgent?, draft: MessageDraft? = nil) async {
         let request = UUID()
         loadID = request
-        let retain = host?.isReady == true && target != nil && target == agent?.target &&
+        let retain = host?.hasLiveSnapshot == true && target != nil && target == agent?.target &&
             host.map { LibraryContext($0) } == context && lastPermission == agent?.preferences?.permission &&
-            lastProvider == agent?.provider && lastProject == agent?.projectID
+            lastProvider == agent?.provider && lastProject == agent?.projectID && lastRole == agent?.role
         if !retain || !open {
             target = nil
             context = nil
@@ -73,14 +74,32 @@ import SwiftUI
         warning = nil
         loading = false
         guard open, !presented || tab != .history else { return }
-        guard let host, let agent, let current = ExtensionSettings.current(host) else {
+        guard let host, let agent, let current = ExtensionSettings.liveTarget(host) else {
             warning = "Reconnect to load skills and tools."
             return
         }
         loading = true
         let scope = LibraryContext(host)
+        func matchesRecipient() -> Bool {
+            ExtensionSettings.liveTarget(host) == current && LibraryContext(host) == scope &&
+                host.snapshot?.agents.contains {
+                    $0.target == agent.target && $0.provider == agent.provider && $0.role == agent.role &&
+                        $0.projectID == agent.projectID && $0.preferences?.permission == agent.preferences?.permission
+                } == true
+        }
+        func ready() async -> Bool {
+            let snapshot = await host.readySnapshot(for: current)
+            guard !Task.isCancelled, loadID == request else { return false }
+            guard snapshot != nil, matchesRecipient() else {
+                loading = false
+                warning = "Couldn’t verify this chat. Refresh to check access."
+                return false
+            }
+            return true
+        }
+        guard await ready() else { return }
         let catalog = try? await LibraryCatalog.read(host: host, target: current, projectID: agent.projectID)
-        guard !Task.isCancelled, loadID == request else { return }
+        guard !Task.isCancelled, loadID == request, await ready() else { return }
         let legacy: SkillCatalog? = try? await ExtensionSettings.read(.skills, host: host, target: current)
         guard !Task.isCancelled, loadID == request else { return }
         let selection = ComposerChoice.Selection(draft)
@@ -89,10 +108,12 @@ import SwiftUI
         }.value
         guard !Task.isCancelled, loadID == request else { return }
         loading = false
-        guard ExtensionSettings.current(host) == current, LibraryContext(host) == scope,
-              host.snapshot?.agents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
-        else {
+        guard matchesRecipient() else {
             warning = "This chat changed. Refresh to check access."
+            return
+        }
+        if retain, catalog == nil || legacy == nil {
+            warning = "Couldn’t refresh all tools. Showing the last list for this chat."
             return
         }
         if catalog == nil || legacy == nil || catalog?.warnings.isEmpty == false || legacy?.warnings.isEmpty == false {
@@ -103,6 +124,7 @@ import SwiftUI
         lastPermission = agent.preferences?.permission
         lastProject = agent.projectID
         lastProvider = agent.provider
+        lastRole = agent.role
         replace(with: prepared)
         guard let catalog else { return }
         let missing = catalog.nativeObservedAt?[agent.provider] == nil
@@ -115,7 +137,7 @@ import SwiftUI
             return
         }
         let force = refresh != nil && refresh != lastRefresh
-        guard (missing && attempted != scope) || force else { return }
+        guard (missing && attempted != scope) || force, await ready(), presented else { return }
         lastRefresh = refresh
         attempted = scope
         discovering = true
@@ -124,7 +146,7 @@ import SwiftUI
             while !Task.isCancelled && discovering && loadID == request {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let state = try? await LibraryProgress.read(host: host, target: current),
-                      !Task.isCancelled, loadID == request, scope == LibraryContext(host) else { continue }
+                      !Task.isCancelled, loadID == request, matchesRecipient() else { continue }
                 discoveryStatus = state.nativeDiscovery[agent.provider].map(LibraryProgress.label)
                 guard state.nativeRevision != previous,
                       let partial = try? await LibraryCatalog.read(host: host, target: current,
@@ -132,7 +154,7 @@ import SwiftUI
                 let prepared = await Task.detached(priority: .userInitiated) {
                     ComposerIndex(items: partial.items, legacy: legacy?.skills ?? [], agent: agent, selection: selection)
                 }.value
-                guard !Task.isCancelled, loadID == request, scope == LibraryContext(host) else { return }
+                guard !Task.isCancelled, loadID == request, matchesRecipient() else { return }
                 previous = partial.nativeRevision
                 replace(with: prepared)
             }
@@ -143,11 +165,15 @@ import SwiftUI
         progress.cancel()
         guard !Task.isCancelled, loadID == request else { return }
         discovering = false
-        guard let refreshed, LibraryContext(host) == scope else {
+        guard matchesRecipient() else {
             target = nil
             index = nil
             filter()
             warning = "This chat changed. Refresh to check access."
+            return
+        }
+        guard let refreshed else {
+            warning = "Couldn’t refresh provider tools. Showing the last list for this chat."
             return
         }
         if refreshed.warnings.count > catalog.warnings.count {
@@ -157,7 +183,7 @@ import SwiftUI
         let replacement = await Task.detached(priority: .userInitiated) {
             ComposerIndex(items: refreshed.items, legacy: legacy?.skills ?? [], agent: agent, selection: selection)
         }.value
-        guard !Task.isCancelled, loadID == request, LibraryContext(host) == scope else { return }
+        guard !Task.isCancelled, loadID == request, matchesRecipient() else { return }
         replace(with: replacement)
     }
 
@@ -247,9 +273,14 @@ struct ComposerToolBrowser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Skills and tools").font(.headline)
+                Text("Skills and tools").font(.astra(.headline))
                 Spacer()
-                Text(LibraryAudience.label(agent.provider)).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if let provider = ChatHarness(rawValue: agent.provider) {
+                        ProviderMark(provider: provider, size: 14)
+                    }
+                    Text(LibraryAudience.label(agent.provider)).foregroundStyle(.secondary)
+                }
                 AstraIconButton("Refresh skills and tools", icon: "refresh") { tools.refresh = UUID() }
                     .disabled(tools.loading || tools.discovering || tools.tab == .history)
                 AstraIconButton("Close skills and tools", icon: "x") { tools.presented = false }
@@ -262,8 +293,8 @@ struct ComposerToolBrowser: View {
                         .accessibilityAddTraits(tools.tab == section ? .isSelected : [])
                 }
             }
-            Text(verbatim: agent.id == "main" ? "For main chat" : "For " + agent.name + " · " + LibraryAudience.label(agent.role))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(verbatim: agent.target.taskID == "main" ? "For main chat" : "For " + agent.name + " · " + LibraryAudience.label(agent.role))
+                .font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
             if tools.tab == .history {
                 ComposerToolHistory(agent: agent)
             } else {
@@ -278,9 +309,10 @@ struct ComposerToolBrowser: View {
                 ComposerSuggestions(tools: tools, draft: draft, inline: false, select: select)
                 Spacer(minLength: 0)
                 Text(verbatim: "Type / or @ to search. " + guidance + " Providers can load items outside these suggestions.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.astra(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .font(.astra(.body))
         .onAppear { searching = true }
         .onChange(of: tools.tab) { _, _ in searching = true }
         .onExitCommand { tools.presented = false }
@@ -302,10 +334,10 @@ struct ComposerSuggestions: View {
                 HStack { ProgressView().controlSize(.small); Text("Loading skills and tools…") }
             } else {
                 if tools.discovering {
-                    Text(tools.discoveryStatus ?? "Checking provider tools…").font(.caption).foregroundStyle(.secondary)
+                    Text(tools.discoveryStatus ?? "Checking provider tools…").font(.astra(.caption)).foregroundStyle(.secondary)
                 }
                 if let warning = tools.warning {
-                    Text(warning).font(.caption).foregroundStyle(.orange)
+                    Text(warning).font(.astra(.caption)).foregroundStyle(.orange)
                 }
                 if rows.isEmpty && tools.warning == nil && !tools.discovering {
                     Text(!tools.hasChoices ? "Add skills or tools in Settings." : "No matching skills or tools.")
@@ -338,7 +370,7 @@ struct ComposerSuggestions: View {
                         Spacer()
                         Button("Next") { tools.page(1) }.disabled(tools.offset + rows.count >= tools.count)
                     }
-                    .buttonStyle(.link).font(.caption)
+                    .buttonStyle(.link).font(.astra(.caption))
                     .accessibilityIdentifier("composer-tool-pages")
                 }
                 if inline && tools.needsDiscovery {
@@ -347,7 +379,7 @@ struct ComposerSuggestions: View {
                         .accessibilityIdentifier("composer-tool-discover")
                 }
                 if inline {
-                    Text("↑↓ Browse    ↩ Choose    Esc Keep typing").font(.caption).foregroundStyle(.secondary)
+                    Text("↑↓ Browse    ↩ Choose    Esc Keep typing").font(.astra(.caption)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -366,17 +398,17 @@ struct ComposerSuggestions: View {
                     AstraIcon(row.skill ? "skill" : "files", size: 15)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
-                            Text(verbatim: row.name).fontWeight(.medium).lineLimit(1)
+                            Text(verbatim: row.name).font(.astra(.body, weight: .medium)).lineLimit(1)
                             if tools.recent.contains(row.id) {
-                                Text("Recent").font(.caption2).foregroundStyle(.secondary)
+                                Text("Recent").font(.astra(.caption2)).foregroundStyle(.secondary)
                             } else if row.assigned && row.enabled && !inline && !selected {
-                                Text("Assigned").font(.caption2).foregroundStyle(.secondary)
+                                Text("Assigned").font(.astra(.caption2)).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
-                            Text(verbatim: status).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                            Text(verbatim: status).font(.astra(.caption)).lineLimit(1).foregroundStyle(.secondary)
                         }
                         Text(verbatim: row.source + (row.summary.isEmpty ? "" : " · " + row.summary))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(inline ? 1 : 2)
+                            .font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(inline ? 1 : 2)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -436,7 +468,7 @@ struct ComposerToolHistory: View {
         let entries = Self.entries(agent)
         VStack(alignment: .leading, spacing: 8) {
             Text(agent.historyTruncated ? "Recent activity in this chat" : "Activity in this chat")
-                .font(.subheadline.weight(.medium))
+                .font(.astra(.subheadline, weight: .medium))
             if let active = Self.active(agent) {
                 AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
             }
@@ -450,7 +482,7 @@ struct ComposerToolHistory: View {
                                 Text(verbatim: entry.title).fontWeight(.medium)
                                     .foregroundStyle(entry.status == .failed ? Color.orange : Color.primary)
                                 if let detail = entry.output {
-                                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: detail).font(.astra(.caption)).foregroundStyle(.secondary)
                                 }
                             }
                             .accessibilityElement(children: .combine)
@@ -460,7 +492,7 @@ struct ComposerToolHistory: View {
             }
             Spacer(minLength: 0)
             Text("Providers may omit skill activity. Selecting or mentioning a tool doesn’t confirm a run.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("composer-activity")

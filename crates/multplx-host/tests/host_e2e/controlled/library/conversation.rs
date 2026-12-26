@@ -6,17 +6,16 @@ use super::*;
 mod reviewed_paths;
 
 fn allow_proposals(h: &mut Host) {
-    for key in [
-        "application.worker_access",
-        "application.worker_mcp_proposals",
-    ] {
-        let settings = read(h, json!({"kind":"application","request":{"action":"read"}}));
-        assert_eq!(settings["values"][key], false);
-        h.main(
-            json!({"op":"settings","action":{"kind":"application","request":{
-            "action":"set","revision":settings["revision"],"values":{(key):true}}}}),
-        );
-    }
+    let settings = read(h, json!({"kind":"application","request":{"action":"read"}}));
+    assert_eq!(settings["values"]["application.worker_access"], true);
+    assert_eq!(
+        settings["values"]["application.worker_mcp_proposals"],
+        false
+    );
+    h.main(
+        json!({"op":"settings","action":{"kind":"application","request":{
+        "action":"set","revision":settings["revision"],"values":{"application.worker_mcp_proposals":true}}}}),
+    );
 }
 
 fn inventory_row(h: &mut Host, lab: &Lab, name: &str) -> Value {

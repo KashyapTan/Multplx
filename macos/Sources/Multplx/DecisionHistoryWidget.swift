@@ -18,7 +18,7 @@ import SwiftUI
 
     var body: some View {
         let host = context.workspace.host
-        let live = host.isReady && !context.stale ? host.snapshot : nil
+        let live = host.hasLiveSnapshot && !context.stale ? host.snapshot : nil
         if context.collapsed {
             if let live {
                 let count = live.answeredCount(projectID: projectID)
@@ -37,10 +37,10 @@ import SwiftUI
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if projectID != nil || !context.compact { filter(live) }
                     if let scope, let live {
-                        if feed.scope != scope || (feed.loading && feed.rows.isEmpty) {
+                        if !scope.canDisplay(feed.scope) {
                             Text("Loading…").foregroundStyle(.secondary)
                         } else {
-                            records(scope, in: live)
+                            records(feed.scope ?? scope, in: live)
                         }
                     } else {
                         Text("History unavailable").foregroundStyle(.secondary)
@@ -53,7 +53,13 @@ import SwiftUI
                 let earlier = read.request.before != nil && read.request.before == feed.next
                 await feed.read(scope, earlier: earlier) { before in
                     guard let live, let scope else { throw NativeHostError.stale }
-                    return try await host.decisionPage(snapshot: live, projectID: scope.projectID, before: before)
+                    do {
+                        return try await host.decisionPage(snapshot: live, projectID: scope.projectID, before: before)
+                    } catch let error as NativeHostError where error == .stale && host.hasLiveSnapshot && !host.isReady {
+                        // The next cursor restarts this task. Only suppress the
+                        // superseded read, never a real rejection at this cursor.
+                        throw CancellationError()
+                    }
                 }
             }
         }
@@ -71,7 +77,7 @@ import SwiftUI
                 }
             } label: {
                 Text(verbatim: selected).lineLimit(1)
-                    .font(.callout).frame(minHeight: 22)
+                    .font(.astra(.callout)).frame(minHeight: 22)
             }
             .menuStyle(.borderlessButton)
             .help("Filter decision history by project")
@@ -86,8 +92,9 @@ import SwiftUI
     }
 
     @ViewBuilder private func records(_ scope: DecisionHistoryWidgetFeed.Scope, in snapshot: NativeHostSnapshot) -> some View {
+        let names = DecisionRecipientNames(in: snapshot)
         ForEach(feed.rows, id: \.decision.id) { row in
-            let source = row.historySource(in: snapshot)
+            let source = row.historyTitle(in: snapshot, names: names)
             if row.decision.id != feed.rows.first?.decision.id { Divider() }
             Button {
                 let host = context.workspace.host
@@ -104,9 +111,9 @@ import SwiftUI
                             .lineLimit(context.expanded ? 10 : (context.compact ? 2 : 4))
                     }
                     if row.question.status == "superseded" {
-                        Text("Earlier assignment").font(.caption).foregroundStyle(.secondary)
-                    } else if context.size.height >= 150 && !row.taskName.isEmpty {
-                        Text(verbatim: row.taskName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text("Earlier assignment").font(.astra(.caption)).foregroundStyle(.secondary)
+                    } else if context.size.height >= 150 {
+                        Text(verbatim: source).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .multilineTextAlignment(.leading)
@@ -115,7 +122,7 @@ import SwiftUI
             }
             .help("Read the original question, answer and any linked reply")
             .accessibilityLabel(Text(verbatim: row.question.text))
-            .accessibilityValue(Text(verbatim: "Your answer, " + row.previewAnswer))
+            .accessibilityValue(Text(verbatim: "Your answer, " + row.previewAnswer + ". From " + source))
             .accessibilityHint("Open the decision to check delivery and any reply")
             .accessibilityIdentifier("widget-history-record")
         }
@@ -124,7 +131,7 @@ import SwiftUI
             Button("Retry") { request = Request(before: feed.next) }
                 .help("Retry loading decision history")
                 .accessibilityLabel("Retry loading decision history")
-        } else if feed.loading {
+        } else if feed.loadingEarlier {
             if !feed.rows.isEmpty { Text("Loading earlier answers…") }
         } else if feed.next != nil {
             Button("Earlier answers") { request = Request(before: feed.next) }
@@ -145,20 +152,19 @@ import SwiftUI
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Decision History").font(.headline)
+                Text("Decision History").font(.astra(.headline))
                 Spacer()
                 AstraIconButton("Close decision history", icon: "x", action: close)
             }
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !host.isReady || DecisionHistoryWidgetFeed.Scope(host.snapshot, projectID: scope.projectID) != scope {
+                    if !host.hasLiveSnapshot || DecisionHistoryWidgetFeed.Scope(host.snapshot, projectID: scope.projectID) != scope {
                         Text("Earlier snapshot. Reopen the decision for the latest status.").foregroundStyle(.orange)
                     }
-                    Text(row.historyStage).font(.headline)
-                    Text(verbatim: row.historyTask).fontWeight(.medium)
-                    Text(verbatim: source)
-                    Text(verbatim: "Brief \(row.question.origin.revision) · \(row.question.questionID ?? "")")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(row.historyStage).font(.astra(.headline))
+                    Text(verbatim: source).fontWeight(.medium)
+                    DecisionReferenceDetails(title: "Decision details", identifier: "widget-history-details",
+                                             target: row.question.origin, questionID: row.question.questionID)
                     event("Original question", row.question)
                     if !row.choices.isEmpty {
                         AstraDisclosure("Original choices (\(row.choices.count))") {
@@ -168,9 +174,7 @@ import SwiftUI
                         }
                     }
                     event("Saved answer", row.decision)
-                    if row.submitted {
-                        Text("Submission time unavailable").font(.caption).foregroundStyle(.secondary)
-                    } else { Text("No submission receipt recorded.") }
+                    if !row.submitted { Text("No submission receipt recorded.") }
                     if let reply = row.reply {
                         event("Linked reply", reply)
                     } else {
@@ -188,7 +192,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 4) {
             Divider()
             Text(label).fontWeight(.medium)
-            Text(event.historyTime).font(.caption).foregroundStyle(.secondary)
+            Text(event.historyTime).font(.astra(.caption)).foregroundStyle(.secondary)
             Text(verbatim: event.text)
         }
     }

@@ -37,7 +37,7 @@ fn tool(p: &mut Peer, id: &str, active: bool) {
 }
 
 fn prompt(p: &Peer, text: &str) -> String {
-    let Some(Event::Permission { id, summary }) = p.events.last() else {
+    let Some(Event::Permission { id, summary, .. }) = p.events.last() else {
         panic!("missing permission")
     };
     assert!(summary.contains(text));
@@ -552,12 +552,15 @@ fn pending_forms_leave_room_to_retire_the_call_without_blocking_another_server()
     );
 }
 
-fn full_tool_turn(app: Option<&str>) -> Peer {
+fn full_session(extra: Value, requirements: Value, resume: bool, role: &str) -> Peer {
     let c = Config {
         account: Some(binding(existing())),
         probe: false,
         full_access: true,
         writable: false,
+        role: role.into(),
+        resume: resume.then(|| "thread".into()),
+        native_command_message: resume.then(|| "origin".into()),
         ..existing()
     };
     let mut p = init(c);
@@ -570,23 +573,58 @@ fn full_tool_turn(app: Option<&str>) -> Peer {
     ] {
         settings["config"][field] = Value::Null;
     }
+    settings["config"]["features"]["apps"] = json!(true);
+    settings["config"]["features"]["plugins"] = json!(true);
+    settings["config"]
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     p.result(settings).unwrap();
-    p.result(json!({"requirements":null})).unwrap();
+    p.result(json!({"requirements":requirements})).unwrap();
     p.result(auth()).unwrap();
     p.result(session()).unwrap();
-    p.until("thread/start");
+    if resume {
+        // Exercise the same policy for a live provider skill on resume.
+        p.until("skills/list");
+        p.result(json!({"data":[{"cwd":"/checkout","errors":[],"skills":[
+            {"name":"lookup","enabled":true,"path":"/checkout/lookup/SKILL.md"}
+        ]}]}))
+        .unwrap();
+        p.until("thread/resume");
+    } else {
+        p.until("thread/start");
+    }
     let mut opened = defaults("thread/start", true);
     opened["activePermissionProfile"] = Value::Null;
     opened["approvalPolicy"] = json!({"granular":{"mcp_elicitations":true,"request_permissions":false,"rules":false,"sandbox_approval":false,"skill_approval":false}});
     opened["sandbox"] = json!({"type":"dangerFullAccess"});
     p.result(opened).unwrap();
+    if resume {
+        p.until("account/read");
+    }
     p.result(auth()).unwrap();
     p.result(session()).unwrap();
-    p.apply(start()).unwrap();
+    if resume {
+        p.apply(Input::Start {
+            id: "origin".into(),
+            text: "$lookup notes".into(),
+        })
+        .unwrap();
+        assert_eq!(p.current()["params"]["input"][1]["type"], "skill");
+    } else {
+        p.apply(start()).unwrap();
+    }
     let turn = json!({"id":"t","status":"inProgress"});
     p.result(json!({"turn":turn})).unwrap();
     p.notify("turn/started", json!({"threadId":"thread","turn":turn}))
         .unwrap();
+    p
+}
+
+fn full_tool_turn(app: Option<&str>) -> Peer {
+    // Absent from the effective registration list: the exact Codex offer
+    // still requires human consent and may offer session scope.
+    let mut p = full_session(json!({}), Value::Null, false, "researcher");
     let context = app.map(|id| json!({"connectorId":id,"linkId":"account-a"}));
     p.notify("item/started",json!({"threadId":"thread","turnId":"t","item":{
         "id":"one","type":"mcpToolCall","server":"fixture","tool":"search","status":"inProgress",
@@ -686,4 +724,354 @@ fn only_codex_offered_session_scope_for_the_live_tool_is_returned_after_human_co
             json!({"action":"accept","content":{"team":"example"}})
         );
     }
+}
+
+fn native_call(id: &str, term: &str, origin: &Value) -> Value {
+    let mut item = json!({"id":id,"type":"mcpToolCall","server":"fixture","tool":"search",
+        "status":"inProgress","arguments":{"term":term}});
+    item.as_object_mut()
+        .unwrap()
+        .extend(origin.as_object().unwrap().clone());
+    json!({"threadId":"thread","turnId":"t","item":item})
+}
+
+fn confirmation(id: u64, term: &str, extra: Value) -> Value {
+    let Input::Frame(mut frame) = form(json!(id), json!({})) else {
+        unreachable!()
+    };
+    frame["params"]["_meta"] = json!({
+        "codex_approval_kind":"mcp_tool_call","tool_name":"search",
+        "persist":["session","always"],"tool_params":{"term":term}
+    });
+    frame["params"]["_meta"]
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    frame
+}
+
+#[test]
+fn full_access_authorizes_first_and_consecutive_verified_calls_without_persistent_consent() {
+    let remote = json!({"url":"https://example.invalid/mcp","enabled":true,"default_tools_approval_mode":"auto"});
+    for (config, origin, meta) in [
+        (
+            json!({"mcp_servers":{"fixture":{"command":"/fixture","enabled":true}}}),
+            json!({}),
+            json!({}),
+        ),
+        (
+            json!({"mcp_servers":{"fixture":remote}}),
+            json!({}),
+            json!({}),
+        ),
+        (
+            json!({"plugins":{"example@catalog":{"enabled":true,"mcp_servers":{"fixture":remote}}}}),
+            json!({"pluginId":"example@catalog"}),
+            json!({}),
+        ),
+        (
+            json!({"apps":{"directory":{"enabled":true}}}),
+            json!({"appContext":{"connectorId":"directory","linkId":"account-a"}}),
+            json!({"connector_id":"directory","source":"connector","link_id":"account-a"}),
+        ),
+    ] {
+        for (resume, role) in [
+            (false, "orchestrator"),
+            (false, "implementer"),
+            (true, "sub-orchestrator"),
+            (true, "researcher"),
+        ] {
+            let mut p = full_session(config.clone(), Value::Null, resume, role);
+            for (id, term) in [(100, "first"), (101, "changed")] {
+                let mut call = native_call(&id.to_string(), term, &origin);
+                p.notify("item/started", call.clone()).unwrap();
+                let request = confirmation(id, term, meta.clone());
+                let before = p.sent.len();
+                p.apply(Input::Frame(request.clone())).unwrap();
+                assert_eq!(p.sent.len(), before + 1);
+                assert_eq!(
+                    p.current(),
+                    &json!({"id":id,"result":{"action":"accept","content":{}}})
+                );
+                assert!(
+                    !p.events
+                        .iter()
+                        .any(|e| matches!(e, Event::Permission { .. }))
+                );
+                call["item"]["status"] = json!("completed");
+                p.notify("item/completed", call).unwrap();
+                if id == 101 {
+                    assert_eq!(p.apply(Input::Frame(request)), Err(Error::Stale));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enabled_only_tools_inherit_auto_without_unrelated_organization_prompts() {
+    for requirements in [
+        json!({"mcpServers":{}, "apps":{}, "plugins":{}}),
+        json!({"mcpServers":{"other":{"enabled":false}}, "apps":{"unused":{"enabled":true}},
+               "plugins":{"other@catalog":{"enabled":true}}}),
+    ] {
+        let mut p = full_session(
+            json!({"mcp_servers":{"fixture":{"enabled":true,"command":"/fixture",
+                "default_tools_approval_mode":"auto","tools":{"search":{"enabled":true}}}}}),
+            requirements,
+            false,
+            "implementer",
+        );
+        p.notify("item/started", native_call("one", "term", &json!({})))
+            .unwrap();
+        p.apply(Input::Frame(confirmation(1, "term", json!({}))))
+            .unwrap();
+        assert_eq!(
+            p.current(),
+            &json!({"id":1,"result":{"action":"accept","content":{}}})
+        );
+        assert!(
+            !p.events
+                .iter()
+                .any(|e| matches!(e, Event::Permission { .. }))
+        );
+    }
+}
+
+#[test]
+fn full_access_preserves_explicit_rules_forms_and_unknown_provider_restrictions() {
+    use multplx_host::protocol::ReviewReason as Gate;
+    for (rules, requirements, metadata, expected) in [
+        (
+            json!({"default_tools_approval_mode":"prompt","tools":{"search":{"enabled":true}}}),
+            json!({"mcpServers":{"other":{"enabled":true}}}),
+            json!({}),
+            Gate::User,
+        ),
+        (
+            json!({"tools":{"search":{"approval_mode":"prompt"}}}),
+            Value::Null,
+            json!({}),
+            Gate::User,
+        ),
+        (
+            json!({"default_tools_approval_mode":"writes"}),
+            Value::Null,
+            json!({}),
+            Gate::Source,
+        ),
+        (
+            json!({}),
+            json!({"mcpServers":{"fixture":{"enabled":true}}}),
+            json!({}),
+            Gate::Organization,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"codex_approval_kind":"browser_auth"}),
+            Gate::Authentication,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"codex_requires_user_input":true}),
+            Gate::Input,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"tool_params":{"term":"other"}}),
+            Gate::Provider,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"codex_sensitive_action":true}),
+            Gate::Provider,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"codex_strict_auto_review":true}),
+            Gate::Provider,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"persist":"always"}),
+            Gate::Provider,
+        ),
+        (
+            json!({}),
+            Value::Null,
+            json!({"futurePolicy":true}),
+            Gate::Provider,
+        ),
+    ] {
+        let mut entry = json!({"enabled":true,"command":"/fixture"});
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(rules.as_object().unwrap().clone());
+        let mut p = full_session(
+            json!({"mcp_servers":{"fixture":entry}}),
+            requirements,
+            false,
+            "reviewer",
+        );
+        p.notify("item/started", native_call("one", "redacted", &json!({})))
+            .unwrap();
+        let before = p.sent.len();
+        p.apply(Input::Frame(confirmation(2, "redacted", metadata)))
+            .unwrap();
+        let id = prompt(&p, "Full Access");
+        if expected == Gate::User {
+            assert_eq!(id, prompt(&p, "Full Access · Your tool approval rule"));
+        }
+        assert_eq!(p.sent.len(), before);
+        assert!(!id.starts_with("codex-input.mcp-scope."));
+        assert!(
+            matches!(p.events.last(), Some(Event::Permission { reason, summary, .. })
+            if *reason == expected && !summary.contains("redacted"))
+        );
+        p.apply(Input::Decide { id, allow: false }).unwrap();
+        assert_eq!(p.current()["result"], json!({"action":"decline"}));
+    }
+}
+
+#[test]
+fn disabled_or_excluded_native_tools_are_never_offered_for_review() {
+    for entry in [
+        json!({"enabled":false}),
+        json!({"enabled_tools":["other"]}),
+        json!({"disabled_tools":["search"]}),
+        json!({"tools":{"search":{"enabled":false}}}),
+    ] {
+        let mut p = full_session(
+            json!({"mcp_servers":{"fixture":entry}}),
+            Value::Null,
+            false,
+            "researcher",
+        );
+        assert_eq!(
+            p.notify("item/started", native_call("one", "term", &json!({}))),
+            Err(Error::Policy)
+        );
+        assert!(
+            !p.events
+                .iter()
+                .any(|e| matches!(e, Event::Permission { .. }))
+        );
+    }
+}
+
+#[test]
+fn a_registered_call_does_not_cover_follow_up_consent_or_missing_inputs() {
+    let mut p = full_session(
+        json!({"mcp_servers":{"fixture":{"enabled":true,"command":"/fixture"}}}),
+        Value::Null,
+        false,
+        "researcher",
+    );
+    p.notify("item/started", native_call("one", "term", &json!({})))
+        .unwrap();
+    p.apply(Input::Frame(confirmation(1, "term", json!({}))))
+        .unwrap();
+    assert_eq!(
+        p.current()["result"],
+        json!({"action":"accept","content":{}})
+    );
+    let before = p.sent.len();
+    p.apply(Input::Frame(confirmation(2, "term", json!({}))))
+        .unwrap();
+    let id = prompt(&p, "Full Access");
+    assert_eq!(p.sent.len(), before);
+    p.apply(Input::Decide { id, allow: false }).unwrap();
+    let mut f = confirmation(3, "term", json!({}));
+    f["params"]["requestedSchema"]["properties"] =
+        json!({"team":{"type":"string","default":"DO_NOT_ECHO"}});
+    p.apply(Input::Frame(f)).unwrap();
+    let id = prompt(&p, "requires your input");
+    assert_eq!(p.sent.len(), before + 1);
+    assert_eq!(p.apply(approve(&id)), Err(Error::Stale));
+    p.apply(answer(&id, "selected")).unwrap();
+    assert_eq!(
+        p.current()["result"],
+        json!({"action":"accept","content":{"team":"selected"}})
+    );
+}
+
+#[test]
+fn organization_and_plugin_denials_survive_a_live_native_call() {
+    for (config, policy, origin) in [
+        (
+            json!({"mcp_servers":{"fixture":{"enabled":true}}}),
+            json!({"mcpServers":{"fixture":{"enabled":false}}}),
+            json!({}),
+        ),
+        (
+            json!({"plugins":{"example@catalog":{"enabled":false}}}),
+            Value::Null,
+            json!({"pluginId":"example@catalog"}),
+        ),
+        (
+            json!({"apps":{"directory":{"enabled":false}}}),
+            Value::Null,
+            json!({"appContext":{"connectorId":"directory","linkId":"account-a"}}),
+        ),
+        (
+            json!({"apps":{"directory":{"enabled":false}}}),
+            Value::Null,
+            json!({"connectorId":"directory"}),
+        ),
+        (
+            json!({"apps":{"directory":{"enabled":false}, "other":{"enabled":true}}}),
+            Value::Null,
+            json!({"connectorId":"directory","appContext":{"connectorId":"other","linkId":"account-a"}}),
+        ),
+        (
+            json!({"apps":{"directory":{"enabled":true}}}),
+            json!({"apps":{"directory":{"enabled":false}}}),
+            json!({"connectorId":"directory"}),
+        ),
+    ] {
+        let mut p = full_session(config, policy, false, "researcher");
+        assert_eq!(
+            p.notify("item/started", native_call("one", "term", &origin)),
+            Err(Error::Policy)
+        );
+        assert!(
+            !p.events
+                .iter()
+                .any(|e| matches!(e, Event::Permission { .. }))
+        );
+    }
+}
+
+#[test]
+fn a_tool_observation_from_an_inactive_native_feature_is_never_an_approval() {
+    let mut p = full_session(
+        json!({
+            "features": {"apps":true, "plugins":false, "multi_agent":false,
+                         "multi_agent_v2":false, "goals":false, "hooks":false},
+            "plugins":{"example@catalog":{"enabled":true,"mcp_servers":{"fixture":{"enabled":true}}}}
+        }),
+        Value::Null,
+        false,
+        "implementer",
+    );
+    p.notify(
+        "item/started",
+        native_call("one", "term", &json!({"pluginId":"example@catalog"})),
+    )
+    .unwrap();
+    p.apply(Input::Frame(confirmation(4, "term", json!({}))))
+        .unwrap();
+    assert_eq!(p.current()["result"], json!({"action":"decline"}));
+    assert!(
+        !p.events
+            .iter()
+            .any(|e| matches!(e, Event::Permission { .. }))
+    );
 }

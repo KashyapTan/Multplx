@@ -53,9 +53,10 @@ struct ProjectUpdatesHistory {
         unbound = unmatched
         let gap = partial || unmatched > 0
         let ids = Set(state.projects.map(\.id)).union(buckets.keys)
+        let scope = state.widgetScope
         groups = ids.sorted().compactMap { project -> Group? in
             let rows = buckets[project] ?? []
-            let key = "widgets.visited." + Self.digest("\(state.homeID.utf8.count):\(state.homeID)" + project)
+            let key = "widgets.visited." + Self.digest("\(scope.utf8.count):\(scope)" + project)
             let data = defaults.data(forKey: key)
             let visit = data.flatMap { try? JSONDecoder().decode(Visit.self, from: $0) }
             let previous = visit?.events ?? []

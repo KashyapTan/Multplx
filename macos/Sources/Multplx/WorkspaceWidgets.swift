@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+extension NativeHostSnapshot {
+    // Reuse the original home's keys for pre-session work. Preferences and
+    // local tools stay home-wide, but activity and replies follow the graph.
+    var widgetScope: String { orbitDeckScope(home: homeID) }
+}
+
 /// Window-independent state. Review Groups must stay subscribed while the
 /// workspace window is closed, but only for an explicitly enabled home.
 @MainActor @Observable final class WorkspaceWidgets {
@@ -10,7 +16,7 @@ import Observation
     let handoff = WidgetHandoff()
     var quitting: Bool { handoff.pending }
     @ObservationIgnored lazy var copyTrayWrites = CopyTrayWrites(handoff: handoff)
-    @ObservationIgnored lazy var questions = QuestionsWidgetReview()
+    @ObservationIgnored private var questionReviews: [String?: QuestionsWidgetReview] = [:]
     @ObservationIgnored lazy var resumePoints = ResumePointsStore()
     @ObservationIgnored lazy var notes = WidgetNotesStore(handoff: handoff)
     private(set) var groupsEnabled = false
@@ -22,6 +28,14 @@ import Observation
         self.awake = awake ?? StayAwakeSession(power: .system, lid: .system)
         self.defaults = defaults
         groups = ReviewGroupsStore(defaults: defaults)
+    }
+
+    func questions(in snapshot: NativeHostSnapshot?) -> QuestionsWidgetReview {
+        let scope = snapshot?.widgetScope
+        if let review = questionReviews[scope] { return review }
+        let review = QuestionsWidgetReview()
+        questionReviews[scope] = review
+        return review
     }
 
     func recoverSleepIfNeeded(demo: Bool) {
@@ -48,7 +62,7 @@ import Observation
 extension Workspace {
     var reviewGroups: ReviewGroupsStore { widgets.groups }
     var reviewGroupsEnabled: Bool { widgets.groupsEnabled }
-    var questionsWidgetReview: QuestionsWidgetReview { widgets.questions }
+    var questionsWidgetReview: QuestionsWidgetReview { widgets.questions(in: host.snapshot) }
     var resumePoints: ResumePointsStore { widgets.resumePoints }
     var copyTrayWrites: CopyTrayWrites { widgets.copyTrayWrites }
     var widgetNotes: WidgetNotesStore { widgets.notes }

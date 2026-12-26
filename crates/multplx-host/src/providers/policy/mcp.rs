@@ -1,6 +1,6 @@
 //! Runtime MCP decisions use the effective session grant. Role, conversation,
 //! provider, project, account and tool assignments remain independent gates.
-use super::Config;
+use super::{Config, ReviewReason};
 use crate::protocol::FileAccess;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -8,32 +8,65 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy)]
 pub(crate) struct McpPolicy(FileAccess);
 
-/// Source restrictions are read from the verified live registration. A
-/// server's own readOnlyHint is not proof of confinement. When the source
-/// asks the provider to classify writes or risk, the bridge must ask.
+impl ReviewReason {
+    pub(crate) fn summary(self, provider: &str) -> String {
+        match self {
+            Self::Multplx => "Multplx requires review outside the current grant.".into(),
+            Self::User => "Your tool approval rule requires a separate decision.".into(),
+            Self::Provider => {
+                format!("{provider} requires one-time confirmation for this operation.")
+            }
+            Self::Organization => {
+                "Your organization requires separate approval for this operation.".into()
+            }
+            Self::Source => "The MCP source requires a separate decision for this tool.".into(),
+            Self::Authentication => {
+                format!("{provider} requires separate authorization to connect.")
+            }
+            Self::Input => format!("{provider} requires your input before it can continue."),
+        }
+    }
+}
+
+/// Only use trusted registration values. A server's own readOnlyHint is
+/// never proof that it cannot write. A default "auto" follows the grant.
+/// A per-tool choice or a requirement to classify writes retains review.
 #[derive(Clone, Default)]
 pub(crate) struct SourceApprovals {
-    ask: bool,
-    tools: BTreeMap<String, bool>,
+    default: Option<ReviewReason>,
+    tools: BTreeMap<String, Option<ReviewReason>>,
 }
 
 impl SourceApprovals {
     pub(crate) fn from_entry(entry: &Value) -> Self {
+        let rule = |mode: &Value, inherited| match mode.as_str() {
+            Some("approve") => None,
+            Some("auto") if inherited => None,
+            Some("prompt") => Some(ReviewReason::User),
+            _ => Some(ReviewReason::Source),
+        };
         Self {
-            ask: entry
+            default: entry
                 .get("default_tools_approval_mode")
-                .is_some_and(|mode| mode != "approve"),
+                .filter(|m| !m.is_null())
+                .and_then(|m| rule(m, true)),
             tools: entry["tools"]
                 .as_object()
                 .into_iter()
                 .flatten()
-                .map(|(name, rule)| (name.clone(), rule["approval_mode"] != "approve"))
+                // Enabling a tool is independent of requiring approval.
+                // Only a declared mode can override the source default.
+                .filter_map(|(name, settings)| {
+                    settings
+                        .get("approval_mode")
+                        .map(|mode| (name.clone(), rule(mode, false)))
+                })
                 .collect(),
         }
     }
 
-    fn asks(&self, name: &str) -> bool {
-        self.tools.get(name).copied().unwrap_or(self.ask)
+    pub(crate) fn requirement(&self, name: &str) -> Option<ReviewReason> {
+        self.tools.get(name).copied().unwrap_or(self.default)
     }
 }
 
@@ -89,24 +122,23 @@ impl McpPolicy {
         self.full() || !stdio && self.external_decision()
     }
 
-    /// Only consulted after the transport and exact tool grant were checked.
+    /// After checking the live assignment, account, transport, tool and
+    /// request identity, an adapter may identify a discretionary callback
+    /// with None. Never let a role, tool hint or full grant waive an
+    /// independent review. Denials must be enforced before asking.
+    pub(crate) fn review(self, requirement: Option<ReviewReason>) -> Option<ReviewReason> {
+        requirement.or_else(|| (!self.full()).then_some(ReviewReason::Multplx))
+    }
+
     pub(crate) fn shared_review(
         self,
         rules: &SourceApprovals,
         tool: &str,
-    ) -> Result<Option<&'static str>, &'static str> {
-        match self.0 {
-            FileAccess::ReadOnly => {
-                Err("Read Only cannot verify that this service prevents changes.")
-            }
-            FileAccess::WorkspaceEdit => {
-                Ok(Some("This service can act outside the assigned checkout."))
-            }
-            FileAccess::FullAccess if rules.asks(tool) => Ok(Some(
-                "The source has an approval rule for this tool. Multplx cannot waive that check.",
-            )),
-            FileAccess::FullAccess => Ok(None),
+    ) -> Result<Option<ReviewReason>, &'static str> {
+        if !self.external_decision() {
+            return Err("Read Only cannot verify that this service prevents changes.");
         }
+        Ok(self.review(rules.requirement(tool)))
     }
 }
 
@@ -150,8 +182,77 @@ mod tests {
     }
 
     #[test]
+    fn inherited_auto_follows_the_effective_grant_but_tool_restrictions_survive() {
+        let rules = SourceApprovals::from_entry(&json!({
+            "default_tools_approval_mode":"auto",
+            "tools":{"confirm":{"approval_mode":"prompt"}, "write":{"approval_mode":"writes"},
+                     "classify":{"approval_mode":"auto"}, "unknown":{"approval_mode":"future"}}
+        }));
+        let full = McpPolicy::new(FileAccess::FullAccess);
+        assert_eq!(full.shared_review(&rules, "search"), Ok(None));
+        assert_eq!(
+            full.shared_review(&rules, "confirm"),
+            Ok(Some(ReviewReason::User))
+        );
+        for tool in ["write", "classify", "unknown"] {
+            assert_eq!(
+                full.shared_review(&rules, tool),
+                Ok(Some(ReviewReason::Source))
+            );
+        }
+        assert_eq!(
+            McpPolicy::new(FileAccess::WorkspaceEdit).shared_review(&rules, "search"),
+            Ok(Some(ReviewReason::Multplx))
+        );
+        assert!(
+            McpPolicy::new(FileAccess::ReadOnly)
+                .shared_review(&rules, "search")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enabled_only_tool_inherits_its_source_rule() {
+        for (mode, expected) in [
+            ("auto", None),
+            ("prompt", Some(ReviewReason::User)),
+            ("writes", Some(ReviewReason::Source)),
+        ] {
+            let rules = SourceApprovals::from_entry(&json!({
+                "default_tools_approval_mode": mode,
+                "tools": {"search": {"enabled": true}, "unknown": {"approval_mode": "future"}}
+            }));
+            assert_eq!(rules.requirement("search"), expected);
+            assert_eq!(rules.requirement("unknown"), Some(ReviewReason::Source));
+        }
+    }
+
+    #[test]
+    fn every_independent_gate_survives_full_access() {
+        for mode in [
+            FileAccess::FullAccess,
+            FileAccess::WorkspaceEdit,
+            FileAccess::ReadOnly,
+        ] {
+            let policy = McpPolicy::new(mode);
+            for reason in [
+                ReviewReason::Provider,
+                ReviewReason::Organization,
+                ReviewReason::Authentication,
+                ReviewReason::Source,
+                ReviewReason::User,
+                ReviewReason::Input,
+                ReviewReason::Multplx,
+            ] {
+                assert_eq!(policy.review(Some(reason)), Some(reason));
+                assert!(!reason.summary("Adapter").is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn source_rules_only_restrict_shared_access() {
-        for mode in ["prompt", "auto", "writes"] {
+        for mode in ["prompt", "writes"] {
             let rules = SourceApprovals::from_entry(&json!({
                 "default_tools_approval_mode":mode,
                 "tools":{"lookup":{"approval_mode":"approve"}}

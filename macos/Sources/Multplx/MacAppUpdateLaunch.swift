@@ -87,6 +87,7 @@ enum MacAppUpdateLaunch {
             prompt.informativeText = "Open the verified build \(release.label) and keep the update files for review? Check the workspace and component status before continuing."
             prompt.addButton(withTitle: "Quit")
             prompt.addButton(withTitle: "Open Verified Build")
+            prompt.applyAstraTypography()
             guard prompt.runModal() == .alertSecondButtonReturn else { return false }
             try record.archiveRecord()
             reviewAfterLaunch = true
@@ -98,6 +99,7 @@ enum MacAppUpdateLaunch {
             prompt.informativeText = "No workspace was opened. Check for another running copy. The update files have been retained."
             prompt.addButton(withTitle: "Quit")
             prompt.addButton(withTitle: "Show in Finder")
+            prompt.applyAstraTypography()
             if prompt.runModal() == .alertSecondButtonReturn {
                 NSWorkspace.shared.activateFileViewerSelecting([MacAppUpdateTransaction.folder(app)])
             }

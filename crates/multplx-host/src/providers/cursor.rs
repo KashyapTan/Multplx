@@ -46,6 +46,7 @@ pub struct Adapter {
     session: Option<String>,
     turn: Option<String>,
     started: bool,
+    pending_context: Option<crate::protocol::ContextWindow>,
     cancelling: bool,
     activity: Activity,
 }
@@ -194,12 +195,27 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         session: None,
         turn: None,
         started: false,
+        pending_context: None,
         cancelling: false,
         activity,
     })
 }
 
 impl AdapterProtocol for Adapter {
+    fn can_interrupt_and_follow_up(&self) -> bool {
+        // This is a new guarded execution on the same saved conversation.
+        // The host releases its queued input only after cancellation and exit.
+        self.agent.is_some()
+            && self.phase == Phase::Prompt
+            && self.started
+            && !self.cancelling
+            && self.can_reopen_agent_session()
+    }
+
+    fn can_follow_up_with_images(&self) -> bool {
+        self.can_interrupt_and_follow_up() && self.supports_images()
+    }
+
     fn env(&self) -> Vec<(String, String)> {
         if self.agent.is_some() {
             if self.config.existing_native.is_some() {
@@ -316,6 +332,15 @@ impl AdapterProtocol for Adapter {
                 text,
                 attachments,
             } => self.prompt(id, text, &attachments),
+            // Cursor's interactive CLI can steer, but its ACP v1 handlePrompt
+            // cancels the previous request first. Neither ACP transport here
+            // negotiates an in-turn input with a delivery acknowledgement.
+            // Decline late controls without disturbing the original prompt.
+            Input::Steer { id, turn, .. } => Ok(vec![Output::Event(Event::Steer {
+                id,
+                turn,
+                status: SteerStatus::Rejected,
+            })]),
             Input::Interrupt { session, turn } => self.interrupt(&session, &turn),
             Input::Decide { id, allow } if self.phase == Phase::Prompt && !self.cancelling => {
                 self.activity.decide(&id, allow)

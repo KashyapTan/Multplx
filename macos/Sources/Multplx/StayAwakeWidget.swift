@@ -20,7 +20,7 @@ import SwiftUI
 
     var body: some View {
         content
-            .alert(pending?.title ?? "Stay Awake", isPresented: Binding(
+            .astraAlert(pending?.title ?? "Stay Awake", isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
             ), presenting: pending) { prompt in
                 Button("Cancel", role: .cancel) {}
@@ -75,12 +75,12 @@ import SwiftUI
                 StayAwakeDial(hours: $hours, minutes: $minutes, size: context.size)
                 if let error = session.error { Text(error).foregroundStyle(.orange) }
                 if selected == nil {
-                    Text("Choose 0–23 hours and 0–59 minutes, at least one minute total.").font(.caption)
+                    Text("Choose 0–23 hours and 0–59 minutes, at least one minute total.").font(.astra(.caption))
                 }
                 if context.size.height >= (sideBySide ? 115 : 172) { presets }
                 controls(running: false)
             }
-            .font(.callout)
+            .font(.astra(.callout))
             .frame(maxWidth: .infinity, minHeight: context.size.height)
         }
     }
@@ -127,7 +127,7 @@ import SwiftUI
             AstraScrollView {
                 VStack(spacing: 6) {
                     if session.duration != nil { StayAwakeTimerBar(session: session) }
-                    Text(status).font(.callout)
+                    Text(status).font(.astra(.callout))
                     if transition == .starting {
                         Button("Cancel") { StayAwakePrompt.cancelModeChange(in: session) }
                             .help("Cancel the timer change")
@@ -165,7 +165,7 @@ import SwiftUI
                         if chosen { Circle().frame(width: 4, height: 4) }
                         Text(value < 60 ? "\(value)m" : "\(value / 60)h")
                     }
-                    .font(.system(size: 12, weight: chosen ? .semibold : .regular))
+                    .font(.astra(size: 12, weight: chosen ? .semibold : .regular))
                     .foregroundStyle(chosen ? Color.primary : .secondary)
                     .frame(maxWidth: .infinity, minHeight: 23)
                     .contentShape(Rectangle())
@@ -180,7 +180,7 @@ import SwiftUI
     @ViewBuilder private func running(_ duration: StayAwakeDuration, remaining: Int) -> some View {
         if context.collapsed {
             HStack(spacing: 3) {
-                timer(remaining).font(.caption)
+                timer(remaining).font(.astra(.caption))
                 if context.size.width >= 57 { stopIcon }
             }
             .contextMenu { Button("Stop Stay Awake") { session.stop() } }
@@ -191,16 +191,16 @@ import SwiftUI
                     if dial {
                         StayAwakeCountdown(size: context.size, remaining: remaining, duration: duration)
                     } else {
-                        timer(remaining).font(context.compact ? .headline : .title)
+                        timer(remaining).font(context.compact ? .astra(.headline) : .astra(.title))
                         ProgressView(value: Double(remaining), total: Double(duration.seconds))
                             .accessibilityLabel("Time remaining")
                     }
                     controls(running: true)
                     if let error = session.error {
-                        Text(error).font(.callout).foregroundStyle(.orange)
+                        Text(error).font(.astra(.callout)).foregroundStyle(.orange)
                     } else if context.size.height >= 105 {
                         Text(session.closedLid ? "Sleep disabled for this Mac" : "Mac and display awake")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.astra(.caption)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: context.size.height)

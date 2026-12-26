@@ -384,3 +384,55 @@ fn compact_model_instruction_is_used_once_and_does_not_rebind_later_work() {
     assert_eq!(later["assigned"][0]["model"], "test");
     assert!(later["assigned"][0]["effort"].is_null());
 }
+
+#[test]
+fn explicit_execution_providers_leave_only_ambiguous_or_unavailable_routes_pending() {
+    let (_tmp, mut host, actor) = fixture_with_message(
+        "Task A: Use Claude Code for Sonnet 5.5 high. Task B: Run Sonnet 5.5 through Cursor. \
+         Task C: Use Claude Sonnet 5.5. Task D: Use Codex for Sonnet 5.5.",
+    );
+    let mut state = host.store.state().clone();
+    let mut upgrades = serde_json::to_value(&state.upgrades).unwrap();
+    for provider in ["claude", "cursor"] {
+        let model = "claude-sonnet-5-5";
+        let mut account = setup::Account {
+            identity: format!("cli:{provider}-{}", "a".repeat(64)),
+            cli_profile: Some("b".repeat(64)),
+            digest: "verified".into(),
+            models: vec![model.into()],
+            efforts: BTreeMap::from([(model.into(), vec!["high".into()])]),
+            ..Default::default()
+        };
+        if provider == "cursor" {
+            account.set_plan(true).unwrap_or_else(|e| panic!("{}", e.1));
+        }
+        state.providers.insert(provider.into(), account);
+        upgrades["components"][provider] =
+            json!({"phase":"current","generation":1,"binding":"synthetic"});
+    }
+    state.upgrades = serde_json::from_value(upgrades).unwrap();
+    state.capture_routes(&actor);
+    let routes = state.task_routes(&actor).unwrap();
+    assert_eq!(routes[0]["provider"], "claude");
+    assert_eq!(routes[1]["provider"], "cursor");
+    assert!(routes[2]["provider"].is_null());
+    assert!(routes[3]["provider"].is_null());
+    host.store.commit(state).unwrap();
+
+    let args = json!({"items":[
+        task("b", &routes[1]["ref"]),
+        task("c", &routes[2]["ref"]),
+        task("a", &routes[0]["ref"]),
+        task("d", &routes[3]["ref"]),
+    ]});
+    let receipt = replay(&mut host, &actor, "submit", "mx_delegate", args);
+    assert_eq!(
+        receipt["assigned"],
+        json!([
+            {"task":"b","provider":"cursor","model":"claude-sonnet-5-5","effort":null},
+            {"task":"a","provider":"claude","model":"claude-sonnet-5-5","effort":"high"}
+        ])
+    );
+    assert_eq!(receipt["awaiting_model"], json!(["c", "d"]));
+    assert_eq!(host.snapshot().model_requests[0].items.len(), 2);
+}

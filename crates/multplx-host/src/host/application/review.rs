@@ -58,6 +58,19 @@ pub(super) fn reason(row: &Value) -> Option<&'static str> {
     }
 }
 
+// A tool is shared, but a saved chat assignment (including any native
+// exclusions) belongs to the session of that chat. Do not expose another
+// graph's IDs or silently replace its selection through a global choice.
+pub(super) fn visible_selection(row: &Value, contains: impl Fn(&str) -> bool) -> bool {
+    let visible = |value: &Value| value.as_str().is_none_or(&contains);
+    visible(&row["conversation_id"])
+        && row["native"]["exclusions"].as_array().is_none_or(|rules| {
+            rules.iter().all(|rule| {
+                visible(&rule["conversation_id"]) && visible(&rule["except_conversation_id"])
+            })
+        })
+}
+
 fn selection(row: &Value, choice: &Value, project: Option<&str>) -> Result<Value, String> {
     let mut item = json!({"id":row["id"],"revision":row["revision"],"name":row["name"],
         "kind":row["kind"],"source":row["source"],"project_id":project,"conversation_id":choice["conversation_id"],
@@ -152,8 +165,16 @@ fn find<'a>(source: &'a Value, collection: &str, id: &str) -> Result<&'a Value, 
 
 impl Host {
     pub(super) fn review_tools(&self, request: &mut Request) -> Result<Vec<Value>, String> {
-        let Command::Settings { action, .. } = &mut request.command else {
+        let Command::Settings { action, target } = &mut request.command else {
             return Ok(vec![]);
+        };
+        let selection = |row: &Value, choice: &Value, project: Option<&str>| {
+            if !visible_selection(row, |cid| {
+                self.store.state().session_of(cid) == Some(target.conversation_id.as_str())
+            }) {
+                return Err(STALE.into());
+            }
+            selection(row, choice, project)
         };
         let inspect = |read: SettingsAction| {
             inspection::Settings::for_read(self, &read)

@@ -6,6 +6,8 @@ mod config;
 mod edit;
 pub use edit::{edit_owned, read_owned};
 pub mod cursor;
+mod preview;
+pub use preview::ConfigurationPreview;
 mod storage;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,7 +241,7 @@ fn apply(
     approval: Option<String>,
 ) -> Result<Value> {
     if action == Action::List {
-        return inventory(receipt, paths);
+        return inventory(receipt, paths, false);
     }
     let mut bytes = vec![];
     input
@@ -324,7 +326,7 @@ fn apply(
         after: serde_json::to_vec(&registry).map_err(|_| "Cannot encode ownership record.")?,
     });
     storage::commit(changes)?;
-    inventory(receipt, paths)
+    inventory(receipt, paths, false)
 }
 
 fn decode(bytes: Option<&[u8]>) -> Result<Registry> {
@@ -363,7 +365,16 @@ fn transport(provider: Provider, entry: &Value) -> &'static str {
     }
 }
 
-fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Value> {
+/// Desktop inventory adds only a fixed redacted shape to the normal list.
+/// CLI results and ownership records retain their existing wire format.
+pub fn configuration_inventory(
+    receipt: &Path,
+    paths: &BTreeMap<Provider, PathBuf>,
+) -> Result<Value> {
+    inventory(receipt, paths, true)
+}
+
+fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>, preview: bool) -> Result<Value> {
     let registry = decode(read(receipt)?.as_deref())?;
     let mut warnings = Vec::new();
     let mut servers = Vec::new();
@@ -380,6 +391,7 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
     }
     for (name, owned) in registry {
         let mut harnesses = Vec::new();
+        let mut configuration = None;
         let codex = owned.targets.contains_key(&Provider::Codex);
         for (provider, expected) in owned.targets {
             let (status, detail) = match configs.get_mut(&provider) {
@@ -395,7 +407,12 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
                             "Entry differs from the installed configuration.",
                         )
                     }
-                    Some(_) => provider.configured(),
+                    Some(entry) => {
+                        if preview {
+                            configuration = Some(ConfigurationPreview::from_entry(&entry));
+                        }
+                        provider.configured()
+                    }
                 },
             };
             harnesses.push(json!({"harness":provider,"status":status,"detail":detail}));
@@ -403,6 +420,9 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
         let mut row = json!({"name":name,"transport":owned.transport,"source":"Multplx","managed":true,"revision":owned.revision,"harnesses":harnesses,"tools":[]});
         if codex {
             row["codexEnabled"] = json!(owned.codex_approval.is_some());
+        }
+        if let Some(configuration) = configuration {
+            row["configuration"] = json!(configuration);
         }
         servers.push(row);
     }
@@ -422,8 +442,12 @@ fn inventory(receipt: &Path, paths: &BTreeMap<Provider, PathBuf>) -> Result<Valu
             } else {
                 provider.configured()
             };
-            servers.push(json!({"name":name,"transport":transport,"source":format!("{provider:?} user"),"managed":false,
-                "harnesses":[{"harness":provider,"status":status,"detail":detail}],"tools":[]}));
+            let mut row = json!({"name":name,"transport":transport,"source":format!("{provider:?} user"),"managed":false,
+                "harnesses":[{"harness":provider,"status":status,"detail":detail}],"tools":[]});
+            if preview {
+                row["configuration"] = json!(ConfigurationPreview::from_entry(&entry));
+            }
+            servers.push(row);
         }
     }
     Ok(json!({"servers":servers,"warnings":warnings}))

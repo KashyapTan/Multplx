@@ -6,13 +6,14 @@ extension MultplxUITests {
     func testProjectsRegisterCheckoutsAndManageServiceGroup() async throws {
         let root = try settingsRoot() + "/Local Checkouts"
         let app = try await launch(profile: "projects")
+        let settings = element("settings-window", app)
         let sheet = app.windows["Multplx"].sheets.firstMatch
         let input = sheet.textFields["projects-input"]
-        let error = sheet.descendants(matching: .any).matching(identifier: "projects-error").firstMatch
+        let error = element("projects-error", app)
         prepareClipboard()
 
         func click(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
-            let button = sheet.buttons[name]
+            let button = name == "Rename" && input.exists ? sheet.buttons[name] : app.buttons[name]
             XCTAssertTrue(button.existsOrWait(timeout: 10), name, file: file, line: line)
             if !button.isEnabled {
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: button)
@@ -23,8 +24,8 @@ extension MultplxUITests {
 
         func openProjects() {
             app.typeKey(",", modifierFlags: .command)
-            click("settings-folders")
-            XCTAssertTrue(sheet.textFields["projects-search"].existsOrWait(timeout: 10))
+            selectSettings("settings-folders", in: app)
+            XCTAssertTrue(settings.textFields["projects-search"].existsOrWait(timeout: 10))
         }
 
         func replaceInput(_ text: String) {
@@ -36,97 +37,179 @@ extension MultplxUITests {
         }
 
         openProjects()
-        XCTAssertTrue(sheet.staticTexts["Add a local Git repository to get started."].exists)
+        XCTAssertTrue(settings.staticTexts["Add a local Git repository to get started."].exists)
         click("Add project")
         replaceInput("store-web")
         click("Register")
         XCTAssertTrue(error.existsOrWait(timeout: 5))
         XCTAssertEqual(input.value as? String, "store-web")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try sheetButton("Keep editing", app).click()
+        XCTAssertEqual(input.value as? String, "store-web")
         let path = root + "/store-web"
         replaceInput(path)
         click("Register")
-        XCTAssertTrue(sheet.staticTexts["1 registered"].existsOrWait(timeout: 10))
+        XCTAssertTrue(settings.staticTexts["1 result"].existsOrWait(timeout: 10))
         XCTAssertFalse(error.exists)
         // Dynamic fixture roots can exceed XCTest’s 128-character identifier limit.
-        let exposed = sheet.staticTexts.matching(NSPredicate(
+        let exposed = settings.staticTexts.matching(NSPredicate(
             format: "value == %@ OR label == %@", path, path
         ))
         XCTAssertEqual(exposed.count, 0)
+        click("Manage store-web")
         let copy = sheet.buttons.matching(NSPredicate(format: "label == %@", "Copy store-web path")).firstMatch
         XCTAssertTrue(copy.existsOrWait(timeout: 5))
         copy.click()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), path)
+        closeSheet(app, "Close project details")
 
         click("Add project")
         click("Browse…")
         try chooseSettingsItem("store-api", in: root, app: app)
         XCTAssertEqual(input.value as? String, root + "/store-api")
         click("Register")
-        XCTAssertTrue(sheet.staticTexts["2 registered"].existsOrWait(timeout: 10))
-        let search = sheet.textFields["projects-search"]
+        XCTAssertTrue(settings.staticTexts["2 results"].existsOrWait(timeout: 10))
+        let search = settings.textFields["projects-search"]
         search.click()
         search.typeText("STORE-WEB")
-        XCTAssertTrue(sheet.staticTexts["store-web"].exists)
-        XCTAssertFalse(sheet.staticTexts["store-api"].exists)
+        XCTAssertTrue(settings.buttons["Manage store-web"].exists)
+        XCTAssertFalse(settings.buttons["Manage store-api"].exists)
         search.typeText("missing")
-        XCTAssertTrue(sheet.staticTexts["No matching projects."].existsOrWait(timeout: 5))
+        XCTAssertTrue(settings.staticTexts["No matching projects."].existsOrWait(timeout: 5))
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
-        XCTAssertTrue(sheet.staticTexts["store-api"].existsOrWait(timeout: 5))
+        XCTAssertTrue(settings.buttons["Manage store-api"].existsOrWait(timeout: 5))
 
         // The registry rejects invalid group names. Correct the draft without leaving the editor.
-        XCTAssertFalse(sheet.buttons["New group"].exists)
-        click("projects-groups")
-        click("New group")
+        XCTAssertFalse(app.buttons["New group"].exists)
+        click("Filters")
+        button("New group", app).click()
         replaceInput("Bad/name")
         click("Create")
         XCTAssertTrue(error.existsOrWait(timeout: 10))
         XCTAssertEqual(input.value as? String, "Bad/name")
         replaceInput("Store")
         click("Create")
-        click("Add store-web to Store")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Store"].existsOrWait(timeout: 10))
-        click("Add store-api to Store")
-        XCTAssertTrue(sheet.buttons["Remove store-api from Store"].existsOrWait(timeout: 10))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        for name in ["store-web", "store-api"] {
+            click("Manage " + name)
+            click("Add " + name + " to Store")
+            XCTAssertTrue(sheet.buttons["Remove " + name + " from Store"].existsOrWait(timeout: 10))
+            closeSheet(app, "Close project details")
+        }
         click("Rename")
         XCTAssertTrue(input.existsOrWait(timeout: 5))
         XCTAssertEqual(input.value as? String, "Store")
         replaceInput("Checkout")
         click("Rename")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(settings.buttons["projects-group-Checkout"].exists)
+        click("Manage store-web")
         XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 10))
-        click("Done")
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        closeSheet(app, "Close project details")
+        closeSheet(app, "Done")
 
-        // Reopening the sheet creates a fresh model backed by the same workspace registry.
+        // A fresh model must reproduce both memberships from the registry.
         openProjects()
-        XCTAssertFalse(sheet.buttons["projects-group-Checkout"].exists)
-        click("projects-groups")
-        XCTAssertFalse(sheet.buttons["projects-group-Store"].exists)
+        XCTAssertFalse(settings.buttons["projects-group-Store"].exists)
+        XCTAssertTrue(settings.buttons["Manage store-web"].existsOrWait(timeout: 5))
         click("projects-group-Checkout")
-        XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 5))
-        XCTAssertTrue(sheet.buttons["Remove store-api from Checkout"].exists)
-        let capture = XCTAttachment(screenshot: sheet.screenshot())
+        for name in ["store-web", "store-api"] {
+            XCTAssertTrue(settings.buttons["Manage " + name].waitForNonExistence(timeout: 5))
+        }
+        click("projects-group-Checkout")
+        for name in ["store-web", "store-api"] {
+            click("Manage " + name)
+            XCTAssertTrue(sheet.buttons["Remove " + name + " from Checkout"].existsOrWait(timeout: 5))
+            closeSheet(app, "Close project details")
+        }
+        reviewWindow(app, named: "P07 Projects")
+        let capture = XCTAttachment(screenshot: settings.screenshot())
         capture.name = "Projects · Saved checkout memberships"
         capture.lifetime = .keepAlways
         add(capture)
-        click("All projects")
-        XCTAssertFalse(sheet.buttons["Rename"].exists)
-        click("projects-group-Checkout")
+        click("Manage store-api")
         click("Remove store-api from Checkout")
         XCTAssertTrue(sheet.staticTexts["Remove store-api from Checkout?"].existsOrWait(timeout: 5))
         click("Remove from group")
         XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].existsOrWait(timeout: 10))
+        closeSheet(app, "Close project details")
         click("Refresh projects")
         click("Delete")
         click("Cancel")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        click("Manage store-web")
         XCTAssertTrue(sheet.buttons["Remove store-web from Checkout"].existsOrWait(timeout: 5))
-        XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].exists)
+        closeSheet(app, "Close project details")
+        click("Manage store-api")
+        XCTAssertTrue(sheet.buttons["Add store-api to Checkout"].existsOrWait(timeout: 5))
+        closeSheet(app, "Close project details")
         click("Delete")
         click("Delete group")
-        XCTAssertTrue(sheet.buttons["Delete group"].waitForNonExistence(timeout: 10))
-        XCTAssertFalse(sheet.buttons["projects-group-Checkout"].exists)
-        XCTAssertTrue(sheet.staticTexts["2 registered"].exists)
-        click("Done")
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(settings.buttons["projects-group-Checkout"].exists)
+        XCTAssertFalse(settings.buttons["Rename"].exists)
+        XCTAssertTrue(settings.staticTexts["2 results"].exists)
+        closeSheet(app, "Done")
+    }
+
+    @MainActor @objc
+    func testGitHubCLIAccountsKeepRepositoryChoicesSeparateAcrossSettingsPages() async throws {
+        let app = try await launch(profile: "github")
+        draft("Review the checkout", in: app)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = settingsWindow(app)
+        selectSettings("settings-github", in: app)
+        let personal = button("github-connect-github.com/personal", app)
+        XCTAssertTrue(settings.buttons["github-connect-forge.example.test/workshop"].exists)
+        XCTAssertTrue(settings.staticTexts["Unreachable"].exists)
+        XCTAssertFalse(settings.buttons["github-connect-lab.ghe.com/offline"].exists)
+        revealSettingsControl(personal, in: settings)
+        personal.click()
+
+        let account = element("github-account", app)
+        let common = element("github-repository-tools/common", app)
+        func checkRepositories(_ login: String, host: String, selected: Bool) throws {
+            expect(account, NSPredicate(format: "value == %@", "@\(login) · \(host)"))
+            revealSettingsControl(account, in: settings)
+            let repository = element("github-repository-" + login + "/desktop", app)
+            try requireSetup(repository.existsOrWait(timeout: 8), "Missing repositories for " + login)
+            revealSettingsControl(repository, in: settings)
+            revealSettingsControl(common, in: settings)
+            XCTAssertEqual(try XCTUnwrap(common.value as? NSNumber).boolValue, selected)
+            XCTAssertTrue(settings.buttons["settings-folders"].exists)
+        }
+        func choose(_ label: String) throws {
+            revealSettingsControl(account, in: settings)
+            account.click()
+            let entry = app.menuItems[label]
+            try requireSetup(entry.existsOrWait(timeout: 5) && entry.isEnabled, "Unavailable account " + label)
+            entry.click()
+        }
+        try checkRepositories("personal", host: "github.com", selected: false)
+        common.click()
+        XCTAssertTrue(try XCTUnwrap(common.value as? NSNumber).boolValue)
+        try choose("@workshop · forge.example.test")
+        try checkRepositories("workshop", host: "forge.example.test", selected: false)
+        XCTAssertFalse(element("github-repository-personal/desktop", app).exists)
+        reviewWindow(app, named: "P08 GitHub")
+        selectSettings("settings-folders", in: app)
+        XCTAssertTrue(settings.textFields["projects-search"].existsOrWait(timeout: 8))
+        selectSettings("settings-github", in: app)
+        try checkRepositories("workshop", host: "forge.example.test", selected: false)
+        try choose("@personal · github.com")
+        try checkRepositories("personal", host: "github.com", selected: true)
+        try choose("@second · github.com · Switch…")
+        let confirm = try sheetButton("Switch account", app)
+        try sheetButton("Cancel", app).click()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        try checkRepositories("personal", host: "github.com", selected: true)
+        XCTAssertFalse(element("github-repository-second/desktop", app).exists)
+        try choose("@second · github.com · Switch…")
+        try sheetButton("Switch account", app).click()
+        try checkRepositories("second", host: "github.com", selected: false)
+        closeSheet(app, "Done")
+        XCTAssertEqual(element("chat-composer", app).value as? String, "Review the checkout")
+        try await observed([])
     }
 }

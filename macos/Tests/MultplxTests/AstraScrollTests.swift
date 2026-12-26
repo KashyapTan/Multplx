@@ -2,7 +2,6 @@ import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
-@testable import PersonalShell
 
 @MainActor struct AstraScrollTests {
     @Test func nativeScrollersStayOutsideBothAxesAndFollowDocument() async throws {
@@ -144,38 +143,5 @@ import Testing
         let grid = try #require(table.documentView)
         #expect(table.contentView.frame.height >= grid.frame.height)
         #expect(table.contentView.frame.width < grid.frame.width)
-    }
-
-    @Test func terminalKeepsRealColumnsFreeAndTracksScrollback() async throws {
-        _ = NSApplication.shared
-        let terminal = ShellTerminal(frame: CGRect(x: 0, y: 0, width: 440, height: 240),
-                                     font: .monospacedSystemFont(ofSize: 13, weight: .regular),
-                                     options: ShellTerminal.configuration)
-        terminal.installScroller()
-        terminal.layoutSubtreeIfNeeded()
-        let bar = try #require(terminal.subviews.compactMap { $0 as? AstraScroller }.first)
-        let source = try #require(terminal.subviews.compactMap { $0 as? NSScroller }.first { $0 !== bar })
-        #expect(terminal.scrollerStyle == .legacy)
-        #expect(source.alphaValue == 0)
-        #expect(bar.frame == source.frame)
-        terminal.feed(text: String(repeating: "local sample line\r\n", count: 90))
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !terminal.canScroll {
-            try #require(ContinuousClock.now < deadline)
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        bar.isEnabled = true
-        bar.doubleValue = 0
-        #expect(bar.sendAction(bar.action, to: bar.target))
-        #expect(terminal.scrollPosition == 0)
-        bar.doubleValue = 1
-        #expect(bar.sendAction(bar.action, to: bar.target))
-        #expect(terminal.scrollPosition == 1)
-        source.isEnabled = true
-        source.knobProportion = 0.3
-        source.doubleValue = 0.75
-        #expect(bar.isEnabled)
-        #expect(abs(bar.knobProportion - 0.3) < 0.01)
-        #expect(bar.doubleValue == 0.75)
     }
 }

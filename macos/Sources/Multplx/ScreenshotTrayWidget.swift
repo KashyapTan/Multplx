@@ -111,7 +111,7 @@ private struct CopyTrayPanel: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Stored on this Mac")
                     }
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.astra(.callout)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
                     AstraScrollView {

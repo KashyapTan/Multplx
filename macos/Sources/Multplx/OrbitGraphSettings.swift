@@ -11,11 +11,11 @@ struct OrbitGraphSettings: View {
             Toggle("Pause orbits", isOn: Binding(get: { systemPause || pause }, set: { pause = $0 }))
                 .toggleStyle(.switch).labelsHidden().disabled(systemPause)
                 .accessibilityIdentifier("settings-graph-pause")
-        }
+        }.settingsTarget("tools.pause")
         AstraSettingRow(title: "Camera", icon: "rotate-3d") {
             AstraIconButton("Reset camera", icon: "reset") { workspace.recenter() }
                 .accessibilityIdentifier("settings-graph-reset")
-        }
+        }.settingsTarget("tools.reset")
         AstraDisclosure("Camera controls") {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
                 shortcut("Rotate and tilt", "Drag or press Option + arrow keys")
@@ -25,14 +25,18 @@ struct OrbitGraphSettings: View {
                 shortcut("Open agent", "Return")
                 shortcut("Reset", "R or double-click empty space")
             }
-            .font(.callout)
+            .font(.astra(.callout))
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        }.settingsTarget("tools.camera")
         Divider()
         AstraDisclosure("Space gallery", isExpanded: $gallery) {
-            OrbitGallery(index: 0, model: workspace.store.snapshot.map { GraphModel($0) }, showsGrid: true)
-                .frame(minHeight: 382).padding(.top, 12)
-        }.accessibilityIdentifier("settings-graph-gallery")
+            let model = workspace.store.snapshot.map { GraphModel($0) }
+            GeometryReader { bounds in
+                OrbitGallery(index: 0, model: model, showsGrid: true, availableWidth: bounds.size.width)
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(height: 382).padding(.top, 12)
+        }.accessibilityIdentifier("settings-graph-gallery").settingsTarget("tools.gallery")
     }
 
     private func shortcut(_ action: String, _ input: String) -> some View {

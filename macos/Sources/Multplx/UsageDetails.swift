@@ -25,7 +25,7 @@ struct UsageDetails: Codable, Equatable, Sendable {
     var hasUsage: Bool {
         percent != nil || spendLimitReached != nil || rateLimitReached != nil ||
         hasCredits != nil || unlimited != nil || extraUsageEnabled != nil ||
-        [spendingLimit, consumed, remaining, creditBalance].contains { Self.label($0) != nil }
+        [spendingLimit, consumed, remaining].contains { amount($0) != nil } || Self.label(creditBalance) != nil
     }
 
     static func label(_ text: String?) -> String? {
@@ -38,10 +38,11 @@ struct UsageDetails: Codable, Equatable, Sendable {
     private func amount(_ value: String?) -> String? {
         guard let amount = Self.label(value) else { return nil }
         if amount.lowercased() == "unlimited" { return "Unlimited" }
-        if let unit = Self.label(currency), !amount.localizedCaseInsensitiveContains(unit) {
-            return amount + " " + unit.uppercased()
-        }
-        return amount
+        guard let unit = Self.label(currency)?.uppercased(),
+              unit.count == 3, Locale.Currency.isoCurrencies.contains(Locale.Currency(unit)),
+              amount.allSatisfy({ $0.isNumber || $0 == "." }),
+              let value = Double(amount), value.isFinite, value >= 0 else { return nil }
+        return amount + " " + unit
     }
 
     var balance: String? {

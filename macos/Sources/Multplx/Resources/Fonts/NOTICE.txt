@@ -1,0 +1,8 @@
+Montserrat 9.000
+Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+
+Designed by Julieta Ulanovsky, Sol Matas, Juan Pablo del Peral and Jacques Le Bailly.
+The upright and italic variable fonts are distributed unchanged under the
+SIL Open Font License 1.1, included in OFL.txt.
+
+https://github.com/google/fonts/tree/26975696d3c3e450ebae6be2da3f2b86ad65500e/ofl/montserrat

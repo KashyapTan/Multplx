@@ -14,5 +14,6 @@
     <key>MultplxFixturePath</key><string>$(MULTPLX_FIXTURE_PATH)</string>
     <key>MultplxFixturePort</key><string>$(MULTPLX_FIXTURE_PORT)</string>
     <key>MultplxFixtureToken</key><string>$(MULTPLX_FIXTURE_TOKEN)</string>
+    <key>MultplxUIReview</key><string>$(MULTPLX_UI_REVIEW)</string>
 </dict>
 </plist>

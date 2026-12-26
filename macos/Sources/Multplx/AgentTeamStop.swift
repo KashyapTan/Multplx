@@ -53,8 +53,7 @@ struct AgentTeamStop: Identifiable {
             let label = "\(member.name) · \(member.id)"
             // A terminal notification can overtake the preceding receipt.
             // Join that read only. Never retry a stop or expand the review.
-            if !host.isReady && host.hasLiveSnapshot { await host.refresh() }
-            guard host.isReady, let current = host.snapshot,
+            guard let current = await host.readySnapshot(for: member.target),
                   Self.activeTurns(root: root, in: current)?.contains(where: {
                       $0.target == member.target && $0.parentID == member.parentID
                   }) == true else {
@@ -89,11 +88,11 @@ struct AgentTeamStopButton: View {
             if !readOnly, let snapshot = host.snapshot, let team = AgentTeamStop(root: root, in: snapshot) {
                 Button("Stop Team…") { outcomes = []; review = team }
                     .buttonStyle(AstraButtonStyle())
-                    .disabled(!host.isReady || sending)
+                    .disabled(!host.hasLiveSnapshot || sending)
                     .accessibilityIdentifier("agent-review-team-stop")
             }
             if !outcomes.isEmpty {
-                Text("Team stop requests").font(.headline)
+                Text("Team stop requests").font(.astra(.headline))
                 ForEach(outcomes.indices, id: \.self) { index in
                     Text(verbatim: outcomes[index]).textSelection(.enabled)
                 }
@@ -101,12 +100,12 @@ struct AgentTeamStopButton: View {
         }
         .sheet(item: $review) { team in
             VStack(alignment: .leading, spacing: 12) {
-                Text("Stop these active turns?").font(.headline)
+                Text("Stop these active turns?").font(.astra(.headline))
                 Text("Only the listed turns will receive a stop request. Their queues will pause. Other agents, saved work and open questions remain separate.")
                 AstraScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(team.members) { member in
-                            Text(verbatim: "\(member.name) · \(member.id)").fontWeight(.medium)
+                            Text(verbatim: "\(member.name) · \(member.id)").font(.astra(.body, weight: .medium))
                             Text(verbatim: member.target.turnID ?? "Starting · \(member.target.executionID)")
                                 .foregroundStyle(AstraStyle.muted)
                         }
@@ -124,7 +123,7 @@ struct AgentTeamStopButton: View {
                     Spacer()
                     Button("Cancel") { review = nil }.keyboardShortcut(.cancelAction)
                     Button("Stop Team", role: .destructive) {
-                        guard !sending, !readOnly, host.isReady, team.root == root else { return }
+                        guard !sending, !readOnly, host.hasLiveSnapshot, team.root == root else { return }
                         sending = true
                         Task {
                             outcomes = await team.submit(host: host)
@@ -132,12 +131,13 @@ struct AgentTeamStopButton: View {
                             review = nil
                         }
                     }
-                    .disabled(readOnly || !host.isReady || team.root != root)
+                    .disabled(readOnly || !host.hasLiveSnapshot || team.root != root)
                     .accessibilityIdentifier("agent-confirm-team-stop")
                 }.disabled(sending)
             }
             .padding(24).frame(width: 460, height: 400).astraPanel()
             .interactiveDismissDisabled(sending)
+            .astraModalClose(disabled: sending) { review = nil }
         }
     }
 }

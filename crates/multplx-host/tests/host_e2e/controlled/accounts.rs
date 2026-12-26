@@ -402,23 +402,60 @@ fn lifecycle(name: &str) {
     }
     h.queue("wait");
     let again = h.busy();
-    h.main(json!({"op":"send","mode":"steer","text":"new request"}));
+    let request = json!({"op":"send","mode":"steer","target":main_target(&again),"text":"new request","id":"once"});
+    if name == "claude" {
+        assert_eq!(agent(&again, "main")["can_steer"], true);
+        assert_ne!(agent(&again, "main")["can_interrupt_and_follow_up"], true);
+        h.reject(json!({"op":"send","mode":"interrupt_and_follow_up","target":main_target(&again),"text":"invalid fallback"}));
+        let receipt = h.accept(request.clone());
+        assert_eq!(h.accept(request), receipt);
+        let confirmed = h.until(|s| steer_status(s, &receipt, "steer_accepted"));
+        assert_eq!(main_target(&confirmed)["session_id"], active["session_id"]);
+    } else {
+        assert_ne!(agent(&again, "main")["can_steer"], true);
+        assert_eq!(h.reject(request)["code"], "blocked");
+        let unchanged = h.read("snapshot");
+        assert_eq!(main_target(&unchanged), main_target(&again));
+        assert_eq!(agent(&unchanged, "main")["queue"], json!([]));
+        assert_eq!(agent(&again, "main")["can_interrupt_and_follow_up"], true);
+        let fallback = json!({"op":"send","id":"fallback-once","mode":"interrupt_and_follow_up",
+            "target":main_target(&again),"text":"new request"});
+        let receipt = h.accept(fallback.clone());
+        assert_eq!(h.accept(fallback), receipt);
+    }
     let settled = h.idle();
     assert_eq!(main_target(&settled)["session_id"], active["session_id"]);
-    assert_eq!(lab.inputs(), ["wait", "saved", "wait", "new request"]);
+    if name == "claude" {
+        assert_eq!(lab.inputs(), ["wait", "saved", "wait"]);
+    } else {
+        assert_eq!(lab.inputs(), ["wait", "saved", "wait", "new request"]);
+    }
     let events = lab.events();
     let inputs: Vec<_> = events.iter().filter(|e| e["event"] == "input").collect();
     assert!(inputs.iter().all(|e| e["session"] == active["session_id"]));
     assert_eq!(inputs[2]["turn"], main_target(&again)["turn_id"]);
     let turns: std::collections::BTreeSet<_> =
         inputs.iter().map(|e| e["turn"].as_str().unwrap()).collect();
-    assert_eq!(turns.len(), 4);
+    assert_eq!(turns.len(), if name == "claude" { 3 } else { 4 });
     let interrupted: Vec<_> = events
         .iter()
         .filter(|e| e["event"] == "interrupt")
         .map(|e| &e["turn"])
         .collect();
-    assert_eq!(interrupted, [&inputs[0]["turn"], &inputs[2]["turn"]]);
+    let steered: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "turn/steer")
+        .collect();
+    if name == "claude" {
+        assert_eq!(interrupted, [&inputs[0]["turn"]]);
+        assert_eq!(steered.len(), 1);
+        assert_eq!(steered[0]["data"], "new request");
+        assert_eq!(steered[0]["turn"], inputs[2]["turn"]);
+        assert_eq!(steered[0]["session"], active["session_id"]);
+    } else {
+        assert!(steered.is_empty());
+        assert_eq!(interrupted, [&inputs[0]["turn"], &inputs[2]["turn"]]);
+    }
     h.quit();
     lab.no_children();
 }

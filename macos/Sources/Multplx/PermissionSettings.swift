@@ -22,7 +22,7 @@ struct SessionPermission: Sendable, Equatable {
     }
 
     @MainActor static func load(_ host: NativeHostStore, target: NativeTarget) async throws -> Self {
-        guard host.snapshot?.main?.target == target else { throw NativeHostError.stale }
+        guard await host.readySnapshot(for: target)?.main?.target == target else { throw NativeHostError.stale }
         let request = Request(target: target, action: .init(kind: "permissions"))
         let reply: Reply = try await host.request("settings", request)
         guard host.snapshot?.main?.target == target,
@@ -33,7 +33,7 @@ struct SessionPermission: Sendable, Equatable {
     }
 
     @MainActor func save(_ proposed: AgentPermission, host: NativeHostStore) async throws -> Self {
-        guard host.isReady, host.snapshot?.main?.target == target, proposed != permission else {
+        guard proposed != permission, await host.readySnapshot(for: target)?.main?.target == target else {
             throw NativeHostError.stale
         }
         let action = Request.Action(kind: "save_permissions", expected: permission.rawValue, permission: proposed.rawValue)
@@ -46,75 +46,25 @@ struct SessionPermission: Sendable, Equatable {
     }
 }
 
-struct PermissionSettings: View {
-    let host: NativeHostStore
-    let target: NativeTarget
-    @State private var reviewed: SessionPermission?
-    @State private var proposed: AgentPermission?
-    @State private var busy = false
-    @State private var issue: String?
+/// Keep a draft distinct from the verified permission through receipt and readback.
+@MainActor @Observable
+final class SessionPermissionEditor {
+    private(set) var reviewed: SessionPermission?
+    private(set) var proposed: AgentPermission?
+    private(set) var busy = false
+    private(set) var issue: String?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    title.fixedSize()
-                    Spacer(minLength: 12)
-                    choices.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    title
-                    choices
-                }
-            }
-            if let issue {
-                Text(issue).fixedSize(horizontal: false, vertical: true)
-            } else if let reviewed, let proposed {
-                Text(proposed.defaultDetail)
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                if reviewed.permission != proposed {
-                    HStack {
-                        Text("Saved · \(reviewed.permission.title)").foregroundStyle(AstraStyle.muted)
-                        Spacer()
-                        Button("Cancel") { self.proposed = reviewed.permission }
-                        Button(busy ? "Saving…" : "Save default") { Task { await check(saving: proposed) } }
-                            .buttonStyle(AstraButtonStyle(primary: true))
-                            .accessibilityIdentifier("settings-save-permissions")
-                    }
-                }
-            }
-        }
-        .padding(14).astraCard()
-        .disabled(busy || !host.isReady)
-        .task { await check() }
+    func select(_ value: AgentPermission) {
+        guard !busy, reviewed != nil, issue == nil else { return }
+        proposed = value
     }
 
-    private var title: some View {
-        AstraLabel("Permissions for new sessions", icon: "shield-check").fontWeight(.medium)
-    }
-
-    @ViewBuilder private var choices: some View {
-        if issue != nil {
-            AstraIconButton("Check again", icon: "retry") { Task { await check() } }
-        } else if let proposed {
-            HStack(spacing: 1) {
-                ForEach(AgentPermission.allCases) { value in
-                    AstraSegment(title: value.title, selected: proposed == value) { self.proposed = value }
-                        .help(value.defaultDetail)
-                        .accessibilityIdentifier("settings-default-" + value.rawValue)
-                }
-            }
-            .padding(3).astraCard(radius: 11)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Permissions for new sessions")
-        } else {
-            ProgressView().controlSize(.small).accessibilityLabel("Checking permissions")
-        }
-    }
-
-    private func check(saving proposed: AgentPermission? = nil) async {
+    func check(host: NativeHostStore, target: NativeTarget, saving proposed: AgentPermission? = nil) async {
         guard !busy else { return }
+        if let proposed {
+            guard let reviewed, reviewed.target == target, reviewed.permission != proposed,
+                  self.proposed == proposed, issue == nil else { return }
+        }
         busy = true
         defer { busy = false }
         do {
@@ -136,5 +86,103 @@ struct PermissionSettings: View {
                 issue = "Change unconfirmed. Check the saved default before trying again."
             }
         }
+    }
+}
+
+struct PermissionSettings: View {
+    let host: NativeHostStore
+    let target: NativeTarget
+    @State var editor = SessionPermissionEditor()
+
+    private var proposed: AgentPermission? {
+        editor.reviewed?.target == target && editor.issue == nil ? editor.proposed : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack { title.fixedSize(); Spacer(minLength: 12); choices.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { title; choices }.padding(.vertical, 10)
+            }
+            .frame(minHeight: SettingsLayout.rowHeight)
+            if let issue = editor.issue {
+                Text(issue).fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+            } else if let reviewed = editor.reviewed, reviewed.target != target && !editor.busy {
+                Text("The workspace changed. Check the default again.").padding(.bottom, 12)
+            } else if let reviewed = editor.reviewed, let proposed, reviewed.permission != proposed {
+                Text(proposed.defaultDetail)
+                    .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text("Proposed · \(proposed.title)").foregroundStyle(AstraStyle.muted)
+                    Spacer()
+                    Button("Cancel") { editor.select(reviewed.permission) }
+                    Button("Save default") {
+                        Task { await editor.check(host: host, target: target, saving: proposed) }
+                    }
+                    .buttonStyle(AstraButtonStyle(primary: true))
+                    .disabled(reviewed.target != target || !host.hasLiveSnapshot)
+                    .accessibilityValue(editor.busy ? "Awaiting confirmation" : "")
+                    .accessibilityIdentifier("settings-save-permissions")
+                }
+                .padding(.vertical, 12)
+                .disabled(editor.busy)
+            }
+        }
+        .task(id: target) { await editor.check(host: host, target: target) }
+    }
+
+    private var title: some View {
+        HStack(spacing: 12) {
+            AstraIcon("shield-check").foregroundStyle(AstraStyle.muted)
+            Text("Permissions for new sessions")
+            AstraInfoButton("About workspace permissions") {
+                Text("Applies only to new sessions. Existing conversations keep their permissions.")
+                if let proposed { Text(proposed.defaultDetail) }
+            }
+        }
+    }
+
+    @ViewBuilder private var choices: some View {
+        if editor.issue != nil || (editor.reviewed != nil && editor.reviewed?.target != target && !editor.busy) {
+            AstraIconButton("Check again", icon: "retry") {
+                Task { await editor.check(host: host, target: target) }
+            }
+            .disabled(editor.busy || !host.hasLiveSnapshot)
+        } else {
+            Menu {
+                ForEach(AgentPermission.allCases) { value in
+                    Button { editor.select(value) } label: {
+                        if value == proposed { Label(value.title, systemImage: "checkmark") }
+                        else { Text(value.title) }
+                    }
+                    .help(value.defaultDetail)
+                    .accessibilityIdentifier("settings-default-" + value.rawValue)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        ForEach(AgentPermission.allCases) { value in
+                            Text(value.title).hidden().accessibilityHidden(true)
+                        }
+                        Text(proposed?.title ?? "—")
+                    }
+                    AstraIcon("chevron-down", size: 12)
+                }
+            }
+            .menuStyle(.button).buttonStyle(AstraButtonStyle())
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .controlSize(.large)
+            .disabled(editor.busy || !host.hasLiveSnapshot || proposed == nil)
+            .accessibilityLabel("Permissions for new sessions")
+            .accessibilityValue(permissionValue)
+            .accessibilityIdentifier(proposed == nil ? "settings-check-permissions" : "settings-default-permissions")
+        }
+    }
+
+    private var permissionValue: String {
+        guard let proposed else { return "Checking permissions" }
+        return proposed == editor.reviewed?.permission ? proposed.title : "Proposed · \(proposed.title)"
     }
 }

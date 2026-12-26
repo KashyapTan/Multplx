@@ -25,7 +25,7 @@ struct SetupFileReview: View {
                 }
             }
         }
-        .font(.callout).frame(width: 310)
+        .font(.astra(.callout)).frame(width: 310)
     }
 }
 

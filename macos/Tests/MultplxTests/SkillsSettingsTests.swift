@@ -157,13 +157,16 @@ extension ExtensionSettingsTests {
         let fixture = try SkillsFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let peer = ExtensionSettingsPeer([.catalog(fixture.list), .saved, .catalog(fixture.disabled),
-                                           .saved, .catalog(fixture.list), .saved, .catalog(fixture.added), .catalog(fixture.list)])
+                                           .saved, .catalog(fixture.list),
+                                           .catalog(##"{"document":"# Read this skill","references":[],"limited":false}"##),
+                                           .saved, .catalog(fixture.added), .catalog(fixture.list)])
         let host = await peer.connect()
         let model = SkillsSettingsModel()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let view = HostedView(SkillsSettingsPane(host: host, model: model, pasteboard: board, chooseSkill: { fixture.file })
-            .buttonStyle(AstraButtonStyle()).astraPanel().font(.system(size: 14)), width: 970, height: 610)
+            .environment(\.accessibilityEnabled, true)
+            .buttonStyle(AstraButtonStyle()).astraPanel().font(.astra(size: 14)), width: 970, height: 660)
         defer { view.close() }
         view.window.appearance = NSAppearance(named: .aqua)
         try await view.wait(for: "skill catalog") { model.catalog != nil || model.error != nil }
@@ -182,20 +185,25 @@ extension ExtensionSettingsTests {
         try await Task.sleep(for: .milliseconds(80))
         try view.click(CGPoint(x: frame.maxX - 37, y: rowY))
         try await view.wait(for: "enabled global skill") { model.catalog?.skills.first?.enabled == true }
+        #expect(view.window.attachedSheet == nil)
+        #expect(await peer.kinds == ["skills", "set_skill", "skills", "set_skill", "skills"])
         try view.click(CGPoint(x: frame.minX + 48, y: rowY))
-        try await view.wait(for: "expanded skill details") {
-            (list.documentView?.bounds.height ?? 0) > list.bounds.height
-        }
+        try await view.wait(for: "skill viewer") { view.window.attachedSheet?.contentView != nil }
+        let sheet = try #require(view.window.attachedSheet?.contentView)
+        try await view.wait(for: "skill path button") { skillTestButton("copy-path", in: sheet) != nil }
         #expect(!view.views(NSTextField.self).contains { $0.stringValue.contains(fixture.root.path) })
         view.window.appearance = NSAppearance(named: .darkAqua)
-        try await captureSkills("skills-details-dark", host: view.host)
-        try view.click(CGPoint(x: frame.minX + 92, y: frame.minY + 82))
+        try await captureSkills("skills-details-dark", host: sheet)
+        #expect(board.string(forType: .string) == nil)
+        try #require(skillTestButton("copy-path", in: sheet)?.accessibilityPerformPress?() == true)
         try await view.wait(for: "global skill path") { board.string(forType: .string) == fixture.global.path }
+        try #require(skillTestButton("skill-viewer-close", in: sheet)?.accessibilityPerformPress?() == true)
+        try await view.wait(for: "closed viewer") { view.window.attachedSheet == nil }
         model.search = "keyboard"
-        try view.click(CGPoint(x: view.host.bounds.maxX - 52, y: 16))
+        try #require(skillTestButton("skills-add", in: view.host)?.accessibilityPerformPress?() == true)
         try await view.wait(for: "imported skill") { model.catalog?.skills.count == 10 }
-        #expect(model.search.isEmpty && model.catalog?.warnings.count == 1)
-        let change = try extensionAction(await peer.calls[5])
+        #expect(model.search == "keyboard" && model.catalog?.warnings.count == 1)
+        let change = try extensionAction(await peer.calls[6])
         #expect(change["kind"] as? String == "import_skill" && change["path"] as? String == fixture.file.path)
         #expect(try String(contentsOf: fixture.file, encoding: .utf8) == "Existing skill")
 
@@ -239,7 +247,14 @@ extension ExtensionSettingsTests {
                                                fixtureProfile: user)
             let host = NativeHostStore(home: home, transport: transport)
             await host.refresh()
-            let snapshot = try #require(host.snapshot)
+            // Keep the disposable fixture mandatory. A release host rejects
+            // --require-library-fixture before it opens the workspace.
+            let received = host.snapshot
+            let status = host.problem?.exitStatus.map { String($0) } ?? "unknown"
+            let snapshot = try #require(received, """
+                No private snapshot (exit \(status)). Use a signed fixture test bundle or set MX_TEST_PRIVATE_HOST
+                to a debug multplx-host built with --features host-fixtures.
+                """)
             let isolated = snapshot.agents.count == 1 && snapshot.main != nil && snapshot.projects.isEmpty
                 && snapshot.providers.allSatisfy { $0.account == nil && $0.state != "connected" }
             try #require(isolated)
@@ -259,6 +274,9 @@ extension ExtensionSettingsTests {
         let skill = try #require(skills.catalog?.skills.first { $0.name == "local-proof" })
         #expect(skill.path.isEmpty && skill.aliases.isEmpty && skill.enabled)
         let copy = try #require(ManagedSkill(skill))
+        let request = ExtensionSettings.Preview(skillID: copy.id, revision: copy.revision, library: false, projectID: nil)
+        let preview = try await ExtensionSettings.viewSkill(request, host: host, target: main.target)
+        #expect(preview.document == instructions && preview.references.isEmpty && !preview.limited)
         await skills.begin(.edit, skill: copy, host: host, expected: skills.target)
         let review = try #require(skills.review)
         #expect(skills.draft == "Review the draft.")

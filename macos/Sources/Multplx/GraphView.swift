@@ -61,8 +61,10 @@ struct AgentGraphView: View {
                        submissions: submissions, send: onMessage, answer: onAnswer,
                        focus: { revealAndFocus(selection.node.id, branches: branches) },
                        openTask: onOpenTask)
+                .font(.astra(.body))
                 .workspaceScale(scale)
                 .frame(width: bounds.width * scale, height: bounds.height * scale)
+                .astraModalClose()
         }
         .onAppear {
             revealAndFocus(focusedTask, branches: branches)
@@ -102,10 +104,10 @@ struct AgentGraphView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Agent hierarchy")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.astra(size: 17, weight: .semibold))
                     .tracking(-0.6)
                 Text(overview(active: live.count, questions: questions))
-                    .font(.system(size: 12))
+                    .font(.astra(size: 12))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
@@ -129,8 +131,6 @@ struct AgentGraphView: View {
             .accessibilityIdentifier("graph-message")
             .help(messageNode.map { "Message \($0.title)" } ?? "Message")
             .disabled(isReadOnly || messageNode?.chatRecipient == nil)
-
-            if !isReadOnly { TaskCreationButton().disabled(isStale) }
         }
         .controlSize(.regular)
         .padding(.horizontal, 24)
@@ -219,7 +219,7 @@ struct GraphNodeCard: View {
                 if compact {
                     HStack(spacing: 12) {
                         AstraIcon(card.icon, size: 30)
-                        Text(card.title).font(.system(size: 20, weight: .semibold)).lineLimit(1)
+                        Text(card.title).font(.astra(size: 20, weight: .semibold)).lineLimit(1)
                         if node.status == .attention { AstraIcon(card.statusIcon, size: 21) }
                     }
                     .padding(12)
@@ -234,8 +234,8 @@ struct GraphNodeCard: View {
                                 .background(node.isRoot ? foreground : AstraStyle.hover, in: RoundedRectangle(cornerRadius: 9))
                                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(card.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
-                                Text(card.subtitle).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                                Text(card.title).font(.astra(size: 14.5, weight: .semibold)).lineLimit(1)
+                                Text(card.subtitle).font(.astra(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
                             }
                         }
                         .padding(.trailing, hasBranchControl ? 22 : 0)
@@ -251,7 +251,7 @@ struct GraphNodeCard: View {
                                 }
                             }
                         }
-                        .font(.system(size: 12))
+                        .font(.astra(size: 12))
                         .foregroundStyle(node.status == .attention ? foreground : AstraStyle.muted)
                         .padding(.trailing, placement.hiddenHistory > 0 || showingHistory ? 77 : 0)
                     }
@@ -268,7 +268,7 @@ struct GraphNodeCard: View {
             if !compact && (placement.hiddenHistory > 0 || showingHistory) && placement.collapsedDescendants == 0 {
                 Button(action: onRevealHistory) {
                     Text(showingHistory ? "Hide history" : "+\(placement.hiddenHistory) history")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.astra(size: 9.5, weight: .medium))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
                         .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
@@ -307,7 +307,7 @@ struct GraphNodeCard: View {
             if placement.visibleChildren > 0 { port.offset(y: 3.5) }
         }
         .shadow(color: .black.opacity(node.isRoot ? 0.13 : 0.055), radius: 8, y: 3)
-        .onHover { hovered = $0 }
+        .onHover { if hovered != $0 { hovered = $0 } }
     }
 
     private var port: some View {
@@ -343,19 +343,36 @@ private struct GraphDisclosureButton: NSViewRepresentable {
     }
 
     func updateNSView(_ button: NSButton, context: Context) {
-        button.isEnabled = isEnabled
-        button.image = AstraResources.icon(isCollapsed ? "chevron-right" : "chevron-down", size: 12)
-        button.contentTintColor = NSColor(tint)
-        button.toolTip = label
-        button.setAccessibilityIdentifier(identifier)
-        button.setAccessibilityLabel(label)
-        button.setAccessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-        context.coordinator.action = action
+        // An unrelated snapshot may rebuild the branch. Keep the native
+        // disclosure's tracking and focus intact when only the closure changes.
+        let coordinator = context.coordinator
+        coordinator.action = action
+        if button.isEnabled != isEnabled { button.isEnabled = isEnabled }
+        if coordinator.collapsed != isCollapsed {
+            coordinator.collapsed = isCollapsed
+            button.image = AstraResources.icon(isCollapsed ? "chevron-right" : "chevron-down", size: 12)
+            button.setAccessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+        }
+        if coordinator.tint != tint {
+            coordinator.tint = tint
+            button.contentTintColor = NSColor(tint)
+        }
+        if button.toolTip != label {
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
+        if coordinator.identifier != identifier {
+            coordinator.identifier = identifier
+            button.setAccessibilityIdentifier(identifier)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator: NSObject {
+        var collapsed: Bool?
+        var identifier: String?
+        var tint: Color?
         var action: (() -> Void)?
         @objc func activate(_ sender: NSButton) { action?() }
     }

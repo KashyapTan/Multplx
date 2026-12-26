@@ -4,7 +4,7 @@ extension Workspace {
     /// Settings is bound to the main conversation. Never append a skill to a
     /// previously visible worker or send a message when dismissing Settings.
     func useSkillInChat(name: String, invocation: String, expected: NativeTarget) throws {
-        guard expected.conversationID == "main" else { throw NativeHostError.stale }
+        guard expected.taskID == "main", chat.main?.target == expected else { throw NativeHostError.stale }
         try chat.prepareSkill(name: name, invocation: invocation, expected: expected)
         showPrimaryChat()
     }
@@ -133,7 +133,7 @@ struct LibraryChatUse: View {
     private var recipients: [NativeAgent] {
         (workspace.host.snapshot?.agents ?? []).filter { agent in
             (item.native == nil || projectID == agent.projectID) &&
-                item.canUse(in: agent) && workspace.chat.canManageQueue(agent.target)
+                item.canUse(in: agent) && workspace.chat.canDisplayQueueManagement(agent.target)
         }
     }
 
@@ -142,7 +142,7 @@ struct LibraryChatUse: View {
         VStack(alignment: .leading, spacing: 4) {
             if eligible.isEmpty {
                 Text(verbatim: item.chatGuidance(workspace.host.snapshot?.agents ?? []))
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("library-chat-issue-" + item.name)
             } else {
@@ -150,8 +150,8 @@ struct LibraryChatUse: View {
                     Text(addsToDraft ? "Review the draft before sending." : "Ask the agent to use \(item.name). Review any required approvals in Inbox.")
                     Divider()
                     ForEach(eligible) { agent in
-                        Button(agent.id == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
-                            use(agent.target)
+                        Button(agent.target.taskID == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
+                            Task { await use(agent.target) }
                         }
                     }
                 }
@@ -160,28 +160,35 @@ struct LibraryChatUse: View {
                 .accessibilityHint(addsToDraft ? "Adds to a draft without sending a message." : "Opens a chat without starting any tools.")
                 .accessibilityIdentifier("library-\(item.kind)-use-" + item.id)
             }
-            if let issue { Text(verbatim: issue).font(.callout) }
+            if let issue { Text(verbatim: issue).font(.astra(.callout)) }
         }
+        .font(.astra(.body))
     }
 
-    private func use(_ target: NativeTarget) {
+    private func use(_ target: NativeTarget) async {
         do {
-            guard let agent = recipients.first(where: { $0.target == target }) else { throw NativeHostError.stale }
-            if addsToDraft, let command = item.commandKey,
-               ComposerChoice.ambiguousCommands(catalog, for: agent).contains(command) {
-                throw ChatFailure.unavailable("Multiple items use this command. Review the duplicate names in Tools.")
-            }
-            if !addsToDraft {
-                issue = workspace.showAgent(target) ? nil : "Couldn’t open this chat. Check its current status and try again."
-                return
-            }
-            guard let invocation = item.composerInvocation else {
-                throw ChatFailure.unavailable("This item has no supported invocation. Review it in Tools.")
-            }
-            try workspace.chat.prepareInvocation(invocation, expected: target)
-            issue = workspace.showAgent(target) ? nil : "Added. Open the selected chat to review its draft."
+            try await workspace.chat.prepareChatAction(target)
+            try openChat(target)
         } catch {
             issue = error.localizedDescription
         }
+    }
+
+    private func openChat(_ target: NativeTarget) throws {
+        guard let agent = recipients.first(where: { $0.target == target }),
+              workspace.chat.canManageQueue(target) else { throw NativeHostError.stale }
+        if addsToDraft, let command = item.commandKey,
+           ComposerChoice.ambiguousCommands(catalog, for: agent).contains(command) {
+            throw ChatFailure.unavailable("Multiple items use this command. Review the duplicate names in Tools.")
+        }
+        if !addsToDraft {
+            issue = workspace.showAgent(target) ? nil : "Couldn’t open this chat. Check its current status and try again."
+            return
+        }
+        guard let invocation = item.composerInvocation else {
+            throw ChatFailure.unavailable("This item has no supported invocation. Review it in Tools.")
+        }
+        try workspace.chat.prepareInvocation(invocation, expected: target)
+        issue = workspace.showAgent(target) ? nil : "Added. Open the selected chat to review its draft."
     }
 }

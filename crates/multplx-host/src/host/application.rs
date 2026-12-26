@@ -88,12 +88,23 @@ impl Caller {
         Ok(())
     }
 
-    fn worker(&self) -> bool {
-        matches!(self, Self::Agent { conversation, .. } if conversation != MAIN)
+    // The Mac and CLI address the selected root. A provider can keep working
+    // after a switch and must always see its own conversation tree.
+    fn session<'a>(&self, state: &'a State) -> Result<&'a str, String> {
+        match self {
+            Self::Agent { conversation, .. } => {
+                state.session_of(conversation).ok_or_else(|| CHANGED.into())
+            }
+            _ => Ok(state.selected_session()),
+        }
     }
 
-    fn can_propose(&self, config: &Configuration, operation: &str) -> bool {
-        !self.worker() || (config.worker_mcp() && operations::registration(operation))
+    fn worker(&self, session: &str) -> bool {
+        matches!(self, Self::Agent { conversation, .. } if conversation != session)
+    }
+
+    fn can_propose(&self, config: &Configuration, session: &str, operation: &str) -> bool {
+        !self.worker(session) || (config.worker_mcp() && operations::registration(operation))
     }
 
     fn authorize(&self, state: &State) -> Result<(), String> {
@@ -107,7 +118,7 @@ impl Caller {
                 {
                     return Err(CHANGED.into());
                 }
-                if self.worker() && !access(WORKERS) {
+                if !current.is_main() && !access(WORKERS) {
                     return Err(FORBIDDEN.into());
                 }
                 Ok(())
@@ -117,8 +128,16 @@ impl Caller {
     }
 }
 
+// Older owner images contain only the original workspace session. Keep
+// direct edits and CLI requests bound even when there is no agent requester.
+fn original_session() -> String {
+    MAIN.into()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Proposal {
+    #[serde(default = "original_session")]
+    session: String,
     id: String,
     caller: Caller,
     operation: String,
@@ -138,6 +157,8 @@ struct Proposal {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
+    #[serde(default = "original_session")]
+    session: String,
     id: String,
     caller: Caller,
     operation: String,
@@ -157,19 +178,56 @@ struct Patch {
     after: Values,
 }
 
+// Old owner images may be opened before the Mac registers its current
+// catalog. Preserve dormant values and audit records without exposing them
+// as writable preferences or reactivating an old pending edit.
+fn retired_preference(key: &str) -> bool {
+    matches!(
+        key,
+        "toolbar.terminal"
+            | "toolbar.browser"
+            | "browser.private_chat_links"
+            | "terminal.text_size"
+    )
+}
+
+fn active_preferences<T>(
+    fields: &std::collections::BTreeMap<String, T>,
+) -> std::collections::BTreeMap<&str, &T> {
+    fields
+        .iter()
+        .filter(|(key, _)| !retired_preference(key))
+        .map(|(key, value)| (key.as_str(), value))
+        .collect()
+}
+
 impl Entry {
     fn undoable(&self, config: &Configuration) -> bool {
         self.patch.as_ref().is_some_and(|patch| {
             patch.before.get(WORKER_MCP) != Some(&Value::Bool(true))
                 && patch.after.iter().all(|(key, value)| {
-                    config.values.get(key) == Some(value)
-                        && config.schema[key].validate(key, &patch.before[key]).is_ok()
+                    !retired_preference(key)
+                        && config.values.get(key) == Some(value)
+                        && config
+                            .schema
+                            .get(key)
+                            .zip(patch.before.get(key))
+                            .is_some_and(|(field, before)| field.validate(key, before).is_ok())
                 })
         })
     }
 }
 
 impl Configuration {
+    // A newly created workspace starts with ordinary worker edits enabled.
+    // Keep the fail-closed defaults for legacy deserialization, missing fields
+    // and explicit access resets. Neither server proposals nor CLI access follow.
+    pub(super) fn new_workspace() -> Self {
+        let mut initial = Self::default();
+        initial.values.insert(WORKERS.into(), json!(true));
+        initial
+    }
+
     // Native controls are absent from the Mac preference registration.
     // Backfill a new control without inferring consent from an older one.
     fn native_controls(&mut self) -> Schema {
@@ -205,6 +263,9 @@ impl Configuration {
         }
         let mut next = self.native_controls();
         for (key, field) in schema {
+            if retired_preference(key) {
+                continue;
+            }
             field.check(key)?;
             let initial = values.get(key).unwrap_or(&field.default);
             field.validate(key, initial)?;
@@ -217,14 +278,15 @@ impl Configuration {
             }
             next.insert(key.clone(), field.clone());
         }
-        self.values.retain(|key, _| next.contains_key(key));
+        self.values
+            .retain(|key, _| next.contains_key(key) || retired_preference(key));
         self.schema = next;
         Ok(())
     }
 
-    fn read(&self, caller: &Caller, state: &State) -> Value {
+    fn read(&self, caller: &Caller, state: &State, session: &str) -> Value {
         let pending = self.pending.iter()
-            .filter(|p| *caller == Caller::App || p.caller == *caller)
+            .filter(|p| p.session == session && (*caller == Caller::App || p.caller == *caller))
             .map(|p| {
                 if *caller != Caller::App {
                     return json!({"id":p.id,"actor":p.caller.name(),"operation":p.operation,"summary":p.summary});
@@ -242,7 +304,7 @@ impl Configuration {
             .history
             .iter()
             .rev()
-            .filter(|e| !caller.worker() || e.caller == *caller)
+            .filter(|e| e.session == session && (!caller.worker(session) || e.caller == *caller))
             .map(|e| {
                 let status = e.status(state);
                 let actor = if *caller == Caller::App {
@@ -261,7 +323,7 @@ impl Configuration {
                 entry
             })
             .collect::<Vec<_>>();
-        let mut view = json!({"revision":self.revision,"values":self.values,"schema":self.schema,"pending":pending,"history":history});
+        let mut view = json!({"revision":self.revision,"values":active_preferences(&self.values),"schema":active_preferences(&self.schema),"pending":pending,"history":history});
         // A large chat catalog may fit discover and read separately.
         if *caller != Caller::App && view.to_string().len() > MAX_INSPECT_BYTES {
             view["schema"] = json!(null);
@@ -276,7 +338,7 @@ impl Configuration {
         Ok(())
     }
 
-    fn patch(&self, request: &Action, caller: &Caller) -> Result<Patch, String> {
+    fn patch(&self, request: &Action, caller: &Caller, session: &str) -> Result<Patch, String> {
         let (revision, after) = match request {
             Action::Set { revision, values } => (*revision, values.clone()),
             Action::Reset { revision, keys } => {
@@ -295,7 +357,10 @@ impl Configuration {
                     .history
                     .iter()
                     .find(|e| {
-                        &e.id == id && e.undoable(self) && (!caller.worker() || e.caller == *caller)
+                        &e.id == id
+                            && e.session == session
+                            && e.undoable(self)
+                            && (!caller.worker(session) || e.caller == *caller)
                     })
                     .ok_or("This change is no longer undoable.")?;
                 (
@@ -318,6 +383,9 @@ impl Configuration {
         }
         let mut before = Values::new();
         for (key, value) in &after {
+            if retired_preference(key) {
+                return Err("This preference is no longer available.".into());
+            }
             let spec = self
                 .schema
                 .get(key)
@@ -339,6 +407,7 @@ impl Configuration {
         request_id: Option<String>,
     ) {
         self.history.push(Entry {
+            session: proposal.session.clone(),
             id: proposal.id.clone(),
             caller: proposal.caller.clone(),
             operation: proposal.operation.clone(),
@@ -348,8 +417,15 @@ impl Configuration {
             patch,
             request_id,
         });
-        if self.history.len() > 64 {
-            self.history.remove(0);
+        if let Some((index, _)) = self
+            .history
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, e)| e.session == proposal.session)
+            .nth(64)
+        {
+            self.history.remove(index);
         }
     }
 
@@ -364,9 +440,9 @@ impl Configuration {
         if cli || workers || proposals {
             for proposal in std::mem::take(&mut self.pending) {
                 if (cli && proposal.caller == Caller::Cli)
-                    || (workers && proposal.caller.worker())
+                    || (workers && proposal.caller.worker(&proposal.session))
                     || (proposals
-                        && proposal.caller.worker()
+                        && proposal.caller.worker(&proposal.session)
                         && operations::registration(&proposal.operation))
                 {
                     self.audit(&proposal, "revoked", None, None);
@@ -466,7 +542,7 @@ impl Host {
         let state = self.store.state();
         caller.authorize(state)?;
         // Revocation also applies before returning any cached tool receipt.
-        if caller.worker() && !state.application.worker_mcp() {
+        if !actor.is_main() && !state.application.worker_mcp() {
             let request: Value = serde_json::from_str(args["request"].as_str().ok_or(FORBIDDEN)?)
                 .map_err(|_| FORBIDDEN)?;
             if request["operation"].as_str().is_some_and(|name| {
@@ -500,6 +576,8 @@ impl Host {
         request: &Action,
     ) -> Result<Outcome, String> {
         caller.authorize(next)?;
+        let state = self.store.state();
+        let session = caller.session(state)?;
         let config = &mut next.application;
         let read = |value: Value| {
             caller.check_size(&value)?;
@@ -507,12 +585,12 @@ impl Host {
         };
         let mut status = "applied";
         match request {
-            Action::Read {} => return read(config.read(caller, self.store.state())),
-            Action::Discover {} => return read(operations::discover(config, caller)),
+            Action::Read {} => return read(config.read(caller, state, session)),
+            Action::Discover {} => return read(operations::discover(config, caller, session)),
             Action::Inspect {
                 operation,
                 arguments,
-            } => return read(self.inspect_application(caller, operation, arguments)?),
+            } => return read(self.inspect_application(caller, session, operation, arguments)?),
             Action::Register { schema, values } if *caller == Caller::App => {
                 config.register(schema, values)?
             }
@@ -523,7 +601,7 @@ impl Host {
                 let index = config
                     .pending
                     .iter()
-                    .position(|p| &p.id == proposal_id)
+                    .position(|p| &p.id == proposal_id && p.session == session)
                     .ok_or(CHANGED)?;
                 let p = config.pending.remove(index);
                 if !allow {
@@ -533,14 +611,18 @@ impl Host {
                     if let Some(reason) = p.blocked {
                         return Err(reason);
                     }
-                    p.caller.authorize(self.store.state())?;
-                    if p.operation != "set" && !p.caller.can_propose(config, &p.operation) {
+                    p.caller.authorize(state)?;
+                    if p.caller.session(state)? != session {
+                        return Err(CHANGED.into());
+                    }
+                    if p.operation != "set" && !p.caller.can_propose(config, session, &p.operation)
+                    {
                         return Err(FORBIDDEN.into());
                     }
                     if p.operation == "set" {
                         let patch = p.preference_patch(config)?;
                         config.apply(&p, patch);
-                    } else if operations::handoff(self.store.state(), &p.operation, &p.arguments)? {
+                    } else if operations::handoff(state, session, &p.operation, &p.arguments)? {
                         config.audit(&p, "handoff", None, None);
                         status = "handoff";
                     } else {
@@ -576,6 +658,7 @@ impl Host {
                     _ => ("set", Values::new()),
                 };
                 let mut p = Proposal {
+                    session: session.into(),
                     id: id.into(),
                     caller: caller.clone(),
                     operation: operation.into(),
@@ -602,7 +685,7 @@ impl Host {
                         nested = Action::untrusted(input)?;
                         &nested
                     };
-                    let change = config.patch(input, caller)?;
+                    let change = config.patch(input, caller, session)?;
                     direct = *caller == Caller::App
                         || (matches!(caller, Caller::Agent { .. })
                             && change.after.keys().all(|key| !config.schema[key].sensitive));
@@ -616,28 +699,28 @@ impl Host {
                     p.arguments = change.after.clone();
                     patch = Some(change);
                 } else {
-                    if !caller.can_propose(config, operation) {
+                    if !caller.can_propose(config, session, operation) {
                         return Err(FORBIDDEN.into());
                     }
-                    if caller.worker() && operation == "add_mcp" {
+                    if caller.worker(session) && operation == "add_mcp" {
                         settings::validate_mcp_edit(args.get("server").ok_or(FORBIDDEN)?)?;
                     }
-                    if !operations::handoff(self.store.state(), operation, &args)? {
-                        let (_, binding, reviewed) = match self.effect("preview", operation, &args)
-                        {
-                            Err(reason)
-                                if matches!(caller, Caller::Agent { .. })
-                                    && operations::lifecycle(operation) =>
-                            {
-                                return read(operations::unavailable(
-                                    self.store.state(),
-                                    operation,
-                                    &args,
-                                    reason,
-                                ));
-                            }
-                            other => other?,
-                        };
+                    if !operations::handoff(state, session, operation, &args)? {
+                        let (_, binding, reviewed) =
+                            match self.effect_for(session, "preview", operation, &args) {
+                                Err(reason)
+                                    if matches!(caller, Caller::Agent { .. })
+                                        && operations::lifecycle(operation) =>
+                                {
+                                    return read(operations::unavailable(
+                                        self.store.state(),
+                                        operation,
+                                        &args,
+                                        reason,
+                                    ));
+                                }
+                                other => other?,
+                            };
                         if json!([args, reviewed]).to_string().len() > 48 * 1024 {
                             return Err("Choose fewer tools in one review.".into());
                         }
@@ -648,7 +731,7 @@ impl Host {
                 }
                 if matches!(request, Action::Preview { .. } | Action::Validate { .. }) {
                     if matches!(operation, "edit_mcp" | "library_edit_local")
-                        || (caller.worker() && operations::registration(operation))
+                        || (caller.worker(session) && operations::registration(operation))
                     {
                         // Proposed paths, endpoints and arguments belong only in
                         // the native review. Return the resolved effect instead.
@@ -668,10 +751,16 @@ impl Host {
                 if direct {
                     config.apply(&p, patch.ok_or(FORBIDDEN)?);
                 } else {
-                    if config.pending.len() >= 12 {
+                    if config
+                        .pending
+                        .iter()
+                        .filter(|p| p.session == session)
+                        .count()
+                        >= 12
+                    {
                         return Err("Review pending application requests first.".into());
                     }
-                    p.capture_review(self.store.state(), Some(now()));
+                    p.capture_review(state, Some(now()));
                     config.pending.push(p);
                     status = "pending";
                 }

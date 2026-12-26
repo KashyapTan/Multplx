@@ -109,15 +109,16 @@ struct CursorTrustView: View {
                                 .accessibilityIdentifier("cursor-trust-approve")
                             Button("Cancel") { self.review = nil }
                         }
-                        .disabled(working || !host.isReady)
+                        .disabled(working || !host.hasLiveSnapshot)
                     } else {
                         Button("Review folder…") { inspect(target) }
-                            .disabled(working || !host.isReady)
+                            .disabled(working || !host.hasLiveSnapshot)
                             .accessibilityIdentifier("cursor-trust-review")
                     }
                     if working { ProgressView().controlSize(.small) }
                     if let notice { Text(verbatim: notice).textSelection(.enabled) }
                 }
+                .font(.astra(.callout))
                 .onChange(of: target) { _, _ in review = nil; notice = nil }
             }
             .accessibilityIdentifier("cursor-workspace-trust")
@@ -131,6 +132,11 @@ struct CursorTrustView: View {
         Task {
             defer { working = false }
             do {
+                guard let reviewed = CursorWorkspaceReview.binding(in: host.snapshot, for: chat),
+                      let current = await host.readySnapshot(for: chat),
+                      reviewed == CursorWorkspaceReview.binding(in: current, for: chat), chat == target else {
+                    throw NativeHostError.stale
+                }
                 let result = try await CursorWorkspaceReview.inspect(host: host, chat: chat)
                 if chat == target { review = result }
             } catch {
@@ -146,6 +152,8 @@ struct CursorTrustView: View {
         Task {
             defer { working = false }
             do {
+                guard await host.readySnapshot(for: reviewed.binding.chat) != nil,
+                      reviewed.binding.chat == target else { throw NativeHostError.stale }
                 try await reviewed.approve(host: host)
                 notice = "Approved for the next turn. Resume saved messages in the conversation when ready."
             } catch {

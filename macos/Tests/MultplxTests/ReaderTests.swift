@@ -20,14 +20,17 @@ extension NativeSessionTests {
     }
 
     @Test func readerWrapsAndScrollsLongTaskQuestions() async throws {
-        let original = try #require(PortfolioSnapshot.preview.attention.first { $0.kind == .question })
-        let question = PortfolioAttention(id: original.id, taskKey: original.taskKey, title: original.title,
-            text: String(repeating: original.text + "\n\n", count: 80), kind: .question,
-            decision: original.decision, url: nil)
+        let worker = ChatFixture.agent("worker", state: "blocked", turn: nil)
+        let question = NativeQuestion(id: "question", target: worker.target, kind: "question",
+                                      text: String(repeating: "Which project should I review?\n\n", count: 80),
+                                      status: "pending")
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([ChatFixture.agent(), worker],
+                                                                           questions: [question]))
         for (width, height, zoom) in [(850.0, 540.0, 1.3), (1430, 890, 1)] {
             let layout = ReaderLayout(viewport: CGSize(width: width, height: height), scale: zoom)
-            let view = HostedView(ReplySheet(item: question) { _, _ in Issue.record("Unexpected reply") }
-                .environment(\.readerLayout, layout), width: layout.size.width, height: layout.size.height)
+            let view = HostedView(AstraScrollView {
+                ChatPromptView(question: question, agent: worker, controller: chat)
+            }.workspaceScale(layout.scale), width: layout.size.width, height: layout.size.height)
             defer { view.close() }
             try await view.wait(for: "long question") { !view.views(NSScrollView.self).isEmpty }
             let scroll = try #require(view.views(NSScrollView.self).first)
@@ -40,8 +43,9 @@ extension NativeSessionTests {
             let answer = try #require(view.views(NSTextField.self).first { $0.isEditable })
             let editFrame = answer.convert(answer.bounds, to: view.host)
             #expect(view.host.bounds.contains(editFrame))
-            #expect(editFrame.maxY < view.host.bounds.maxY - 40)
+            #expect(editFrame.maxY <= view.host.bounds.maxY)
         }
+        #expect(await peer.writes.isEmpty)
     }
 
     @Test func readerUpdatesRetainedHTMLOnlyWhenItsContentChanges() async throws {

@@ -56,7 +56,7 @@ enum AgentFixture {
     #expect(snapshot.tasks.last?.actualModel == nil)
     #expect(snapshot.attention.first?.taskKey == leaf.key)
     #expect(TaskFilter(search: "observed").matches(leaf))
-    #expect(TaskSections(snapshot: snapshot, filter: TaskFilter(), history: true).urgent.map(\.id) == [leaf.key])
+    #expect(TaskBoard(snapshot: snapshot).lanes.first { $0.id == .needsAnswer }?.tasks.map(\.id) == [leaf.key])
 }
 
 @Test func projectionRejectsAmbiguousAuthorityAndHidesSettledOrStaleQuestions() throws {

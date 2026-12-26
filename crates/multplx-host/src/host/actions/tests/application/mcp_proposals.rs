@@ -12,6 +12,57 @@ fn change(host: &mut Host, id: &str, key: &str, enabled: bool) {
 }
 
 #[test]
+fn fresh_access_is_limited_to_ordinary_preferences_and_never_regranted_on_upgrade() {
+    let (_tmp, mut host, main) = fixture();
+    register(&mut host);
+    let values = &read(&mut host)["values"];
+    assert_eq!(values[WORKERS], true);
+    assert_eq!(values[WORKER_MCP], false);
+    assert_eq!(values[crate::application::CLI], false);
+    call(
+        &mut host,
+        &main,
+        "assign",
+        "mx_delegate",
+        json!({"items":[{"id":"reader","name":"Reader","role":"researcher","text":"Read"}]}),
+    );
+    let target = host.store.state().tree.children(&main).unwrap().remove(0);
+    let child = start(&mut host, target);
+    let saved = agent(
+        &mut host,
+        &child,
+        "edit",
+        json!({"action":"set","revision":1,"values":{"chat.text_size":19}}),
+    );
+    assert_eq!(saved["status"], "applied");
+    let request = agent(
+        &mut host,
+        &child,
+        "ask",
+        json!({"action":"set","revision":2,"values":{"notifications.enabled":false}}),
+    );
+    assert_eq!(request["status"], "pending");
+    assert_eq!(read(&mut host)["values"]["notifications.enabled"], true);
+    change(&mut host, "opt-out", WORKERS, false);
+    let mut restored: State = serde_json::from_value(json!(host.store.state())).unwrap();
+    restored.restore_application_reviews();
+    host.store.commit(restored).unwrap();
+    app(
+        &mut host,
+        "upgrade",
+        json!({"action":"register","schema":{},"values":{}}),
+    )
+    .unwrap();
+    assert_eq!(read(&mut host)["values"][WORKERS], false);
+    denied(&mut host, &child, "read", json!({"action":"read"}));
+
+    let mut legacy = json!(host.store.state());
+    legacy.as_object_mut().unwrap().remove("application");
+    let restored: State = serde_json::from_value(legacy).unwrap();
+    assert_eq!(json!(restored.application)["values"][WORKERS], false);
+}
+
+#[test]
 fn upgraded_worker_preferences_do_not_grant_server_authority() {
     let (_tmp, mut host, _main) = fixture();
     register(&mut host);
@@ -58,7 +109,8 @@ fn worker_registration_is_an_opt_in_review_not_an_inventory_or_activation_grant(
     let child = start(&mut host, target);
     let server = json!({"name":"notebook","targets":["codex"],"transport":"http","url":"https://example.org/service"});
     let request = json!({"action":"invoke","operation":"add_mcp","arguments":{"server":server}});
-    let grant = json!({"action":"set","revision":1,"values":{(WORKER_MCP):true}});
+    change(&mut host, "opt-out", WORKERS, false);
+    let grant = json!({"action":"set","revision":2,"values":{(WORKER_MCP):true}});
     assert!(app(&mut host, "premature", grant).is_err());
     change(&mut host, "preferences", WORKERS, true);
     denied(&mut host, &child, "without-grant", request.clone());
@@ -66,7 +118,7 @@ fn worker_registration_is_an_opt_in_review_not_an_inventory_or_activation_grant(
         &mut host,
         &child,
         "self-grant",
-        json!({"action":"set","revision":2,"values":{(WORKER_MCP):true}}),
+        json!({"action":"set","revision":3,"values":{(WORKER_MCP):true}}),
     );
     change(&mut host, "grant", WORKER_MCP, true);
     let view = agent(

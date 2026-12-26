@@ -1,67 +1,54 @@
 import SwiftUI
 
-struct LibraryFilterMenu: View {
+struct LibraryFilterMenu<Scope: View>: View {
     @Bindable var model: LibraryModel
+    let spaceBelow: CGFloat
+    @ViewBuilder let scope: () -> Scope
 
     var body: some View {
-        let types = model.index.types
-        let title = filterLabel
-        Menu {
-            Menu("Provider") {
-                Picker("Provider", selection: $model.filters.provider) {
-                    Text("All providers").tag("")
-                    ForEach(LibraryAudience.providers, id: \.self) { Text(LibraryAudience.label($0)).tag($0) }
-                }.pickerStyle(.inline)
+        let filters = model.filters
+        let providers = Set(LibraryAudience.providers + model.index.sources + [model.source, filters.provider])
+        let types = Set(model.index.types + ["Skill", "MCP", filters.type])
+        ToolFilterButton(count: filters.count + (model.source.isEmpty ? 0 : 1), spaceBelow: spaceBelow) {
+            model.filters = LibraryFilters()
+            model.source = ""
+        } content: {
+            ToolFilterGroup("Type") {
+                ForEach(types.filter { !$0.isEmpty }.sorted(), id: \.self) { type in
+                    ToolFilterChip(type, selected: filters.type == type) {
+                        model.filters.type = filters.type == type ? "" : type
+                    }
+                }
+            }
+            ToolFilterGroup("Provider") {
+                ForEach(providers.filter { !$0.isEmpty }.sorted(), id: \.self) { provider in
+                    let selected = model.source == provider || filters.provider == provider
+                    ToolFilterChip(LibraryAudience.label(provider), selected: selected,
+                                   product: ProviderProduct(source: provider)) {
+                        model.filters.provider = ""
+                        model.source = selected ? "" : provider
+                    }
+                }
             }
             options("Source", selection: $model.filters.origin)
-            Menu("Type") {
-                Picker("Type", selection: $model.filters.type) {
-                    Text("All types").tag("")
-                    ForEach(types, id: \.self) { Text($0).tag($0) }
-                    if !model.filters.type.isEmpty && !types.contains(model.filters.type) {
-                        Text(model.filters.type).tag(model.filters.type)
-                    }
-                }.pickerStyle(.inline)
-            }
-            options("Activation", selection: $model.filters.activation)
+            options("Status", selection: $model.filters.activation)
+            scope()
             options("Authentication", selection: $model.filters.authentication)
             options("Compatibility", selection: $model.filters.compatibility)
-            Divider()
-            Button("Reset filters") { model.filters = LibraryFilters(); model.source = "" }
-        } label: {
-            Text(verbatim: title)
-                .lineLimit(1)
-                .accessibilityIdentifier("library-filters")
         }
-        // Reserve the same space as the selection changes. The native button
-        // exposes its full title to VoiceOver even when the label truncates.
-        .menuStyle(.borderlessButton).lineLimit(1)
-        .padding(.horizontal, 2) // Keep the native menu bezel inside the reserved space.
-        .frame(minWidth: 72, maxWidth: 124).layoutPriority(1)
         .accessibilityIdentifier("library-filters")
-        .help(Text(verbatim: title))
-    }
-
-    private var filterLabel: String {
-        let filters = model.filters
-        var names = [String]()
-        if !filters.provider.isEmpty { names.append(LibraryAudience.label(filters.provider)) }
-        if let origin = filters.origin { names.append(origin.rawValue) }
-        if !filters.type.isEmpty { names.append(filters.type) }
-        if let activation = filters.activation { names.append(activation.rawValue) }
-        if let authentication = filters.authentication { names.append(authentication.rawValue) }
-        if let compatibility = filters.compatibility { names.append(compatibility.rawValue) }
-        return names.isEmpty ? "Filters" : names.joined(separator: ", ")
+        .frame(width: 120, alignment: .leading)
     }
 
     private func options<Value: CaseIterable & Hashable & RawRepresentable>(
         _ title: String, selection: Binding<Value?>
     ) -> some View where Value.RawValue == String {
-        Menu(title) {
-            Picker(title, selection: selection) {
-                Text("All").tag(Value?.none)
-                ForEach(Array(Value.allCases), id: \.self) { Text($0.rawValue).tag(Optional($0)) }
-            }.pickerStyle(.inline)
+        ToolFilterGroup(title) {
+            ForEach(Array(Value.allCases), id: \.self) { option in
+                ToolFilterChip(option.rawValue, selected: selection.wrappedValue == option) {
+                    selection.wrappedValue = selection.wrappedValue == option ? nil : option
+                }
+            }
         }
     }
 }
@@ -92,7 +79,8 @@ struct LibraryRecipient: View {
                     Text("Saved chat outside current access").tag(Optional(id))
                 }
             }
-            .accessibilityIdentifier("library-conversation-" + item.name)
+            .font(SettingsLayout.secondaryFont)
+            .accessibilityIdentifier("library-conversation-" + model.index.controlIdentity(item, projectID: model.projectID).suffix)
             .help("Limit the assignment to one agent conversation within its destination, role and project.")
         }
     }

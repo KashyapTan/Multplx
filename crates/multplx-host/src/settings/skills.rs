@@ -39,7 +39,12 @@ fn display(value: &str) -> bool {
         && !library::skills::sensitive(value)
 }
 
-pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Value, String> {
+pub(super) fn list(
+    root: &Path,
+    home: &Path,
+    projects: &[PathBuf],
+    main: &str,
+) -> Result<Value, String> {
     let mut catalog = catalog(root, home, projects)?;
     library::skills::apply_legacy_policy(root, &mut catalog.skills, None, None);
     copies::identify(home, &mut catalog.skills);
@@ -79,7 +84,7 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
     if !catalog.warnings.is_empty() {
         catalog.warnings = vec!["Some skills could not be read safely.".into()];
     }
-    catalog.notice = "Use in main chat adds instructions to a draft. Bundled helpers use a temporary folder and the provider’s normal permissions. Manage those copies in Skills and MCP.";
+    catalog.notice = "Changes apply on the next launch. Project skills apply only to their checkout. Provider discovery is independent of these switches.";
     let mut result = serde_json::to_value(catalog).map_err(|_| ENCODE)?;
     let rows = match library::skill_rows(root, projects) {
         Ok(rows) => rows,
@@ -100,7 +105,7 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
             .and_then(|name| name.to_str())
             .filter(|name| display(name));
         let invocation = (row.enabled
-            && row.conversation_id.as_deref().is_none_or(|id| id == "main")
+            && row.conversation_id.as_deref().is_none_or(|id| id == main)
             && row.project.is_none()
             && row.roles.iter().any(|role| role == "orchestrator"))
         .then(|| library::skills::invocation(&row.id, &row.revision, &row.name));
@@ -112,6 +117,27 @@ pub(super) fn list(root: &Path, home: &Path, projects: &[PathBuf]) -> Result<Val
         }));
     }
     Ok(result)
+}
+
+pub(super) fn view(
+    root: &Path,
+    home: &Path,
+    projects: &[PathBuf],
+    id: &str,
+    revision: Option<&str>,
+) -> Result<Value, String> {
+    let mut catalog = catalog(root, home, projects)?;
+    library::skills::apply_legacy_policy(root, &mut catalog.skills, None, None);
+    copies::identify(home, &mut catalog.skills);
+    let row = catalog
+        .skills
+        .iter()
+        .find(|row| row.available && row.id == id && row.revision.as_deref() == revision)
+        .ok_or(UNAVAILABLE)?;
+    if row.source == "custom" {
+        return copies::preview(home, row);
+    }
+    library::skills::preview_folder(row.path.parent().ok_or(UNAVAILABLE)?)
 }
 
 pub(super) fn import(root: &Path, home: &Path, path: &Path) -> Result<Value, String> {

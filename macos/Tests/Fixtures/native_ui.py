@@ -16,8 +16,8 @@ import subprocess
 import sys
 import time
 
-CASES = {"enterprise", "start", "projects", "signed-out", "conflict", "settings", "library", "compatibility", "startup",
-         "bulk-skills"}
+CASES = {"routing", "providers", "github", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
+         "library", "compatibility", "startup", "bulk-skills", "preferences"}
 FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
          "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
@@ -36,12 +36,12 @@ def settings_inputs(root):
         (path / "notes.txt").write_text(text)
     exports = root / "exports"
     exports.mkdir()
-    header = "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost"
+    header = "Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost,Currency"
     for name, total in [("mismatch", 99), ("dashboard", 36000)]:
         rows = []
         for age, model in [(1, "fixture"), (13, "previous")]:
             date = (datetime.now(timezone.utc) - timedelta(days=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            rows.append(f"{date},{model},1000,20000,10000,5000,{total},$0.35")
+            rows.append(f"{date},{model},1000,20000,10000,5000,{total},$0.35,USD")
         (exports / (name + ".csv")).write_text("\n".join([header, *rows, ""]))
     (root / "commands").mkdir()
     script = root / "commands/inert-server"
@@ -132,10 +132,37 @@ for line in sys.stdin:
     server.chmod(0o700)
 
 
+def assignments(port):
+    # The controlled model translates ordinary chat requests into mx_delegate.
+    # Keep the worker text separate from the user request to verify delivery scope.
+    scripts = {}
+
+    def add(name, request, text, role="researcher", project=None):
+        item = dict(id=name.lower(), name=name, role=role, text=text)
+        if project:
+            item["project_id"] = {"name": project}
+        scripts[f"Ask {name} to {request}."] = [item]
+
+    for name in ("Writer", "Observer"):
+        add(name, "wait for instructions", "wait")
+    add("Researcher", "ask about the release date", "question")
+    add("Researcher", "report progress and ask about the release date", "progress-then-question")
+    add("Writer", "review the original", "original")
+    add("Writer", "write a memo", "private note")
+    add("Lead", "coordinate a review", "coordinate a review", "coordinator")
+    add("Writer", "review the document", "review the document")
+    if port is not None:
+        add("Writer", "review the local preview", f"fixture project http://127.0.0.1:{port}/")
+    for name in ("First", "Second"):
+        add(name, "check store-web permissions", "permission", "implementer", "store-web")
+    return scripts
+
+
 class Fixture:
     def __init__(self, base, peer):
         self.base = base
         self.peer = peer
+        self.port = None
         self.token = secrets.token_hex(32)
         self.roots = set()
         self.files = {}
@@ -162,8 +189,32 @@ class Fixture:
             script.chmod(0o700)
         for name in (".zshrc", ".zprofile", ".bash_profile"):
             (root / "user" / name).write_text('echo startup >> "$HOME/forbidden"\n')
-        if profile in ("signed-out", "enterprise"):
+        if profile in ("signed-out", "enterprise", "preferences"):
             (controls / profile).touch()
+        if profile in ("start", "projects", "preferences"):
+            (controls / "delegations").write_text(json.dumps(assignments(self.port)))
+        if profile == "routing":
+            # The peer proposes one task and omits all model fields. The
+            # host must use the user's direction or request a choice.
+            (controls / "preferences").touch(mode=0o600, exist_ok=False)
+            (controls / "delegations").write_text(json.dumps({
+                "Use Codex for compact for task A.": [
+                    {"id": "a", "name": "Task A", "role": "researcher", "text": "Investigate A"}
+                ]
+            }))
+        if profile == "providers":
+            # Only this case opts in to account previews for all three pinned peers.
+            # Copy the executables before creating any discovery markers.
+            for name in ("claude", "cursor-agent"):
+                source = self.peer.with_name(name)
+                if source.is_symlink() or not source.is_file() or not os.access(source, os.X_OK):
+                    raise ValueError("Missing controlled provider peer")
+                shutil.copyfile(source, controls / name)
+                (controls / name).chmod(0o700)
+            for name in ("codex", "claude", "cursor"):
+                (controls / ("discover-" + name)).touch(mode=0o600, exist_ok=False)
+        if profile == "github":
+            (controls / "discover-github").touch(mode=0o600, exist_ok=False)
         if profile == "conflict":
             # An unrelated file at the proposed root is never available for initialization.
             (root / "Workspace").write_text("Unrelated data.\n")
@@ -299,22 +350,6 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(3)
 
-    def do_GET(self):
-        # Two static, self-contained browser pages. Never expose fixture files.
-        pages = {
-            "/": b"<title>First</title><h1>First preview</h1><a href='/two'>Next page</a>",
-            "/two": b"<title>Second</title><h1>Second preview</h1><a href='multplx://stop'>Blocked link</a>",
-        }
-        if self.path not in pages:
-            self.send_error(404)
-            return
-        body = pages[self.path]
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def do_POST(self):
         try:
             body = json.dumps(self.server.fixture.request(self.path)).encode()
@@ -332,6 +367,7 @@ def serve(base, peer):
     owner = os.getppid()
     fixture = Fixture(base, peer)
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        fixture.port = server.server_port
         server.fixture = fixture
         server.timeout = 0.25
         (base / "token").write_text(fixture.token)

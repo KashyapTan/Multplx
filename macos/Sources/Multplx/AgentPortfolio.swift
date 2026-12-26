@@ -139,6 +139,11 @@ extension PortfolioSnapshot {
         let fresh = PortfolioFreshness(status: partial ? "unavailable" : "fresh", partial: partial,
             reasons: partial ? ["Workspace ownership is unverified."] : [], ageSeconds: max(0, -observed.timeIntervalSinceNow))
         let questions = Dictionary(grouping: native.questions.filter { $0.kind == "question" }, by: \.target.conversationID)
+        // Permission prompts use their own decision protocol. Never put one
+        // into the answerable question list or route it to the reply editor.
+        let approvals = Set(native.questions.filter {
+            $0.kind == "permission" && $0.status == "pending" && !$0.id.isEmpty
+        }.map(\.target))
         let evidence = Dictionary(grouping: native.evidence, by: \.target?.conversationID)
         var tasks = [PortfolioTask]()
         var attention = [PortfolioAttention]()
@@ -228,7 +233,9 @@ extension PortfolioSnapshot {
                 observationQuality: live ? "current" : "historical", completionKind: nil, dependencies: [],
                 sessions: sessions, deliveryCommit: nil, deliveryStatus: nil, recordedPRURL: nil,
                 attemptGeneration: Int(exactly: target.generation), harness: ChatHarness(rawValue: agent.provider),
-                nativeAgent: agent, parentKey: parentKey))
+                nativeAgent: agent, parentKey: parentKey,
+                needsApproval: !history && agent.state != "cancelled"
+                    && (approvals.contains(target) || agent.pendingApplicationApproval == true)))
         }
 
         self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,

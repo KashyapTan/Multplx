@@ -38,6 +38,21 @@ struct ProjectRegistration: Encodable, Sendable {
             }
         }
 
+        var destructive: Bool {
+            switch self {
+            case .delete, .remove, .clearAuthor: true
+            default: false
+            }
+        }
+
+        var initialInput: String {
+            switch self {
+            case .rename(let group): group.name
+            case .alias(let project): project.name
+            default: ""
+            }
+        }
+
         var pathEntry: Bool {
             switch self {
             case .register, .locate: true
@@ -73,22 +88,40 @@ struct ProjectRegistration: Encodable, Sendable {
     private(set) var error: String?
     private(set) var notice: String?
     private(set) var edit: Edit?
+    private(set) var inspectedID: String?
+    var showingDetails: Bool { inspectedID != nil || edit != nil }
+    var inspected: NativeProject? { catalog?.projects.first { $0.id == inspectedID } }
+
+    func inspect(_ project: NativeProject) {
+        guard !showingDetails, catalog?.projects.contains(project) == true else { return }
+        inspectedID = project.id
+        begin(nil)
+    }
+
+    func closeLayer() {
+        guard !busy else { return }
+        if edit != nil { begin(nil) }
+        else { inspectedID = nil }
+    }
+
     var input = ""
     var email = ""
-    var groupsExpanded = false {
-        didSet { if !groupsExpanded { selection = nil } }
-    }
-    var selection: String?
-    var search = ""
+    var search = "" { didSet { filteredCollapsed.removeAll() } }
+    var filter = ProjectDirectory.Filter.all { didSet { filteredCollapsed.removeAll() } }
+    // Unrelated activity also publishes host snapshots. Reuse the last
+    // grouping and sort when the actual project inputs are unchanged.
+    @ObservationIgnored private var cachedDirectory: (projects: [NativeProject], groups: [NativeProjectGroup],
+                                                       selectedID: String?, search: String, filter: ProjectDirectory.Filter,
+                                                       value: ProjectDirectory)?
+    private var collapsed = Set<String?>()
+    private var filteredCollapsed = Set<String?>()
 
     init(environment _: [String: String] = [:]) {}
 
     var catalog: NativeHostSnapshot? { host?.snapshot }
     var groups: [NativeProjectGroup] { catalog?.groups ?? [] }
-    var selected: NativeProjectGroup? { groups.first { $0.id == selection } }
-    var target: NativeTarget? {
-        !requiresRefresh && host?.isReady == true ? displayedTarget : nil
-    }
+    var target: NativeTarget? { host?.isReady == true ? availableTarget : nil }
+    var availableTarget: NativeTarget? { requiresRefresh ? nil : displayedTarget }
     private var displayedTarget: NativeTarget? {
         guard host?.hasLiveSnapshot == true, let main = catalog?.main, !main.archived else { return nil }
         return main.target
@@ -99,16 +132,31 @@ struct ProjectRegistration: Encodable, Sendable {
         return host.problem?.message ?? (displayedTarget == nil ? "Projects are read-only until the workspace reconnects." : nil)
     }
 
-    var visibleProjects: [NativeProject] {
-        let members = Set(selected?.projectIDs ?? [])
-        return (catalog?.projects ?? []).filter { project in
-            search.isEmpty || project.id == search || [project.name, project.path].contains { $0.localizedCaseInsensitiveContains(search) }
-        }.sorted { first, second in
-            if members.contains(first.id) != members.contains(second.id) { return members.contains(first.id) }
-            let order = first.name.localizedStandardCompare(second.name)
-            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+    var directory: ProjectDirectory {
+        let projects = catalog?.projects ?? []
+        let selected = catalog?.main?.projectID
+        if let cache = cachedDirectory, cache.search == search, cache.filter == filter,
+           cache.selectedID == selected, cache.projects == projects, cache.groups == groups {
+            return cache.value
         }
+        let directory = ProjectDirectory(projects: projects, groups: groups, selectedID: selected,
+                                         search: search, filter: filter)
+        cachedDirectory = (projects, groups, selected, search, filter, directory)
+        return directory
     }
+
+    var filtering: Bool { filter != .all || !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    func isCollapsed(_ id: String?) -> Bool {
+        (filtering ? filteredCollapsed : collapsed).contains(id)
+    }
+
+    func toggle(_ id: String?) {
+        if filtering { filteredCollapsed.formSymmetricDifference([id]) }
+        else { collapsed.formSymmetricDifference([id]) }
+    }
+
+    var hasDraft: Bool { edit != nil && (input != edit?.initialInput || !email.isEmpty) }
 
     func checkoutName(_ project: NativeProject) -> String {
         project.label(in: catalog?.projects ?? [])
@@ -119,7 +167,10 @@ struct ProjectRegistration: Encodable, Sendable {
         if next !== self.host {
             self.host = next
             requiresRefresh = false
-            groupsExpanded = false
+            inspectedID = nil
+            cachedDirectory = nil
+            collapsed.removeAll()
+            filter = .all
             search = ""
             begin(nil)
         }
@@ -133,22 +184,17 @@ struct ProjectRegistration: Encodable, Sendable {
         guard host === self.host else { return }
         guard host.isReady else { return }
         requiresRefresh = false
-        if selected == nil { selection = nil }
         error = nil
         notice = nil
     }
 
     func begin(_ edit: Edit?) {
         self.edit = edit
-        editTarget = edit == nil ? nil : target
+        editTarget = edit == nil ? nil : availableTarget
         error = nil
         notice = nil
         email = ""
-        switch edit {
-        case .rename(let group): input = group.name
-        case .alias(let project): input = project.name
-        default: input = ""
-        }
+        input = edit?.initialInput ?? ""
     }
 
     // A pending confirmation stays bound to the exact group, member, and
@@ -170,13 +216,13 @@ struct ProjectRegistration: Encodable, Sendable {
             error = "The project or group changed. Cancel and review the latest details before continuing."
             return
         }
-        editTarget = target
+        editTarget = availableTarget
         error = nil
     }
 
     func submit() async {
         guard !busy, !requiresRefresh, let edit else { return }
-        guard let target = editTarget, target == self.target, !needsReview else {
+        guard let target = editTarget, target == availableTarget, !needsReview else {
             error = "The workspace changed. Review your edit before continuing."
             return
         }
@@ -215,29 +261,38 @@ struct ProjectRegistration: Encodable, Sendable {
     }
 
     func use(_ project: NativeProject, target: NativeTarget, review: Bool = false) async {
-        guard edit == nil, catalog?.projects.contains(project) == true else { error = NativeHostError.stale.message; return }
         await perform(review ? "review_project" : "select_project",
-                      ProjectAction(target: target, projectID: project.id), target: target)
+                      ProjectAction(target: target, projectID: project.id), target: target) {
+            self.edit == nil && self.catalog?.projects.contains(project) == true
+        }
     }
 
     func membership(_ group: NativeProjectGroup, _ project: NativeProject, member: Bool, target: NativeTarget) async {
-        guard edit == (member ? nil : .remove(group, project)),
-              selected == group, catalog?.projects.contains(project) == true,
-              group.projectIDs.contains(project.id) != member else { error = NativeHostError.stale.message; return }
         await perform("set_group_member",
-                      Membership(target: target, groupID: group.id, projectID: project.id, member: member), target: target)
+                      Membership(target: target, groupID: group.id, projectID: project.id, member: member), target: target) {
+            self.edit == (member ? nil : .remove(group, project)) && self.groups.contains(group)
+                && self.catalog?.projects.contains(project) == true && group.projectIDs.contains(project.id) != member
+        }
     }
 
-    private func perform<Payload: Encodable & Sendable>(_ operation: String, _ payload: Payload, target: NativeTarget) async {
+    private func perform<Payload: Encodable & Sendable>(_ operation: String, _ payload: Payload, target: NativeTarget,
+                                                      valid: () -> Bool = { true }) async {
         guard !busy else { return }
-        guard let host, self.target == target else { error = NativeHostError.stale.message; return }
+        guard let host, availableTarget == target, valid() else { error = NativeHostError.stale.message; return }
         busy = true
         error = nil
         notice = nil
         defer { busy = false }
         let submitted = edit
         let previousSearch = search
-        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = (input, email)
+        let ready = await host.readySnapshot(for: target)
+        guard host === self.host else { return }
+        guard ready != nil, self.target == target, edit == submitted, draft == (input, email),
+              !needsReview, valid() else {
+            error = "Projects changed. Review the latest details and try again."
+            return
+        }
         do {
             let receipt: NativeReceipt = try await host.request(operation, payload)
             guard host === self.host else { return }
@@ -251,9 +306,11 @@ struct ProjectRegistration: Encodable, Sendable {
             case .register: if search == previousSearch { search = "" }
             case .author: notice = "Commit author saved for future implementation tasks."
             case .clearAuthor: notice = "Commit author override cleared for future implementation tasks."
-            case .create: selection = groups.first { $0.name == name }?.id
-            case .rename(let group): selection = group.id
-            case .delete: selection = nil
+            case .create:
+                if filtering { notice = "Group created. Clear filters to see all groups." }
+            case .delete(let group):
+                collapsed.remove(group.id)
+                if filter == .group(group.id) { filter = .all }
             default: break
             }
             if operation == "review_project" { notice = receipt.message }

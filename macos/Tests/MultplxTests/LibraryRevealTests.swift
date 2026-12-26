@@ -76,6 +76,11 @@ extension ExtensionSettingsTests {
         // Both queries match the target. A late reveal must not move the
         // broader search away from its first page even though the ID exists.
         let match = try #require(model.nativeMatch(for: file))
+        // Return to the file view before requesting the same provider again.
+        // An unchanged query and filters intentionally reuse the existing results.
+        model.filters = LibraryFilters(origin: .files)
+        await model.waitForResults()
+        try #require(model.pageItems.first?.id == file.id)
         model.reveal(match)
         try #require(model.searching)
         model.query = "project"

@@ -90,12 +90,20 @@ enum OrbitCatalog {
     private static let miniatures = load("Miniatures")
     private static let turntable = load("Turntable")
 
-    private static func resource(_ name: String, extension ext: String) -> URL? {
+    static func resource(_ name: String, extension ext: String) -> URL? {
         let path = "NativeKit/Cosmos/" + name
         if let url = Bundle.main.url(forResource: path, withExtension: ext) { return url }
         // A packaged app copies NativeKit directly and has no SwiftPM module bundle.
         guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
         return Bundle.module.url(forResource: path, withExtension: ext)
+    }
+
+    /// Both palettes start from a render of the same time-zero particles.
+    /// Keep the initial graph available before Metal loads and without a GPU.
+    @MainActor static func restingTurn(dark: Bool) -> OrbitTurn.Frame? {
+        guard let image = OrbitAccretion.restingFrame(dark: dark) else { return nil }
+        let pose = OrbitTurn().pose(radius: 20, scale: 2, dark: dark)
+        return OrbitTurn.Frame(pose: pose, image: image)
     }
 
     // The Nebula sprite is 8r × 4r. Static storage keeps the set of decoded
@@ -168,11 +176,16 @@ struct OrbitAvatar: View {
     let index: Int
     let size: CGFloat
     var angle = 0
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
-            if let image = OrbitCatalog.image(index: index, angle: angle, large: size > 48) {
-                Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high)
+            if index == 0, let turn = OrbitCatalog.restingTurn(dark: scheme == .dark) {
+                // The same particle field as Home, without a separate clock.
+                Image(decorative: turn.image, scale: 1).resizable().interpolation(.high).scaledToFit()
+            } else if let image = OrbitCatalog.image(index: index, angle: angle, large: size > 48) {
+                let art = Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high)
+                if scheme == .light { art.colorInvert() } else { art }
             } else {
                 Image(systemName: "sparkles").resizable().scaledToFit()
             }

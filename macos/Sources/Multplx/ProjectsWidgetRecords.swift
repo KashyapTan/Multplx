@@ -34,16 +34,16 @@ struct WidgetRecordRow: View {
                     Text(verbatim: title).fontWeight(.medium).lineLimit(1).fixedSize()
                     if let badge {
                         Spacer(minLength: 0)
-                        Text(verbatim: badge).font(.caption.weight(.medium)).fixedSize()
+                        Text(verbatim: badge).font(.astra(.caption, weight: .medium)).fixedSize()
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: title).fontWeight(.medium).lineLimit(2)
-                    if let badge { Text(verbatim: badge).font(.caption.weight(.medium)) }
+                    if let badge { Text(verbatim: badge).font(.astra(.caption, weight: .medium)) }
                 }
             }
-            if !subtitle.isEmpty { Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-            if let extra { Text(verbatim: extra).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            if !subtitle.isEmpty { Text(verbatim: subtitle).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(2) }
+            if let extra { Text(verbatim: extra).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(2) }
         }
         .multilineTextAlignment(.leading)
         .padding(.vertical, 4)
@@ -62,7 +62,7 @@ struct WidgetRecordInspector<Content: View>: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(verbatim: title).font(.astra(.headline)).accessibilityAddTraits(.isHeader)
                 pathButton
                 Spacer(minLength: 0)
                 WorkspaceToolbarButton(symbol: "x", label: "Close \(title)", action: close)

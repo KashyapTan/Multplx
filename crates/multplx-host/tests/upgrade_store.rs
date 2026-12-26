@@ -81,11 +81,22 @@ fn recheck_cannot_duplicate_an_interrupt_or_consume_a_held_item_after_restart() 
     let steer = send("c", Mode::Steer, true);
     assert!(matches!(
         queue.apply("c", steer.clone()).unwrap(),
+        Some(QueueEffect::Steer { .. })
+    ));
+    assert!(matches!(
+        queue
+            .apply(
+                "stop",
+                QueueCommand::Stop {
+                    turn_id: Some("exact-turn".into())
+                }
+            )
+            .unwrap(),
         Some(QueueEffect::Interrupt { .. })
     ));
     let items = queue.items();
-    assert_eq!(items.len(), 2);
-    assert!(items[1].held);
+    assert_eq!(items.len(), 1);
+    assert!(items[0].held);
     state.agent.target.session_id = Some("exact-session".into());
     state.agent.target.turn_id = Some("exact-turn".into());
     state.agent.state = queue.state().into();

@@ -183,6 +183,30 @@ fn bundle(copy: &Copy, path: &Path, adjacent: &[u8; 32]) -> Result<Option<librar
     }
 }
 
+/// A single-file import never confers authority to inspect files someone
+/// added beside it later. Recheck the receipt around the pinned read.
+pub(super) fn preview(home: &Path, row: &Skill) -> Result<Value, String> {
+    let parent = directory(&home.join("config/skills"), false).map_err(|_| STALE)?;
+    let records = directory(&home.join(RECORDS), false).map_err(|_| STALE)?;
+    let copy = Copy::at(&parent, &row.name, &row.name).map_err(|_| STALE)?;
+    if Some(copy.revision(row.enabled)) != row.revision {
+        return Err(STALE.into());
+    }
+    let adjacent = copy.verify(&records).map_err(|_| STALE)?;
+    if adjacent == <[u8; 32]>::from(Sha256::digest([])) {
+        return library::skills::preview_document(&copy.text);
+    }
+    let candidate = library::skills::inspect_at(row.path.parent().ok_or(STALE)?, &copy.dir);
+    copy.verify(&records).map_err(|_| STALE)?;
+    let Some(library::Payload::Skill(skill)) = candidate.payload else {
+        return Err(STALE.into());
+    };
+    if skill.document.as_ref().or(skill.preview_document.as_ref()) != Some(&copy.text) {
+        return Err(STALE.into());
+    }
+    skill.preview()
+}
+
 pub(super) fn verified_bundle(home: &Path, row: &Skill) -> Result<Option<library::Skill>, String> {
     let parent = directory(&home.join("config/skills"), false).map_err(|_| STALE)?;
     let records = directory(&home.join(RECORDS), false).map_err(|_| STALE)?;

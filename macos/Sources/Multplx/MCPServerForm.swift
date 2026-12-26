@@ -27,10 +27,10 @@ struct MCPServerForm: View {
                     command
                 }
                 Text("Settings are saved on disk. Never enter secrets here.")
-                    .font(.system(size: 13)).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(size: 13)).foregroundStyle(AstraStyle.muted)
             }
             if draft.usesLibrary { library } else { profiles }
-        }.autocorrectionDisabled()
+        }.font(SettingsLayout.rowFont).autocorrectionDisabled()
         .onDisappear {
             let previous = panel
             panel = nil
@@ -54,16 +54,16 @@ struct MCPServerForm: View {
                 .disabled(draft.editing != nil && !draft.enableLocal)
                 .toggleStyle(.checkbox).accessibilityIdentifier("mcp-autostart")
             Text("Leave off to start on demand. Agents need Full Access. Provider and organization rules still apply.")
-                .font(.callout).foregroundStyle(AstraStyle.muted)
+                .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
         }.padding(16).astraCard()
     }
 
     private var profiles: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Providers · This workspace only").fontWeight(.medium)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), alignment: .leading)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), alignment: .leading)], spacing: 10) {
                 ForEach(ChatHarness.allCases) { provider in
-                    Toggle(provider.displayName, isOn: Binding(get: {
+                    Toggle(isOn: Binding(get: {
                         draft.targets.contains(provider)
                     }, set: { include in
                         if include { draft.targets.insert(provider) }
@@ -71,12 +71,18 @@ struct MCPServerForm: View {
                             draft.targets.remove(provider)
                             if provider == .codex { draft.enableCodex = false }
                         }
-                    })).toggleStyle(.checkbox)
+                    })) {
+                        HStack(spacing: 6) {
+                            ProviderMark(provider: provider, size: 12)
+                            Text(provider.displayName)
+                        }
+                    }.toggleStyle(.checkbox)
+                    .accessibilityLabel(provider.displayName)
                 }
             }
             if draft.editing != nil && (draft.targets.contains(.codex) || draft.editing?.codexEnabled == true) {
                 Text("Saving turns off this server for new Codex sessions. Enable it separately after review.")
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
             } else if draft.targets.contains(.codex) {
                 Divider()
                 Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
@@ -84,7 +90,7 @@ struct MCPServerForm: View {
                 Text(draft.remote
                      ? "If enabled, Codex can contact the server and send it data when using tools."
                      : "If enabled, Codex can run this program with your account’s access.")
-                    .font(.callout).foregroundStyle(AstraStyle.muted)
+                    .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
             }
             MCPConfigurationNote(draft: draft)
         }.padding(16).astraCard()
@@ -158,7 +164,7 @@ struct MCPConfigurationNote: View {
         let names = draft.providers.filter { $0 != .codex }.map(\.displayName)
         if !names.isEmpty {
             Text("For \(names.formatted()), Multplx saves settings without starting the server.")
-                .font(.callout).foregroundStyle(AstraStyle.muted)
+                .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
         }
     }
 }
@@ -185,7 +191,7 @@ private struct MCPLiteralInput: View {
                 Spacer()
                 AstraIconButton("Edit \(title.lowercased())", icon: "pencil") { editing = true }
                 AstraIconButton("Clear \(title.lowercased())", icon: "circle-x") { value = "" }
-            }.padding(.horizontal, 10).frame(height: 38).astraCard(radius: 9)
+            }.padding(.horizontal, 10).frame(minHeight: 38).astraCard(radius: 9)
         } else {
             TextField(prompt, text: $value).focused($focused).astraField().accessibilityLabel(title)
                 .onAppear { if editing { focused = true } }

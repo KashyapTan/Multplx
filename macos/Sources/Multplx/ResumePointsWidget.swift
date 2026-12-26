@@ -28,7 +28,7 @@ import SwiftUI
                         ForEach(points, id: \.1.id) { agent, point in
                             let available = agent.target.ownerID == state.ownerID && point.recordedTab(in: agent) != nil
                             let project = agent.projectID.map(state.decisionProjectLabel)
-                            let tab = point.tab
+                            let tab = point.destinationTab?.rawValue ?? "Unavailable"
                             let place = project.map { "\(tab) tab in \($0)" } ?? "\(tab) tab"
                             Button { open(agent.target, point) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -40,14 +40,14 @@ import SwiftUI
                                     Text(verbatim: place).lineLimit(2)
                                     if !context.compact || points.count == 1 {
                                         Text(point.date.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.astra(.caption)).foregroundStyle(.secondary)
                                     }
                                     if !available {
-                                        Text("Saved message unavailable").foregroundStyle(.orange).font(.caption)
+                                        Text("Saved message unavailable").foregroundStyle(.orange).font(.astra(.caption))
                                     } else if !context.compact, let id = point.message,
                                               let message = agent.messages.first(where: { $0.id == id }) {
                                         Text(message.recordedDate.map { "Message from " + $0.formatted() } ?? "Saved message")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.astra(.caption)).foregroundStyle(.secondary)
                                     }
                                 }
                                 .multilineTextAlignment(.leading).padding(.vertical, 3)

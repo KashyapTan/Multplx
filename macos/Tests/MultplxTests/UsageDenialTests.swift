@@ -95,13 +95,14 @@ private actor AllowancePeer: NativeHostTransport {
             try await chat.edit(held, target: agent.target, text: "blocked", attachments: [])
         }
         let snapshot = try #require(host.snapshot)
-        let item = TaskCreationItem(text: "test", provider: "codex", model: "base")
-        #expect(item.issue(in: snapshot) == UsageDenialNotice.message)
-        #expect(TaskCreationItem(text: "other", provider: "claude", model: "other").issue(in: snapshot) == nil)
+        let denied = try #require(snapshot.providers.first { $0.id == "codex" })
+        let allowed = try #require(snapshot.providers.first { $0.id == "claude" })
+        #expect(denied.denialExpiry() != nil)
+        #expect(allowed.denialExpiry() == nil && allowed.models(for: "researcher").contains("other"))
         #expect(await peer.writes.isEmpty)
         let other = try #require(snapshot.agents.last)
         #expect(other.provider == "claude" && chat.canSend(other))
-        #expect(TaskCreationItem(text: "review", role: .reviewer, provider: "claude", model: "other").issue(in: snapshot) != nil)
+        #expect(allowed.models(for: "reviewer").isEmpty)
         try await chat.send("other", attachments: [], target: other.target, mode: "queue")
         #expect(!chat.canSend(agent))
         let connections = ProviderConnections()
@@ -139,7 +140,7 @@ private actor AllowancePeer: NativeHostTransport {
     }
 
     @Test func accountChangeDuringAttachmentRegistrationRefusesSteer() async throws {
-        let agent = ChatFixture.agent()
+        let agent = ChatFixture.agent(canSteer: true)
         let (host, chat, peer) = await start(agent)
         let root = host.home.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: root) }

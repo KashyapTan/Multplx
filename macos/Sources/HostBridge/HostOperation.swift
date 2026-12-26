@@ -60,22 +60,21 @@ public struct HostOperation: Sendable {
              "settings.mcp_refresh", "settings.edit_mcp", "settings.library_edit_local",
              "settings.mcp", "settings.mcp_page", "settings.review_mcp", "settings.library_scan", "settings.native_page",
              "settings.library_list", "settings.library_preview_local", "settings.native_apply",
-             "settings.library_apply", "settings.history_read", "settings.history_import",
-             "settings.history_review", "settings.history_list", "settings.history_remove",
+             "settings.library_apply",
              "settings.inspect_legacy", "settings.import_legacy", "settings.rollback_legacy", "settings.usage",
              "quit_confirmed", "quit_for_update": deadline = 90
         default: deadline = ordinary
         }
         switch name {
         case "health", "hello", "snapshot", "read_events", "read_evidence", "read_work", "read_changes",
-             "read_performance", "read_dependencies", "read_decisions", "inspect_batch", "update.status",
+             "read_performance", "read_dependencies", "read_decisions", "read_workspace_sessions", "inspect_batch", "update.status",
              "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.review_mcp",
              "settings.read_mcp", "settings.library_read_local", "settings.library_preview_edit_local",
              "settings.mcp_refresh", "settings.library_scan", "settings.library_list",
              "settings.native_page", "settings.library_preview_local", "settings.provider_diagnostics",
-             "settings.detect_provider", "settings.history_read", "settings.history_list", "settings.history_review",
+             "settings.detect_provider",
              "settings.inspect_legacy", "settings.legacy_status", "settings.usage", "settings.models",
-             "settings.permissions", "settings.concurrency", "settings.skills", "settings.review_skill",
+             "settings.permissions", "settings.concurrency", "settings.skills", "settings.view_skill", "settings.review_skill",
              "settings.personal_instructions", "settings.review_workspace":
             readOnly = true
         default: readOnly = false

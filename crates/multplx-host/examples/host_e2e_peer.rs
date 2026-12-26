@@ -128,7 +128,11 @@ impl Peer {
         let id = &request["id"];
         let p = &request["params"];
         let method = request["method"].as_str().unwrap_or("result");
-        self.record(method, Value::Null);
+        if method == "turn/steer" {
+            self.record(method, p["input"][0]["text"].clone());
+        } else {
+            self.record(method, Value::Null);
+        }
         let enterprise = self.controls.join("enterprise").exists();
         let workspace = if self.controls.join("switch-org").exists() {
             "org-2"
@@ -550,6 +554,24 @@ impl Peer {
                 }
                 return self.start(id, p);
             }
+            "turn/steer" => {
+                assert!(self.loaded && !self.text.is_empty());
+                assert_eq!(p["threadId"], self.session);
+                assert_eq!(p["expectedTurnId"], self.turn);
+                assert!(p["clientUserMessageId"].is_string());
+                assert_eq!(p.as_object().unwrap().len(), 4);
+                if self.controls.join("lose-steer-reply").exists() {
+                    return;
+                }
+                if self.controls.join("reject-steer").exists() {
+                    println!(
+                        "{}",
+                        json!({"id": id, "error": {"code": -32600, "message": "no active turn to steer"}})
+                    );
+                    return;
+                }
+                json!({"turnId": self.turn})
+            }
             "turn/interrupt" => {
                 assert_eq!(p["threadId"], self.session);
                 assert_eq!(p["turnId"], self.turn);
@@ -601,7 +623,8 @@ impl Peer {
         notify(
             "thread/tokenUsage/updated",
             json!({"threadId":self.session, "turnId":self.turn,
-            "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3}}}),
+            "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3},
+                "last":{"inputTokens":7,"outputTokens":1,"totalTokens":8},"modelContextWindow":32}}),
         );
         let mut sequence = 0;
         if let Some(answer) = library::run(&self.text.clone(), |name, args| {
@@ -635,10 +658,11 @@ impl Peer {
             if let Some(items) = calls.get(&self.text).and_then(Value::as_array) {
                 // Resolve scripted selections from the same public tool view as
                 // a provider rewording an assignment. Never read host state.
-                if items
-                    .iter()
-                    .any(|i| i["task_route"].is_object() || i["forward_routes"].is_array())
-                {
+                if items.iter().any(|i| {
+                    i["task_route"].is_object()
+                        || i["forward_routes"].is_array()
+                        || i["project_id"].is_object()
+                }) {
                     self.script = items.clone();
                     return self.call_tool(format!("{}-refs", self.turn), "mx_inspect", json!({}));
                 }
@@ -822,6 +846,16 @@ impl Peer {
                 *value = route.map_or_else(|| json!("missing-ref"), |r| r["ref"].clone());
             };
             for item in &mut items {
+                if let Some(project) = item.get_mut("project_id").filter(|p| p.is_object()) {
+                    let mut matches = view["projects"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|p| p["name"] == project["name"]);
+                    let id = matches.next().expect("missing test checkout")["id"].clone();
+                    assert!(matches.next().is_none(), "ambiguous test checkout");
+                    *project = id;
+                }
                 if let Some(route) = item.get_mut("task_route") {
                     resolve(route);
                 }
@@ -838,21 +872,26 @@ impl Peer {
         if call.ends_with("-script") {
             return self.finish("completed");
         }
+        // A user follow-up defers completion for researchers as well as
+        // project-backed workers. End the current turn so the queue can drain.
+        if call.ends_with("mx_report_status") && result["success"] == false {
+            assert_eq!(self.text, "investigate");
+            let response: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(response["code"], "invalid_state");
+            assert!(
+                response["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("New input is queued for a later turn.")
+            );
+            self.record("completion-deferred", Value::Null);
+            self.finish("completed");
+            return;
+        }
         if self.controls.join("deferred-commit").exists() {
             let response: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
-            if call.ends_with("mx_report_status") && result["success"] == false {
-                assert_eq!(self.text, "investigate");
-                assert!(
-                    response["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("queued for a later turn")
-                );
-                self.record("completion-deferred", Value::Null);
-                self.finish("completed");
-                return;
-            }
             if self.text == "worker status only" && call.ends_with("mx_inspect") {
                 assert!(
                     response["completion_guidance"]
@@ -951,10 +990,22 @@ impl Peer {
         if self.login && self.controls.join("finish-login").exists() {
             self.login = false;
             fs::remove_file(self.controls.join("signed-out")).unwrap();
+            let update = || {
+                notify(
+                    "account/updated",
+                    json!({"authMode":"chatgpt","planType":"plus"}),
+                )
+            };
+            if self.controls.join("login-update-before").exists() {
+                update();
+            }
             notify(
                 "account/login/completed",
                 json!({"loginId":format!("login-{}",process::id()),"success":true}),
             );
+            if self.controls.join("login-update-after").exists() {
+                update();
+            }
         }
         if let Some(marker) = self.waiting
             && self.controls.join(marker).exists()

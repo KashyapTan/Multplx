@@ -1,7 +1,54 @@
 import SwiftUI
 
+struct InboxScope: Equatable {
+    let home, owner: String
+    let session: String?
+
+    init?(_ snapshot: NativeHostSnapshot?) {
+        guard let snapshot else { return nil }
+        home = snapshot.homeID
+        owner = snapshot.ownerID
+        session = snapshot.workspaceSessionID ?? snapshot.main?.id
+    }
+}
+
+/// One-shot return position for an approved Settings action. Retain only
+/// the request identity and display choices, never its private arguments.
+struct InboxSettingsReturn {
+    let scope: InboxScope
+    let category: InboxCategory
+    let search: String
+    let depth: Int
+    let eventID, proposalID: String
+    let origin: NativeTarget
+
+    func matches(_ row: NativeEvent) -> Bool {
+        row.id == eventID && row.origin == origin && row.applicationAction?.id == proposalID
+            && row.status != "pending" && category.includes(row)
+    }
+}
+
 @MainActor @Observable final class InboxSession {
     var routeKey: String?
+    @ObservationIgnored private var settingsReturn: InboxSettingsReturn?
+
+    func rememberSettingsReturn(_ row: NativeEvent, category: InboxCategory, search: String, depth: Int,
+                                in workspace: Workspace) {
+        guard let action = row.applicationAction, let scope = InboxScope(workspace.host.snapshot) else { return }
+        settingsReturn = InboxSettingsReturn(scope: scope, category: category, search: search, depth: depth,
+                                             eventID: row.id, proposalID: action.id, origin: row.origin)
+    }
+
+    func takeSettingsReturn(in workspace: Workspace) -> InboxSettingsReturn? {
+        guard workspace.sheet?.id == WorkspaceSheet.activity.id else { return nil }
+        defer { cancelSettingsReturn() }
+        guard routeKey == nil, let saved = settingsReturn, saved.scope == InboxScope(workspace.host.snapshot) else {
+            return nil
+        }
+        return saved
+    }
+
+    func cancelSettingsReturn() { settingsReturn = nil }
 
     func bind(_ workspace: Workspace) {
         guard !workspace.demo else { return }
@@ -50,7 +97,7 @@ enum InboxCategory: String, CaseIterable, Identifiable {
     var filter: String? { self == .all ? nil : rawValue }
     var title: String {
         switch self {
-        case .all: "All"
+        case .all: "All events"
         case .question: "Questions"
         case .permission: "Approvals"
         case .update: "Updates"
@@ -65,44 +112,51 @@ enum InboxCategory: String, CaseIterable, Identifiable {
         self = value
     }
 
-    static func earlier(in events: [NativeEvent], counts: NativeEventCounts) -> [Self] {
-        let visible = Dictionary(grouping: events.filter(\.inboxPriority), by: \.category)
-        let totals: [(Self, Int)] = [(.question, counts.questions), (.permission, counts.approvals), (.result, counts.results)]
-        return totals.compactMap { category, total in
-            total > (visible[category.rawValue]?.count ?? 0) ? category : nil
-        }
-    }
-
-    func groups(in events: [NativeEvent], snapshot: NativeHostSnapshot? = nil) -> [(category: Self, rows: [NativeEvent])] {
-        let grouped = Dictionary(grouping: events.filter { !$0.handledByParent(in: snapshot) }, by: \.category)
-        return Self.allCases.compactMap { section in
-            guard section != .all, self == .all || self == section,
-                  let rows = grouped[section.rawValue] else { return nil }
-            let sorted = rows.filter(\.inboxPriority) + rows.filter { !$0.inboxPriority }
-            return (section, sorted)
-        }
+    func includes(_ event: NativeEvent) -> Bool {
+        guard let kind = Self(rawValue: event.category), kind != .all else { return false }
+        return self == .all || self == kind
     }
 }
 
-/// Derive focus from the same filtered order as the rendered rows. A
-/// resolved model request can disappear, as can a row matching "pending".
+/// Use the host's order for equal milliseconds. The host can distinguish
+/// finer timestamps, and older hosts can omit dates entirely.
 struct InboxListProjection {
-    let requests: [NativeModelRequest]
-    let groups: [(category: InboxCategory, rows: [NativeEvent])]
+    enum Entry: Identifiable {
+        case event(NativeEvent)
+        case model(NativeModelRequest)
+
+        var id: String {
+            switch self {
+            case .event(let value): value.id
+            case .model(let value): "model-" + value.id
+            }
+        }
+
+        var time: UInt64? {
+            switch self {
+            case .event(let value): value.timestampMs
+            case .model(let value): value.createdAtMs
+            }
+        }
+    }
+
+    let entries: [Entry]
+    private var order: [String] { entries.map(\.id) }
 
     init(category: InboxCategory, search: String, rows: [NativeEvent],
          requests: [NativeModelRequest], snapshot: NativeHostSnapshot?) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.requests = (category == .all || category == .question) ? requests.filter { request in
-            query.isEmpty || request.title.localizedCaseInsensitiveContains(query)
-                || request.items.contains { $0.name.localizedCaseInsensitiveContains(query) }
-        } : []
-        let filtered = query.isEmpty ? rows : rows.filter { $0.matches(query, in: snapshot) }
-        groups = category.groups(in: filtered, snapshot: snapshot)
-    }
-
-    private var order: [String] {
-        requests.map { "model-" + $0.id } + groups.flatMap { $0.rows.map(\.id) }
+        var items = rows.filter {
+            category.includes($0) && !$0.handledByParent(in: snapshot)
+                && (query.isEmpty || $0.matches(query, in: snapshot))
+        }.map(Entry.event)
+        if category == .all || category == .question {
+            items += requests.filter { request in
+                query.isEmpty || request.title.localizedCaseInsensitiveContains(query)
+                    || request.items.contains { $0.name.localizedCaseInsensitiveContains(query) }
+            }.map(Entry.model)
+        }
+        entries = items.sorted { ($0.time ?? 0) > ($1.time ?? 0) }
     }
 
     func focus(after last: String?, previous: Self) -> String? {
@@ -137,9 +191,101 @@ extension NativeEvent {
     }
 
     func matches(_ query: String, in snapshot: NativeHostSnapshot?) -> Bool {
-        let names = [applicationAction?.actor, applicationAction?.targetName, source(in: snapshot)?.name]
+        let names = [applicationAction?.actor, applicationAction?.targetName, source(in: snapshot)?.name, answer, inboxOutcome]
         return ([text, inboxStatus, detailTitle] + names.compactMap { $0 }).contains {
             $0.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    /// The host composes a standalone activity summary with an actor and
+    /// target. In Inbox these have their own fields. Only unpack that exact
+    /// format, preserving unfamiliar operation text verbatim.
+    func message(expanded: Bool) -> String {
+        guard let action = applicationAction, let summary = action.summary, !summary.isEmpty else { return text }
+        let subject = [action.actor, action.targetName].compactMap { $0 }.joined(separator: " · ")
+        guard text == subject + " — " + summary else { return text }
+        if expanded && status == "pending" { return summary }
+        return [summary, action.targetName].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Preserve the scope of a grant. Closing a prompt, a sent request
+    /// or an unconfirmed delivery alone never implies approval.
+    var inboxOutcome: String? {
+        guard category == "permission" else { return nil }
+        if applicationAction != nil {
+            switch status {
+            case "applied", "approved", "handoff": return "Allowed"
+            case "denied": return "Declined"
+            default: return nil
+            }
+        }
+        guard let audit = permissionAudit, let choice = audit.choice else { return nil }
+        return choice == "approved" ? "Allowed" : audit.decision
+    }
+
+    var inboxGlyph: String {
+        switch category {
+        case "question": return "questionmark.circle"
+        case "permission":
+            if inboxOutcome == "Declined" { return "xmark.shield" }
+            if inboxOutcome?.hasPrefix("Allowed") == true { return "checkmark.shield" }
+            return "exclamationmark.shield"
+        case "result": return "checkmark.circle"
+        default: return "waveform.path.ecg"
+        }
+    }
+
+    var inboxLabel: String {
+        if let outcome = inboxOutcome {
+            return status == "uncertain" ? outcome + " · Delivery unconfirmed" : outcome
+        }
+        if category == "result" { return acknowledged ? "Result · Acknowledged" : "Result" }
+        return detailTitle + " · " + inboxStatus
+    }
+
+    /// Application proposals address the workspace, but the arrow always
+    /// belongs to the requesting conversation. A CLI actor has no chat.
+    func chatTarget(in snapshot: NativeHostSnapshot?) -> NativeTarget? {
+        guard let snapshot else { return nil }
+        if let action = applicationAction {
+            guard let id = action.requesterID, id == actorID else { return nil }
+            return snapshot.agents.first { $0.id == id && $0.target.ownerID == snapshot.ownerID }?.target
+        }
+        guard let source = source(in: snapshot), source.target.ownerID == snapshot.ownerID,
+              target == nil || target == source.target else { return nil }
+        let current = source.target
+        if current.belongsToAssignment(origin) { return current }
+        // A follow-up advances the revision and removes the original result's
+        // actionable target. The transcript still belongs to this same task
+        // and attempt. This exception is only for reading the conversation.
+        guard category == "result", kind == "result", status == "superseded", target == nil,
+              current.taskID == origin.taskID, current.attemptID == origin.attemptID,
+              current.generation == origin.generation, current.revision > origin.revision else { return nil }
+        return current
+    }
+
+    func reviewReason(for text: String) -> String? {
+        if let action = applicationAction {
+            guard status == "pending" else { return nil }
+            if let reason = action.reason, !reason.isEmpty, reason != text {
+                return "Multplx policy · " + reason + " Full Access does not cover this change."
+            }
+            return "Multplx requires separate approval for this workspace change, even with Full Access."
+        }
+        // The live provider prompt already includes its operation-specific
+        // reason. Redacted history may contain only the structured reason.
+        guard category == "permission",
+              !["Full Access · ", "Read Only · ", "Workspace Edit · "].contains(where: text.hasPrefix)
+        else { return nil }
+        switch permissionAudit?.reason {
+        case "multplx": return "Multplx requires separate review for this operation."
+        case "user": return "Your explicit tool approval rule takes precedence over Full Access."
+        case "provider": return "The provider requires separate confirmation for this operation."
+        case "organization": return "Your organization requires separate approval for this operation."
+        case "source": return "The MCP source requires a separate decision for this tool."
+        case "authentication": return "Full Access cannot authorize a new sign-in or account grant."
+        case "input": return "The provider needs information only you can supply."
+        default: return nil
         }
     }
 
@@ -239,6 +385,27 @@ struct InboxSelection: Identifiable {
         return row
     }
 
+    /// Never use a missing or ambiguous transcript row as permission to
+    /// navigate to a different reply. Only an absent link uses the legacy
+    /// latest-message behavior. Navigation does not mark or send anything.
+    @MainActor func openChat(for row: NativeEvent, target: NativeTarget, in workspace: Workspace) -> String? {
+        guard current(in: workspace.host.events) == row,
+              row.chatTarget(in: workspace.host.snapshot) == target else {
+            return "Activity changed. Reopen this item and try again."
+        }
+        if let message = row.finalMessageID {
+            let prefix = row.origin.executionID + ":"
+            guard row.category == "result", row.kind == "result", !row.origin.executionID.isEmpty,
+                  message.utf8.starts(with: prefix.utf8), message.utf8.count > prefix.utf8.count,
+                  workspace.showAgent(target, finalMessageID: message) else {
+                return "This result’s original reply is unavailable in the current chat history."
+            }
+        } else if !workspace.showAgent(target) {
+            return "The conversation is unavailable. Reopen this item and try again."
+        }
+        return nil
+    }
+
     /// Application approvals address the workspace. The main conversation
     /// can finish a turn while the immutable proposal is under review.
     /// Provider grants still require the original turn without exception.
@@ -265,6 +432,8 @@ struct InboxSelection: Identifiable {
             && row.category == event.category && row.questionID == event.questionID
             && matchesText(row) && row.evidenceID == event.evidenceID
             && row.correlationID == event.correlationID
+            && (event.finalMessageID == nil || event.finalMessageID == row.finalMessageID)
+            && row.permissionAudit?.reason == event.permissionAudit?.reason
             && row.applicationAction?.id == event.applicationAction?.id
             && row.applicationAction?.operation == event.applicationAction?.operation
             && row.applicationAction?.targetName == event.applicationAction?.targetName
@@ -274,29 +443,5 @@ struct InboxSelection: Identifiable {
             && row.applicationAction?.actor == event.applicationAction?.actor
             && row.applicationAction?.requesterID == event.applicationAction?.requesterID
             && row.applicationAction?.conversationID == event.applicationAction?.conversationID
-    }
-}
-
-struct InboxBatch: Identifiable {
-    var id: String { latest.id }
-    let latest: NativeEvent
-    var earlier: [NativeEvent] = []
-
-    /// Collapse repeated progress only. Each report retains its own marker
-    /// and source, including when two tasks have identical display names.
-    static func group(_ rows: [NativeEvent]) -> [Self] {
-        var batches = [Self]()
-        var indices = [NativeTarget: Int]()
-        for row in rows {
-            if row.category == "update", row.kind == "progress" {
-                if let index = indices[row.origin] {
-                    batches[index].earlier.append(row)
-                    continue
-                }
-                indices[row.origin] = batches.count
-            }
-            batches.append(Self(latest: row))
-        }
-        return batches
     }
 }

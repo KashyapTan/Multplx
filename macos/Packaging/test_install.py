@@ -43,10 +43,14 @@ def check_install(source, scratch, verifier):
             "mx", "multplx", "package.tar.gz", "RuntimeSetup.sh", "Homebrew.sh", "codex", "tmux",
             "herdr", "cmux", "brew", "host_e2e_peer"
         }, f"Unexpected file {path.name}")
+    app_binary = (contents / "MacOS/Multplx").read_bytes()
+    for retired in (b"SwiftTerm", b"PersonalShell", b"CompanionBrowser"):
+        require(retired not in app_binary, f"Retired workspace tool in app: {retired.decode()}")
     if channel != "testing":
-        require(b"MX_UI_TEST_HOME" not in (contents / "MacOS/Multplx").read_bytes()
+        require(b"MX_UI_TEST_HOME" not in app_binary and b"MX_UI_TEST_LINK_PORT" not in app_binary
                 and b".host-e2e" not in host.read_bytes(), "Unexpected test code in app")
-    for name in ("SwiftTerm-LICENSE", "Runtime/AGENTS.md", "Git/COPYING", "Git/NOTICE", "Git/BuildRecipe.txt"):
+    for name in ("Multplx-LICENSE", "Runtime/AGENTS.md", "Git/COPYING", "Git/NOTICE", "Git/BuildRecipe.txt",
+                 "Fonts/Montserrat[wght].ttf", "Fonts/Montserrat-Italic[wght].ttf", "Fonts/OFL.txt", "Fonts/NOTICE.txt"):
         require((resources / name).is_file(), "Missing " + name)
     subprocess.run([verifier, app], check=True)
     account = scratch / "User"

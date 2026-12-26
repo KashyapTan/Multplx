@@ -164,8 +164,8 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
     let busy = binding(&mut host, &main, "busy", "writer");
     assert!(busy.is_string());
 
-    // Stop at the host-to-provider boundary. The synthetic provider observes
-    // the actual interrupt effect, then confirms the interrupted turn.
+    // Guidance belongs to the same execution. The two source notices and
+    // running writer must remain in place until their own disposition.
     let mut state = host.store.state().clone();
     let effect = state
         .chat(&main)
@@ -181,21 +181,17 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
         )
         .unwrap_or_else(|err| panic!("{}", err.1));
     assert!(
-        matches!(effect, Some(QueueEffect::Interrupt { provider_turn_id, .. }) if main.turn_id.as_ref() == Some(&provider_turn_id))
+        matches!(effect, Some(QueueEffect::Steer { provider_turn_id, message, .. })
+            if main.turn_id.as_ref() == Some(&provider_turn_id) && message.text == "Lead with the urgent finding")
+    );
+    assert_eq!(
+        state.chats[MAIN].queue.items(),
+        host.store.state().chats[MAIN].queue.items()
     );
     host.store.commit(state).unwrap();
-    let idle = settle_with_outcome(&mut host, &main, Outcome::Interrupted);
-    let current = start(&mut host, idle);
-    assert_ne!(main.execution_id, current.execution_id);
-    assert_eq!(
-        host.store.state().chats[MAIN]
-            .queue
-            .active()
-            .unwrap()
-            .message
-            .text,
-        "Lead with the urgent finding"
-    );
+    let current = host.store.state().chats[MAIN].agent.target.clone();
+    assert_eq!(main, current);
+    assert_eq!(host.store.state().chats[MAIN].queue.state(), "busy");
     assert_eq!(child(&host, "writer"), writer);
     let proof = finish(&mut host, writer, "Combined findings from both projects");
     let settled = child(&host, "writer");
@@ -209,8 +205,10 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
             json!({"binding":token,"text":"Accepted"}),
         );
     }
+    let mut stale = main.clone();
+    stale.turn_id = Some("old-turn".into());
     assert!(matches!(
-        host.call(&main, "old-turn", "mx_inspect", json!({})),
+        host.call(&stale, "old-turn", "mx_inspect", json!({})),
         Err(Fault("stale_target", _))
     ));
     assert!(matches!(
@@ -271,7 +269,7 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
         1
     );
     // The source notices predate the Steer. The writer's arrives during
-    // the replacement turn. None needs another provider turn after reply.
+    // the same turn. None needs another provider turn after reply.
     let mut state = host.store.state().clone();
     assert_eq!(state.chats[MAIN].queue.items().len(), 3);
     state.fixture_exit(&current, Outcome::Completed, true, true);

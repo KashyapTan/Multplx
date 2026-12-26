@@ -83,7 +83,7 @@ struct GraphViewport: View {
                 }
                 if let footnote {
                     Text(footnote)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.astra(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
@@ -108,7 +108,7 @@ struct GraphViewport: View {
                 .padding(18)
             }
             .clipped()
-            .alert("3D view unavailable", isPresented: $unavailable) {
+            .astraAlert("3D view unavailable", isPresented: $unavailable) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text("Showing the flat hierarchy. 3D needs Metal and supports up to 512 visible agents. Collapse a branch to reduce the count.")
@@ -244,7 +244,7 @@ struct GraphViewport: View {
             .accessibilityLabel("Zoom out")
 
             Text((spatial ? Double(orbit.percent) / 100 : Double(camera.scale)).formatted(.percent.precision(.fractionLength(0))))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.astra(size: 11, weight: .medium)).monospacedDigit()
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 38)
                 .accessibilityIdentifier("graph-zoom-level")
@@ -261,7 +261,7 @@ struct GraphViewport: View {
 
             Button { spatial.toggle() } label: {
                 AstraLabel(spatial ? "Flat" : "3D orbit", icon: spatial ? "panel-top" : "rotate-3d")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.astra(size: 13, weight: .medium))
                     .padding(.horizontal, 7)
                     .frame(height: 28)
                     .contentShape(Rectangle())

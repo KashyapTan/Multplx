@@ -67,7 +67,7 @@ import SwiftUI
         return Button { page.flush() } label: {
             HStack(spacing: 5) {
                 WidgetSymbol(.warning, label: message)
-                Text(title).font(.caption).lineLimit(2)
+                Text(title).font(.astra(.caption)).lineLimit(2)
             }
             .frame(minHeight: 22).foregroundStyle(.orange)
         }
@@ -114,7 +114,7 @@ import SwiftUI
         editor.isVerticallyResizable = true
         editor.textContainer?.widthTracksTextView = true
         editor.textContainerInset = CGSize(width: 1, height: 4)
-        editor.font = .preferredFont(forTextStyle: .body)
+        editor.font = .astra(ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize)
         editor.textColor = .labelColor
         editor.insertionPointColor = .labelColor
         editor.allowsUndo = true

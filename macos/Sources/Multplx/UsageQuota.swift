@@ -18,7 +18,8 @@ struct UsageQuota {
         }
     }
 
-    struct Window {
+    struct Window: Identifiable {
+        let id: String
         let name: String
         private let duration: String
         var summary: String? { used.map { "\(duration) · \($0)% used" } }
@@ -26,6 +27,7 @@ struct UsageQuota {
         let reset: Date?
 
         init?(_ label: String, minutes: UInt64?, used: UInt64?, reset: UInt64?) {
+            id = label
             self.used = used.flatMap { $0 <= 100 ? $0 : nil }
             self.reset = reset.flatMap {
                 (1...253_402_300_799).contains($0) ? Date(timeIntervalSince1970: Double($0)) : nil
@@ -79,126 +81,156 @@ struct UsageQuota {
         ].compactMap { $0 }
         if checking {
             status = .checking
+        } else if usage.allowed == nil && windows.isEmpty && details?.hasUsage != true {
+            status = .unavailable
         } else if info?.usage == nil || failure != nil || !(0..<60).contains(now.timeIntervalSince(observed))
                     || windows.contains(where: { $0.reset.map { $0 <= now } == true }) {
             status = .stale
         } else if details?.restriction != nil {
             status = .observed(false)
-        } else if usage.allowed == nil && windows.isEmpty && details?.hasUsage != true {
-            status = .unavailable
         } else {
             status = .observed(usage.allowed)
         }
     }
 }
 
-struct UsageQuotaCard: View {
-    let info: NativeProviderInfo?
-    let checking: Bool
-    let failure: String?
+extension UsageQuota {
+    var summary: String {
+        switch status {
+        case .checking: return "Checking…"
+        case .unavailable: return "Unavailable"
+        case .stale: return "Out of date"
+        case .observed(false): return details?.restriction ?? "Restricted"
+        case .observed(let allowed):
+            if let balance = details?.balance {
+                if details?.scope == "individual" { return "Individual limit · " + balance }
+                return balance
+            }
+            if let window = windows.compactMap(\.summary).first { return window }
+            return allowed == true ? "Available" : "Provider managed"
+        }
+    }
+}
+
+struct UsageQuotaRow: View {
+    let provider: ChatHarness
+    @ObservedObject var connections: ProviderConnections
     @Binding var expanded: Bool
-    @State private var spendingExpanded = false
     @State private var previous: NativeAccountUsage?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let provider = info.flatMap { ChatHarness(rawValue: $0.id) }
-            let quota = UsageQuota(info: info, previous: previous, checking: checking, failure: failure, now: context.date)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    AstraLabel("\(provider?.displayName ?? "Provider") account limits", icon: "activity")
-                        .font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if let observed = quota.observedAt {
-                        let sameDay = Calendar.current.isDate(observed, inSameDayAs: context.date)
-                        Text("Checked \(observed.formatted(date: sameDay ? .omitted : .abbreviated, time: .standard))")
-                            .help(observed.formatted(date: .complete, time: .standard))
-                            .foregroundStyle(AstraStyle.muted)
-                    }
-                }
-                HStack {
-                    if checking { ProgressView().controlSize(.small) }
-                    Text(quota.title).accessibilityIdentifier("usage-\(info?.id ?? "unknown")-status")
-                    if let balance = quota.details?.balance {
-                        Spacer()
-                        Text(verbatim: balance).fontWeight(.semibold).monospacedDigit()
-                            .accessibilityLabel((quota.status == .stale ? "Earlier reading, " : "") + balance)
-                    }
-                }
-                if let failure {
-                    Text(verbatim: failure).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
-                } else if quota.observedAt == nil && !checking {
-                    Text("Refresh to check this account.").foregroundStyle(AstraStyle.muted)
-                }
-                if let details = quota.details, !details.rows.isEmpty {
-                    AstraDisclosure(quota.status == .stale ? "Earlier spending details" : "Spending details",
-                                    isExpanded: $spendingExpanded) {
-                        ForEach(details.rows, id: \.label) { row in
-                            LabeledContent(row.label) { Text(verbatim: row.value).monospacedDigit() }
+        let info = connections.info(provider)
+        let checking = connections.refreshingUsage == provider
+        let failure = connections.usageMessage(provider)
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            // A response can arrive between ticks. Use the actual display
+            // time so a just-verified observation never flashes as stale.
+            let now = Date.now
+            let quota = UsageQuota(info: info, previous: previous, checking: checking,
+                                   failure: failure, now: now)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Button { expanded.toggle() } label: {
+                        HStack(spacing: 12) {
+                            ProviderMark(provider: provider)
+                                .frame(width: 30, height: 30)
+                                .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 8))
+                            Text(provider.settingsName).font(SettingsLayout.rowFont).fixedSize()
+                            Spacer(minLength: 0)
+                            Text(quota.summary).font(SettingsLayout.secondaryFont)
+                                .foregroundStyle(AstraStyle.muted).multilineTextAlignment(.trailing)
+                                .monospacedDigit()
+                                .accessibilityIdentifier("usage-\(provider.rawValue)-status")
+                            AstraIcon(expanded ? "chevron-down" : "chevron-right", size: 12)
+                                .foregroundStyle(AstraStyle.muted)
                         }
-                        Text("Your provider manages billing. These readings do not change your spending settings.")
-                            .foregroundStyle(AstraStyle.muted)
+                        .frame(minHeight: SettingsLayout.rowHeight)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(provider.settingsName) account limits")
+                    .accessibilityValue(quota.summary)
+                    .accessibilityHint(expanded ? "Hide details" : "Show details")
+                    .accessibilityIdentifier("usage-\(provider.rawValue)-details")
+                    refreshButton(checking: checking)
                 }
-                if !quota.windows.isEmpty {
-                    DisclosureGroup(isExpanded: $expanded) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if let label = ProviderAccount.maskedLabel(info?.accountDisplay, provider: info?.id ?? "") {
-                                Text(verbatim: label).foregroundStyle(AstraStyle.muted).lineLimit(2)
-                            }
-                            let columns = Array(repeating: GridItem(.flexible(), spacing: 24), count: quota.windows.count)
-                            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                                ForEach(quota.windows.indices, id: \.self) { index in
-                                    window(quota.windows[index], now: context.date)
-                                }
-                            }
-                        }.padding(.top, 8)
-                    } label: {
-                        HStack {
-                            Text(quota.status == .stale ? "Earlier limits and resets" : "Limits and resets")
-                            Spacer()
-                            if case .observed = quota.status, !expanded {
-                                ForEach(quota.windows.indices, id: \.self) { index in
-                                    let value = quota.windows[index]
-                                    if let summary = value.summary {
-                                        Text(summary).monospacedDigit().foregroundStyle(AstraStyle.muted)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("usage-quota-details")
+                if let failure, !checking {
+                    Text(verbatim: failure).foregroundStyle(AstraStyle.muted)
+                        .padding(.bottom, 12).textSelection(.enabled)
+                }
+                if expanded {
+                    details(quota, now: now, info: info)
+                        .padding(.bottom, 16)
                 }
             }
-            .padding(16).font(.system(size: 13)).astraCard()
+            .font(SettingsLayout.secondaryFont)
         }
         .onChange(of: info?.usage, initial: true) { _, usage in
             if let usage { previous = usage }
         }
     }
 
-    private func window(_ value: UsageQuota.Window, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text(value.name).fontWeight(.medium)
-                Spacer()
-                if let used = value.used {
-                    Text("\(used)% used").fontWeight(.semibold).monospacedDigit()
-                } else {
-                    Text("Usage unavailable")
+    private func refreshButton(checking: Bool) -> some View {
+        let canRefresh = connections.showsRefreshUsage(provider)
+        let title = "Refresh \(provider.settingsName) limits"
+        return AstraIconButton(title, icon: "refresh", size: 15,
+                               help: canRefresh ? title : unavailableReason) {
+            guard let review = connections.displayedAccount(provider) else { return }
+            Task { await connections.refreshDisplayedUsage(review) }
+        }
+        .accessibilityIdentifier("usage-\(provider.rawValue)-refresh")
+        .disabled(!canRefresh)
+        .opacity(checking ? 0 : 1)
+        .overlay { AstraRefreshIndicator(refreshing: checking, label: "Checking \(provider.settingsName) limits") }
+    }
+
+    private var unavailableReason: String {
+        switch connections.status(provider) {
+        case .checking, .connecting: "Waiting for the provider."
+        case .connected, .planReview:
+            connections.info(provider)?.executionHold?.installationHold == true
+                ? "Review the installation in Models & accounts."
+                : "Wait for the current account check to finish."
+        case .verificationRequired: "Verify the connection in Models & accounts."
+        default: "Connect the provider in Models & accounts."
+        }
+    }
+
+    private func details(_ quota: UsageQuota, now: Date, info: NativeProviderInfo?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let label = ProviderAccount.maskedLabel(info?.accountDisplay, provider: provider.rawValue) {
+                Text(verbatim: label).foregroundStyle(AstraStyle.muted)
+            }
+            if let observed = quota.observedAt {
+                Text("Checked \(observed.formatted(date: .abbreviated, time: .standard))")
+                    .foregroundStyle(AstraStyle.muted)
+            }
+            if quota.status == .unavailable {
+                Text(connections.showsRefreshUsage(provider)
+                     ? "Refresh to check this account. Some plans don’t report limits."
+                     : unavailableReason)
+            } else {
+                Text(quota.title)
+                if quota.status != .checking {
+                    ForEach(quota.windows) { window in
+                        LabeledContent(window.name, value: window.used.map { "\($0)% used" } ?? "Unavailable")
+                        if let reset = window.reset {
+                            Text("\(reset <= now ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
+                                .foregroundStyle(AstraStyle.muted)
+                        }
+                    }
+                    if let details = quota.details {
+                        ForEach(details.rows, id: \.label) { row in
+                            LabeledContent(row.label) { Text(verbatim: row.value) }
+                        }
+                    }
+                    Text("Limits apply to this account across apps. Check the provider dashboard for billing.")
+                        .foregroundStyle(AstraStyle.muted)
                 }
             }
-            if let used = value.used {
-                ProgressView(value: Double(used), total: 100).tint(AstraStyle.text).accessibilityHidden(true)
-            }
-            if let reset = value.reset {
-                Text("\(reset <= now ? "Reset" : "Resets") \(reset.formatted(date: .abbreviated, time: .shortened))")
-                    .foregroundStyle(AstraStyle.muted)
-            } else {
-                Text("Reset time unavailable").foregroundStyle(AstraStyle.muted)
-            }
         }
-        .accessibilityElement(children: .combine)
+        .monospacedDigit()
+        .textSelection(.enabled)
     }
 }
 
@@ -224,7 +256,7 @@ struct UsageDenialNotice: View {
         HStack {
             let provider = providerID.flatMap(ChatHarness.init(rawValue:))
             let restriction = provider.flatMap { connections?.info($0)?.usage?.details?.restriction }
-            AstraLabel(restriction ?? Self.message, icon: "triangle-alert").font(.callout).textSelection(.enabled)
+            AstraLabel(restriction ?? Self.message, icon: "triangle-alert").font(.astra(.callout)).textSelection(.enabled)
             Spacer(minLength: 0)
             if let connections, let provider {
                 UsageRecheck(connections: connections, provider: provider)
@@ -248,12 +280,13 @@ private struct UsageRecheck: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
             Button(connections.refreshingUsage == provider ? "Checking…" : "Refresh usage") {
-                Task { await connections.refreshUsage(provider) }
+                guard let review = connections.displayedAccount(provider) else { return }
+                Task { await connections.refreshDisplayedUsage(review) }
             }
-            .disabled(!connections.canRefreshUsage(provider))
+            .disabled(!connections.showsRefreshUsage(provider))
             .accessibilityIdentifier("usage-denial-refresh")
             if let message = connections.usageMessage(provider) {
-                Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(message).font(.astra(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
     }

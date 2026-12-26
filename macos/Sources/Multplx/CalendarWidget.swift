@@ -33,7 +33,7 @@ struct CalendarWidget: View {
                 }
             } else if !Self.available(demo: context.workspace.demo, info: Bundle.main.infoDictionary) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(Date.now, format: .dateTime.weekday(.wide).month().day()).font(.headline)
+                    Text(Date.now, format: .dateTime.weekday(.wide).month().day()).font(.astra(.headline))
                     Text("Events unavailable in this session.").foregroundStyle(.secondary)
                 }
             } else if !Self.visible(collapsed: context.collapsed, active: phase == .active,
@@ -113,7 +113,7 @@ private struct CalendarWidgetContent: View {
     }
 
     @ViewBuilder private var access: some View {
-        Text(Date.now, format: .dateTime.weekday(.wide).month().day()).font(.headline)
+        Text(Date.now, format: .dateTime.weekday(.wide).month().day()).font(.astra(.headline))
         switch model.status {
         case .notDetermined, .writeOnly:
             Text("Read events from Apple Calendar on this Mac. Full Access lets apps read and write. Multplx only reads.")
@@ -137,7 +137,7 @@ private struct CalendarWidgetContent: View {
     }
 
     private var settings: some View {
-        Text("System Settings → Privacy & Security → Calendars").font(.callout).foregroundStyle(.secondary)
+        Text("System Settings → Privacy & Security → Calendars").font(.astra(.callout)).foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var choices: some View {
@@ -147,7 +147,7 @@ private struct CalendarWidgetContent: View {
                 Button("Clear selection") { if scope.current { preference = Data() } }.buttonStyle(.link)
             }
         }
-        Text("Choose calendars").font(.headline)
+        Text("Choose calendars").font(.astra(.headline))
         if let agenda = model.agenda {
             if agenda.calendars.isEmpty {
                 Text("Add a calendar in Apple Calendar on this Mac.")
@@ -161,7 +161,7 @@ private struct CalendarWidgetContent: View {
                 })) {
                     VStack(alignment: .leading) {
                         Text(choice.name)
-                        Text(choice.source).font(.caption).foregroundStyle(.secondary)
+                        Text(choice.source).font(.astra(.caption)).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.checkbox)
@@ -184,7 +184,7 @@ private struct CalendarWidgetContent: View {
                 if !selected.isEmpty { Text("Selected calendars unavailable.") }
                 Button("Choose calendars…") { model.refresh(.calendars) }.buttonStyle(.bordered)
             } else if agenda.matchedCount < selected.count {
-                Text("Some selected calendars are unavailable.").font(.caption)
+                Text("Some selected calendars are unavailable.").font(.astra(.caption))
             }
         } else { loading }
     }

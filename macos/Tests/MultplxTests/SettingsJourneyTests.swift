@@ -23,12 +23,13 @@ actor SettingsPeer: NativeHostTransport {
 
     private var cursor = 1
     private var state: String
-    private let loginURL: String?
+    private var loginURL: String?
+    private var notify: (@Sendable (NativeHostChange) -> Void)?
     private var binding = "private-account"
     private var connectID: String?
     private var requested = "base"
     private var defaults: [String: Any] = [:]
-    private var limit = 8
+    private var limit: UInt = 8
     private(set) var changes: [String] = []
     private var revision = 1
     private var cliSupport = false
@@ -87,7 +88,20 @@ actor SettingsPeer: NativeHostTransport {
     func revise() { revision += 1; cursor += 1 }
     func finish() { state = "connected"; cursor += 1 }
 
+    /// Only the host event can prompt the app to read this result. No test
+    /// refresh or foreground action should be needed after browser login.
+    func publishLogin(_ outcome: String, version: String? = nil) {
+        #expect(state == "connecting")
+        state = outcome
+        if let version { self.version = version }
+        cursor += 1
+        notify?(.changed(owner: "owner", cursor: UInt64(cursor)))
+    }
+
+    func signedInExternally() { loginURL = nil }
+
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        notify = observe
         let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
         let operation = try #require(body["op"] as? String)
         let target: [String: Any] = [
@@ -149,6 +163,7 @@ actor SettingsPeer: NativeHostTransport {
                 } else if cliMode == "failed" {
                     state = "failed"
                 } else {
+                    if state == "failed" { state = "installed" }
                     preview = ["account": binding, "account_display": "te…@ex… · Acme… · enterprise",
                                "organization": "Ac…", "verified_at_ms": previews]
                     if authSource == "private" { preview?["matches_legacy"] = cliMode != "mismatch" }
@@ -283,11 +298,11 @@ actor SettingsPeer: NativeHostTransport {
             }
             if action["kind"] as? String == "models" { return try reply("settings", ["value": defaults]) }
             if action["kind"] as? String == "concurrency" {
-                return try reply("settings", ["value": ["limit": limit, "active": 4, "min": 1, "max": 20]])
+                return try reply("settings", ["value": ["limit": limit, "active": 4, "min": 1]])
             }
             if action["kind"] as? String == "save_concurrency" {
-                guard action["expected"] as? Int == limit,
-                      let value = action["limit"] as? Int, (1...20).contains(value) else {
+                guard action["expected"] as? UInt == limit,
+                      let value = action["limit"] as? UInt, value > 0 else {
                     return try reply("error", ["code": "conflict", "message": "Limit changed."])
                 }
                 limit = value
@@ -348,8 +363,8 @@ actor SettingsPeer: NativeHostTransport {
     let diagnostic = String(decoding: exported, as: UTF8.self)
     #expect(!diagnostic.contains("secret"))
     #expect(!diagnostic.contains("Sensitive task"))
-    await peer.finish()
-    await connections.refresh()
+    await peer.publishLogin("connected")
+    try await waitForSettings { connections.active == nil }
     #expect(connections.status(.codex) == .connected)
     #expect(connections.models(.codex) == ["base", "custom/v2"])
     #expect(connections.active == nil)
@@ -388,7 +403,7 @@ actor SettingsPeer: NativeHostTransport {
     let initial = try await ConcurrencyLimit.load(host, target: target)
     #expect(initial.limit == 8)
     #expect(initial.active == 4)
-    for value in [0, 8, 21] {
+    for value: UInt in [0, 8] {
         do {
             _ = try await initial.save(value, host: host, target: target)
             Issue.record("Invalid or unchanged value accepted")
@@ -401,8 +416,8 @@ actor SettingsPeer: NativeHostTransport {
         _ = try await initial.save(12, host: host, target: target)
         Issue.record("Stale review accepted")
     } catch {}
-    let raised = try await lowered.save(12, host: host, target: target)
-    #expect(raised.limit == 12)
+    let raised = try await lowered.save(100_000, host: host, target: target)
+    #expect(raised.limit == 100_000)
     await peer.revise()
     await host.refresh()
     do {
@@ -410,7 +425,23 @@ actor SettingsPeer: NativeHostTransport {
         Issue.record("Stale target accepted")
     } catch {}
     #expect(await peer.changes == ["settings", "settings"])
-    #expect(!ConcurrencyLimit(limit: 8, active: 4, min: 1, max: 21).valid)
+    #expect(!ConcurrencyLimit(limit: 0, active: 4).valid)
+    #expect(!ConcurrencyLimit(limit: 8, active: -1).valid)
+}
+
+@Test func concurrencyAcceptsPastedWholeNumbersAndRejectsOverflow() throws {
+    typealias Input = ConcurrencyLimit.Input
+    for value: UInt in [1, 20, 100, 101, 500, 100_000, UInt.max] {
+        #expect(Input(" \(value)\n") == .value(value))
+    }
+    for invalid in ["", "   ", "0", "000", "-1", "+1", "1.5", "1.0", "1e3", "1 0", "1,200"] {
+        #expect(Input(invalid) == .invalid)
+    }
+    #expect(Input("\(UInt.max)0") == .overflow)
+    for data in [#"{"limit":8,"min":1,"max":20,"active":4}"#, #"{"limit":8,"active":4}"#] {
+        let result = try JSONDecoder().decode(ConcurrencyLimit.self, from: Data(data.utf8))
+        #expect(result.valid && result.limit == 8 && result.active == 4)
+    }
 }
 
 @Test func settingsDisclosureKeepsRecoveryAndChangesVisible() {

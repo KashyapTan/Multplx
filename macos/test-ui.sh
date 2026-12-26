@@ -25,6 +25,7 @@ elif [[ ${1:-} == --suite ]]; then
 fi
 if [[ ${1:-} == --help || $# -gt 2 ]]; then
   echo "Usage: $0 [--suite chat|workspace|workspace-1|workspace-2 | --smoke] [Multplx.app] [result.xcresult]"
+  echo "Set MULTPLX_UI_REVIEW=1 locally to attach additional test-window screenshots to the result."
   [[ $# -le 2 ]]
   exit
 fi
@@ -113,13 +114,15 @@ fixture_port=$(<"$fixture/port")
 fixture_token=$(<"$fixture/token")
 for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
+review=0
+if [[ ${MULTPLX_UI_REVIEW:-} == 1 && -z ${CI:-} ]]; then review=1; fi
 status=0
 xcodebuild test -jobs 2 ${selector[@]+"${selector[@]}"} \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
   "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" \
-  "MULTPLX_FIXTURE_TOKEN=$fixture_token" || status=$?
+  "MULTPLX_FIXTURE_TOKEN=$fixture_token" "MULTPLX_UI_REVIEW=$review" || status=$?
 touch "$fixture/finish"
 wait "$fixture_pid" || status=1
 unset fixture_pid

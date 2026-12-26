@@ -4,79 +4,115 @@ struct ApplicationReview: View {
     let model: ApplicationPreferences
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                AstraLabel("Agent changes", icon: "shield-check")
-                    .font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if model.busy { ProgressView("Syncing…").controlSize(.small) }
-                AstraIconButton("Refresh changes", icon: "refresh") { model.refresh() }
-                    .disabled(model.busy)
-            }
-            if let issue = model.issue {
-                AstraLabel(issue, icon: "triangle-alert")
-            } else if model.host?.isReady != true {
-                Text("Reconnect to review changes.").foregroundStyle(AstraStyle.muted)
-            }
+        VStack(alignment: .leading, spacing: 0) {
             if let state = model.state, let host = model.host {
-                access("Worker access", detail: "Allow workers to change ordinary preferences. Sensitive changes still need review.",
+                let workers = state.values["application.worker_access"] == .boolean(true)
+                access("Worker access", detail: "Let workers change ordinary preferences. Sensitive changes require your review in Inbox. Turning this off also stops new server proposals and cancels pending worker requests.",
                        key: "application.worker_access", identifier: "settings-worker-access", state: state)
-                if state.values["application.worker_access"] == .boolean(true) {
-                    access("Worker MCP proposals",
-                           detail: "Workers can suggest new servers. Each requires your review in Inbox. Listing tools can start an approved local command. Turning off either control cancels pending worker server requests.",
-                           key: "application.worker_mcp_proposals", identifier: "settings-worker-mcp-proposals", state: state)
-                        .padding(.leading, 16)
-                }
-                access("Command line access", detail: "Allow local command line requests. Review each change in Inbox.",
+                    .settingsTarget("preferences.workers")
+                Divider()
+                access("Worker MCP proposals",
+                       detail: "Workers can suggest new servers. Review each request in Inbox. Listing tools can start an approved local command. Turning this off cancels pending worker server requests.",
+                       key: "application.worker_mcp_proposals", identifier: "settings-worker-mcp-proposals", state: state,
+                       blocked: !workers, reason: workers ? nil : "Turn on Worker access first.")
+                    .settingsTarget("preferences.proposals")
+                Divider()
+                access("Command line access", detail: "Let a paired local CLI inspect settings and request changes. Review each change in Inbox. Shell permissions stay unchanged.",
                        key: "application.cli_access", identifier: "settings-cli-access", state: state)
+                    .settingsTarget("preferences.cli")
                 if state.values["application.cli_access"] == .boolean(true) {
-                    ApplicationCLISettings(host: host)
+                    ApplicationCLISettings(host: host).padding(.bottom, 14)
+                        .settingsTarget("preferences.pair")
                 }
-                if !state.history.isEmpty {
-                    AstraDisclosure("Change history") {
-                        ForEach(state.history) { entry in
-                            Divider()
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: entry.operation == "set" ? "Preferences" :
-                                        entry.operation.replacingOccurrences(of: "_", with: " ").capitalized)
-                                    let date = Date(timeIntervalSince1970: Double(entry.timeMS) / 1000)
-                                    Text(verbatim: entry.actor + " · " + entry.status + " · " + date.formatted())
-                                        .font(.caption).foregroundStyle(AstraStyle.muted)
-                                    if let after = entry.after, !after.isEmpty {
-                                        ApplicationFields(fields: after, previous: entry.before ?? [:])
-                                    }
-                                }
-                                Spacer()
-                                if entry.undoable {
-                                    Button("Undo") { model.undo(entry) }
-                                        .disabled(!model.current)
-                                        .accessibilityIdentifier("settings-undo-change")
-                                }
-                            }
-                        }
-                    }.accessibilityIdentifier("settings-change-history")
-                }
+            }
+            if model.state == nil || model.issue != nil || model.host?.hasLiveSnapshot != true {
+                HStack {
+                    Text(verbatim: model.issue ?? (model.host?.hasLiveSnapshot != true
+                        ? "Reconnect to manage worker access." : model.busy
+                        ? "Loading access settings…" : "Access settings unavailable. Refresh to retry."))
+                        .font(SettingsLayout.secondaryFont).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if model.state == nil {
+                        AstraRefreshIndicator(refreshing: model.busy, label: "Syncing changes")
+                        AstraIconButton("Refresh changes", icon: "refresh") { model.refresh() }
+                            .disabled(model.busy || !model.available || model.host?.hasLiveSnapshot != true)
+                            .settingsTarget("preferences.refresh")
+                    }
+                }.frame(minHeight: SettingsLayout.rowHeight)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18).astraCard()
+        .font(SettingsLayout.rowFont)
     }
 
-    @ViewBuilder private func access(_ title: String, detail: String, key: String,
-                                     identifier: String, state: ApplicationState) -> some View {
-        if case .boolean(let enabled) = state.values[key] {
-            AstraSettingRow(title: title, detail: detail) {
-                Toggle(title, isOn: Binding(get: { enabled }, set: { model.access(key, enabled: $0) }))
-                    .toggleStyle(.switch).labelsHidden().disabled(!model.current)
-                    .accessibilityIdentifier(identifier)
+    private func access(_ title: String, detail: String, key: String, identifier: String,
+                        state: ApplicationState, blocked: Bool = false, reason: String? = nil) -> some View {
+        let value = state.values[key]
+        let known = value == .boolean(true) || value == .boolean(false)
+        return PreferenceSwitch(title: title, detail: detail, identifier: identifier,
+                                isOn: Binding(get: { value == .boolean(true) }, set: { model.access(key, enabled: $0) }),
+                                blocked: blocked || !known || !model.canSubmit,
+                                reason: known ? reason : "Unavailable. Refresh to retry.")
+    }
+}
+
+struct ApplicationChanges: View {
+    let model: ApplicationPreferences
+    @Environment(\.settingsReveal) private var reveal
+    @State private var showHistory = false
+
+    var body: some View {
+        if let state = model.state {
+            let firstUndoable = state.history.first { $0.undoable }?.id
+            HStack(alignment: .top) {
+                VStack(alignment: .leading) {
+                    if state.history.isEmpty {
+                        Text("No preference changes yet.").foregroundStyle(AstraStyle.muted)
+                    } else {
+                        AstraDisclosure("Change history", isExpanded: $showHistory) {
+                            ForEach(state.history) { entry in
+                                Divider()
+                                HStack(alignment: .top) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: entry.operation == "set" ? "Preferences" :
+                                            entry.operation.replacingOccurrences(of: "_", with: " ").capitalized)
+                                        let date = Date(timeIntervalSince1970: Double(entry.timeMS) / 1000)
+                                        Text(verbatim: entry.actor + " · " + entry.status + " · " + date.formatted())
+                                            .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                                        if let after = entry.after, !after.isEmpty {
+                                            ApplicationFields(fields: after, previous: entry.before ?? [:])
+                                        }
+                                    }
+                                    Spacer()
+                                    if entry.undoable {
+                                        Button("Undo") { model.undo(entry) }
+                                            .disabled(!model.canSubmit)
+                                            .accessibilityIdentifier("settings-undo-change")
+                                            .settingsTarget("preferences.undo", when: entry.id == firstUndoable)
+                                    }
+                                }
+                            }
+                        }.accessibilityIdentifier("settings-change-history")
+                    }
+                }
+                .settingsTarget("preferences.history")
+                .onChange(of: reveal, initial: true) { _, request in
+                    if request?.target == "preferences.undo" { showHistory = true }
+                }
+                Spacer(minLength: 6)
+                AstraRefreshIndicator(refreshing: model.busy, label: "Syncing changes")
+                AstraIconButton("Refresh changes", icon: "refresh") { model.refresh() }
+                    .disabled(model.busy || !model.available || model.host?.hasLiveSnapshot != true)
+                    .settingsTarget("preferences.refresh")
             }
+            .font(SettingsLayout.rowFont)
+            .padding(.vertical, 14)
+                .frame(minHeight: SettingsLayout.rowHeight)
         }
     }
 }
 
 /// Only mounted inside the Inbox detail for this exact application event.
-/// Pin the reviewed account and arguments until the user closes the sheet.
+/// Pin the reviewed account and arguments until the user collapses the row.
 struct ApplicationProposalReview: View {
     let model: ApplicationPreferences
     let proposal: ApplicationState.Proposal
@@ -92,7 +128,7 @@ struct ApplicationProposalReview: View {
             if proposal.operation == "set" {
                 ForEach(proposal.arguments.keys.sorted(), id: \.self) { key in
                     if let detail = model.reviewDetail(for: key) {
-                        Text(verbatim: detail).font(.callout)
+                        Text(verbatim: detail).font(.astra(.callout))
                     }
                 }
             }
@@ -107,7 +143,7 @@ struct ApplicationProposalReview: View {
                         ApplicationToolReview(item: item, snapshot: model.host?.snapshot)
                     }
                     if case .string(let instructions) = proposal.arguments["instructions"] {
-                        Text("Replacement instructions").font(.headline)
+                        Text("Replacement instructions").font(.astra(.headline))
                         Text(verbatim: instructions).textSelection(.enabled).privacySensitive()
                     }
                     AstraDisclosure("Request details") {
@@ -125,11 +161,11 @@ struct ApplicationProposalReview: View {
                 Text("This request is unavailable or the account has changed. Review it again or decline.")
             } else if case .githubDisconnect(let connection) = reviewed {
                 Text(verbatim: "Disconnect @" + connection.identity.user.login + " on " + connection.account.registration.site.host)
-                    .fontWeight(.medium).privacySensitive()
+                    .font(.astra(.body, weight: .medium)).privacySensitive()
             }
             if case .githubRefresh(let connection) = reviewed {
                 Text(verbatim: "Refresh @" + connection.identity.user.login + " on " + connection.account.registration.site.host)
-                    .fontWeight(.medium).privacySensitive()
+                    .font(.astra(.body, weight: .medium)).privacySensitive()
             }
             if let validation {
                 Text(verbatim: validation).textSelection(.enabled).foregroundStyle(.orange)
@@ -138,19 +174,21 @@ struct ApplicationProposalReview: View {
                 Text("The proposed change has been updated. Close and reopen it to review the new details.")
             }
             HStack {
-                Button("Decline") { decide(false) }
-                    .accessibilityIdentifier("orbit-inbox-deny-change")
                 Button("Allow once") { decide(true) }
                     .disabled(stale || missingReview || hiddenArguments || validation != nil)
                     .buttonStyle(AstraButtonStyle(primary: true))
                     .accessibilityIdentifier("orbit-inbox-allow-change")
-                if sending { ProgressView("Submitting…").controlSize(.small) }
+                Button("Decline") { decide(false) }
+                    .buttonStyle(AstraButtonStyle())
+                    .accessibilityIdentifier("orbit-inbox-deny-change")
+                AstraRefreshIndicator(refreshing: sending, label: "Submitting…")
             }
-            .disabled(!model.current || sending || original != proposal || model.unconfirmed == proposal.id)
+            .disabled(!model.canSubmit || sending || original != proposal || model.unconfirmed == proposal.id)
             if model.unconfirmed == proposal.id {
                 Button("Check decision") { model.refresh() }.disabled(model.busy)
             }
         }
+        .font(.astra(.body))
         .onAppear {
             guard original == nil else { return }
             original = proposal
@@ -239,6 +277,6 @@ struct ApplicationFields: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-        }.font(.system(.callout, design: .monospaced)).privacySensitive()
+        }.font(.astra(.callout)).privacySensitive()
     }
 }

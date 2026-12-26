@@ -13,14 +13,14 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
     private let recipient: NativeEventFeed.Recipient
 
     var id: NativeQuestion.ChatIdentity { question.chatIdentity }
-    var previewOrigin: String {
-        if let project, !project.isEmpty, project != name { return "From \(name) in \(project)" }
-        return "From \(name)"
-    }
+    var previewOrigin: String { origin(name, preview: true) }
+    var title: String { origin(name, preview: false) }
 
-    var title: String {
+    func origin(_ sender: String, preview: Bool) -> String {
+        let project = project.flatMap { $0.isEmpty || $0 == name ? nil : $0 }
+        if preview { return project.map { "From \(sender) in \($0)" } ?? "From \(sender)" }
         let scope = question.target.taskID == "main" ? "Workspace" : project
-        return [name, scope].compactMap { $0 }.joined(separator: " · ")
+        return [sender, scope].compactMap { $0 }.joined(separator: " · ")
     }
 
     init?(_ question: NativeQuestion, in snapshot: NativeHostSnapshot) {
@@ -82,7 +82,7 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
                   question.answerBlocker(for: agents[index]) == nil else { return nil }
             let agent = agents[index]
             return Self(question, agent: agent, in: snapshot,
-                        project: agent.projectID.map { projects[$0] ?? WorkspaceLocation.label($0) }, label: labels[agent.provider])
+                        project: agent.projectID.map { projects[$0] ?? "Project unavailable" }, label: labels[agent.provider])
         }
     }
 
@@ -93,8 +93,14 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
     }
 
     @MainActor func canAnswer(via controller: ChatController) -> Bool {
+        controller.isReady && canDisplayAnswer(via: controller)
+            && controller.inboxDecisions.canRespond(question, via: controller)
+    }
+
+    @MainActor func canDisplayAnswer(via controller: ChatController) -> Bool {
         guard reviewedAccount(in: controller.snapshot) != nil,
-              controller.inboxDecisions.canRespond(question, via: controller),
+              controller.canDisplayQueueManagement(question.target),
+              controller.inboxDecisions.canDisplayResponse(question, via: controller),
               let live = controller.snapshot, let current = live.questions.first(where: { $0.chatIdentity == id }),
               Self(current, in: live) == self, current.text.utf8.elementsEqual(question.text.utf8),
               zip(current.choices, question.choices).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) else { return false }
@@ -144,9 +150,14 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
     }
 
     func ready(via controller: ChatController) -> Bool {
+        controller.isReady && canDisplaySubmit(via: controller)
+            && selected.allSatisfy { controller.inboxDecisions.canRespond($0.question, via: controller) }
+    }
+
+    func canDisplaySubmit(via controller: ChatController) -> Bool {
         guard !submitting, !selected.isEmpty,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              selected.allSatisfy({ $0.canAnswer(via: controller) }) else { return false }
+              selected.allSatisfy({ $0.canDisplayAnswer(via: controller) }) else { return false }
         if selected.count > 1, let sharedChoices {
             return sharedChoices.contains { $0.utf8.elementsEqual(draft.utf8) }
         }
@@ -182,13 +193,13 @@ struct QuestionsWidgetItem: Identifiable, Equatable {
         }
         let decisions = controller.inboxDecisions
         if await decisions.submit(.answer(text), for: item.question, via: controller) {
-            return Result(item: item, message: "Saved by the workspace.", accepted: true)
+            return Result(item: item, message: "Answer saved by the workspace.", accepted: true)
         }
         switch decisions.phase(item.question) {
-        case .failed(let reason), .check(let reason):
-            return Result(item: item, message: reason, accepted: false)
-        case .sending, nil:
-            return Result(item: item, message: "Check delivery in Inbox.", accepted: false)
+        case .failed:
+            return Result(item: item, message: "Answer not saved. Review the question and try again.", accepted: false)
+        case .check, .sending, nil:
+            return Result(item: item, message: "Delivery unconfirmed. Check Inbox before retrying.", accepted: false)
         }
     }
 }

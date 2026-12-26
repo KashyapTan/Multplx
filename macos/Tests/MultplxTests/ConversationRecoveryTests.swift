@@ -61,7 +61,7 @@ struct ConversationRecoveryTests {
         #expect(recovery.target(for: original, in: fourth) == nil)
     }
 
-    @Test(arguments: ["main", "worker", "compose"])
+    @Test(arguments: ["main", "worker", "board"])
     func mountedComposerRecoversItsDraftWithoutReplayingCommands(_ form: String) async throws {
         let first = projection(1)
         let next = projection(2)
@@ -79,19 +79,18 @@ struct ConversationRecoveryTests {
         await host.refresh()
         let old = try #require(form == "main" ? first.main?.target : first.agents.last?.target)
         let new = try #require(form == "main" ? next.main?.target : next.agents.last?.target)
-        let task = try #require(workspace.store.snapshot?.tasks.first)
-        try #require(workspace.showAgent(old))
+        if form == "board" {
+            let portfolio = try #require(workspace.store.snapshot)
+            let task = try #require(portfolio.tasks.first { $0.nativeTarget == old })
+            workspace.openTaskChat(task, in: portfolio)
+        } else {
+            try #require(workspace.showAgent(old))
+        }
         let selection = try #require(workspace.sheet?.agent)
         let draft = workspace.chat.drafts.drafts(for: old).draft
         draft.text = "Unsent message"
-        let content: AnyView
-        if form == "compose" {
-            let request = GraphComposeRequest(mode: .message, recipient: .managedTask(task), title: task.title, symbol: "")
-            content = AnyView(GraphComposeSheet(request: request, workspaceHome: host.home.path, onSend: workspace.send))
-        } else {
-            content = AnyView(OrbitSheet(workspace: workspace, viewport: CGSize(width: 1200, height: 800),
-                                         hasDraft: true, restoreStatusItem: { "" }))
-        }
+        let content = OrbitSheet(workspace: workspace, viewport: CGSize(width: 1200, height: 800),
+                                 hasDraft: true, restoreStatusItem: { "" })
         let view = HostedView(content.environment(workspace).environment(host)
             .environment(workspace.store).environmentObject(workspace.chat))
         defer { view.close() }
@@ -110,10 +109,8 @@ struct ConversationRecoveryTests {
         await #expect(throws: NativeHostError.stale) {
             let _: NativeReceipt = try await host.request("stop", NativeTargetPayload(target: old))
         }
-        if form != "compose" {
-            for _ in 0..<100 where !(await peer.reads.contains(new)) { try await Task.sleep(for: .milliseconds(5)) }
-            #expect(await peer.reads.contains(new))
-        }
+        for _ in 0..<100 where !(await peer.reads.contains(new)) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await peer.reads.contains(new))
         #expect(await peer.chat.writes.isEmpty)
     }
 }

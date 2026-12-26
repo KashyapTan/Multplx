@@ -1,5 +1,5 @@
 //! Real private filesystem publication with the production queue as domain.
-//! Simulate losing both the app reply and an external interrupt receipt.
+//! Simulate losing both the app reply and an external guidance receipt.
 
 use multplx_host::queue::{
     Message, Mode, Outcome, QueueCommand, QueueEffect, QueueState, TurnEvent,
@@ -64,9 +64,9 @@ fn dropped_replies_are_resolved_by_receipt_and_verified_evidence_after_owner_cha
     store.accept("hold", &hold, next, "saved", "Saved").unwrap();
     let steer = send("x", Mode::Steer, Some("p"));
     let mut next = store.state().clone();
-    let interrupt = next.0.apply("x", steer.clone()).unwrap();
+    let guidance = next.0.apply("x", steer.clone()).unwrap();
     let receipt = store.accept("x", &steer, next, "saved", "Saved").unwrap();
-    assert!(matches!(interrupt, Some(QueueEffect::Interrupt { .. })));
+    assert!(matches!(guidance, Some(QueueEffect::Steer { .. })));
     let owner = store.lease().owner_id.clone();
     drop(store);
 
@@ -85,8 +85,9 @@ fn dropped_replies_are_resolved_by_receipt_and_verified_evidence_after_owner_cha
     assert_eq!(q.apply("x", steer), Ok(None));
     assert_eq!(q.state(), "uncertain");
     assert_eq!(q.release(), Ok(None));
-    assert!(q.items()[1].held);
-    assert_eq!(q.items()[1].attachments, ["b"]);
+    assert_eq!(q.items().len(), 1);
+    assert!(q.items()[0].held);
+    assert_eq!(q.items()[0].attachments, ["b"]);
     q.observe(
         &turn_id,
         TurnEvent::Verified {
@@ -97,6 +98,10 @@ fn dropped_replies_are_resolved_by_receipt_and_verified_evidence_after_owner_cha
     .unwrap();
     assert_eq!(q.release(), Ok(None));
     q.apply("resume", QueueCommand::Resume).unwrap();
+    assert_eq!(q.release(), Ok(None));
+    let item_id = q.items()[0].id.clone();
+    q.apply("cancel", QueueCommand::CancelEdit { item_id })
+        .unwrap();
     let Some(QueueEffect::Start {
         turn_id: fresh,
         message,
@@ -105,9 +110,9 @@ fn dropped_replies_are_resolved_by_receipt_and_verified_evidence_after_owner_cha
         panic!()
     };
     assert_ne!(fresh, turn_id);
-    assert_eq!(message.id, "x");
-    assert_eq!(message.attachments, ["x"]);
-    assert!(q.items()[0].held);
+    assert_eq!(message.id, "b");
+    assert_eq!(message.attachments, ["b"]);
+    assert!(q.items().is_empty());
     store
         .accept("resume", &QueueCommand::Resume, next, "saved", "Saved")
         .unwrap();

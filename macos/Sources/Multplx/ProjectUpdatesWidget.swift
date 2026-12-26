@@ -36,7 +36,7 @@ extension NativeEvent {
             } else if let feed, let state = workspace.host.snapshot, feed.hasPage {
                 let _ = revision
                 let history = ProjectUpdatesHistory(state: state, events: feed.rows,
-                    partial: !feed.isCurrent || feed.hasEarlierPage, defaults: workspace.widgetDefaults)
+                    partial: !feed.hasLivePage || feed.hasEarlierPage, defaults: workspace.widgetDefaults)
                 content(history, feed: feed, state: state)
             } else if let feed, feed.problem != nil {
                 retry(feed)
@@ -65,18 +65,20 @@ extension NativeEvent {
                     if count == 0 && !history.incomplete {
                         Text("No new updates").foregroundStyle(.secondary)
                     }
-                    if !feed.isCurrent && feed.problem == nil { Text("Updating…").foregroundStyle(.secondary) }
                     if feed.problem != nil { retry(feed) }
                     if history.unbound > 0 {
                         Text(history.unbound == 1 ? "1 event lacks a verified project." : "\(history.unbound) events lack a verified project.")
-                            .foregroundStyle(.orange).font(.caption)
+                            .foregroundStyle(.orange).font(.astra(.caption))
                     }
                     if feed.hasEarlierPage {
                         Button("Load earlier events") { readingEarlier = true }
                             .help("Load the next page of older project events.")
-                            .disabled(!feed.hasMore || readingEarlier)
+                            .disabled(!feed.hasLivePage || readingEarlier)
                             .task(id: readingEarlier) {
                                 guard readingEarlier else { return }
+                                if !feed.isCurrent, let row = feed.rows.last {
+                                    _ = await feed.readyPage(for: row)
+                                }
                                 await feed.loadMore()
                                 readingEarlier = false
                             }
@@ -86,11 +88,11 @@ extension NativeEvent {
                         Text(verbatim: group.name).fontWeight(.semibold)
                             .accessibilityAddTraits(.isHeader)
                             .help(group.lastVisit.map { "Updates since " + $0.formatted() } ?? "First visit on this Mac")
-                        if group.missingHistory && !feed.hasEarlierPage && feed.isCurrent {
-                            Text("History incomplete").font(.caption).foregroundStyle(.orange)
+                        if group.missingHistory && !feed.hasEarlierPage && feed.hasLivePage {
+                            Text("History incomplete").font(.astra(.caption)).foregroundStyle(.orange)
                         }
                         if !context.compact, let visit = group.lastVisit {
-                            Text("Since \(visit.formatted())").font(.caption).foregroundStyle(.secondary)
+                            Text("Since \(visit.formatted())").font(.astra(.caption)).foregroundStyle(.secondary)
                         }
                         ForEach(group.events) { event in
                             eventButton(event, in: group, state: state, feed: feed)
@@ -102,7 +104,7 @@ extension NativeEvent {
                                 group.markVisited(defaults: workspace.widgetDefaults)
                                 revision &+= 1
                             } label: {
-                                Text("Mark visited").font(.caption.weight(.medium))
+                                Text("Mark visited").font(.astra(.caption, weight: .medium))
                                     .frame(minHeight: 22).contentShape(Rectangle())
                             }
                             .help("Count only future updates for this project as new on this Mac.")
@@ -130,13 +132,13 @@ extension NativeEvent {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     WidgetSymbol(event.projectGlyph, label: title)
-                    Text(verbatim: title).font(.caption.weight(.medium)).lineLimit(2)
+                    Text(verbatim: title).font(.astra(.caption, weight: .medium)).lineLimit(2)
                 }
                 if !preview.isEmpty && preview != title {
                     Text(verbatim: preview).lineLimit(context.compact ? 2 : 4)
                 }
                 if !context.compact {
-                    Text(verbatim: source).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: source).font(.astra(.caption)).foregroundStyle(.secondary)
                 }
             }
             .multilineTextAlignment(.leading)
@@ -154,6 +156,20 @@ extension NativeEvent {
     }
 }
 
+extension Workspace {
+    /// Project history can outlive an assignment. Only open its Timeline
+    /// when this exact target still belongs to the reviewed project.
+    func openProjectTimeline(for event: NativeEvent, project: String) -> Bool {
+        guard !store.isStale, host.hasLiveSnapshot, let target = event.target,
+              target.belongsToAssignment(event.origin),
+              host.snapshot?.agents.contains(where: {
+                  $0.target == target && $0.projectID == project
+              }) == true, showAgent(target), let selection = sheet?.agent else { return false }
+        selection.workspaceTab = .timeline
+        return true
+    }
+}
+
 @MainActor private struct ProjectUpdateSource: View {
     let workspace: Workspace
     let feed: NativeEventFeed
@@ -165,12 +181,12 @@ extension NativeEvent {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Project update").font(.headline)
+                Text("Project update").font(.astra(.headline))
                 Spacer()
                 AstraIconButton("Close project update", icon: "x", action: close)
             }
             if let current = feed.rows.first(where: { $0.id == event.id && $0.origin == event.origin }),
-               let state = workspace.host.snapshot, feed.isCurrent {
+               let state = workspace.host.snapshot, feed.hasLivePage {
                 AstraScrollView {
                     VStack(alignment: .leading, spacing: 9) {
                         Text(verbatim: current.projectUpdateLabel).fontWeight(.medium)
@@ -180,20 +196,17 @@ extension NativeEvent {
                             PermissionRequestText(text: current.text,
                                 review: CodexPermissionReview(current, provider: current.source(in: state)?.provider))
                         }
-                        if let target = current.target {
-                            Button("Open conversation activity") {
-                                guard feed.isCurrent, !workspace.store.isStale,
-                                      workspace.host.snapshot?.agents.contains(where: {
-                                          $0.target == target && $0.projectID == project
-                                              && target.belongsToAssignment(event.origin)
-                                      }) == true, workspace.showAgent(target) else {
+                        if current.target != nil {
+                            Button("Open timeline") {
+                                guard feed.isCurrent, feed.rows.contains(current),
+                                      workspace.openProjectTimeline(for: current, project: project) else {
                                     problem = true
                                     return
                                 }
-                                workspace.sheet?.agent?.workspaceTab = .activity
                                 close()
                             }
-                            .help("Open the Activity tab for the conversation that recorded this event.")
+                            .help("Open the timeline for the conversation that recorded this event.")
+                            .accessibilityIdentifier("project-update-timeline")
                         }
                         if problem { Text("Assignment unavailable").foregroundStyle(.orange) }
                     }.frame(maxWidth: .infinity, alignment: .leading)

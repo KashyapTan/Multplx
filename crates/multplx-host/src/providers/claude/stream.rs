@@ -37,13 +37,7 @@ impl Adapter {
         if !v["parent_tool_use_id"].is_null() || !v["agent_id"].is_null() {
             return Err(Error::Policy);
         }
-        if v.get("user_message_uuid")
-            .is_some_and(|id| id != &self.turn)
-            || v.get("user_message_uuids")
-                .is_some_and(|ids| *ids != json!([self.turn]))
-        {
-            return Err(Error::Stale);
-        }
+        self.commands.correlate(&v)?;
         if let Some(id) = v.get("uuid")
             && !self.seen.insert(format!("frame:{}", token(id)?))
         {
@@ -52,6 +46,7 @@ impl Adapter {
         match kind {
             "system" => self.system(&v),
             "command_lifecycle" => self.lifecycle(&v),
+            "user" if self.phase == Phase::Running && v["isReplay"] == true => self.user(&v),
             _ if self.phase != Phase::Running || !self.initialized => Err(Error::Stale),
             "user" => self.user(&v),
             "stream_event" => self.partial(&v),
@@ -60,31 +55,6 @@ impl Adapter {
             "tool_progress" => Ok(vec![event(Event::Progress("Running a tool".into()))]),
             "rate_limit_event" if v["rate_limit_info"]["status"] == "rejected" => Err(Error::Quota),
             "rate_limit_event" | "tool_use_summary" => Ok(vec![]),
-            _ => Err(Error::Protocol),
-        }
-    }
-
-    fn lifecycle(&mut self, v: &Value) -> Reply {
-        if self.turn.is_empty() || v["command_uuid"] != self.turn {
-            return Err(Error::Stale);
-        }
-        match token(&v["state"])? {
-            "queued" if self.phase == Phase::Sent => Ok(vec![]),
-            "started" if self.phase == Phase::Sent => {
-                self.phase = Phase::Running;
-                Ok(vec![event(Event::Started {
-                    turn: self.turn.clone(),
-                })])
-            }
-            state if self.phase == Phase::Running && self.lifecycle.is_none() => {
-                self.lifecycle = Some(match state {
-                    "completed" => End::Completed,
-                    "cancelled" => End::Interrupted,
-                    "failed" => End::Failed,
-                    _ => return Err(Error::Protocol),
-                });
-                self.finish()
-            }
             _ => Err(Error::Protocol),
         }
     }
@@ -131,8 +101,10 @@ impl Adapter {
                 {
                     return Err(Error::Policy);
                 }
+                self.native
+                    .recheck(v["mcp_servers"].as_array().ok_or(Error::Policy)?)?;
                 self.initialized = true;
-                return Ok(vec![]);
+                return self.commands.initialized(&self.turn, capabilities);
             }
             "status"
                 if v.get("permissionMode")
@@ -256,8 +228,7 @@ impl Adapter {
 
     fn result(&mut self, v: &Value) -> Reply {
         if self.result.is_some()
-            || v["user_message_uuid"] != self.turn
-            || v["queued_turn_count"] != 0
+            || !self.commands.result_matches(v)
             || v["subagent_stats"]["spawned"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
@@ -277,33 +248,30 @@ impl Adapter {
             _ => End::Failed,
         };
         self.result = Some(status);
+        self.commands.await_settlement();
         let usage = &v["usage"];
+        // The result reports uncached input separately from cache read and
+        // creation tokens. Nested cache duration buckets are subdivisions.
+        let raw = usage["input_tokens"].as_u64().ok_or(Error::Protocol)?;
+        let input = raw
+            .checked_add(
+                usage["cache_read_input_tokens"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            )
+            .and_then(|n| {
+                n.checked_add(
+                    usage["cache_creation_input_tokens"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or(raw);
         let mut out = vec![event(Event::Usage {
-            input: usage["input_tokens"].as_u64().ok_or(Error::Protocol)?,
+            input,
             output: usage["output_tokens"].as_u64().ok_or(Error::Protocol)?,
         })];
         out.extend(self.finish()?);
         Ok(out)
-    }
-
-    pub(super) fn finish(&mut self) -> Reply {
-        let (Some(status), Some(lifecycle)) = (self.result, self.lifecycle) else {
-            return Ok(vec![]);
-        };
-        if self.interrupt.is_some() && !self.interrupt_confirmed {
-            return Ok(vec![]);
-        }
-        if !self.calls.is_empty()
-            || !self.tools.is_empty()
-            || !self.pending.is_empty()
-            || (status != lifecycle && !(status == End::Failed && lifecycle == End::Completed))
-        {
-            return Err(Error::Uncertain);
-        }
-        self.phase = Phase::Finished;
-        Ok(vec![event(Event::Ended {
-            turn: self.turn.clone(),
-            status,
-        })])
     }
 }

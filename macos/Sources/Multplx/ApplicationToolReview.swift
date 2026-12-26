@@ -151,8 +151,8 @@ struct ApplicationToolReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: WorkspaceLocation.label(item.name)).font(.headline)
-            Text(verbatim: item.effect).fontWeight(.medium)
+            Text(verbatim: WorkspaceLocation.label(item.name)).font(.astra(.headline))
+            Text(verbatim: item.effect).font(.astra(.callout, weight: .medium))
             let kind = item.kind == "mcp" ? "MCP" : item.kind.capitalized
             Text(verbatim: kind + " · " + LibraryAudience.label(WorkspaceLocation.label(item.source)))
             if let plugin = item.filePlugin { Text(verbatim: "Plugin · " + WorkspaceLocation.label(plugin)) }
@@ -166,7 +166,12 @@ struct ApplicationToolReview: View {
             if !item.roles.isEmpty { Text(verbatim: "Roles · " + LibraryAudience.names(item.roles)) }
             ForEach(item.providers, id: \.self) { provider in
                 let account = ProviderAccount(snapshot?.providers.first { $0.id == provider })
-                Text(verbatim: LibraryAudience.label(provider) + " · " + account.display).privacySensitive()
+                HStack(spacing: 7) {
+                    if let product = ProviderProduct(source: provider) {
+                        ProviderMark(product: product, size: 14)
+                    }
+                    Text(verbatim: LibraryAudience.label(provider) + " · " + account.display).privacySensitive()
+                }
             }
             if let native = item.native {
                 Text(verbatim: native.status + " · " + native.facts.joined(separator: " · "))
@@ -194,7 +199,7 @@ struct ApplicationToolReview: View {
                 }
             }
         }
-        .font(.callout)
+        .font(.astra(.callout))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12).astraCard()
@@ -207,7 +212,8 @@ struct ApplicationToolReview: View {
             if let address = review.url { ToolEndpoint(address: address) }
             if let digest = review.digest {
                 AstraDisclosure("Executable SHA-256") {
-                    Text(verbatim: digest).textSelection(.enabled).font(.system(.callout, design: .monospaced))
+                    Text(verbatim: digest).textSelection(.enabled).font(.astra(.callout))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else if item.localStdio == true {

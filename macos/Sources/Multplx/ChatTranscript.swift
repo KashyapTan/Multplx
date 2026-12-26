@@ -67,10 +67,15 @@ enum ChatTranscript {
             case "user":
                 if let work { rows.append(work.row) }
                 work = nil
-                group = message.id
+                // Guidance is a visible prompt within the original turn.
+                let steer = SteerStatus(rawValue: message.status)
+                if steer == nil { group = message.id }
+                let inspection = steer == .unconfirmed ? deliveries.first { $0.id == message.id } : nil
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
                                         attachments: attachments, model: message.recordedModel,
-                                        timestamp: message.recordedDate, status: message.status))
+                                        timestamp: message.recordedDate, status: message.status,
+                                        localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },
+                                        deliveryDetail: inspection?.detail))
             case "assistant":
                 rows.append(ChatMessage(id: message.id, role: .assistant, text: message.text,
                                         attachments: attachments, model: message.recordedModel,

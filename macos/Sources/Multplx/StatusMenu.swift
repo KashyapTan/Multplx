@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import OSLog
 
@@ -61,7 +62,6 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ChatDrafts.flushPendingWrites()
-        TaskDraftWriter.flushPendingWrites()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -75,27 +75,28 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = "Copy Tray is still saving"
             alert.informativeText = "Wait for saving to finish, then quit again."
-            alert.runModal()
+            alert.runModal(outsideCancel: .alertFirstButtonReturn)
             return .terminateCancel
         }
         guard workspace.widgetNotes.confirmQuit() else { return .terminateCancel }
-        guard workspace.companionTools.confirmClosingShells() else { return .terminateCancel }
         let host = workspace.host
         guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return finishQuit(sender) }
         let affected = snapshot.affectedAttempts
         let background = snapshot.service == "background" && host.isReady
-        if !host.isReady && !affected.isEmpty {
+        let needsReview = !affected.isEmpty || snapshot.otherSessionsNeedAttention
+        if !host.isReady && needsReview {
             let prompt = NSAlert()
             prompt.messageText = "Work could still be running"
             prompt.informativeText = "The workspace connection is unverified. Reconnect to check active work before quitting."
             prompt.addButton(withTitle: "Cancel Quit")
             prompt.addButton(withTitle: "Quit Without Confirmation")
-            return prompt.runModal() == .alertSecondButtonReturn ? finishQuit(sender) : .terminateCancel
+            return prompt.runModal(outsideCancel: .alertFirstButtonReturn) == .alertSecondButtonReturn ? finishQuit(sender) : .terminateCancel
         }
-        if !affected.isEmpty {
+        if needsReview {
             let prompt = NSAlert()
             prompt.messageText = background ? "Keep active work running?" : "Stop active work and quit?"
-            let details = affected.map { "\($0.name) · \($0.target.attemptID)" }.joined(separator: "\n")
+            let details = (affected.map { "\($0.name) · \($0.target.attemptID)" }
+                + snapshot.otherSessionSummaries).joined(separator: "\n")
             let explanation = background
                 ? "The background service will continue these attempts after Quit."
                 : "Quit & Stop will pause admission and checkpoint these attempts. Unconfirmed work will need review."
@@ -103,7 +104,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             prompt.addButton(withTitle: "Cancel Quit")
             if background { prompt.addButton(withTitle: "Quit") }
             prompt.addButton(withTitle: "Quit & Stop")
-            let answer = prompt.runModal()
+            let answer = prompt.runModal(outsideCancel: .alertFirstButtonReturn)
             if answer == .alertFirstButtonReturn { return .terminateCancel }
             if background && answer == .alertSecondButtonReturn { return finishQuit(sender) }
         } else if background || !host.isReady { return finishQuit(sender) }
@@ -125,7 +126,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 warning.informativeText = "Sleep may still be disabled on this Mac. Cancel and check Stay Awake in Settings → Widgets to restore it."
                 warning.addButton(withTitle: "Cancel Quit")
                 warning.addButton(withTitle: "Quit Anyway")
-                guard warning.runModal() == .alertSecondButtonReturn else {
+                guard warning.runModal(outsideCancel: .alertFirstButtonReturn) == .alertSecondButtonReturn else {
                     workspace.widgets.handoff.cancelQuit()
                     showWorkspace()
                     sender.reply(toApplicationShouldTerminate: false)
@@ -142,7 +143,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 failure.messageText = "Couldn’t confirm that work stopped"
                 failure.informativeText = error.localizedDescription
                 failure.addButton(withTitle: "Return to Workspace")
-                failure.runModal()
+                failure.runModal(outsideCancel: .alertFirstButtonReturn)
                 showWorkspace()
                 sender.reply(toApplicationShouldTerminate: false)
             }
@@ -151,6 +152,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu?.applyAstraTypography()
+        NotificationCenter.default.addObserver(self, selector: #selector(prepareMenu(_:)),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
         guard MacAppUpdateLaunch.mayOpenWorkspace() else {
             NSApp.terminate(nil)
             return
@@ -201,8 +205,13 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         return false
     }
 
+    @objc private func prepareMenu(_ notification: Notification) {
+        (notification.object as? NSMenu)?.applyAstraTypography()
+    }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
+        menu.applyAstraTypography()
         let item = NSMenuItem(title: "Workspace Activity", action: #selector(openActivityInWorkspace), keyEquivalent: "")
         item.target = self
         if let image = AstraResources.image("Icons/activity.svg")?.copy() as? NSImage {

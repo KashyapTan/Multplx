@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Inspection never changes the clipboard. Keep the exact source separate from the row label.
@@ -61,13 +62,8 @@ struct WorkspacePathButton: View {
         .fixedSize()
         .background(showsReviewButton ? AstraStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 10))
         .disabled(path.isEmpty)
-        .background {
-            if reviewing {
-                AstraInfoDismissal { reviewing = false }.allowsHitTesting(false)
-            }
-        }
-        .popover(isPresented: $reviewing) {
-            inspectionDetails($presentedPath).onExitCommand { reviewing = false }
+        .astraPopover(isPresented: $reviewing) {
+            inspectionDetails($presentedPath)
         }
         .onChange(of: Data(path.utf8)) { _, _ in
             feedback = nil
@@ -109,9 +105,12 @@ struct WorkspacePathButton: View {
     var details: some View {
         AstraInfoButton("Full path") {
             Text(verbatim: path)
-                .font(.system(.callout, design: .monospaced))
+                .font(.astra(.callout))
                 .accessibilityIdentifier("path-details")
         }.information
+        // Keep long, deeply nested paths in a compact scrollable preview.
+        // Inspection remains separate from copying the untouched string.
+        .frame(maxHeight: 240)
     }
 
     private func copy() {

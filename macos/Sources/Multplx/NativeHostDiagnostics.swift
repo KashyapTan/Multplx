@@ -1,3 +1,4 @@
+import ScrollChrome
 import HostBridge
 import SwiftUI
 
@@ -57,19 +58,19 @@ struct HostDiagnostic: Identifiable, Sendable {
              "create_group", "rename_group", "delete_group", "set_group_member", "rename_project", "review_project",
              "locate_project", "add_project", "select_project", "connect", "approve_plan", "disconnect",
              "verify_account", "refresh_usage", "sign_out", "reconcile", "cancel_login", "set_preferences",
+             "read_workspace_sessions", "create_workspace_session", "select_workspace_session",
              "set_model", "read_dependencies", "read_decisions", "read_events", "mark_event", "quit_confirmed",
              "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work",
              "read_changes", "set_commit_identity", "read_evidence", "complete", "hide_from_graph", "restore_to_graph",
              "settings.application", "settings.review_workspace", "settings.trust_workspace", "settings.provider_diagnostics",
              "settings.native_page", "settings.native_apply", "settings.personal_instructions",
-             "settings.save_personal_instructions", "settings.detect_provider", "settings.history_review",
-             "settings.history_import", "settings.history_list", "settings.history_read", "settings.history_remove",
+             "settings.save_personal_instructions", "settings.detect_provider",
              "settings.inspect_legacy", "settings.import_legacy", "settings.rollback_legacy", "settings.legacy_status",
              "settings.permissions", "settings.save_permissions", "settings.concurrency", "settings.save_concurrency",
              "settings.models", "settings.save_models", "settings.library_environment", "settings.library_forget_environment",
              "settings.library_auth", "settings.library_list", "settings.library_scan", "settings.library_preview_local",
              "settings.library_add_local", "settings.library_apply", "settings.library_remove", "settings.skills",
-             "settings.import_skill", "settings.review_skill", "settings.edit_skill", "settings.remove_skill",
+             "settings.import_skill", "settings.view_skill", "settings.review_skill", "settings.edit_skill", "settings.remove_skill",
              "settings.set_skill", "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.add_mcp", "settings.review_mcp", "settings.set_mcp_enabled",
              "settings.read_mcp", "settings.library_read_local", "settings.library_preview_edit_local",
              "settings.mcp_refresh", "settings.edit_mcp", "settings.library_edit_local",
@@ -124,12 +125,12 @@ struct HostDiagnosticsButton: View {
     var body: some View {
         if !host.diagnostics.isEmpty {
             Button("Connection details") { copied = false; showing = true }
-                .popover(isPresented: $showing) {
+                .astraPopover(isPresented: $showing) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Recent workspace issues").font(.headline)
+                        Text("Recent workspace issues").font(.astra(.headline))
                         let report = host.diagnostics.reversed().map(\.summary).joined(separator: "\n\n")
                         ScrollView {
-                            Text(verbatim: report).font(.system(.caption, design: .monospaced))
+                            Text(verbatim: report).font(.astra(.caption))
                                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }.frame(maxHeight: 330)
                         HStack {

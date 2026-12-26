@@ -25,6 +25,8 @@ struct Provider {
     id: &'static str,
     source: &'static str,
     status: &'static str,
+    // Independent of whether any usable rows survived the scan.
+    read_incomplete: bool,
     note: String,
     plan: Option<&'static str>,
     observed_at: Option<i64>,
@@ -45,6 +47,7 @@ struct Limit {
 #[derive(Default, Serialize)]
 struct Day {
     date: String,
+    has_tokens: bool,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
@@ -57,6 +60,52 @@ struct Day {
 }
 
 impl Report {
+    /// Fill gaps from guarded host observations without combining possibly
+    /// overlapping logs and counters, or fabricating prices or tool counts.
+    pub fn include_activity(&mut self, id: &str, day: i64, input: u64, output: u64) {
+        let today = self.generated_at.div_euclid(86_400);
+        if day > today || day <= today - i64::from(self.days) {
+            return;
+        }
+        let Some(provider) = self.providers.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        let Ok(at) = OffsetDateTime::from_unix_timestamp(day * 86_400) else {
+            return;
+        };
+        let date = at.date().to_string();
+        let index = provider.daily.partition_point(|row| row.date < date);
+        if provider
+            .daily
+            .get(index)
+            .is_some_and(|d| d.date == date && d.has_tokens)
+        {
+            return;
+        }
+        let Some(total) = input.checked_add(output) else {
+            return;
+        };
+        if provider.daily.get(index).is_none_or(|d| d.date != date) {
+            provider.daily.insert(
+                index,
+                Day {
+                    date,
+                    ..Day::default()
+                },
+            );
+        }
+        let row = &mut provider.daily[index];
+        row.has_tokens = true;
+        row.input_tokens = input;
+        row.output_tokens = output;
+        row.total_tokens = total;
+        row.unpriced_tokens = total;
+        provider.has_tokens = true;
+        provider.status = "partial";
+        provider.note =
+            "Includes tokens observed by Multplx. Earlier activity may be missing.".into();
+    }
+
     pub fn text(&self) -> String {
         use std::fmt::Write;
         let usd = |cost: Option<f64>| cost.map_or_else(|| "—".into(), |x| format!("${:.4}", x));
@@ -91,7 +140,11 @@ impl Report {
                     out,
                     "{}  {}  {}  {}  {}  {}",
                     d.date,
-                    d.total_tokens,
+                    if d.has_tokens {
+                        d.total_tokens.to_string()
+                    } else {
+                        "—".into()
+                    },
                     d.unpriced_tokens,
                     usd(d.estimated_usd),
                     usd(d.reported_usd),
@@ -193,6 +246,7 @@ impl Tokens {
 
 struct Event {
     at: OffsetDateTime,
+    has_tokens: bool,
     tokens: Tokens,
     reported: Option<f64>,
     estimated: Option<f64>,
@@ -226,11 +280,12 @@ impl Scan {
         let mut daily = BTreeMap::<Date, Day>::new();
         for e in std::mem::take(&mut self.events).into_values() {
             let t = e.tokens;
-            if t.total() == 0 && e.tools == 0 && e.reported.is_none() {
+            if !e.has_tokens && e.tools == 0 && e.reported.is_none() {
                 continue;
             }
             self.observe(e.at);
             let d = daily.entry(e.at.date()).or_default();
+            d.has_tokens |= e.has_tokens;
             d.input_tokens += t.input;
             d.output_tokens += t.output;
             d.cache_read_tokens += t.read;
@@ -245,9 +300,10 @@ impl Scan {
                 d.unpriced_tokens += t.total();
             }
         }
-        let has_tokens = daily.values().any(|d| d.total_tokens > 0);
+        let has_tokens = daily.values().any(|d| d.has_tokens);
         let has_tools = self.id != "cursor" && !daily.is_empty();
         let mut note = match self.id {
+            _ if daily.is_empty() && self.partial => "Activity could not be verified.",
             "cursor" if daily.is_empty() && self.valid_export => {
                 "No exported events in this period."
             }
@@ -274,6 +330,7 @@ impl Scan {
             id: self.id,
             source,
             status,
+            read_incomplete: self.partial,
             note,
             plan: self.plan,
             observed_at: self.observed_at,

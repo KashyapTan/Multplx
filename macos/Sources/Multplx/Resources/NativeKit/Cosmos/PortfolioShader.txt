@@ -1,0 +1,139 @@
+// Ported from Kashyap Tanuku’s portfolio, including the original GLSL grain, halo and field equations.
+// https://github.com/KashyapTan/kashyaptan.github.io/blob/9ea309eb0a06e1a72fcc81f69f489c1145f33676/shaders.js#L126-L266
+
+#include <metal_stdlib>
+using namespace metal;
+struct Params { float2 vp; float2 angles; float time; float ratio; float strength; float pad; };
+struct Quad { float4 position [[position]]; float2 uv; };
+
+inline float2x2 rotate(float a) {
+    float c = cos(a), s = sin(a);
+    return float2x2(c, s, -s, c);
+}
+
+vertex Quad plane(uint id [[vertex_id]], constant Params &u [[buffer(0)]]) {
+    float2 p = float2(id == 1 ? 3 : -1, id == 2 ? 3 : -1);
+    Quad q;
+    q.position = float4(p, 0.0f, 1.0f);
+    q.uv = .5f + p * u.vp / 9.0f;
+    return q;
+}
+
+float bands(float R, float a, float time) {
+    float u = 1.37f * R + .071f * sin(a * 3.f - time * .53f) + .033f * sin(11.f * R + a * 2.f - time * .8f);
+    float filaments = pow(.5f + .5f * cos(42.f * u), 6.f);
+    float ribbon = smoothstep(-.78f, .66f, sin(10.3f * u + .55f * cos(a * 5.f - time * .7f)));
+    return .45f + .31f * ribbon + .73f * filaments + .21f * sin(4.f * a - 1.8f * time + R * 2.8f);
+}
+
+float3 heat(float e) {
+    return 1.f - exp(-float3(1.49f, .476f, .186f) * e * float3(1.f, 1.f + e * .15f, 1.f + e * .29f));
+}
+
+fragment float4 field(Quad in [[stage_in]], constant Params &u [[buffer(0)]]) {
+    float2 coord = in.uv, angles = u.angles;
+    float time = u.time;
+    float2 p = (coord - .5f) * 9.f;
+    float r = length(p);
+    float2 q = rotate(-.224f + angles.x) * p;
+    float tilt = clamp(.145f + angles.y, .075f, .48f);
+    float2 plane = float2(q.x, q.y / tilt);
+    float dist = max(length(plane), .001f);
+    float f = plane.y / dist;
+    float bend = (.219f - .14f * max(0.f, tilt - .105f)) * (1.f + f) * (1.f + f) * smoothstep(-.4f, .996f, f);
+    float R = max(.1f, dist * (1.f - bend / max(.001f, r)));
+    float edge = r - 1.f;
+    float phi = atan2(plane.y, plane.x);
+    float outside = smoothstep(-.01f, .003f, edge);
+    float halo = .44f * exp(-4.f * abs(edge)) + 2.4f * exp(-34.f * abs(edge)) + 3.3f * exp(-136.f * abs(edge));
+    float glow = exp(-abs(q.y + .12f) * 1.9f - abs(q.x) * .69f);
+    float lens = pow(.5f + .5f * cos(103.f * edge - .21f * time), 6.f) * exp(-4.f * abs(edge)) * .57f;
+    float disk = smoothstep(1.28f, 1.55f, R) * exp(-max(0.f, R - 1.55f) * 1.06f) * bands(min(R, 12.f), phi, time);
+    float ring = pow(.5f + .5f * cos(27.f * R), 13.f) * smoothstep(1.3f, 1.6f, R) * exp(-max(0.f, R - 1.6f) * .9f);
+    float taper = 1.f - smoothstep(2.38f, 3.91f, r);
+    float front = smoothstep(.0f, .09f, -q.y);
+
+    float energy = halo * (.11f + .89f * outside) + (lens + .165f * glow) * outside;
+    energy += mix(outside, 1.f, front) * (disk * 2.08f + ring * 1.5f);
+    float gas = exp(-3.2f * abs(edge));
+    float3 shade = float3(.006f, .006f, .022f) + float3(.119f, .086f, .37f) * gas * outside;
+    shade += heat(energy * .114f) * (.07f + .29f * outside);
+    return float4(shade, max(1.f - outside, taper * clamp(energy * .6f + gas * 1.3f, 0.f, 1.f)));
+}
+
+struct Point { float4 p [[position]]; float3 light; float size [[point_size]]; };
+
+vertex Point cloud(uint id [[vertex_id]], constant Params &u [[buffer(0)]], const device packed_float3 *seeds [[buffer(1)]]) {
+    Point out;
+    float3 position = seeds[id];
+    float2 angles = u.angles;
+    float time = u.time, ratio = u.ratio;
+    float seed = position.z, phi = position.y * 6.283185f;
+    float scatter = fract(position.x * 8131.f) - .5f;
+    float R = 1.28f + pow(position.x * 1.42f, 1.28f) * 2.49f;
+    float a = phi + time * 1.47f / pow(R, 1.5f);
+    float f = sin(a);
+    float tilt = clamp(.145f + angles.y, .075f, .48f);
+    float2 q = float2(cos(a), f * tilt);
+    float bend = (.219f - .14f * max(0.f, tilt - .105f)) * (1.f + f) * (1.f + f) * smoothstep(-.4f, .996f, f);
+    q = q * R + normalize(q) * bend;
+    q.y += scatter * (.087f + .45f * pow(seed, 4.f)) + .033f * sin(7.f * a + R * 11.f);
+    float m = .53f + .35f * cos(3.f * phi + R * 9.f) + .12f * sin(R * 34.f + phi * 5.f);
+    float3 col = mix(float3(1.f, .275f, .064f), float3(1.f, .775f, .52f), seed);
+    float power = (.18f + .86f * m) * (.32f + .61f * seed) * (1.f - smoothstep(1.75f, 3.9f, R));
+
+    // The outer 30 percent of the seed range populates the 360-degree halo.
+    if (position.x > .7f) {
+        float arc = phi + time * .27f;
+        float r = 1.002f + pow((position.x - .7f) / .3f, 2.f) * (.085f + .48f * seed);
+        q = float2(cos(arc), sin(arc)) * (r + scatter * .035f);
+        col = mix(float3(1.f, .33f, .22f), float3(.23f, .26f, 1.f), smoothstep(1.01f, 1.29f, r));
+        power = (.075f + .42f * seed) * (.7f + .3f * cos(3.f * phi + 22.f * r));
+    }
+    float theta = .224f - angles.x;
+    q = float2x2(cos(theta), sin(theta), -sin(theta), cos(theta)) * q;
+    out.light = col * power;
+    out.size = (1.19f + seed * 1.67f) * ratio;
+    out.p = float4(q / u.vp, .13f, 1.0f);
+    return out;
+}
+
+fragment float4 grain(Point in [[stage_in]], float2 uv [[point_coord]], constant Params &u [[buffer(0)]]) {
+    float2 p = uv - .5f;
+    return float4(u.strength * in.light * exp(-dot(p, p) * 16.0f), 1.0f);
+}
+
+// Multplx palette. Convert the additive RGB result after compositing so saturated
+// grains and the fine optical field retain the website's relative brightness.
+inline float2 graphite(texture2d<float, access::read> source, uint2 xy, bool dark) {
+    float3 rgb = source.read(xy).rgb;
+    float luma = dot(rgb, float3(54.0f, 183.0f, 19.0f) / 256.0f);
+    float energy = saturate((255.0f * luma - 4.17f) / 250.83f);
+    float2 offset = float2(xy) + 0.5f - float2(604.0f, 377.5f);
+    float shadow = saturate(151.5f - length(offset));
+    float center = dark ? luma : saturate(luma + 5.0f / 255.0f);
+    float outside = dark ? energy : energy * (15.0f / 255.0f);
+    return mix(float2(outside, energy), float2(center, 1.0f), shadow);
+}
+
+// Area-filter premultiplied gray and alpha together. Preserve the grain density
+// at the native graph scale. Never read back the full-resolution color texture.
+kernel void resolveSprite(texture2d<float, access::read> source [[texture(0)]],
+                          device uchar4 *pixels [[buffer(0)]], constant uint2 &settings [[buffer(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    float scale = 151.0f / float(settings.x);
+    bool dark = settings.y != 0;
+    float2 lo = float2(gid) * scale;
+    float2 hi = lo + scale;
+    uint2 last = min(uint2(ceil(hi)), uint2(source.get_width(), source.get_height()));
+    float2 total = float2(0.0f);
+    for (uint y = uint(lo.y); y < last.y; ++y) {
+        float dy = min(hi.y, float(y + 1)) - max(lo.y, float(y));
+        for (uint x = uint(lo.x); x < last.x; ++x) {
+            float dx = min(hi.x, float(x + 1)) - max(lo.x, float(x));
+            total += (dx * dy) * graphite(source, uint2(x, y), dark);
+        }
+    }
+    float2 resolved = saturate(total / (scale * scale));
+    pixels[gid.y * settings.x * 8 + gid.x] = uchar4(resolved.xxxy * 255.0f + 0.5f);
+}

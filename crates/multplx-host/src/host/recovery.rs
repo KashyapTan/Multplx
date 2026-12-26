@@ -102,7 +102,7 @@ impl Host {
         let chat = &state.chats[cid];
         let lease = self
             .store
-            .home_lease(&target.home_id)
+            .home_lease(target.lease_id())
             .ok_or_else(|| Fault("stale_target", "Missing current lease.".into()))?;
         if self.quitting
             || lease.owner_id != target.owner_id
@@ -163,7 +163,7 @@ impl Host {
         // The same owner needs a closed, matching exit receipt in addition
         // to process absence. A timeout or a vanished callback is insufficient.
         let parent = state.tree.parent(target)?;
-        if lease.home.parent.as_ref() != parent.map(|p| &p.home_id)
+        if lease.home.parent.as_deref() != target.lease_parent(parent)
             || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
             || !ticket.interrupted_without_outcome()
             || !dispatch.submitted
@@ -241,7 +241,8 @@ impl Host {
         let submitted = dispatch.submitted;
         let cancelled = state.tree.state(target)? == "cancelled";
         let next = state.tree.recover_orphan(target, submitted)?;
-        if submitted && !cancelled && cid != MAIN {
+        state.retain_thread(target);
+        if submitted && !cancelled && !target.is_main() {
             state.projects.transfer(target, &next)?;
         }
         state.timing.cancel(target);
@@ -318,6 +319,7 @@ impl Host {
         }
         chat.agent.actual_model = None;
         chat.agent.usage = None;
+        chat.agent.context_window = None;
         Ok("Previous execution isolated. Review history and resume explicitly.".into())
     }
 }

@@ -213,6 +213,13 @@ struct ApplicationPreferencesTests {
         #expect(values["chat.text_size"] == .integer(ChatLayout.textSizes.upperBound))
         #expect(values["chat.reading_width"] == .string("comfortable"))
         #expect(catalog.schema["notifications.enabled"]?.sensitive == true)
+        #expect(catalog.schema["notifications.sounds"]?.sensitive == true)
+        #expect(values["notifications.sounds"] == .boolean(true))
+        #expect(catalog.schema["updates.automatic"]?.sensitive == true)
+        #expect(values["updates.automatic"] == .boolean(false))
+        #expect(values["application.worker_access"] == nil)
+        #expect(values["application.worker_mcp_proposals"] == nil)
+        #expect(values["application.cli_access"] == nil)
         #expect(catalog.schema["widgets.review_groups.enabled"]?.scope == "workspace")
         #expect(catalog.schema["chat.text_size"]?.validated(.integer(25)) == nil)
         #expect(catalog.schema["appearance.theme"]?.validated(.string("unknown")) == nil)
@@ -223,6 +230,45 @@ struct ApplicationPreferencesTests {
         #expect(!String(decoding: payload, as: UTF8.self).contains("fixture-private"))
         #expect(payload.count < 128 * 1024)
         snapshot.agents.removeLast()
+        #expect(!catalog.matches(snapshot))
+    }
+
+    @Test func retiredToolsAreIgnoredInOldDefaultsAndHostValues() throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let snapshot = AgentFixture.snapshot()
+        let catalog = MacPreferenceCatalog(snapshot)
+        let retired: ApplicationValues = [
+            "toolbar.terminal": .boolean(true), "toolbar.browser": .boolean(true),
+            "browser.private_chat_links": .boolean(true), "terminal.text_size": .integer(15)
+        ]
+        let retained: ApplicationValues = ["chat.text_size": .integer(19), "workspace.zoom": .integer(110)]
+        let previous = retained.merging(retired) { _, old in old }
+        defaults.set(try JSONEncoder().encode(previous), forKey: "application.baseline.v1." + snapshot.homeID)
+        defaults.set(true, forKey: "showTerminalShortcut")
+        defaults.set(true, forKey: "showBrowserShortcut")
+        defaults.set(true, forKey: "privateChatLinks")
+        defaults.set(15, forKey: "consoleFontSize")
+        defaults.set(18, forKey: "chatTextSize")
+        let current = catalog.values(defaults)
+        #expect(catalog.acknowledged(defaults) == retained)
+        #expect(current["chat.text_size"] == .integer(18))
+        #expect(try catalog.validated(current.merging(retired) { _, old in old }) == current)
+        for key in retired.keys {
+            #expect(catalog.schema[key] == nil)
+            #expect(current[key] == nil)
+        }
+    }
+
+    @Test func anotherRootInvalidatesReviewCatalogEvenWithIdenticalWorkersAndRevision() {
+        var snapshot = AgentFixture.snapshot()
+        let catalog = MacPreferenceCatalog(snapshot)
+        let next = NativeTarget(homeID: snapshot.homeID, ownerID: snapshot.ownerID, epoch: 1,
+                                conversationID: "new-root", taskID: "main", attemptID: "again", generation: 1,
+                                revision: 1, executionID: "idle", sessionID: nil, turnID: nil)
+        snapshot.agents[0] = NativeAgent(target: next, name: "New", role: "orchestrator", provider: "codex", state: "idle")
+        #expect(catalog.chats == MacPreferenceCatalog.conversations(snapshot))
         #expect(!catalog.matches(snapshot))
     }
 
@@ -271,8 +317,9 @@ struct ApplicationPreferencesTests {
         #expect(layout[.projects].enabled && layout[.projects].placement.width == 347)
         #expect(await peer.edits == [["application.worker_access"], ["chat.text_size"]])
         defaults.set(15, forKey: "consoleFontSize")
-        try await waitForSettings { model.current && model.state?.values["terminal.text_size"] == .integer(15) }
-        #expect(await peer.edits.last == ["terminal.text_size"])
+        defaults.set("compact", forKey: "chatReadingWidth")
+        try await waitForSettings { model.current && model.state?.values["chat.reading_width"] == .string("compact") }
+        #expect(await peer.edits == [["application.worker_access"], ["chat.text_size"], ["chat.reading_width"]])
     }
 
     @Test func proposalRowsKeepPathsSeparateAndShowEffectiveValue() {
@@ -316,7 +363,11 @@ extension ApplicationPreferencesTests {
             ApplicationHandoff(.init(id: "id", actor: "main", operation: operation, summary: nil,
                                      arguments: fields), github: nil)
         }
-        #expect(handoff("open_tool", ["tool": .string("terminal")]) == .section(.terminal))
+        #expect(handoff("open_tool", ["tool": .string("github")]) == .section(.github))
+        for retired in ["terminal", "browser"] {
+            #expect(handoff("open_tool", ["tool": .string(retired)]) == .unavailable)
+            #expect(handoff("open_settings", ["section": .string(retired)]) == .unavailable)
+        }
         #expect(handoff("open_tool", ["tool": .string("preferences")]) == .unavailable)
         #expect(handoff("open_settings", ["section": .string("unknown")]) == .unavailable)
         #expect(handoff("set_background", ["enabled": .string("true")]) == .unavailable)
@@ -330,7 +381,7 @@ extension ApplicationPreferencesTests {
         #expect(handoff("export_diagnostics") == .exportDiagnostics)
         #expect(handoff("choose_app_update") == .chooseUpdate)
         #expect(handoff("inspect_legacy") == .inspectLegacy)
-        #expect(handoff("review_history") == .history)
+        #expect(handoff("review_history") == .unavailable)
         #expect(handoff("review_connection", ["provider": .string("codex")]) == .connection(.codex))
         #expect(handoff("review_session", ["conversation_id": .string("unavailable")]) == .unavailable)
         let session = ApplicationState.Proposal(id: "test", actor: "main", operation: "review_session",
@@ -487,7 +538,8 @@ extension ApplicationPreferencesTests {
 }
 
 extension NativeSessionTests {
-    @Test(arguments: ["set", "locate_project", "set_skill", "review_session", "safeServer", "privateServer"]) @MainActor
+    @Test(arguments: ["set", "locate_project", "set_skill", "review_session", "review_history",
+                      "safeServer", "privateServer"]) @MainActor
     func applicationReviewRequiresExplicitDecision(operation: String) async throws {
         let name = "ApplicationReviewTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -509,6 +561,8 @@ extension NativeSessionTests {
             try await peer.prepare(operation, arguments: ["skill_id": .string("opaque"), "enabled": .boolean(true)])
         case "review_session":
             try await peer.prepare(operation, arguments: ["conversation_id": .string("gone")])
+        case "review_history":
+            try await peer.prepare(operation, arguments: [:])
         default: break
         }
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: peer)
@@ -530,6 +584,7 @@ extension NativeSessionTests {
         #expect(model.pendingCount(for: AgentFixture.target("other")) == 0)
         let view = HostedView(VStack {
             ApplicationReview(model: model)
+            ApplicationChanges(model: model)
             if let current = model.proposal(for: event) {
                 ApplicationProposalReview(model: model, proposal: current, validation: nil, validate: { _ in
                     feed.detail == event && reviewed == current
@@ -585,7 +640,7 @@ extension NativeSessionTests {
             try await view.pressWidget("Undo")
             try await view.wait(for: "restored preference") { model.current && model.menuBarAttention }
             try await view.wait(for: "worker switch") { control("settings-worker-access")?.isEnabled == true }
-            #expect(control("settings-worker-mcp-proposals") == nil)
+            #expect(control("settings-worker-mcp-proposals")?.isEnabled == false)
             try #require(control("settings-worker-access")).press()
             try await view.wait(for: "worker access") {
                 model.current && model.state?.values["application.worker_access"] == .boolean(true)
@@ -628,29 +683,32 @@ struct InboxApplicationReviewTests {
         let view = HostedView(OrbitInbox(workspace: workspace).environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "pinned application review") {
-            view.inboxSheetShows("Review a proposed change") && host.events.detail?.correlationID == "proposal"
+            view.displayedText("Review a proposed change") != nil && host.events.detail?.correlationID == "proposal"
         }
         if persistent {
             try await view.wait(for: "manual recovery remains available") {
                 host.events.isCurrent && (host.snapshot?.cursor ?? 0) > initialCursor && !model.busy
-                    && view.inboxSheetShows("The workspace changed. Refresh and review the latest settings.")
+                    && view.displayedText("The workspace changed. Refresh and review the latest settings.") != nil
             }
-            #expect(view.inboxSheetButton("orbit-inbox-deny-change") == nil)
-            #expect(view.inboxSheetButton("orbit-inbox-allow-change") == nil)
+            #expect(view.inboxButton("orbit-inbox-deny-change") == nil)
+            #expect(view.inboxButton("orbit-inbox-allow-change") == nil)
             #expect(await peer.actions == ["register", "read", "read", "read"])
             #expect(await peer.decisions.isEmpty)
             #expect(workspace.activityCounts.approvals == 1)
             return
         }
+        try await view.wait(for: "reconciled host and settings after stale reads") {
+            model.current && host.events.isCurrent
+        }
         try await view.wait(for: "current proposal after the stale reads") {
-            model.current && host.events.isCurrent && view.inboxSheetButton("orbit-inbox-deny-change") != nil
+            model.current && host.events.isCurrent && view.inboxButton("orbit-inbox-deny-change") != nil
         }
         #expect(await peer.actions == ["register", "read", "read", "read"])
         #expect(await peer.decisions.isEmpty)
         let event = try #require(host.events.detail)
         #expect(model.proposal(for: event)?.id == "proposal")
         #expect(event.target == host.snapshot?.main?.target)
-        try await view.pressInboxButton("orbit-inbox-deny-change")
+        try await view.pressInboxButton("orbit-inbox-deny-change", context: " after stale read recovery")
         try await view.wait(for: "exact decline confirmed") {
             view.window.attachedSheet == nil && host.events.rows.first?.status == "denied"
         }
@@ -718,7 +776,7 @@ struct InboxApplicationReviewTests {
     }
 
     @Test(arguments: [true, false])
-    func existingProposalRoutesToChildAndResolvesOnlyAfterExplicitAction(allow: Bool) async throws {
+    func existingProposalExpandsInlineAndResolvesOnlyAfterExplicitAction(allow: Bool) async throws {
         let domain = "InboxReview." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -735,64 +793,70 @@ struct InboxApplicationReviewTests {
         #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
         let view = HostedView(OrbitInbox(workspace: workspace).environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "first review above the Inbox") {
-            view.inboxSheetShows("Review a proposed change") && host.events.isCurrent
+        try await view.wait(for: "first inline review") {
+            view.displayedText("Review a proposed change") != nil && host.events.isCurrent
         }
         let scroll = try #require(view.views(NSScrollView.self).first { $0.bounds.width > 500 })
-        #expect(view.window.attachedSheet?.defaultButtonCell == nil)
-        try await view.pressInboxButton("orbit-inbox-detail-close")
-        try await view.wait(for: "dismissed only the child") {
+        #expect(view.window.attachedSheet == nil && view.window.defaultButtonCell == nil)
+        try await view.pressInboxButton("orbit-inbox-row-permission-app-proposal")
+        try await view.wait(for: "collapsed review without deciding") {
             view.window.attachedSheet == nil && host.events.detail == nil
         }
         #expect(await peer.decisions.isEmpty)
         #expect(workspace.activityCounts.approvals == 1)
         #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
         try await view.wait(for: "reopened the same proposal") {
-            view.inboxSheetShows("Review a proposed change") && host.events.detail?.applicationAction?.id == "proposal"
+            view.displayedText("Review a proposed change") != nil && host.events.detail?.applicationAction?.id == "proposal"
         }
         try #require(workspace.application.current)
         let reopened = try #require(host.events.detail)
         try #require(workspace.application.proposal(for: reopened) != nil)
         try #require(reopened.target?.turnID == "running")
-        let sheet = try #require(view.window.attachedSheet)
+        #expect(view.window.attachedSheet == nil)
         await peer.advanceTurn(nil, validation: allow ? nil : "The task now has pending work.")
         await host.refresh()
         try await view.wait(for: "updated target in original review") {
             host.events.detail?.target == AgentFixture.target("main") && workspace.application.current
         }
-        #expect(view.window.attachedSheet === sheet)
+        #expect(view.window.attachedSheet == nil && host.events.displayedDetail?.id == reopened.id)
         if !allow {
             try await view.wait(for: "updated validation while reviewing") {
-                view.inboxSheetShows("The task now has pending work.")
+                view.displayedText("The task now has pending work.") != nil
             }
-            #expect(view.inboxSheetButton("orbit-inbox-allow-change") == nil)
+            #expect(view.inboxButton("orbit-inbox-allow-change") == nil)
         }
         if allow {
             await peer.failNextDecision()
-            try await view.pressInboxButton("orbit-inbox-allow-change")
+            try await view.pressInboxButton("orbit-inbox-allow-change", context: " after a turn change")
             try await view.wait(for: "rejected approval stays open") {
-                view.inboxSheetShows("Finish the active work first.")
+                view.displayedText("Finish the active work first.") != nil
             }
             #expect(await peer.decisions.isEmpty)
             #expect(workspace.activityCounts.approvals == 1)
         }
         await peer.interruptConfirmation()
-        try await view.pressInboxButton(allow ? "orbit-inbox-allow-change" : "orbit-inbox-deny-change")
+        try await view.pressInboxButton(allow ? "orbit-inbox-allow-change" : "orbit-inbox-deny-change",
+                                        context: allow ? " after a rejected decision" : " with a validation error")
         for _ in 0..<100 {
             if await peer.awaitingProjection { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         let stalled = await peer.awaitingProjection
         #expect(stalled && !host.isReady && host.hasLiveSnapshot)
-        #expect(workspace.application.busy && view.window.attachedSheet === sheet)
+        #expect(workspace.application.busy && view.window.attachedSheet == nil && host.events.displayedDetail?.id == reopened.id)
         #expect(await peer.decisions == [allow])
         await peer.releaseProjection()
-        try await view.wait(for: "confirmed decision closes the child") {
+        try await view.wait(for: "confirmed decision replaces the inline controls") {
             view.window.attachedSheet == nil && workspace.activityCounts.approvals == 0 && host.events.isCurrent
         }
         #expect(await peer.decisions == [allow])
         #expect(view.views(NSScrollView.self).contains { $0 === scroll })
         #expect(host.events.rows.map(\.status) == [allow ? "applied" : "denied"])
+        try await view.wait(for: "confirmed outcome for this proposal") {
+            view.displayedText(allow ? "Allowed" : "Declined") != nil
+                && view.inboxButton("orbit-inbox-allow-change") == nil
+                && view.inboxButton("orbit-inbox-deny-change") == nil
+        }
         #expect(workspace.inbox.pendingCount(for: AgentFixture.target("main"), in: workspace) == 0)
         #expect(workspace.inbox.route(notice.inboxRoute, in: workspace))
         #expect(workspace.inbox.destination(in: workspace) == nil)

@@ -691,7 +691,11 @@ impl Host {
             if (choice.enabled || row.item.excludable)
                 && let Some(cid) = &choice.conversation_id
             {
-                let chat = next.chats.get(cid).ok_or(STALE)?;
+                let chat = next
+                    .chats
+                    .get(cid)
+                    .filter(|_| next.in_selected_session(cid))
+                    .ok_or(STALE)?;
                 if chat.agent.archived
                     || chat.agent.provider != row.provider
                     || !choice.roles.is_empty() && !choice.roles.contains(&chat.agent.role)

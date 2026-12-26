@@ -186,6 +186,11 @@ mod tests {
         private_directory(&running).unwrap();
         fs::write(running.join("721"), []).unwrap();
         assert_eq!(scan(&dir, &fixture.into(), true).unwrap(), stamp);
+        for identity in ["node|", "cursor-agent|Fri Oct  2 12:33:04 2026"] {
+            fs::write(running.join("721"), identity).unwrap();
+            assert_eq!(scan(&dir, &fixture.into(), true).unwrap(), stamp);
+            assert_eq!(scan(&dir, &fixture.into(), false).unwrap(), stamp);
+        }
         fs::write(running.join("721"), b"x").unwrap();
         assert_eq!(
             scan(&dir, &fixture.into(), false),

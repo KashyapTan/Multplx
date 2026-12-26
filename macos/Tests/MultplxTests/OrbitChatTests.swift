@@ -27,6 +27,102 @@ import Testing
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test(arguments: [ColorScheme.light, .dark], [1, 2])
+    func homeRepliesKeepContrastWithAutomaticAndCustomizedColors(scheme: ColorScheme, scale: Int) throws {
+        let message = ChatMessage(id: "reply", role: .assistant, text: "The new payment form is ready for review.")
+        for (text, background) in [(-1, -1), (0xFFFFFF, 0x123456), (0x222222, 0xFFF2D9), (0, 0)] {
+            let palette = ChatPalette(text: text, background: background, scheme: scheme)
+            let row = ChatMessageView(group: ChatMessageGroup(first: message), assistant: "Reviewer",
+                                      openConversation: {}, homeStrip: true) { EmptyView() }
+                .environment(\.chatPalette, palette.customized ? palette : nil)
+                .environment(\.colorScheme, scheme)
+                .environment(\.displayScale, CGFloat(scale))
+                .frame(width: 380, height: 20)
+            let view = HostedView(row, width: 380, height: 20)
+            defer { view.close() }
+            view.window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
+            view.host.layoutSubtreeIfNeeded()
+            // AppKit's default cache uses the current display profile, but
+            // colorAt can return its samples tagged Generic RGB. Draw into
+            // sRGB and read the original bytes to match the stored palette.
+            let buffer = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 380 * scale, pixelsHigh: 20 * scale,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let bitmap = try #require(buffer.retagging(with: .sRGB))
+            bitmap.size = view.host.bounds.size
+            view.host.cacheDisplay(in: view.host.bounds, to: bitmap)
+            func pixel(_ x: Int, _ y: Int) -> ChatRGB? {
+                var rgba = [Int](repeating: 0, count: 4)
+                bitmap.getPixel(&rgba, atX: x, y: y)
+                guard rgba[3] == 255 else { return nil }
+                return ChatRGB((rgba[0] << 16) | (rgba[1] << 8) | rgba[2])
+            }
+            let surface = try #require(pixel(360 * scale, 10 * scale))
+            if palette.customized {
+                #expect(surface == palette.background)
+            } else {
+                #expect(surface != palette.background)
+            }
+            #expect(surface.contrast(with: palette.text) >= 4.5)
+            let readable = (10 * scale..<220 * scale).filter { x in
+                (2 * scale..<18 * scale).contains { y in
+                    (pixel(x, y)?.contrast(with: surface) ?? 0) >= 4.5
+                }
+            }
+            #expect(readable.count > 10 * scale)
+        }
+    }
+
+    @Test func homeTranscriptLeavesRoomForInputAndRemainsAccessibleDuringOverflow() {
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: nil) == 175)
+        #expect(OrbitHomeChat.transcriptHeight(25, inputHeight: 62, maximumHeight: 175) == 25)
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: 175) == 105)
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 142, maximumHeight: 175) == 44)
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: 300) == 175)
+    }
+
+    @Test func boundedDockKeepsTheSameEditorForGrowingAndShrinkingDrafts() async throws {
+        var main = ChatFixture.agent(state: "idle", turn: nil)
+        main.messages = (1...4).map {
+            NativeMessage(id: "line-\($0)", role: $0.isMultiple(of: 2) ? "assistant" : "user",
+                          text: "Message \($0)", status: "completed")
+        }
+        let projection = ChatFixture.projection([main])
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let peer = ChatPeer(projection)
+        let host = NativeHostStore(home: directory.appending(path: "home"), transport: peer)
+        let workspace = Workspace(demo: true, host: host)
+        workspace.chat.bind(host: host)
+        await host.refresh()
+        let snapshot = try PortfolioSnapshot(native: projection, home: host.home)
+        let draft = workspace.chat.drafts.drafts(for: main.target).draft
+        // A native scroll area can flatten its SwiftUI accessibility group.
+        // Measure the mounted dock itself, including its overflow viewport.
+        final class Measurement { var height: CGFloat = 0 }
+        let dockSize = Measurement()
+        let dock = OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false),
+                                 maximumHeight: 150)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockSize.height = $0 }
+            .environment(workspace).environment(host).environment(\.accessibilityEnabled, true)
+        let view = HostedView(dock, width: 450, height: 300)
+        defer { view.close() }
+        func editor() -> NSTextView? { view.views(NSTextView.self).first { $0.isEditable } }
+        try await view.wait(for: "mounted home draft") { editor() != nil }
+        let field = try #require(editor())
+        for text in [String(repeating: "Long draft line.\n", count: 12), "Keep this draft"] {
+            draft.text = text
+            try await view.wait(for: "draft in the bounded editor") {
+                let height = field.enclosingScrollView?.frame.height ?? 0
+                return editor() === field && field.string == text && (text.contains("\n") ? height > 100 : height < 40)
+            }
+            #expect(dockSize.height > 0 && dockSize.height <= 150)
+            #expect(view.views(ChatMessageHitArea.Area.self).count == 4)
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func homeRetainsTheLastFourMessagesInDeliveryOrder() {
         let text = "  Please review\nKeep it small.\n"
         let rows = [
@@ -128,45 +224,6 @@ import Testing
         #expect(drafts.draft.text == "Ordinary input")
         #expect(drafts.current.text == held.text)
         #expect(reviewer.current.text == "Review input")
-        #expect(await peer.writes.isEmpty)
-    }
-
-    @Test func browserHandoffPreservesIndependentDraftsAndNeverSends() async throws {
-        let main = ChatFixture.agent()
-        let worker = ChatFixture.agent("reviewer")
-        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main, worker]))
-        let draft = chat.drafts.drafts(for: main.target)
-        let other = chat.drafts.drafts(for: worker.target)
-        draft.draft.text = "Please check"
-        other.draft.text = "Private worker note"
-        let link = try #require(URL(string: "https://example.invalid/path"))
-        try chat.appendLink(link, to: main.target)
-        #expect(draft.draft.text == "Please check\nhttps://example.invalid/path")
-        for bad in ["file:///tmp/report", "https://user@example.invalid", "https://example.invalid?t=s",
-                    "https://example.invalid#secret"] {
-            let url = try #require(URL(string: bad))
-            #expect(throws: (any Error).self) { try chat.appendLink(url, to: main.target) }
-        }
-        let stale = ChatFixture.agent(revision: 1).target
-        #expect(throws: (any Error).self) { try chat.appendLink(link, to: stale) }
-        #expect(throws: (any Error).self) { try chat.appendLink(link, to: worker.target) }
-        draft.draft.deliveryID = "uncertain"
-        #expect(throws: (any Error).self) { try chat.appendLink(link, to: main.target) }
-        draft.draft.deliveryID = nil
-        draft.beginEditing(NativeQueueItem(id: "held", text: "Pending", held: true))
-        #expect(throws: (any Error).self) { try chat.appendLink(link, to: main.target) }
-        #expect(draft.current.text == "Pending")
-        #expect(draft.draft.text == "Please check\nhttps://example.invalid/path")
-        #expect(other.current.text == "Private worker note")
-        #expect(await peer.writes.isEmpty)
-    }
-
-    @Test func disconnectedRecipientCannotAcceptBrowserDraft() async throws {
-        let main = ChatFixture.agent()
-        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([main], readOnly: true))
-        let link = try #require(URL(string: "https://example.invalid"))
-        #expect(throws: (any Error).self) { try chat.appendLink(link, to: main.target) }
-        #expect(chat.drafts.drafts(for: main.target).draft.text.isEmpty)
         #expect(await peer.writes.isEmpty)
     }
 }

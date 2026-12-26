@@ -909,7 +909,10 @@ impl Host {
             Command::Settings {
                 action: SettingsAction::SaveModels { defaults, expected },
                 ..
-            } => state.validate_defaults(defaults, expected)?,
+            } => {
+                state.validate_defaults(defaults, expected)?;
+                state.preserve_session_defaults(&self.home, expected)?;
+            }
             Command::Settings { .. } => {}
             _ => return Err("Unknown setup action.".to_owned().into()),
         }

@@ -81,6 +81,6 @@ struct LibraryAccess: View {
                     }
                 }
             }
-        }.font(.callout)
+        }.font(.astra(.callout))
     }
 }

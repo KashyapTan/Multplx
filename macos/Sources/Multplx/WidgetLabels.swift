@@ -33,7 +33,7 @@ struct WidgetCountBadge: View {
 
     var body: some View {
         Text(value.text)
-            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .font(.astra(size: 11, weight: .medium).monospacedDigit())
             .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
             .background(.primary.opacity(0.09), in: Capsule())
             .foregroundStyle(.secondary)

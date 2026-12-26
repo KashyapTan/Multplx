@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// The selected button reflects the confirmed mode. Asking for a switch
@@ -36,8 +37,8 @@ struct StayAwakeModes: View {
         } label: {
             AstraIcon(option ? "lid-closed" : "lid-open", size: 20)
                 .frame(width: width >= 90 ? 43 : 32, height: 26)
-                .foregroundStyle(selected ? Color(white: 0.09) : Color.primary.opacity(0.68))
-                .background(Color(white: 0.94).opacity(selected ? 1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                .foregroundStyle(selected ? AstraStyle.base : AstraStyle.muted)
+                .background(selected ? AstraStyle.text : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -86,7 +87,7 @@ struct StayAwakeBadge: View {
 
     var body: some View {
         Button { showing.toggle() } label: {
-            Text("!").font(.system(size: 12, weight: .bold))
+            Text("!").font(.astra(size: 12, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 16, height: 16)
                 .background(Color(red: 0.85, green: 0.15, blue: 0.19), in: Circle())
@@ -96,8 +97,9 @@ struct StayAwakeBadge: View {
         .help("Review the sleep setting for this Mac")
         .accessibilityLabel("Stay Awake needs attention. Review the sleep setting")
         .accessibilityIdentifier("awake.recovery")
-        .popover(isPresented: $showing) {
+        .astraPopover(isPresented: $showing) {
             StayAwakeRecovery(session: session)
+                .font(.astra(.body))
                 .padding(16).frame(width: 302)
         }
     }
@@ -115,14 +117,14 @@ struct StayAwakeRecovery: View {
             }
             if compact && restore {
                 Text("Sleep may be blocked. Restoring sleep on this Mac may override other apps.")
-                    .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    .font(.astra(size: 12)).fixedSize(horizontal: false, vertical: true)
             } else {
-                if !compact { Text(restore ? "Restore sleep" : "Stop Stay Awake").font(.headline) }
+                if !compact { Text(restore ? "Restore sleep" : "Stop Stay Awake").font(.astra(.headline)) }
                 Text(session.cleanupMessage ?? "Multplx couldn’t confirm that sleep was restored on this Mac.")
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
                 if restore {
                     Text("Open lid checks and restores sleep for the whole Mac. This can override another app’s setting.")
-                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if restore {
@@ -158,7 +160,7 @@ struct StayAwakeTimerBar: View {
                     Text(time).fixedSize()
                     Text(seconds >= 60 ? "\((seconds + 59) / 60)m" : "\(seconds)s").lineLimit(1)
                 }
-                .font(.caption.monospacedDigit().weight(.medium))
+                .font(.astra(.caption, weight: .medium).monospacedDigit())
                 .accessibilityLabel("Idle timer, \(time) remaining")
                 Button { session.stop() } label: {
                     AstraIcon("stop", size: 16)

@@ -165,10 +165,12 @@ final class HostedView<Content: View> {
     }
 
     /// SwiftUI can commit an event on the next run loop turn or after an animation.
-    func wait(for description: String, until condition: () -> Bool) async throws {
+    func wait(for description: String, fileID: String = #fileID, filePath: String = #filePath,
+              line: Int = #line, column: Int = #column, until condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while !condition() {
-            try #require(ContinuousClock.now < deadline, "Timed out waiting for \(description)\(window.lastMessageRoute)")
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for \(description)\(window.lastMessageRoute)",
+                         sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
             try await Task.sleep(for: .milliseconds(20))
         }
     }

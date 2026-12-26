@@ -8,7 +8,7 @@ import Combine
         let providers: [NativeProviderInfo]
         let recipient: String?
         let target: NativeTarget?
-        let ready, live: Bool
+        let live: Bool
         let problem: NativeHostError?
     }
     private var lastPresentation: Presentation?
@@ -94,7 +94,7 @@ import Combine
         host.addObserver { [weak self] snapshot in
             guard let self, let host = self.host else { return }
             let presentation = Presentation(providers: snapshot.providers, recipient: snapshot.main?.provider,
-                                            target: snapshot.main?.target, ready: host.isReady,
+                                            target: snapshot.main?.target,
                                             live: host.hasLiveSnapshot, problem: host.problem)
             if self.lastPresentation != presentation {
                 self.lastPresentation = presentation
@@ -222,6 +222,19 @@ import Combine
                       recovering: recovering == harness)
     }
 
+    func connectDisplayedAccounts(_ reviews: [ProviderSetup]) {
+        guard let first = reviews.first, let target = first.target, let host else { return }
+        if host.isReady { connectSelected(reviews); return }
+        Task {
+            guard await host.readySnapshot(for: target) != nil,
+                  reviews.allSatisfy({ setup(for: $0.harness) == $0 }) else {
+                messages[first.harness] = "Review the current accounts and try again."
+                return
+            }
+            connectSelected(reviews)
+        }
+    }
+
     func connectSelected(_ reviews: [ProviderSetup]) {
         let providers = reviews.map(\.harness)
         guard reviewedProviders.isEmpty, active == nil, !changingPlan, !signingOut, refreshingUsage == nil,
@@ -253,22 +266,47 @@ import Combine
         reviewedProviders.removeAll()
     }
 
-    func canSelect(_ action: ProviderSetup.Action, from review: ProviderSetup) -> Bool {
+    // Presentation tolerates cursor lag only. The action path below requires
+    // both a fresh projection and the identical reviewed setup.
+    func showsAction(_ action: ProviderSetup.Action, from review: ProviderSetup) -> Bool {
         let provider = review.harness
         guard !changingPlan, !signingOut, pendingSignOut == nil, refreshingUsage == nil else { return false }
         switch action {
         case .cancel, .open: return active == provider
         case .guide: return true
-        case .check: return active == nil && (host?.isReady == true || host?.hasLiveSnapshot != true)
+        case .check: return active == nil
         default: break
         }
-        guard host?.isReady == true, active == nil, recovering == nil else { return false }
+        guard host?.hasLiveSnapshot == true, active == nil, recovering == nil else { return false }
         switch action {
-        case .verifyAccount: return reviewAccount(provider)?.source == .cli
-        case .approvePlan: return provider == .cursor && reviewAccount(provider) != nil
-        case .refreshUsage: return canRefreshUsage(provider)
+        case .verifyAccount: return displayedAccount(provider)?.source == .cli
+        case .approvePlan: return provider == .cursor && displayedAccount(provider) != nil
+        case .refreshUsage: return showsRefreshUsage(provider)
         case .recoverInstallation: return review.recovery != nil
         default: return true
+        }
+    }
+
+    func canSelect(_ action: ProviderSetup.Action, from review: ProviderSetup) -> Bool {
+        guard showsAction(action, from: review) else { return false }
+        switch action {
+        case .cancel, .guide: return true
+        case .check: return host?.isReady == true || host?.hasLiveSnapshot != true
+        default: return host?.isReady == true
+        }
+    }
+
+    func selectDisplayedAction(_ action: ProviderSetup.Action, from review: ProviderSetup) {
+        guard setup(for: review.harness) == review, review.offers(action), showsAction(action, from: review) else { return }
+        if canSelect(action, from: review) { select(action, from: review); return }
+        guard let host, let target = review.target else { return }
+        Task {
+            guard await host.readySnapshot(for: target) != nil,
+                  setup(for: review.harness) == review, canSelect(action, from: review) else {
+                if active == nil { messages[review.harness] = "Check the latest connection and try again." }
+                return
+            }
+            select(action, from: review)
         }
     }
 
@@ -327,9 +365,13 @@ import Combine
 
     func updateInstallation(_ review: ProviderSetup, confirmed: Bool) async {
         let provider = review.harness
+        guard let target = review.target, await host?.readySnapshot(for: target) != nil else {
+            messages[provider] = "Review the current installation and try again."
+            return
+        }
         guard recovering == nil, active == nil, !signingOut, pendingSignOut == nil,
               !changingPlan, refreshingUsage == nil, let host, host.isReady,
-              let target = host.snapshot?.main?.target else { return }
+              host.snapshot?.main?.target == target else { return }
         guard setup(for: provider) == review else {
             messages[provider] = "The installation or saved work changed. Review the current status."
             return
@@ -453,9 +495,37 @@ import Combine
         usageFailure[provider] = nil
     }
 
-    func canRefreshUsage(_ provider: ChatHarness) -> Bool {
+    func showsRefreshUsage(_ provider: ChatHarness) -> Bool {
         info(provider)?.executionHold?.installationHold != true &&
-            [.connected, .planReview].contains(status(provider)) && reviewAccount(provider) != nil
+            [.connected, .planReview].contains(status(provider)) && displayedAccount(provider) != nil
+    }
+
+    func canRefreshUsage(_ provider: ChatHarness) -> Bool {
+        host?.isReady == true && showsRefreshUsage(provider)
+    }
+
+    func refreshDisplayedUsage(_ review: AccountReview) async {
+        guard await host?.readySnapshot(for: review.target) != nil, matches(review) else {
+            usageFailure[review.provider] = "Review the current account and check usage again."
+            return
+        }
+        _ = await refreshUsage(review.provider, reviewed: review)
+    }
+
+    func stopUsingPlan(_ review: AccountReview) async {
+        guard await host?.readySnapshot(for: review.target) != nil, matches(review) else {
+            messages[review.provider] = "Review the current account before changing plan access."
+            return
+        }
+        await changePlan(review, approved: false)
+    }
+
+    func disconnectDisplayedAccount(_ review: AccountReview) async {
+        guard await host?.readySnapshot(for: review.target) != nil else {
+            messages[review.provider] = "Review the current connection before disconnecting."
+            return
+        }
+        await signOut(review)
     }
 
     func usageMessage(_ provider: ChatHarness) -> String? {
@@ -490,6 +560,10 @@ import Combine
             guard response.status == "saved", matches(review) else { throw NativeHostError.stale }
             if let sample = info(provider)?.usage {
                 guard sample.observedAtMs >= (previous ?? 0) else { throw NativeHostError.stale }
+                if sample.allowed == nil && sample.primary == nil && sample.secondary == nil && sample.details?.hasUsage != true {
+                    usageFailure[provider] = "The provider didn’t report account limits. Check the provider dashboard."
+                    return false
+                }
                 if reviewed != nil && sample.observedAtMs == previous {
                     usageFailure[provider] = "No newer usage reading was reported. Check the provider dashboard for limits."
                     return false

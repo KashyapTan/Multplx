@@ -180,7 +180,7 @@ func workspaceZoomFitsTheVisibleDisplayWithoutHidingSettingsOrTheComposer() {
 
 extension NativeSessionTests {
     @Test(arguments: [CGSize(width: 1174, height: 827), CGSize(width: 2560, height: 1440)]) @MainActor
-    func settingsShowsMenuBarFailureAndActivityFallbackWithoutChangingTheSystemMenu(display: CGSize) async throws {
+    func legacyMenuBarLinkShowsRestoreFailureInPreferencesWithoutChangingTheSystemMenu(display: CGSize) async throws {
         let workspace = Workspace(demo: true)
         let warning = "The item is hidden. Open Workspace Activity instead."
         var requests = 0
@@ -206,8 +206,13 @@ extension NativeSessionTests {
         try await view.wait(for: "item visibility diagnostic") { result() != nil }
         #expect(requests == 1)
         #expect(workspace.sheet == nil)
-        try await view.clickButton("Workspace activity")
-        try await view.wait(for: "workspace activity fallback") { workspace.sheet?.id == WorkspaceSheet.activity.id }
+        #expect(!view.widgetElements().contains { $0.role == .button && $0.label == "Workspace activity" })
+        #expect(view.widgetElements().contains { $0.id == "pane-settings-user-preferences" })
+        try await view.clickButton("Chat appearance")
+        try await view.wait(for: "sidebar stays available") {
+            view.widgetElements().contains { $0.id == "pane-settings-messages-square" }
+        }
+        #expect(workspace.sheet == nil)
         #expect(requests == 1)
     }
 }

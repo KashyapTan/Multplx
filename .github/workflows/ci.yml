@@ -28,9 +28,7 @@ jobs:
     # Chat runs SwiftPM too. The smaller workspace shard queues separately.
     timeout-minutes: 60
     env: &native_env
-      NATIVE_BUILD_CACHE_PATHS: |
-        ~/.cargo/registry
-        macos/.build/repositories
+      NATIVE_BUILD_CACHE_PATHS: ~/.cargo/registry
     steps: &native_steps
       - uses: actions/checkout@v6
         with:
@@ -47,7 +45,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
-          key: multplx-native-deps-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock', 'macos/Package.resolved') }}
+          key: multplx-native-deps-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.native_tools.outputs.fingerprint }}-${{ hashFiles('Cargo.lock') }}
       - name: Require fresh native outputs on the exact test commit
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

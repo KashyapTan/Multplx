@@ -159,11 +159,11 @@ extension LibraryItem {
 
 struct LibraryFilters: Equatable {
     enum Origin: String, CaseIterable {
-        case native = "Provider", files = "Local files", plugin = "Plugin", workspace = "Multplx"
+        case native = "Native", files = "Local files", plugin = "Plugin", workspace = "Multplx"
         case marketplace = "Not installed"
     }
     enum Activation: String, CaseIterable {
-        case available = "Available", assigned = "Assigned", unassigned = "Unassigned"
+        case available = "Available", assigned = "Added", unassigned = "Unassigned"
         case off = "Off at source", excluded = "Exclusion requested", review = "Needs attention"
     }
     enum Authentication: String, CaseIterable {
@@ -177,6 +177,11 @@ struct LibraryFilters: Equatable {
     var activation: Activation?
     var authentication: Authentication?
     var compatibility: Compatibility?
+
+    var count: Int {
+        [!provider.isEmpty, !type.isEmpty, origin != nil, activation != nil, authentication != nil,
+         compatibility != nil].filter { $0 }.count
+    }
 
     func matches(_ item: LibraryItem, term: String) -> Bool {
         guard provider.isEmpty || item.sources.contains(provider) || item.native?.provider == provider ||
@@ -192,13 +197,10 @@ struct LibraryFilters: Equatable {
         default: break
         }
         let inherited = item.effective?["assigned"]?.isEmpty == false
-        let available = item.effective?["available"]?.isEmpty == false || inherited
-        let defaultAccess = item.native?.hasExclusions != true && (item.active || (item.native?.available == true &&
-            item.native?.selectable == false && !item.exclusionRequested))
-        let verified = item.effective?.isEmpty == false ? available : defaultAccess
+        let verified = item.alreadyAvailable
         switch activation {
-        case .assigned where !item.savedEnabled && !item.enabled && !inherited,
-             .unassigned where item.savedEnabled || item.enabled || inherited,
+        case .assigned where !item.imported && !item.savedEnabled && !item.enabled && !inherited,
+             .unassigned where item.imported || item.savedEnabled || item.enabled || inherited,
              .available where !verified,
              .off where !item.disabled && item.native?.enabled != false,
              .excluded where !item.exclusionRequested && item.native?.hasExclusions != true,

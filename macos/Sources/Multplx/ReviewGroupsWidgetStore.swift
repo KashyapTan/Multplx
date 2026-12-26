@@ -2,9 +2,16 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class ReviewGroupsStore {
-    private(set) var groups: [ReviewGroup] = []
-    private(set) var storageKey: String?
-    private(set) var damaged = false
+    private var loadedScope: String?
+    private var loadedGroups: [ReviewGroup] = []
+    private var loadedKey: String?
+    private var loadedDamaged = false
+
+    // Selection can change before the observation callback reloads defaults.
+    private var currentScope: Bool { loadedScope != nil && loadedScope == host?.snapshot?.widgetScope }
+    var groups: [ReviewGroup] { currentScope ? loadedGroups : [] }
+    var storageKey: String? { currentScope ? loadedKey : nil }
+    var damaged: Bool { currentScope && loadedDamaged }
     private var progress: [UUID: ReviewProgress] = [:]
     private var projected: Revision?
     private let defaults: UserDefaults
@@ -19,7 +26,7 @@ import Observation
         let cursor: UInt64
         init(_ snapshot: NativeHostSnapshot) {
             owner = snapshot.ownerID
-            home = snapshot.homeID
+            home = snapshot.widgetScope
             cursor = snapshot.cursor
         }
     }
@@ -62,11 +69,12 @@ import Observation
             if let snapshot = live, projected == Revision(snapshot),
                !progress.values.contains(where: \.unavailable) { return }
             refresh()
-        } else if storageKey != nil {
+        } else if loadedKey != nil {
             reset()
-            storageKey = nil
-            groups = []
-            damaged = false
+            loadedScope = nil
+            loadedKey = nil
+            loadedGroups = []
+            loadedDamaged = false
             if let host, host.isReady, let snapshot = host.snapshot, let counts = snapshot.inboxCounts {
                 notices?.updateResults(home: snapshot.homeID, unread: counts.results)
             } else { notices?.clearReviewGroups() }
@@ -91,9 +99,21 @@ import Observation
         return progress[group.id]
     }
 
+    /// While pages catch up, show the previous result for these exact pins.
+    /// Only status and destination may establish a verified delivery.
+    func displayedStatus(_ group: ReviewGroup) -> ReviewProgress? {
+        guard enabled(), let host, host.hasLiveSnapshot, let snapshot = host.snapshot,
+              currentScope, projected?.owner == snapshot.ownerID, projected?.home == snapshot.widgetScope,
+              groups.contains(where: { $0.id == group.id && $0.pins == group.pins }),
+              let previous = progress[group.id], previous.members.count == group.pins.count else { return nil }
+        if projected == Revision(snapshot) { return previous }
+        guard group.pins.allSatisfy({ $0.match(in: snapshot) != nil }) else { return nil }
+        return previous
+    }
+
     func destination(for route: String) -> ReviewGroup? {
         guard route.hasPrefix(ReviewProgress.routePrefix), let current = live, let host, let storageKey,
-              storageKey == ReviewGroup.storageKey(home: host.home, homeID: current.homeID),
+              storageKey == ReviewGroup.storageKey(home: host.home, homeID: current.widgetScope),
               projected == Revision(current) else { return nil }
         return groups.first { group in
             progress[group.id]?.alert(for: group, storageKey: storageKey)?.inboxRoute == route
@@ -109,7 +129,7 @@ import Observation
 
     func save(_ pins: [ReviewPin], replacing group: ReviewGroup?, in key: String) -> Bool {
         guard let current = live, !damaged, key == storageKey, let host,
-              key == ReviewGroup.storageKey(home: host.home, homeID: current.homeID),
+              key == ReviewGroup.storageKey(home: host.home, homeID: current.widgetScope),
               pins.allSatisfy({ pin in
                   guard let agent = pin.match(in: current) else { return false }
                   return ReviewMember.selectable(agent, in: current)
@@ -136,7 +156,7 @@ import Observation
 
     func remove(_ group: ReviewGroup) {
         guard let current = live, let host,
-              storageKey == ReviewGroup.storageKey(home: host.home, homeID: current.homeID),
+              storageKey == ReviewGroup.storageKey(home: host.home, homeID: current.widgetScope),
               groups.contains(where: { $0.id == group.id }) else { return }
         persist(groups.filter { $0.id != group.id })
         refresh()
@@ -145,24 +165,33 @@ import Observation
     private func persist(_ next: [ReviewGroup]) {
         guard let storageKey, let data = try? JSONEncoder().encode(next) else { return }
         defaults.set(data, forKey: storageKey)
-        groups = next
+        loadedGroups = next
     }
 
     func refresh() {
-        reset()
+        if currentScope, host?.hasLiveSnapshot == true, isEnabled {
+            reading?.cancel()
+            reading = nil
+            if host?.isReady == false { return }
+        } else {
+            reset()
+        }
         guard let host, let snapshot = live else {
+            reset()
             notices?.clearReviewGroups()
             return
         }
-        let key = ReviewGroup.storageKey(home: host.home, homeID: snapshot.homeID)
+        let key = ReviewGroup.storageKey(home: host.home, homeID: snapshot.widgetScope)
         if key != storageKey {
-            storageKey = key
+            loadedScope = snapshot.widgetScope
+            loadedKey = key
             let data = defaults.data(forKey: key)
             let decoded = data.flatMap { try? JSONDecoder().decode([ReviewGroup].self, from: $0) }
-            damaged = data != nil && decoded.map(ReviewGroup.valid) != true
-            groups = damaged ? [] : decoded ?? []
+            loadedDamaged = data != nil && decoded.map(ReviewGroup.valid) != true
+            loadedGroups = loadedDamaged ? [] : decoded ?? []
         }
         guard !groups.isEmpty else {
+            reset()
             if let counts = snapshot.inboxCounts {
                 notices?.updateResults(home: snapshot.homeID, unread: counts.results)
             } else { notices?.clearReviewGroups() }

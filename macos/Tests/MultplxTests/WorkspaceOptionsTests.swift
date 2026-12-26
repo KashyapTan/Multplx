@@ -6,15 +6,23 @@ private actor CapacityPeer: NativeHostTransport {
     private let workspace = SettingsPeer("connected")
     private(set) var actions: [String] = []
 
+    private var failNextRead = false
+    func interruptReadback() { failNextRead = true }
     func revise() async { await workspace.revise() }
 
     func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         if let action = request["action"] as? [String: Any], let kind = action["kind"] as? String {
             actions.append(kind)
+            if kind == "concurrency", failNextRead {
+                failNextRead = false
+                return try JSONSerialization.data(withJSONObject: [
+                    "v": 1, "id": id, "type": "error", "code": "busy", "message": "Read deferred."
+                ])
+            }
             if kind == "save_concurrency" {
                 #expect(action["expected"] as? Int == 8)
-                #expect(action["limit"] as? Int == 9)
+                #expect(action["limit"] as? Int == 500)
             }
         }
         return try await workspace.exchange(data, id: id, observe: observe)
@@ -44,7 +52,7 @@ struct WorkspaceOptionsTests {
             let workspace = Workspace(host: host, welcomeDefaults: defaults)
             #expect(workspace.zoom.percent == zoom)
             let content = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" },
-                                       section: .graph, displayLimit: CGSize(width: 1174, height: 827))
+                                       section: .appearance, displayLimit: CGSize(width: 1080, height: 760))
                 .defaultAppStorage(defaults).environment(\.accessibilityEnabled, true)
                 .transaction { $0.animation = nil }
             let mounted = HostedView(AnyView(content), width: 1080, height: 760)
@@ -59,28 +67,7 @@ struct WorkspaceOptionsTests {
             }
             try await mounted.wait(for: "settings navigation") { mounted.views(NSScrollView.self).count >= 2 }
             mounted.window.displayIfNeeded()
-            if keyboard {
-                let shortcut = try #require(NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [.command, .option],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: mounted.window.windowNumber,
-                    context: nil, characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18
-                ))
-                try #require(mounted.window.performKeyEquivalent(with: shortcut))
-            } else {
-                // In this host, accessibility hit tests over the rail return
-                // the window group. Click the Workspace row in sidebar units
-                // so the same pointer path works at both workspace scales.
-                let sidebar = try #require(mounted.views(NSScrollView.self).min {
-                    $0.convert($0.bounds, to: mounted.host).minX < $1.convert($1.bounds, to: mounted.host).minX
-                })
-                let frame = sidebar.convert(sidebar.bounds, to: mounted.host)
-                let rowY: CGFloat = 12 + 36 + 2 + 18 // Inset, Chat, spacing, half a row.
-                let point = CGPoint(x: frame.minX + 55 * workspace.zoom.scale,
-                                    y: frame.minY + rowY * workspace.zoom.scale)
-                try #require(frame.contains(point))
-                try mounted.click(point)
-            }
-            _ = try #require(mounted.views(NSScrollView.self).first { $0.bounds.width > 540 })
+            if keyboard { try shortcut(chat: true) }
             ready = true
         }
 
@@ -89,26 +76,37 @@ struct WorkspaceOptionsTests {
             defaults.removePersistentDomain(forName: suite)
         }
 
-        @MainActor func stepper() -> CGRect? {
-            guard let control = view.views(NSStepper.self).first else { return nil }
-            return control.convert(control.bounds, to: view.host)
+        @MainActor func shortcut(chat: Bool) throws {
+            let key = chat ? "1" : "2"
+            let shortcut = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .option],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false,
+                keyCode: chat ? 18 : 19
+            ))
+            try #require(view.window.performKeyEquivalent(with: shortcut))
         }
 
-        @MainActor func openAdvanced() async throws -> CGRect {
-            #expect(stepper() == nil)
+        @MainActor func field(_ value: String) -> NSTextField? {
+            view.views(NSTextField.self).first { $0.isEditable && $0.isEnabled && $0.stringValue == value }
+        }
+
+        @MainActor func editCapacity() async throws -> CGRect {
+            #expect(field("8") == nil)
             #expect(await peer.actions.isEmpty)
-            try await view.clickButton("Advanced")
-            try await view.wait(for: "workspace concurrency limit") { self.stepper() != nil }
+            try shortcut(chat: false)
+            try await view.wait(for: "workspace concurrency limit") { self.field("8") != nil }
             #expect(await peer.actions == ["concurrency"])
-            return try #require(stepper())
-        }
-
-        @MainActor func adjust(_ original: CGRect, increase: Bool) async throws {
-            let position = original.minY + original.height * (increase ? 0.25 : 0.75)
-            try view.click(CGPoint(x: original.midX, y: position))
-            // Save appears at the trailing edge and moves the stepper to the left.
-            try await view.wait(for: "unsaved limit") { self.stepper().map { $0.midX < original.midX - 30 } == true }
+            let control = try #require(field("8"))
+            let frame = control.convert(control.bounds, to: view.host)
+            try #require(view.window.makeFirstResponder(control))
+            let editor = try #require(control.currentEditor() as? NSTextView)
+            editor.insertText("500", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await view.wait(for: "unsaved limit") {
+                self.view.widgetElements().contains { $0.id == "settings-save-concurrency" && $0.isEnabled }
+            }
             #expect(await peer.actions == ["concurrency"])
+            return frame
         }
     }
 
@@ -124,32 +122,51 @@ struct WorkspaceOptionsTests {
     }
 
     @Test(arguments: [100, 120])
-    func advancedOnlySavesCapacityAfterExplicitIntentAndReadsItBack(zoom: Int) async throws {
+    func preferencesOnlySaveCapacityAfterExplicitIntentAndReadItBack(zoom: Int) async throws {
         let fixture = try await Fixture(zoom: zoom)
         defer { fixture.close() }
-        let control = try await fixture.openAdvanced()
-        try await fixture.adjust(control, increase: true)
+        let control = try await fixture.editCapacity()
         try await fixture.view.clickButton("Save", nearY: control.midY)
         try await fixture.view.wait(for: "confirmed workspace limit") {
-            fixture.stepper().map { abs($0.midX - control.midX) < 2 } == true
+            fixture.field("500") != nil && !fixture.view.widgetElements().contains { $0.id == "settings-save-concurrency" }
         }
         #expect(await fixture.peer.actions == ["concurrency", "save_concurrency", "concurrency"])
     }
 
+    @Test func unconfirmedSaveRetriesOnlyReadback() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let control = try await fixture.editCapacity()
+        await fixture.peer.interruptReadback()
+        try await fixture.view.clickButton("Save", nearY: control.midY)
+        try await fixture.view.wait(for: "readback recovery") {
+            fixture.field("500") != nil && fixture.view.widgetElements().contains { $0.id == "settings-reload-concurrency" }
+        }
+        try await fixture.view.clickButton("Check again", nearY: control.midY)
+        try await fixture.view.wait(for: "reconciled saved value") {
+            fixture.field("500") != nil && !fixture.view.widgetElements().contains {
+                ["settings-save-concurrency", "settings-reload-concurrency"].contains($0.id)
+            }
+        }
+        #expect(await fixture.peer.actions == ["concurrency", "save_concurrency", "concurrency", "concurrency"])
+    }
+
     @Test(arguments: [100, 120])
-    func advancedRejectsAStaleTargetAndOffersAReadOnlyRetry(zoom: Int) async throws {
+    func preferencesRejectStaleTargetAndKeepDraftDuringReadOnlyRetry(zoom: Int) async throws {
         let fixture = try await Fixture(zoom: zoom)
         defer { fixture.close() }
-        let control = try await fixture.openAdvanced()
-        try await fixture.adjust(control, increase: false)
+        let control = try await fixture.editCapacity()
         await fixture.peer.revise()
         await fixture.host.refresh()
         try await fixture.view.clickButton("Save", nearY: control.midY)
-        try await fixture.view.wait(for: "obsolete proposal removed") { fixture.stepper() == nil }
+        try await fixture.view.wait(for: "stale proposal requires a fresh read") {
+            fixture.field("500") != nil && fixture.view.widgetElements().contains { $0.id == "settings-reload-concurrency" }
+        }
         #expect(await fixture.peer.actions == ["concurrency"])
-        // Both status and the rejected proposal offer a retry. Select the stepper's row.
         try await fixture.view.clickButton("Check again", nearY: control.midY)
-        try await fixture.view.wait(for: "reloaded concurrency control") { fixture.stepper() != nil }
+        try await fixture.view.wait(for: "reloaded concurrency control") {
+            fixture.field("500") != nil && fixture.view.widgetElements().contains { $0.id == "settings-save-concurrency" }
+        }
         #expect(await fixture.peer.actions == ["concurrency", "concurrency"])
     }
 }

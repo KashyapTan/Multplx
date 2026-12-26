@@ -23,10 +23,15 @@ impl PendingRead {
     pub(in crate::host) fn validate(&self, host: &Host, target: &Target) -> Result<(), String> {
         let state = host.store.state();
         self.caller.authorize(state)?;
-        if self.caller.worker() && !state.application.worker_mcp() {
+        if !target.is_main() && !state.application.worker_mcp() {
             return Err(FORBIDDEN.into());
         }
-        if state.application.revision != self.revision
+        if state.session_of(&target.conversation_id) != Some(self.caller.session(state)?)
+            || self
+                .caller
+                .requester()
+                .is_some_and(|id| id != target.conversation_id)
+            || state.application.revision != self.revision
             || state.check(target).is_err()
             || self
                 .inventory
@@ -56,7 +61,7 @@ impl PendingRead {
         // Never publish a dispatch-time copy over intervening messages or edits.
         let mut state = host.store.state().clone();
         state.acknowledge_actor(target)?;
-        state.check_space()?;
+        state.check_space_for(&target.conversation_id)?;
         let key = format!("tool:{}", crate::tools::request_id(target, &call));
         host.store.accept(
             &key,
@@ -110,7 +115,7 @@ impl Host {
         };
         let state = self.store.state();
         caller.authorize(state)?;
-        if caller.worker()
+        if !target.is_main()
             && (operation != "library_preview_local" || !state.application.worker_mcp())
         {
             return Err(FORBIDDEN.to_owned().into());
@@ -142,9 +147,21 @@ impl Host {
         };
         let (operation, arguments) = (operation.clone(), arguments.clone());
         let reply_id = id.to_owned();
+        let session = caller.session(state)?;
+        let conversations = state
+            .chats
+            .keys()
+            .filter(|cid| state.session_of(cid) == Some(session))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         let caller = caller.clone();
         let receipt = self.launch_inspection(id, target, class, false, move || {
-            let value = operations::inspect_settings(settings, &action, &operation, arguments)?;
+            let mut value = operations::inspect_settings(settings, &action, &operation, arguments)?;
+            if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain(|row| {
+                    review::visible_selection(row, |cid| conversations.contains(cid))
+                });
+            }
             caller.check_size(&value)?;
             Ok(Reply::Settings {
                 id: reply_id,

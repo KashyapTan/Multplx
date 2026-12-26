@@ -76,8 +76,8 @@ struct LegacyAction: Encodable, Sendable {
 
     @MainActor
     func perform(_ host: NativeHostStore, target: NativeTarget?) async throws -> Status {
-        guard host.isReady, let target, target == host.snapshot?.main?.target,
-              let digest, Self.valid(digest) else {
+        guard let target, let snapshot = await host.readySnapshot(for: target), !snapshot.readOnly,
+              target == snapshot.main?.target, snapshot.main?.archived == false, let digest, Self.valid(digest) else {
             throw NativeHostError.stale
         }
         if kind != "legacy_status" {
@@ -115,16 +115,14 @@ struct LegacySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Divider()
             HStack {
-                AstraLabel("Earlier workspaces", icon: "archive").font(.headline).accessibilityAddTraits(.isHeader)
+                AstraLabel("Archive history", icon: "archive")
                 AstraInfoButton("About archived history", detail: "Inspection leaves the original folder unchanged. Archived history stays separate. No work resumes.")
-            }
-            HStack {
+                Spacer(minLength: 6)
                 Button(preview == nil ? "Inspect read-only…" : "Locate original…", action: choose)
                 if let preview { AstraIconButton("Export report…", icon: "export") { export(preview) } }
-                if busy { ProgressView().controlSize(.small) }
-            }
+                AstraRefreshIndicator(refreshing: busy, label: "Inspecting history")
+            }.frame(minHeight: SettingsLayout.rowHeight)
             if let preview {
                 LegacyInspection(preview: preview)
                 if preview.eligible && host.hasLiveSnapshot && status?.status != "archived" {
@@ -159,13 +157,14 @@ struct LegacySettings: View {
             }
             if !message.isEmpty { Text(message).textSelection(.enabled) }
         }
+        .font(.astra(.body))
         .disabled(busy)
-        .task {
-            guard requested else { return }
+        .onChange(of: requested, initial: true) { _, value in
+            guard value else { return }
             requested = false
-            if host.isReady, !busy { choose() }
+            if host.hasLiveSnapshot, !busy { choose() }
         }
-        .confirmationDialog("Confirm history change", isPresented: $confirm, presenting: proposed) { action in
+        .astraConfirmationDialog("Confirm history change", isPresented: $confirm, presenting: proposed) { action in
             Button(action.kind == "import_legacy" ? "Save private copy" : "Undo archive") { run(action, target: selected) }
             Button("Cancel", role: .cancel) {}
         } message: { action in

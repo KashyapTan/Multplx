@@ -1,0 +1,205 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct ComposerSessionFooterTests {
+    @Test func activeTurnRequiresALiveReservationOrProviderExecution() {
+        #expect(ChatFixture.agent(state: "starting", turn: nil).hasActiveTurn)
+        #expect(ChatFixture.agent().hasActiveTurn)
+        #expect(ChatFixture.agent(state: "blocked").hasActiveTurn)
+        #expect(!ChatFixture.agent(state: "busy", turn: nil).hasActiveTurn) // runtime timer
+        #expect(!ChatFixture.agent(state: "blocked", turn: nil).hasActiveTurn)
+        for state in ["stopping", "uncertain", "interrupted", "failed", "completed", "idle"] {
+            #expect(!ChatFixture.agent(state: state).hasActiveTurn)
+        }
+        var agent = ChatFixture.agent()
+        agent.paused = true
+        #expect(!agent.hasActiveTurn)
+        agent.paused = false
+        agent.archived = true
+        #expect(!agent.hasActiveTurn)
+    }
+
+    @Test func onlyCompatibleModelOptionsAndEffortSurviveSelection() {
+        var provider = NativeProviderInfo(id: "codex", state: "connected")
+        provider.efforts = ["next": ["high"], "different": ["medium"]]
+        provider.controls = ["next": [ModelControl(id: "style", name: "Style", values: ["brief", "detailed"])]]
+        let original = ModelChoice(harness: .codex, model: "original", effort: "high",
+                                   options: ["style": "brief", "old": "unsupported"])
+        let next = original.selecting("next", in: provider)
+        #expect(next.model == "next")
+        #expect(next.effort == "high")
+        #expect(next.options == ["style": "brief"])
+        let different = next.selecting("different", in: provider)
+        #expect(different.effort == "default" && different.options == nil)
+        #expect(original.model == "original" && original.options?.count == 2)
+    }
+
+    @Test func currentChoiceIsSharedWithSettingsAndStaleReviewCannotWriteTwice() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = ChatFixture.agent(state: "idle", turn: nil)
+        main.preferences = NativePreferences(model: "before", permission: "read_only", permissions: ["read_only"],
+                                             editable: true, revision: 1, providers: ["codex"])
+        var snapshot = ChatFixture.projection([main])
+        snapshot.providers[0].models = ["before", "after"]
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        let draft = chat.drafts.drafts(for: main.target).draft
+        draft.text = "Keep my question"
+        let review = AgentSettings(agent: main, snapshot: snapshot)
+        let choice = ModelChoice(harness: .codex, model: "after")
+        main.preferences = NativePreferences(model: "after", permission: "read_only", permissions: ["read_only"],
+                                             editable: true, revision: 2, providers: ["codex"])
+        var updated = ChatFixture.projection([main], cursor: 3)
+        updated.providers = snapshot.providers
+        await peer.afterWrite(updated)
+        try await review.saveComposerChoice(choice, host: host)
+        let fresh = try #require(host.snapshot)
+        let current = try #require(fresh.settingsAgent(review.id))
+        #expect(AgentSettings(agent: current, snapshot: fresh).choice == choice)
+        #expect(chat.drafts.drafts(for: current.target).draft === draft)
+        #expect(draft.text == "Keep my question")
+        await #expect(throws: NativeHostError.self) {
+            try await review.saveComposerChoice(choice, host: host)
+        }
+        #expect(await peer.writes.map(\.op) == ["set_preferences"])
+    }
+
+    @Test func contextPercentagesAlwaysComplementAndNeverUseBilling() throws {
+        let partial = try #require(NativeContextWindow(usedTokens: 8, capacityTokens: 32))
+        #expect(partial.percentageSummary == "25% used · 75% available")
+        let fraction = try #require(NativeContextWindow(usedTokens: 1, capacityTokens: 3))
+        #expect(fraction.percentageSummary == "33% used · 67% available")
+        let full = try #require(NativeContextWindow(usedTokens: .max, capacityTokens: .max))
+        #expect(full.percentageSummary == "100% used · 0% available")
+        var agent = ChatFixture.agent()
+        agent.usage = NativeUsage(inputTokens: 17, outputTokens: 31)
+        #expect(agent.contextWindow == nil)
+        agent.actualModel = "test-model"
+        agent.requestedModel = agent.actualModel
+        agent.reportedContext = partial
+        #expect(agent.contextWindow == partial)
+        agent.requestedModel = "replacement"
+        #expect(agent.contextWindow == nil)
+    }
+
+    @Test func sharedComposerUsesRecipientContextAndOnlyMainModalShowsWorking() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = ChatFixture.agent()
+        main.actualModel = "test-model"
+        main.requestedModel = main.actualModel
+        main.reportedContext = NativeContextWindow(usedTokens: 8, capacityTokens: 32)
+        let worker = ChatFixture.agent("worker")
+        let peer = ChatPeer(ChatFixture.projection([main, worker]))
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        for (agent, compact, modal) in [(main, true, false), (worker, false, true), (main, false, false), (main, false, true)] {
+            let draft = chat.drafts.drafts(for: agent.target).draft
+            draft.text = "Keep this draft"
+            let view = HostedView(ChatQueueComposer(controller: chat, agent: agent, canSend: true,
+                                                   onDraftStateChanged: { _ in }, compact: compact,
+                                                   stopTarget: compact ? agent.target : nil, inChatModal: modal)
+                .environment(host).environment(\.accessibilityEnabled, true),
+                width: ComposerMetrics.homeWidth, height: 150)
+            defer { view.close() }
+            let prefix = agent == main ? "chat-composer" : "worker-composer"
+            let expected = agent == main ? "25% used · 75% available" : "Unavailable"
+            try await view.wait(for: "recipient context and turn") {
+                let parts = view.widgetElements()
+                return parts.contains { $0.id == prefix + "-context" && $0.value == expected }
+                    && parts.contains { $0.id == "chat-stop" && $0.isEnabled }
+                    && parts.contains { $0.id == prefix + "-send" && $0.isEnabled }
+            }
+            let ids = Set(view.widgetElements().map(\.id))
+            let working = ids.contains("chat-activity") || ids.contains("chat-working-static")
+            #expect(working == (agent == main && modal))
+            #expect(draft.text == "Keep this draft")
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func nativeMenusKeepVisibleLabelsAndFullHitTargetsInBothThemes() throws {
+        for dark in [false, true] {
+            let menus = HStack(spacing: 3) {
+                ComposerMenu { Button("Attach files…") {} } label: {
+                    AstraIcon("plus", size: ComposerMetrics.iconSize)
+                }
+                .accessibilityLabel("Add files, skills or tools")
+                .accessibilityIdentifier("test-add")
+                ComposerMenu { Button("fixture") {} } label: {
+                    ComposerSelectorLabel(value: "fixture")
+                }
+                .accessibilityLabel("Model").accessibilityValue("fixture")
+                .accessibilityIdentifier("test-model")
+                ComposerMenu { Button("Default") {} } label: {
+                    ComposerSelectorLabel(value: "Default")
+                }
+                .accessibilityLabel("Reasoning effort").accessibilityValue("Default")
+                .accessibilityIdentifier("test-effort")
+            }
+            .frame(width: 160, height: 32)
+            .background(dark ? Color.black : Color.white)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.accessibilityEnabled, true)
+            let view = HostedView(menus, width: 160, height: 32)
+            defer { view.close() }
+            view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let parts = view.widgetElements()
+            let host = view.host
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / host.bounds.width
+            for (id, title, value) in [("test-add", "Add files, skills or tools", ""),
+                                       ("test-model", "Model", "fixture"),
+                                       ("test-effort", "Reasoning effort", "Default")] {
+                let item = try #require(parts.first { $0.id == id })
+                #expect(item.menuName == title)
+                if !value.isEmpty { #expect(item.value == value) }
+                let screen = try #require(item.frame)
+                let frame = host.convert(view.window.convertFromScreen(screen), from: nil)
+                #expect(frame.width >= 24 && frame.height >= 24)
+                // Count ink columns, excluding the chevron. AX alone missed
+                // the black 24pt SVG that AppKit substituted for the label.
+                let end = frame.maxX - (value.isEmpty ? 0 : ComposerMetrics.chevronSize + 3)
+                let columns = Int(ceil(frame.minX * scale))..<Int(floor(end * scale))
+                let ink = columns.filter { x in
+                    (0..<rep.pixelsHigh).contains { y in
+                        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                        return dark ? color.redComponent > 0.25 : color.redComponent < 0.75
+                    }
+                }
+                let width = CGFloat(ink.count) / scale
+                if value.isEmpty { #expect(width >= 5 && width <= 11) }
+                else { #expect(width > 12) }
+            }
+        }
+    }
+
+    @Test func homeRemainsInsideReservedRailsAtEveryFittedSize() throws {
+        #expect(ComposerMetrics.homeWidth > 396)
+        #expect(ComposerMetrics.actionDiameter < ComposerMetrics.controlSize)
+        #expect(ComposerMetrics.controlSize >= 24)
+        #expect(ComposerMetrics.footerHeight == 18)
+        #expect(ComposerMetrics.actionDiameter == 14.25)
+        #expect(ComposerMetrics.iconSize == 9.75)
+        #expect(ComposerMetrics.fillOpacity(reduceTransparency: false, increasedContrast: false) == 0.42)
+        #expect(ComposerMetrics.fillOpacity(reduceTransparency: true, increasedContrast: false) == 1)
+        #expect(ComposerMetrics.fillOpacity(reduceTransparency: false, increasedContrast: true) == 1)
+        #expect(ComposerMetrics.fillOpacity(reduceTransparency: true, increasedContrast: true) == 1)
+        #expect(ComposerMetrics.minimumEditorHeight == 28)
+        for width: CGFloat in [656, 850, 1100, 1440, 2400] {
+            let area = try #require(TaskTileArea(CGSize(width: width, height: 800)))
+            let left = (width - ComposerMetrics.homeWidth) / 2
+            #expect(left - area.rail(right: false).maxX >= 8)
+            #expect(area.rail(right: true).minX - (width - left) >= 8)
+        }
+    }
+}

@@ -22,19 +22,21 @@ struct ChatDeliveryViewTests {
         let switched = ChatSubmissionAnchor(owner: ObjectIdentifier(other), id: "b")
         #expect(switched.destination(after: first, in: [second]) == nil)
         #expect(ChatMessageGroup.rows([pending, second]).map(\.id) == ChatMessageGroup.rows([accepted, second]).map(\.id))
-        #expect(accepted.deliveryLabel == "Accepted")
+        #expect(accepted.deliveryLabel == nil)
+        #expect(!accepted.showsProgress)
         #expect(ChatMessage(id: "a", role: .user, text: "Again", status: "sent").deliveryLabel == nil)
     }
 
     @Test func localStateTakesPriorityOverHostHintsAndKeepsUnrecoverableAttachmentsVisible() {
-        let labels: [ChatDeliveryState: String] = [
-            .pending: "Pending", .sending: "Sending…", .queued: "Queued", .accepted: "Accepted",
+        let labels: [ChatDeliveryState: String?] = [
+            .pending: nil, .sending: nil, .queued: nil, .accepted: nil,
             .failed: "Failed", .uncertain: "Delivery unconfirmed", .checking: "Checking…"
         ]
         for (state, expected) in labels {
             let message = ChatMessage(id: "item", role: .user, text: "", hasUnrestorableInput: true,
                                       status: "sent", localDelivery: state)
             #expect(message.deliveryLabel == expected)
+            #expect(message.inQueue == (state == .queued))
             #expect(message.promptPreview == "Attachment unavailable")
             #expect(message.needsRecovery == (state == .failed || state == .uncertain))
             #expect(ChatTranscript.recent([message]) == [message])
@@ -71,7 +73,9 @@ struct ChatDeliveryViewTests {
         let disclosure = try frame("chat-message-expand")
         let phases: [ChatDeliveryState] = [.pending, .sending, .queued, .checking, .accepted]
         var sequence = phases.map { ChatMessage(id: sent.id, role: .user, text: text, localDelivery: $0) }
-        sequence.append(ChatMessage(id: sent.id, role: .user, text: text, status: "starting"))
+        for status in ["starting", "sending", "queued", "steer_pending", "steer_submitted", "steer_accepted"] {
+            sequence.append(ChatMessage(id: sent.id, role: .user, text: text, status: status))
+        }
         sequence.append(sent)
         for message in sequence {
             view.host.rootView = row(message)
@@ -80,17 +84,14 @@ struct ChatDeliveryViewTests {
             #expect(view.views(ChatMessageHitArea.Area.self).first === area)
             #expect(area.convert(area.bounds, to: view.host) == original)
             #expect(button == disclosure)
-            if message.showsProgress {
+            #expect(message.showsProgress == (message.localDelivery == .checking))
+            if message.localDelivery == .checking {
                 let label = try frame("chat-message-status")
                 #expect(view.host.bounds.contains(label))
                 #expect(!label.intersects(original))
                 #expect(!label.intersects(disclosure))
-                if message.localDelivery == .accepted || message.localDelivery == .queued {
-                    let check = try frame("chat-delivery-check")
-                    #expect(view.host.bounds.contains(check))
-                    #expect(!check.intersects(original))
-                    #expect(!check.intersects(disclosure))
-                }
+            } else {
+                #expect(!view.widgetElements().contains { $0.id == "chat-message-status" || $0.id == "chat-delivery-check" })
             }
         }
         #expect(await peer.writes.isEmpty)
@@ -118,7 +119,21 @@ struct ChatDeliveryViewTests {
         for stage: ChatDeliveryState in [.queued, .accepted, .uncertain] {
             let current = try #require(drafts.deliveries.first?.state)
             try #require(drafts.transition(item.id, from: [current], to: stage))
-            try await view.wait(for: "delivery check") { button("chat-delivery-check") != nil }
+            if stage == .accepted || stage == .queued {
+                try await view.wait(for: "acknowledgement hidden") { button("chat-delivery-check") == nil }
+                area.action?()
+                try await view.wait(for: "delivery check in message details") { button("chat-delivery-check") != nil }
+                #expect(view.widgetElements().contains { $0.id == "chat-message-queued" } == (stage == .queued))
+                let check = try #require(button("chat-delivery-check"))
+                #expect(check.isEnabled)
+                let checkFrame = try #require(check.frame)
+                let disclosureFrame = try #require(button("chat-message-expand")?.frame)
+                #expect(!checkFrame.intersects(disclosureFrame))
+                area.action?()
+                try await view.wait(for: "closed details") { button("chat-delivery-check") == nil }
+            } else {
+                try await view.wait(for: "delivery check") { button("chat-delivery-check") != nil }
+            }
             #expect(view.views(ChatMessageHitArea.Area.self).first === area, "Changed target for \(stage)")
             #expect(button("chat-delivery-retry") == nil)
             #expect(button("chat-delivery-remove") == nil)

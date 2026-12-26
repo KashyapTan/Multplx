@@ -13,8 +13,8 @@ struct TaskSearchField: View {
                 AstraIconButton("Clear search", icon: "x", size: 12) { text = "" }
             }
         }
-        .font(.system(size: 13))
-        .padding(.horizontal, 10).frame(height: 34)
+        .font(.astra(size: 13))
+        .padding(.horizontal, 10).frame(minHeight: 34)
         .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
     }
@@ -44,7 +44,7 @@ struct ProjectChooser: View {
         let results = projects.filter { $0.matches(search) }
         VStack(alignment: .leading, spacing: 11) {
             TaskSearchField(prompt: "Find a project or group", text: $search, id: "task-project-search")
-            Text("Workspace").font(.system(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
+            Text("Workspace").font(.astra(size: 12, weight: .medium)).foregroundStyle(AstraStyle.muted)
                 .padding(.horizontal, 9)
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -59,7 +59,7 @@ struct ProjectChooser: View {
             }
             if !readOnly {
                 if adding { WorkspaceLoading("Adding project…") }
-                if let failure { Text(failure).font(.caption).textSelection(.enabled) }
+                if let failure { Text(failure).font(.astra(.caption)).textSelection(.enabled) }
                 Divider()
                 Button(action: addProject) {
                     HStack(spacing: 11) {
@@ -71,7 +71,7 @@ struct ProjectChooser: View {
                 .disabled(adding).astraSelection(false)
             }
         }
-        .buttonStyle(.plain).font(.system(size: 14)).foregroundStyle(AstraStyle.text)
+        .buttonStyle(.plain).font(.astra(size: 14)).foregroundStyle(AstraStyle.text)
         .padding(14).frame(width: 345, height: 360).background(AstraStyle.rail)
     }
 
@@ -83,7 +83,7 @@ struct ProjectChooser: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: name).lineLimit(1)
                         if !aliases.isEmpty {
-                            Text(verbatim: aliases).font(.system(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
+                            Text(verbatim: aliases).font(.astra(size: 12)).foregroundStyle(AstraStyle.muted).lineLimit(1)
                         }
                     }
                     Spacer()
@@ -100,7 +100,7 @@ struct ProjectChooser: View {
 
     private func addProject() {
         guard !adding else { return }
-        guard host.isReady, let target = host.snapshot?.main?.target else {
+        guard !readOnly, host.hasLiveSnapshot, let target = host.snapshot?.main?.target else {
             failure = "Reconnect to the workspace before adding a project."
             return
         }
@@ -116,7 +116,8 @@ struct ProjectChooser: View {
         Task {
             defer { adding = false }
             do {
-                guard host.isReady, host.snapshot?.main?.target == target else { throw NativeHostError.stale }
+                guard let current = await host.readySnapshot(for: target), !current.readOnly,
+                      current.main?.target == target else { throw NativeHostError.stale }
                 let receipt: NativeReceipt = try await host.request("add_project",
                     ProjectRegistration(target: target, path: url.path))
                 guard receipt.status == "saved" else { throw NativeHostError(code: "unconfirmed", message: receipt.message) }

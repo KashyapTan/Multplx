@@ -42,7 +42,7 @@ fn verified(id: &str, outcome: Outcome) -> Event {
 fn busy(name: &str) -> (QueueState, String) {
     let mut q = QueueState::new(name);
     assert_eq!(q.state(), "idle");
-    assert_eq!(q.apply("first", send("a", Mode::Steer, None)), Ok(None));
+    assert_eq!(q.apply("first", send("a", Mode::Queue, None)), Ok(None));
     let ticket = start(&mut q, "a");
     assert_eq!(q.observe(&ticket, started("p")), Ok(None));
     assert_eq!(q.state(), "busy");
@@ -147,7 +147,7 @@ fn cancel_restores_original_delete_releases_only_unsent_slot() {
 }
 
 #[test]
-fn steer_interrupts_exact_turn_once_awaits_proof_and_resumes_fifo() {
+fn steer_binds_exact_turn_once_without_replacing_or_reordering_fifo() {
     let (mut q, t) = busy("writer");
     let (other, other_t) = busy("writer-child");
     assert_ne!(t, other_t);
@@ -165,29 +165,40 @@ fn steer_interrupts_exact_turn_once_awaits_proof_and_resumes_fifo() {
     let steer = send("priority", Mode::Steer, Some("p"));
     assert_eq!(
         q.apply("steer", steer.clone()),
-        Ok(Some(Effect::Interrupt {
+        Ok(Some(Effect::Steer {
             turn_id: t.clone(),
             provider_turn_id: "p".into(),
+            message: Message {
+                id: "priority".into(),
+                text: "Stop what you're doing".into(),
+                attachments: vec!["attachment-priority".into()]
+            }
         }))
     );
-    assert_eq!(q.state(), "stopping");
+    assert_eq!(q.state(), "busy");
+    assert_eq!(q.active().unwrap().message.id, "a");
     q.apply("c", send("c", Mode::Queue, Some("p"))).unwrap();
     assert!(
-        q.apply("second", send("x", Mode::Steer, Some("p")))
-            .is_err()
+        matches!(q.apply("second", send("x", Mode::Steer, Some("p"))),
+        Ok(Some(Effect::Steer {turn_id, ..})) if turn_id == t)
     );
-    assert_eq!(q.items()[0].attachments, ["attachment-priority"]);
+    assert_eq!(q.items().len(), 2);
+    assert_eq!(q.items()[0].attachments, ["attachment-b"]);
     q.observe(
         &t,
         Event::Uncertain {
-            reason: "stop reply lost".into(),
+            reason: "reply lost".into(),
         },
     )
     .unwrap();
     let mut q = saved(&q);
-    assert_eq!(q.reason(), Some("stop reply lost"));
+    assert_eq!(q.reason(), Some("reply lost"));
     assert_eq!(q.state(), "uncertain");
     assert_eq!(q.apply("steer", steer.clone()), Ok(None));
+    assert!(
+        q.apply("late", send("late", Mode::Steer, Some("p")))
+            .is_err()
+    );
     assert_eq!(q.observe(&t, started("p")), Ok(None));
     assert!(
         q.observe(&t, verified("other", Outcome::Interrupted))
@@ -197,14 +208,14 @@ fn steer_interrupts_exact_turn_once_awaits_proof_and_resumes_fifo() {
     q.observe(
         &t,
         Event::Terminal {
-            outcome: Outcome::Interrupted,
+            outcome: Outcome::Completed,
         },
     )
     .unwrap();
     assert_eq!(q.release(), Ok(None));
-    q.observe(&t, verified("p", Outcome::Interrupted)).unwrap();
-    let replacement = start(&mut q, "priority");
-    assert_ne!(t, replacement);
+    q.observe(&t, verified("p", Outcome::Completed)).unwrap();
+    let b = start(&mut q, "b");
+    assert_ne!(t, b);
     let before = q.clone();
     assert!(q.observe(&t, verified("p", Outcome::Completed)).is_err());
     assert_eq!(q.apply("steer", steer), Ok(None));
@@ -213,21 +224,145 @@ fn steer_interrupts_exact_turn_once_awaits_proof_and_resumes_fifo() {
             .is_err()
     );
     assert_eq!(q, before);
-    q.observe(&replacement, verified("p2", Outcome::Completed))
-        .unwrap();
-    let b = start(&mut q, "b");
     q.observe(&b, verified("p3", Outcome::Completed)).unwrap();
     start(&mut q, "c");
     assert_eq!(other.state(), "busy");
 }
 
 #[test]
-fn stop_beats_pending_steer_even_if_start_arrives_late() {
+fn interrupt_and_follow_up_waits_for_exact_cancel_and_preserves_fifo_and_attachments() {
+    let (mut q, t) = busy("chat");
+    q.apply("earlier", send("b", Mode::Queue, Some("p")))
+        .unwrap();
+    let held = hold(&mut q, 0);
+    assert!(
+        q.apply(
+            "wrong",
+            send("x", Mode::InterruptAndFollowUp, Some("stale"))
+        )
+        .is_err()
+    );
+    let action = send("x", Mode::InterruptAndFollowUp, Some("p"));
+    assert_eq!(
+        q.apply("follow-up", action.clone()),
+        Ok(Some(Effect::Interrupt {
+            turn_id: t.clone(),
+            provider_turn_id: "p".into()
+        }))
+    );
+    assert_eq!(q.state(), "stopping");
+    assert_eq!(q.items()[0].attachments, ["attachment-x"]);
+    assert_eq!(q.items()[1].id, held);
+    assert!(
+        q.apply("second", send("y", Mode::InterruptAndFollowUp, Some("p")))
+            .is_err()
+    );
+    assert_eq!(q.apply("follow-up", action.clone()), Ok(None));
+    assert_eq!(q.release(), Ok(None));
+    q.observe(
+        &t,
+        Event::Terminal {
+            outcome: Outcome::Interrupted,
+        },
+    )
+    .unwrap();
+    assert_eq!(q.release(), Ok(None));
+    assert!(
+        q.observe(&t, verified("another", Outcome::Interrupted))
+            .is_err()
+    );
+    q.observe(&t, verified("p", Outcome::Interrupted)).unwrap();
+    let next = start(&mut q, "x");
+    assert_eq!(q.active().unwrap().message.attachments, ["attachment-x"]);
+    assert_eq!(q.apply("follow-up", action), Ok(None));
+    q.observe(&next, verified("next", Outcome::Completed))
+        .unwrap();
+    assert_eq!(q.release(), Ok(None));
+    q.apply("release", Command::CancelEdit { item_id: held })
+        .unwrap();
+    start(&mut q, "b");
+}
+
+#[test]
+fn failed_late_or_uncertain_cancellation_keeps_the_follow_up_paused() {
+    for mode in [
+        "complete",
+        "failed",
+        "missing",
+        "uncertain",
+        "restarted",
+        "stop",
+        "deleted",
+    ] {
+        let (mut q, t) = busy("chat");
+        let action = send("x", Mode::InterruptAndFollowUp, Some("p"));
+        q.apply("fallback", action.clone()).unwrap();
+        q.apply("later", send("later", Mode::Queue, Some("p")))
+            .unwrap();
+        let outcome = match mode {
+            "complete" => Outcome::Completed,
+            "failed" => Outcome::Failed,
+            _ => Outcome::Interrupted,
+        };
+        match mode {
+            "missing" => {}
+            "uncertain" => {
+                q.observe(
+                    &t,
+                    Event::Uncertain {
+                        reason: "cancel lost".into(),
+                    },
+                )
+                .unwrap();
+                assert!(q.paused());
+                assert!(q.apply("resume", Command::Resume).is_err());
+            }
+            "restarted" => {
+                q = saved(&q);
+                q.recover();
+            }
+            "stop" => {
+                assert_eq!(
+                    q.apply(
+                        "stop",
+                        Command::Stop {
+                            turn_id: Some("p".into())
+                        }
+                    ),
+                    Ok(None)
+                );
+            }
+            "deleted" => {
+                q.apply(
+                    "delete",
+                    Command::Delete {
+                        item_id: q.items()[0].id.clone(),
+                    },
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        if mode != "missing" {
+            q.observe(&t, Event::Terminal { outcome }).unwrap();
+        }
+        q.observe(&t, verified("p", outcome)).unwrap();
+        assert!(q.paused(), "{mode}");
+        assert_eq!(q.release(), Ok(None));
+        assert_eq!(q.apply("fallback", action), Ok(None));
+        assert_eq!(q.items().len(), if mode == "deleted" { 1 } else { 2 });
+        assert_eq!(q.items().last().unwrap().attachments, ["attachment-later"]);
+    }
+}
+
+#[test]
+fn stop_waits_for_late_start_but_steer_never_retargets_it() {
     let mut q = QueueState::new("chat");
     q.apply("a", send("a", Mode::Queue, None)).unwrap();
     let t = start(&mut q, "a");
     let steer = send("b", Mode::Steer, None);
-    assert_eq!(q.apply("b", steer.clone()), Ok(None));
+    assert!(q.apply("b", steer.clone()).is_err());
+    q.apply("queued", send("b", Mode::Queue, None)).unwrap();
     let stop = Command::Stop { turn_id: None };
     assert_eq!(q.apply("stop", stop.clone()), Ok(None));
     assert!(q.paused());
@@ -240,7 +375,7 @@ fn stop_beats_pending_steer_even_if_start_arrives_late() {
     );
     assert_eq!(q.observe(&t, started("live")), Ok(None));
     assert_eq!(q.apply("stop", stop), Ok(None));
-    assert_eq!(q.apply("b", steer), Ok(None));
+    assert!(q.apply("b", steer).is_err());
     assert!(q.apply("resume", Command::Resume).is_err());
     q.observe(&t, verified("live", Outcome::Completed)).unwrap();
     assert_eq!(q.state(), "interrupted");
@@ -256,7 +391,15 @@ fn stop_beats_pending_steer_even_if_start_arrives_late() {
 fn deleting_a_replacement_never_implicitly_resumes_the_queue() {
     let (mut q, t) = busy("chat");
     q.apply("b", send("b", Mode::Queue, Some("p"))).unwrap();
-    q.apply("x", send("x", Mode::Steer, Some("p"))).unwrap();
+    // A pre-upgrade replacement remains a real saved draft and keeps
+    // its historic deletion semantics, unlike live guidance.
+    let mut saved = serde_json::to_value(&q).unwrap();
+    let mut legacy = saved["pending"][0].clone();
+    legacy["mode"] = serde_json::json!("steer");
+    legacy["replaces"] = serde_json::json!(t);
+    legacy["message"]["id"] = serde_json::json!("x");
+    saved["pending"].as_array_mut().unwrap().insert(0, legacy);
+    q = serde_json::from_value(saved).unwrap();
     q.apply(
         "delete",
         Command::Delete {
@@ -331,15 +474,19 @@ fn restart_fences_uncertain_start_and_stop_until_verified_then_explicitly_resume
         if !starting {
             q.observe(&t, started("p")).unwrap();
         }
-        let steer = send("b", Mode::Steer, (!starting).then_some("p"));
-        assert_eq!(q.apply("b", steer.clone()).unwrap().is_some(), !starting);
+        let turn = (!starting).then_some("p");
+        q.apply("b", send("b", Mode::Queue, turn)).unwrap();
+        let stop = Command::Stop {
+            turn_id: turn.map(str::to_owned),
+        };
+        assert_eq!(q.apply("stop", stop.clone()).unwrap().is_some(), !starting);
         let mut q = saved(&q);
         q.recover();
         let recovered = q.clone();
         q.recover();
         assert_eq!(q, recovered);
         assert_eq!(q.state(), "uncertain");
-        assert_eq!(q.apply("b", steer), Ok(None));
+        assert_eq!(q.apply("stop", stop), Ok(None));
         assert_eq!(q.observe(&t, started("p")), Ok(None));
         assert!(q.apply("resume", Command::Resume).is_err());
         assert_eq!(q.release(), Ok(None));
@@ -404,7 +551,7 @@ fn all_control_orderings_preserve_identity_and_one_sender() {
         let mut verified_end = false;
         let mut held = false;
         let mut deleted = false;
-        let mut priority = false;
+        let mut steered = false;
         let mut paused = false;
         for &step in order.iter() {
             let before = q.clone();
@@ -440,12 +587,22 @@ fn all_control_orderings_preserve_identity_and_one_sender() {
                 match step {
                     0 => held = true,
                     1 => deleted = true,
-                    2 => priority = true,
+                    2 => {
+                        assert!(!steered && !interrupted && !verified_end && !paused);
+                        assert!(
+                            matches!(&effect, Some(Effect::Steer {turn_id, provider_turn_id, message})
+                            if turn_id == &t && provider_turn_id == "p" && message.id == "x")
+                        );
+                        steered = true;
+                    }
                     3 => paused = true,
                     5 => verified_end = true,
                     _ => (),
                 }
-                if let Some(effect) = effect {
+                if let Some(effect) = effect
+                    && step != 2
+                {
+                    assert_eq!(step, 3);
                     assert!(!interrupted && !verified_end);
                     assert_eq!(
                         effect,
@@ -464,26 +621,17 @@ fn all_control_orderings_preserve_identity_and_one_sender() {
                     panic!("admission emitted interrupt")
                 };
                 assert!(verified_end && !paused);
-                assert_eq!(
-                    message.id,
-                    if priority {
-                        "x"
-                    } else if deleted {
-                        "c"
-                    } else {
-                        "b"
-                    }
-                );
-                assert!(!held || priority);
+                assert_eq!(message.id, if deleted { "c" } else { "b" });
+                assert!(!held);
             }
             assert_eq!(q.release(), Ok(None));
             assert_eq!(q.paused(), paused);
         }
         assert!(verified_end);
-        assert_eq!(q.active().is_some(), !paused && (priority || !held));
+        assert_eq!(q.active().is_some(), !paused && !held);
         assert_eq!(
             q.items().len() + usize::from(q.active().is_some()),
-            2 + usize::from(priority) - usize::from(deleted)
+            2 - usize::from(deleted)
         );
     }
     visit(&mut [0, 1, 2, 3, 4, 5], 0);

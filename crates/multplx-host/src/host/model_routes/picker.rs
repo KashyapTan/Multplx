@@ -74,12 +74,32 @@ impl State {
         options
     }
 
+    /// Count each group once for History without expanding the full model
+    /// catalog or task descriptions for sessions outside the current view.
+    pub(in crate::host) fn pending_model_parents(&self) -> impl Iterator<Item = &Target> {
+        let mut groups = BTreeSet::new();
+        self.chats.values().filter_map(move |chat| {
+            let pending = chat.awaiting_model.as_ref()?;
+            let parent = self.tree.parent(&chat.agent.target).ok()??;
+            groups
+                .insert((&parent.conversation_id, &pending.group))
+                .then_some(parent)
+        })
+    }
+
+    #[cfg(test)]
     pub(in crate::host) fn model_requests(&self) -> Vec<ModelRequest> {
-        let mut groups: BTreeMap<&str, Vec<(&Chat, &Pending)>> = BTreeMap::new();
+        self.model_requests_for(self.selected_session())
+    }
+
+    pub(in crate::host) fn model_requests_for(&self, session: &str) -> Vec<ModelRequest> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for chat in self.chats.values() {
-            if let Some(pending) = &chat.awaiting_model {
+            if let Some(pending) = &chat.awaiting_model
+                && self.session_of(&chat.agent.target.conversation_id) == Some(session)
+            {
                 groups
-                    .entry(&pending.group)
+                    .entry((&chat.agent.parent_id, pending.group.as_str()))
                     .or_default()
                     .push((chat, pending));
             }
@@ -91,7 +111,7 @@ impl State {
         let projects = self.projects.list();
         groups
             .into_iter()
-            .filter_map(|(id, children)| {
+            .filter_map(|((_, id), children)| {
                 let target = self.tree.parent(&children[0].0.agent.target).ok()??.clone();
                 let mut keys = vec![id];
                 keys.extend(options.iter().map(|o| o.id.as_str()));
@@ -101,6 +121,11 @@ impl State {
                         .map(|(c, _)| c.agent.target.conversation_id.as_str()),
                 );
                 let revision = key("choices", &keys);
+                let created_at_ms = self
+                    .tree
+                    .accepted_at(&children[0].0.agent.target)
+                    .ok()
+                    .flatten();
                 let items = children
                     .into_iter()
                     .map(|(chat, choice)| {
@@ -129,6 +154,7 @@ impl State {
                     id: id.into(),
                     revision,
                     target,
+                    created_at_ms,
                     items,
                     options: options.clone(),
                 })
@@ -146,8 +172,9 @@ impl State {
     ) -> Result<(), Fault> {
         let stale = || Fault("stale_target", STALE.into());
         let bad = || Fault("blocked", BLOCKED.into());
+        let session = self.session_of(&parent.conversation_id).ok_or_else(stale)?;
         let pending = self
-            .model_requests()
+            .model_requests_for(session)
             .into_iter()
             .find(|r| r.id == request && r.target == *parent && r.revision == revision)
             .ok_or_else(stale)?;

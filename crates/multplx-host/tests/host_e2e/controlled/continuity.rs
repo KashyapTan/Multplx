@@ -382,10 +382,14 @@ fn missing_session_needs_explicit_replacement_and_resume_without_history_replay(
     let before = host.idle();
     let original = &main_target(&before)["session_id"];
     assert!(original.is_string());
+    let window = json!({"used_tokens":8,"capacity_tokens":32});
+    assert_eq!(agent(&before, "main")["context_window"], window);
+    assert_eq!(agent(&before, "main")["usage"]["input_tokens"], 12);
     lab.mark("missing-session");
     host.queue("saved locally");
     let paused = host.until(|s| agent(s, "main")["paused"] == true);
     assert_eq!(main_target(&paused)["session_id"], *original);
+    assert!(agent(&paused, "main")["context_window"].is_null());
     assert_eq!(agent(&paused, "main")["queue"][0]["text"], "saved locally");
     assert!(
         agent(&paused, "main")["reason"]
@@ -407,6 +411,7 @@ fn missing_session_needs_explicit_replacement_and_resume_without_history_replay(
     assert_eq!(host.accept(replace.clone()), host.accept(replace));
     let replaced = host.read("snapshot");
     assert!(main_target(&replaced)["session_id"].is_null());
+    assert!(agent(&replaced, "main")["context_window"].is_null());
     assert_eq!(codex(&replaced)["account"], codex(&before)["account"]);
     assert_eq!(agent(&replaced, "main")["paused"], true);
     assert_eq!(
@@ -423,6 +428,7 @@ fn missing_session_needs_explicit_replacement_and_resume_without_history_replay(
     let after = host.idle();
     assert!(main_target(&after)["session_id"].is_string());
     assert_ne!(main_target(&after)["session_id"], *original);
+    assert_eq!(agent(&after, "main")["context_window"], window);
     assert_eq!(lab.inputs(), ["wait", "saved locally"]);
     assert_eq!(count(&lab, "thread/start"), 2);
     assert_eq!(count(&lab, "turn/start"), 2);

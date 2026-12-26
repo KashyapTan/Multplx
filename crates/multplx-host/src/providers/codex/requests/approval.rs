@@ -10,6 +10,9 @@ pub(in crate::providers::codex) struct ActiveMcp {
     connector: Option<String>,
     link: Option<String>,
     scoped: bool,
+    requirement: Option<ReviewReason>,
+    pub(super) requested: bool,
+    pub(super) allows_prompt: bool,
 }
 
 fn digest(value: &Value) -> Option<[u8; 32]> {
@@ -20,7 +23,7 @@ fn digest(value: &Value) -> Option<[u8; 32]> {
 }
 
 impl ActiveMcp {
-    pub(in crate::providers::codex) fn new(item: &Value) -> Result<Self> {
+    pub(in crate::providers::codex) fn new(item: &Value, adapter: &Adapter) -> Result<Self> {
         let app = &item["appContext"];
         let connector = key(&app["connectorId"]).ok();
         let link = key(&app["linkId"]).ok();
@@ -28,16 +31,47 @@ impl ActiveMcp {
             && (app["linkId"].is_null() || link.is_some())
             && (item["environmentId"].is_null() || key(&item["environmentId"]).is_ok())
             && (item["pluginId"].is_null() || key(&item["pluginId"]).is_ok());
+        let requirement = adapter.registrations.check(item, adapter)?;
         Ok(Self {
             identity: (key(&item["server"])?, item["environmentId"].clone()),
             arguments: digest(&item["arguments"]),
             connector,
             link,
             scoped,
+            requested: false,
+            allows_prompt: adapter.registrations.allows_prompt(item),
+            requirement: if item["status"] == "inProgress" {
+                requirement
+            } else {
+                Some(ReviewReason::Provider)
+            },
         })
     }
 
-    pub(super) fn session_offer(&self, request: &Value, tool: &str) -> bool {
+    /// The provider's reserved router metadata and a verified live
+    /// registration are both necessary. A scope offer is not a grant.
+    /// Answer only this exact call, never request session persistence.
+    pub(super) fn review(
+        &self,
+        policy: McpPolicy,
+        request: &Value,
+        tool: &str,
+    ) -> (Option<ReviewReason>, bool) {
+        let meta = &request["_meta"];
+        let scoped = policy.full() && self.session_offer(request, tool);
+        let requirement = match meta["codex_approval_kind"].as_str() {
+            Some("browser_auth") => Some(ReviewReason::Authentication),
+            _ if meta["codex_requires_user_input"] == true => Some(ReviewReason::Input),
+            Some("mcp_tool_call") if self.requirement.is_some() => self.requirement,
+            Some("mcp_tool_call") if scoped && !self.requested => None,
+            Some(_) => Some(ReviewReason::Provider),
+            None => Some(ReviewReason::Source),
+        };
+        let review = policy.review(requirement);
+        (review, scoped && review == Some(ReviewReason::Multplx))
+    }
+
+    fn session_offer(&self, request: &Value, tool: &str) -> bool {
         let meta = &request["_meta"];
         let Some(fields) = meta.as_object() else {
             return false;
@@ -49,6 +83,22 @@ impl ActiveMcp {
         };
         if !self.scoped
             || !session
+            || request.as_object().is_none_or(|fields| {
+                fields.keys().any(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "threadId"
+                            | "turnId"
+                            | "serverName"
+                            | "environmentId"
+                            | "mode"
+                            | "requestedSchema"
+                            | "message"
+                            | "_meta"
+                    )
+                })
+            })
+            || meta["tool_annotations"]["destructiveHint"] == true
             || request["mode"] != "form"
             || request["requestedSchema"] != json!({"type":"object","properties":{}})
             || meta["codex_approval_kind"] != "mcp_tool_call"
@@ -56,7 +106,7 @@ impl ActiveMcp {
             || self.arguments.is_none()
             || meta
                 .get("tool_params")
-                .is_some_and(|args| digest(args) != self.arguments)
+                .is_none_or(|args| digest(args) != self.arguments)
             || fields.keys().any(|key| {
                 !matches!(
                     key.as_str(),

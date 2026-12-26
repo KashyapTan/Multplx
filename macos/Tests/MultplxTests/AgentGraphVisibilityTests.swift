@@ -37,8 +37,8 @@ struct AgentGraphVisibilityTests {
         #expect(snapshot.currentGraphAgents?.contains(key) == false)
         #expect(OrbitFilters.matches(model, query: "hidden from graph").map(\.id) == [key])
         #expect(OrbitFilters(includeHistory: true, scope: key, revealed: key).scene(model).indices[key] == nil)
-        let rows = TaskSections(snapshot: snapshot, filter: TaskFilter(search: "hidden"), history: false)
-        #expect(rows.active.map(\.id) == [key])
+        let rows = TaskBoard(snapshot: snapshot, filter: TaskFilter(search: "hidden"))
+        #expect(rows.lanes.flatMap(\.tasks).filter { !$0.isHistory }.map(\.id) == [key])
         let restored = GraphModel(snapshot, visibility: [agent.target: false])
         #expect(OrbitFilters().scene(restored).indices[key] != nil)
         #expect(model.orbitIndex(for: key) == restored.orbitIndex(for: key))
@@ -73,7 +73,7 @@ struct AgentGraphVisibilityTests {
         let model = GraphModel(snapshot)
         let key = PortfolioTask.key(for: native.agents[2].target)
         #expect(snapshot.attention.map(\.taskKey) == [key])
-        #expect(TaskSections(snapshot: snapshot, filter: .init(), history: false).urgent.map(\.id) == [key])
+        #expect(TaskBoard(snapshot: snapshot).lanes.first { $0.id == .needsAnswer }?.tasks.map(\.id) == [key])
         #expect(OrbitFilters().scene(model).indices[key] == nil)
         #expect(OrbitFilters(includeHistory: true).scene(model).indices[key] == nil)
         var filters = OrbitFilters(scope: key, revealed: key)
@@ -91,7 +91,7 @@ struct AgentGraphVisibilityTests {
         let key = PortfolioTask.key(for: agent.target)
         #expect(OrbitFilters().scene(model).indices[key] == nil)
         #expect(OrbitFilters(includeHistory: true).scene(model).indices[key] != nil)
-        #expect(TaskSections(snapshot: snapshot, filter: .init(), history: true).archived.map(\.id) == [key])
+        #expect(TaskBoard(snapshot: snapshot).lanes.flatMap(\.tasks).filter(\.isHistory).map(\.id) == [key])
     }
 
     @Test func closedCoordinatorAllowsExplicitReviewAndCancellationWithoutResuming() {

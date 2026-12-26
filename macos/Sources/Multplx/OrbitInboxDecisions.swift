@@ -10,7 +10,6 @@ extension NativeQuestion {
 @MainActor struct InboxReview {
     let selection: InboxSelection
     let feed: NativeEventFeed
-    var submitted: (() -> Void)?
 
     func accepts(_ question: NativeQuestion) -> Bool {
         guard selection.question == question, let row = selection.current(in: feed),
@@ -38,6 +37,7 @@ extension NativeQuestion {
     }
 
     private var phases: [NativeQuestion.ChatIdentity: Phase] = [:]
+    private var accepted = Set<NativeQuestion.ChatIdentity>()
 
     func phase(_ question: NativeQuestion) -> Phase? { phases[question.chatIdentity] }
 
@@ -50,7 +50,7 @@ extension NativeQuestion {
         case .sending, .check: return false
         case .failed, nil: break
         }
-        guard controller.canDisplayQueue(question.target),
+        guard controller.canDisplayQueueManagement(question.target),
               controller.snapshot?.actionable(question) == true else { return false }
         switch question.kind {
         case "permission": return controller.pendingPrompts.contains(question)
@@ -95,9 +95,12 @@ extension NativeQuestion {
             default: return false
             }
             // Permission responses can be submitted before provider settlement.
-            phases[key] = controller.snapshot?.questions.contains(question) == true
-                ? .check("Response submitted. Waiting for the workspace to confirm.") : nil
-            review?.submitted?()
+            if controller.snapshot?.questions.contains(question) == true {
+                accepted.insert(key)
+                phases[key] = .check("Response submitted. Waiting for the workspace to confirm.")
+            } else {
+                phases[key] = nil
+            }
             return true
         } catch {
             phases[key] = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
@@ -109,7 +112,13 @@ extension NativeQuestion {
     func reconcile(_ question: NativeQuestion, via controller: ChatController) async {
         guard case .check = phase(question) else { return }
         await controller.refresh()
-        if controller.isReady { phases[question.chatIdentity] = nil }
+        let key = question.chatIdentity
+        guard controller.isReady, case .check = phase(question) else { return }
+        // Rechecking a successful receipt cannot expose a second submission
+        // while a provider is still settling the first one.
+        if accepted.contains(key), controller.snapshot?.questions.contains(question) == true { return }
+        accepted.remove(key)
+        phases[key] = nil
     }
 }
 
@@ -142,25 +151,45 @@ struct OrbitInboxPermission: View {
         if question.kind == "permission" {
             VStack(alignment: .leading, spacing: 10) {
                 InboxResponseStatus(question: question, controller: controller)
-                HStack {
-                    Button("Decline") { respond(false) }.accessibilityIdentifier("chat-decline")
+                Group {
                     if question.isCodexMCPScope {
-                        Button("Allow once") { grant(.once) }.accessibilityIdentifier("chat-allow")
-                        Button("Allow for session") { grant(.session) }.accessibilityIdentifier("chat-allow-session")
-                    } else if question.isCodexInput {
-                        CodexInputEditor(question: question, controller: controller, review: review)
-                            .id(question.chatIdentity)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { scopeActions }
+                            VStack(alignment: .leading, spacing: 8) { scopeActions }
+                        }
                     } else {
-                        Button("Allow") { respond(true) }
-                            .accessibilityIdentifier("chat-allow")
+                        HStack {
+                            if review == nil { decline }
+                            if question.isCodexInput {
+                                CodexInputEditor(question: question, controller: controller, review: review)
+                                    .id(question.chatIdentity)
+                            } else {
+                                Button("Allow") { respond(true) }
+                                    .buttonStyle(AstraButtonStyle(primary: review != nil))
+                                    .accessibilityIdentifier("chat-allow")
+                            }
+                            if review != nil { decline }
+                        }
                     }
                 }
                 .buttonStyle(AstraButtonStyle())
                 .disabled(!controller.inboxDecisions.canDisplayResponse(question, via: controller))
             }
+            .font(.astra(.body))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-inbox-permission")
         }
+    }
+
+    @ViewBuilder private var scopeActions: some View {
+        if review == nil { decline }
+        Button("Allow once") { grant(.once) }.accessibilityIdentifier("chat-allow")
+        Button("Allow for session") { grant(.session) }.accessibilityIdentifier("chat-allow-session")
+        if review != nil { decline }
+    }
+
+    private var decline: some View {
+        Button("Decline") { respond(false) }.accessibilityIdentifier("chat-decline")
     }
 
     private func grant(_ scope: InboxDecisionState.MCPScope) {
@@ -182,10 +211,10 @@ private struct CodexInputEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Your answer", text: $draft, axis: .vertical)
-                .lineLimit(1...6).textFieldStyle(.roundedBorder)
+                .font(.astra(.body)).lineLimit(1...6).textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("codex-input-field")
             Text("Never enter passwords, tokens or other credentials.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(.secondary)
             if draft.utf8.count > 2048 {
                 Text("Shorten your answer to 2,048 bytes or fewer.").foregroundStyle(.orange)
             }
@@ -193,8 +222,7 @@ private struct CodexInputEditor: View {
                 controller.inboxDecisions.respond(.prompt(draft), for: question, via: controller, review: review)
             }
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.utf8.count > 2048
-                      || !controller.inboxDecisions.canRespond(question, via: controller)
-                      || review?.accepts(question) == false)
+                      || !controller.inboxDecisions.canDisplayResponse(question, via: controller))
             .accessibilityIdentifier("codex-input-submit")
         }
     }
@@ -210,9 +238,7 @@ struct OrbitInboxReply: View {
         if question.kind == "question" {
             // Keep the draft editable while the feed catches up. A transient
             // cursor change must never enqueue a deferred Answer action.
-            let checking = review.map { !$0.feed.isCurrent } ?? false
-            let ready = controller.inboxDecisions.canRespond(question, via: controller)
-                && review?.accepts(question) != false
+            let ready = controller.inboxDecisions.canDisplayResponse(question, via: controller)
             VStack(alignment: .leading, spacing: 10) {
                 InboxResponseStatus(question: question, controller: controller)
                 VStack(alignment: .leading, spacing: 8) {
@@ -231,11 +257,14 @@ struct OrbitInboxReply: View {
                         .accessibilityIdentifier("chat-choice-\(index)")
                     }
                     HStack(alignment: .bottom) {
-                        TextField(question.choices.isEmpty ? "Your answer" : "Choose or type an answer",
+                        TextField(question.choices.isEmpty ? "Write a reply…" : "Choose or type an answer",
                                   text: Binding(get: { draft }, set: { setDraft($0) }), axis: .vertical)
-                            .lineLimit(1...6).textFieldStyle(.roundedBorder)
+                            .font(.astra(.body)).lineLimit(1...6).textFieldStyle(.roundedBorder)
+                            // Match the reply button on one line. Taller drafts
+                            // still grow upward with the action at the bottom.
+                            .frame(minHeight: 32)
                             .accessibilityIdentifier("chat-answer-field")
-                        Button(checking ? "Checking…" : "Answer") {
+                        Button(review == nil ? "Answer" : "Reply") {
                             controller.inboxDecisions.respond(.answer(draft), for: question,
                                                              via: controller, review: review)
                         }
@@ -247,6 +276,7 @@ struct OrbitInboxReply: View {
                 .disabled(!controller.inboxDecisions.canDisplayResponse(question, via: controller))
             }
             .onChange(of: question.chatIdentity, initial: true) { _, _ in draft = controller.replyDraft(for: question) }
+            .font(.astra(.body))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("orbit-inbox-answer")
         }

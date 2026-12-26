@@ -45,6 +45,7 @@ pub(super) fn candidate_at(
         disabled: disabled || entry["enabled"] == false || entry["disabled"] == true,
         summary: "MCP server".into(),
         fingerprint: fingerprint(entry),
+        configuration: Some(multplx_core::mcp::ConfigurationPreview::from_entry(entry)),
         ..Candidate::default()
     };
     if item.disabled {

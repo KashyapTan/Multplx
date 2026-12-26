@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Some providers return repeated strings without separate row identifiers.
@@ -61,6 +62,7 @@ struct AstraIconButton: View {
         }
         .buttonStyle(.plain)
         .astraSelection(selected)
+        .astraRenderTrace(.icon)
         .focusable(enabled)
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard enabled, press.modifiers.isEmpty else { return .ignored }
@@ -91,22 +93,15 @@ struct AstraInfoButton<Content: View>: View {
     var body: some View {
         AstraIconButton(title, icon: "info", selected: presented) { presented.toggle() }
             .accessibilityHint("Opens information")
-            .background {
-                if presented {
-                    AstraInfoDismissal { presented = false }.allowsHitTesting(false)
-                }
-            }
-            .popover(isPresented: $presented) {
-                information.onExitCommand { presented = false }
-            }
+            .astraPopover(isPresented: $presented) { information }
     }
 
     var information: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(verbatim: title).font(.astra(.headline)).accessibilityAddTraits(.isHeader)
             // Keep short guidance compact while allowing long notices to scroll.
             let detail = VStack(alignment: .leading, spacing: 8) { content() }
-                .font(.callout).textSelection(.enabled)
+                .font(.astra(.callout)).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .vertical) {
                 detail
@@ -121,49 +116,22 @@ struct AstraInfoButton<Content: View>: View {
     }
 }
 
-/// AppKit can deliver Escape to the presenting sheet's Cancel shortcut while
-/// the popover is open. Consume that key only in this help button's window.
-struct AstraInfoDismissal: NSViewRepresentable {
-    let dismiss: () -> Void
-
-    final class Coordinator {
-        var monitor: Any?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSView {
-        let anchor = NSView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak anchor] event in
-            guard event.keyCode == 53, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                  let window = anchor?.window, event.window === window, window.attachedSheet == nil
-            else { return event }
-            dismiss()
-            return nil
-        }
-        return anchor
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
-        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
-    }
-}
-
 /// Optional parent ownership keeps expanded state stable across list recycling.
 /// Do not construct expensive details until the user asks for them.
 struct AstraDisclosure<Content: View>: View {
     let title: String
     private let expansion: Binding<Bool>?
+    private let toggleIdentifier: String?
     private let content: () -> Content
     @State private var localExpansion = false
     @Environment(\.layoutDirection) private var direction
     @Environment(\.isEnabled) private var enabled
 
-    init(_ title: String, isExpanded: Binding<Bool>? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, isExpanded: Binding<Bool>? = nil, toggleIdentifier: String? = nil,
+         @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.expansion = isExpanded
+        self.toggleIdentifier = toggleIdentifier
         self.content = content
     }
 
@@ -172,11 +140,11 @@ struct AstraDisclosure<Content: View>: View {
         let expanded = state.wrappedValue
         let forward = direction == .leftToRight ? "chevron-right" : "chevron-left"
         VStack(alignment: .leading, spacing: 6) {
-            Button { state.wrappedValue.toggle() } label: {
+            let toggle = Button { state.wrappedValue.toggle() } label: {
                 HStack(spacing: 6) {
                     AstraIcon(expanded ? "chevron-down" : forward, size: 13)
                         .foregroundStyle(AstraStyle.muted)
-                    Text(verbatim: title).font(.callout.weight(.medium))
+                    Text(verbatim: title).font(.astra(.callout, weight: .medium))
                         .multilineTextAlignment(.leading)
                 }
                 .padding(.horizontal, 5)
@@ -201,6 +169,13 @@ struct AstraDisclosure<Content: View>: View {
                 if open != expanded { state.wrappedValue = open }
                 return .handled
             }
+            // An identifier on the stack would replace the identifiers of
+            // controls inside the expanded content on macOS.
+            if let toggleIdentifier {
+                toggle.accessibilityIdentifier(toggleIdentifier)
+            } else {
+                toggle
+            }
             if expanded { content() }
         }
     }
@@ -223,6 +198,7 @@ extension NSWindow {
 /// Leave the key-view loop and focus indicators intact for subsequent navigation.
 struct AstraPresentationFocus: NSViewRepresentable {
     var activation: NSEvent.EventType?
+    var onMount: (NSView) -> Void = { _ in }
 
     final class Anchor: NSView {
         var activation: NSEvent.EventType?
@@ -249,9 +225,16 @@ struct AstraPresentationFocus: NSViewRepresentable {
         }
     }
 
+    // Only window attachment matters. A full-size native background
+    // can hide SwiftUI scroll content from accessibility hit testing.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Anchor, context: Context) -> CGSize? {
+        .zero
+    }
+
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
         anchor.activation = activation
+        onMount(anchor)
         return anchor
     }
 

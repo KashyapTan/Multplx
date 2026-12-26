@@ -429,3 +429,57 @@ fn main_decisions_stay_workspace_wide_when_switching_same_named_projects() {
     assert_eq!(seen.len(), 3);
     assert!(seen.contains(MAIN));
 }
+
+#[test]
+fn decisions_and_dependencies_require_the_selected_session_even_without_project_filters() {
+    let (_tmp, mut host, main, parent, child) = fixture();
+    let mut state = host.store.state().clone();
+    state
+        .tree
+        .schedule(&parent, 0, std::slice::from_ref(&child))
+        .unwrap();
+    for actor in [&child, &main] {
+        state.tree.ask(actor, "choose", "First?").unwrap();
+        state
+            .tree
+            .answer(actor, "answer", "choose", "First")
+            .unwrap();
+    }
+    host.store.commit(state).unwrap();
+    assert_eq!(dependencies(&mut host, &main).target, parent);
+    let Reply::Decisions { page, .. } = apply(&mut host, &read_records(&main, true, None, None))
+    else {
+        panic!()
+    };
+    let token = page.next_before.unwrap();
+    let next = sessions::create(&mut host, &main);
+    for decisions in [true, false] {
+        assert!(
+            host.handle(&read_records(&main, decisions, None, None))
+                .is_err()
+        );
+        let reply = apply(&mut host, &read_records(&next, decisions, None, None));
+        assert_eq!(json!(reply)["page"]["rows"], json!([]));
+    }
+    assert!(
+        host.handle(&read_records(&next, true, Some(token), None))
+            .is_err()
+    );
+    let mut state = host.store.state().clone();
+    state.tree.ask(&next, "choose", "Second?").unwrap();
+    state
+        .tree
+        .answer(&next, "answer", "choose", "Second")
+        .unwrap();
+    host.store.commit(state).unwrap();
+    let Reply::Decisions { page, .. } = apply(&mut host, &read_records(&next, true, None, None))
+    else {
+        panic!()
+    };
+    assert!(page.next_before.is_none());
+    assert_eq!(page.rows[0].decision.text, "Second");
+    assert_eq!(page.rows[0].question.origin, next);
+    assert!(page.rows[0].project_id.is_none());
+    let back = sessions::restore(&mut host, &next);
+    assert_eq!(dependencies(&mut host, &back).target, parent);
+}

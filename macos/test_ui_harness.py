@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import fcntl
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -34,7 +35,7 @@ class SelectionTests(unittest.TestCase):
                             tests[1:] + [dict(tests[0], result="Failed")]):
                 with self.assertRaises(ValueError):
                     results.verify(suite, names, altered)
-        self.assertIn("testSteerInterruptsMainOnlyAndPreservesItsExistingQueue()", inventory["chat"])
+        self.assertIn("testSteerGuidesMainInPlaceAndPreservesItsExistingQueue()", inventory["chat"])
         self.assertIn("testPackagedRuntimeOpensChatAndWorkspace()", inventory["workspace"])
         self.assertIn("testCancelQuitThenQuitAndStopAndRelaunchDoesNotReplay()", inventory["workspace"])
         project = (root / "MultplxUITests.xcodeproj/project.pbxproj").read_text()
@@ -133,6 +134,66 @@ class FixturesTests(unittest.TestCase):
                 lab.request(url + "events")
             lab.verify()
 
+    def test_chat_delegates_to_named_workers_without_precreating_tasks(self):
+        with self.isolated() as (lab, root, url):
+            lab.port = 43210
+            lab.request(url + "start")
+            scripts = json.loads((root / ".host-e2e/delegations").read_text())
+            self.assertEqual(scripts["Ask Writer to review the local preview."][0]["text"],
+                             "fixture project http://127.0.0.1:43210/")
+            self.assertEqual(scripts["Ask Writer to write a memo."], [
+                {"id": "writer", "name": "Writer", "role": "researcher", "text": "private note"}
+            ])
+            for name in ("First", "Second"):
+                self.assertEqual(scripts[f"Ask {name} to check store-web permissions."], [
+                    {"id": name.lower(), "name": name, "role": "implementer", "text": "permission",
+                     "project_id": {"name": "store-web"}}
+                ])
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            self.assertEqual(lab.request(url + "events"), [])
+            lab.verify()
+
+    def test_qualified_route_delegates_without_an_explicit_model(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "routing")
+            controls = root / ".host-e2e"
+            self.assertTrue((controls / "preferences").is_file())
+            self.assertEqual(json.loads((controls / "delegations").read_text()), {
+                "Use Codex for compact for task A.": [
+                    {"id": "a", "name": "Task A", "role": "researcher", "text": "Investigate A"}
+                ]
+            })
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            lab.verify()
+
+    def test_provider_discovery_rejects_a_substituted_peer_before_marking(self):
+        with self.isolated() as (lab, root, url):
+            lab.peer.with_name("claude").symlink_to(lab.peer)
+            with self.assertRaisesRegex(ValueError, "Missing controlled provider peer"):
+                lab.request(url + "providers")
+            self.assertEqual(list((root / ".host-e2e").glob("discover-*")), [])
+
+    def test_provider_discovery_is_confined_to_the_review_workspace(self):
+        with self.isolated() as (lab, root, url):
+            for name in ("claude", "cursor-agent"):
+                source = lab.peer.with_name(name)
+                source.write_bytes(b"inert-" + name.encode())
+                source.chmod(0o700)
+            lab.request(url + "providers")
+            other = lab.base / ("mx-ui-" + str(uuid.uuid4()).upper())
+            lab.request(f"/{lab.token}/{other.name}/start")
+            for name in ("codex", "claude", "cursor"):
+                marker = ".host-e2e/discover-" + name
+                self.assertEqual((root / marker).stat().st_mode & 0o777, 0o600)
+                self.assertFalse((other / marker).exists())
+                executable = "cursor-agent" if name == "cursor" else name
+                peer = root / ".host-e2e" / executable
+                self.assertEqual(peer.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(peer.read_bytes(), lab.peer.with_name(executable).read_bytes())
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            self.assertEqual(lab.request(url + "events"), [])
+            lab.verify()
+
     def test_first_use_and_signed_out_login_controls_are_isolated(self):
         with self.isolated() as (lab, fresh, first):
             retry = lab.base / ("mx-ui-" + str(uuid.uuid4()).upper())
@@ -153,6 +214,16 @@ class FixturesTests(unittest.TestCase):
             self.assertFalse((fresh / ".host-e2e/finish-login").exists())
             with self.assertRaises(FileExistsError):
                 lab.request(second + "finish-login")
+            lab.verify()
+
+    def test_model_catalog_only_changes_for_the_selected_profile(self):
+        with self.isolated() as (lab, root, url):
+            other = lab.base / ("mx-ui-" + str(uuid.uuid4()).upper())
+            lab.request(f"/{lab.token}/{other.name}/start")
+            lab.request(url + "preferences")
+            self.assertTrue((root / ".host-e2e/preferences").is_file())
+            self.assertFalse((other / ".host-e2e/preferences").exists())
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
             lab.verify()
 
     def test_discovery_and_recovery_only_affect_the_requested_workspace(self):

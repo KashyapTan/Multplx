@@ -14,11 +14,41 @@ impl Adapter {
         if self.phase != Phase::Ready {
             return Err(Error::Busy);
         }
+        let input = self.user_input(&id, text, attachments)?;
+        let mut p = json!({
+            "threadId": self.session, "clientUserMessageId": id, "input": input,
+            "model": self.model, "effort": self.config.effort
+        });
+        if let Some(tier) = self.config.options.get("serviceTier") {
+            p["serviceTierForTurn"] = json!(tier);
+        }
+        if self.config.full_access {
+            p["approvalPolicy"] = crate::providers::policy::approval(&self.config);
+            p["approvalsReviewer"] = json!("user");
+            p["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+        }
+        // After a verified resume, the next intentional turn carries the
+        // current assignment even if its accepted brief changed on disk.
+        if self.config.resume.is_some() && !self.config.instructions.is_empty() {
+            p["additionalContext"] = json!({
+                "multplx": {"kind": "application", "value": self.config.instructions}
+            });
+        }
+        self.phase = Phase::Starting;
+        Ok(vec![self.request(Rpc::Turn, p)])
+    }
+
+    fn user_input(
+        &self,
+        id: &str,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Result<Vec<Value>> {
         if id.is_empty() || (text.is_empty() && attachments.is_empty()) {
             return Err(Error::InvalidConfig);
         }
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
-        if self.config.native_command_message.as_ref() == Some(&id)
+        if self.config.native_command_message.as_deref() == Some(id)
             && let Some(name) = text
                 .split_whitespace()
                 .next()
@@ -47,27 +77,49 @@ impl Adapter {
             };
             input.push(content);
         }
-        let mut p = json!({
-            "threadId": self.session, "clientUserMessageId": id, "input": input,
-            "model": self.model, "effort": self.config.effort
+        Ok(input)
+    }
+
+    pub(super) fn steer(
+        &mut self,
+        id: String,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> Outputs {
+        let observation = |status| {
+            event(Event::Steer {
+                id: id.clone(),
+                turn: self.turn.clone(),
+                status,
+            })
+        };
+        // turn/completed can already be in flight while the host still sees
+        // a live turn. A failed input must not terminate that turn.
+        // Codex may accept the same clientUserMessageId twice. A repeated
+        // adapter command must not issue a second RPC or change the receipt.
+        if self.steer_ids.contains(&id) {
+            return Ok(vec![]);
+        }
+        if !self.can_steer() || self.steers.len() >= 4096 {
+            return Ok(vec![observation(SteerStatus::Rejected)]);
+        }
+        let Ok(input) = self.user_input(&id, text, attachments) else {
+            return Ok(vec![observation(SteerStatus::Rejected)]);
+        };
+        let params = json!({
+            "threadId": self.session, "expectedTurnId": self.turn,
+            "input": input, "clientUserMessageId": id,
         });
-        if let Some(tier) = self.config.options.get("serviceTier") {
-            p["serviceTierForTurn"] = json!(tier);
+        if serde_json::to_vec(&params).map_or(true, |line| {
+            line.len() + 128 > crate::protocol::MAX_FRAME_BYTES
+        }) {
+            return Ok(vec![observation(SteerStatus::Rejected)]);
         }
-        if self.config.full_access {
-            p["approvalPolicy"] = crate::providers::policy::approval(&self.config);
-            p["approvalsReviewer"] = json!("user");
-            p["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
-        }
-        // After a verified resume, the next intentional turn carries the
-        // current assignment even if its accepted brief changed on disk.
-        if self.config.resume.is_some() && !self.config.instructions.is_empty() {
-            p["additionalContext"] = json!({
-                "multplx": {"kind": "application", "value": self.config.instructions}
-            });
-        }
-        self.phase = Phase::Starting;
-        Ok(vec![self.request(Rpc::Turn, p)])
+        let submitted = observation(SteerStatus::Submitted);
+        let send = self.request(Rpc::Steer, params);
+        self.steer_ids.insert(id.clone());
+        self.steers.insert(self.next, Some(id));
+        Ok(vec![send, submitted])
     }
 
     // Require both RPC acceptance and a matching live start notification.
@@ -162,6 +214,22 @@ impl Adapter {
             "account/updated"
                 if self.phase == Phase::LoggingOut
                     || (self.phase == Phase::Login && self.config.native_login) => {}
+            // The browser completion and its account update can arrive in
+            // either order. A late notification invalidates the pending
+            // read. It cannot itself supply an identity or authorize work.
+            "account/updated"
+                if matches!(self.login_check, Some(LoginCheck::Initial))
+                    && p["authMode"] == "chatgpt"
+                    && (p["planType"].is_null() || p["planType"].is_string())
+                    && (p["reason"].is_null() || p["reason"] == "login")
+                    && p.as_object().is_some_and(|fields| {
+                        fields
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "reason" | "authMode" | "planType"))
+                    }) =>
+            {
+                self.login_check = Some(LoginCheck::Invalidated);
+            }
             "account/updated" => {
                 if self.config.existing_codex.is_some()
                     || !matches!(
@@ -230,11 +298,21 @@ impl Adapter {
     fn progress(&mut self, method: &str, p: &Value) -> Outputs {
         let update = match method {
             "thread/tokenUsage/updated" => {
-                let total = &p["tokenUsage"]["total"];
-                Event::Usage {
-                    input: total["inputTokens"].as_u64().ok_or(Error::Protocol)?,
-                    output: total["outputTokens"].as_u64().ok_or(Error::Protocol)?,
-                }
+                // App-server v2 reports context on the last model call.
+                // The total includes prior calls, even across a compaction.
+                let usage = &p["tokenUsage"];
+                let window = crate::protocol::ContextWindow::measured(
+                    &usage["last"]["totalTokens"],
+                    &usage["modelContextWindow"],
+                );
+                let total = &usage["total"];
+                return Ok(vec![
+                    event(Event::ContextWindow(window)),
+                    event(Event::Usage {
+                        input: total["inputTokens"].as_u64().ok_or(Error::Protocol)?,
+                        output: total["outputTokens"].as_u64().ok_or(Error::Protocol)?,
+                    }),
+                ]);
             }
             "item/agentMessage/delta" => {
                 let item = key(&p["itemId"])?;
@@ -277,6 +355,7 @@ impl Adapter {
         let id = key(&v["id"])?;
         let update = match kind {
             "collabAgentToolCall" | "subAgentActivity" | "hookPrompt" => return Err(Error::Policy),
+            "contextCompaction" => Event::ContextWindow(None),
             "agentMessage" if !active => {
                 if !self.finals.insert(id.clone()) {
                     return Err(Error::Stale);
@@ -293,8 +372,8 @@ impl Adapter {
                 let name = if kind == "mcpToolCall" {
                     let name = self.mcp_tool(v)?;
                     if active {
-                        self.mcp_sources
-                            .insert(id.clone(), requests::ActiveMcp::new(v)?);
+                        let call = requests::ActiveMcp::new(v, self)?;
+                        self.mcp_sources.insert(id.clone(), call);
                     } else if self.mcp_sources.remove(&id).map(|m| m.identity)
                         != Some((key(&v["server"])?, v["environmentId"].clone()))
                     {

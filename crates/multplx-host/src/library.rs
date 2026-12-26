@@ -22,7 +22,7 @@ pub(crate) use catalog::{approved, approved_in_checkout};
 pub(crate) use catalog::{
     approved_for_conversation, auth_scope, auth_target, conflicts_bridge_codex, skill_rows,
 };
-pub(crate) use review::{execute, validate_choices};
+pub(crate) use review::{execute, validate_choices, view_skill};
 
 pub(crate) mod auth;
 pub(crate) mod discovery;
@@ -40,6 +40,9 @@ pub(crate) struct Candidate {
     // to a provider, or trust a path supplied by a settings client.
     #[serde(skip)]
     pub source_path: Option<String>,
+    // Passive inventory only. Not a transport or part of a reviewed grant.
+    #[serde(skip)]
+    configuration: Option<multplx_core::mcp::ConfigurationPreview>,
     // Validated relative member for source remediation, never a read request.
     #[serde(skip)]
     recovery_file: Option<String>,
@@ -76,6 +79,10 @@ pub(crate) enum Payload {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(crate) struct Skill {
+    // Preserve exact frontmatter and line endings only in the live read.
+    // Never change the approval digest or persist extra document copies.
+    #[serde(skip)]
+    pub preview_document: Option<String>,
     #[serde(skip)]
     pub policy: Option<String>,
     pub instructions: String,
