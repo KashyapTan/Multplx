@@ -1017,6 +1017,15 @@ extension ExtensionSettingsTests {
 }
 
 extension ExtensionSettingsTests {
+    @Test func libraryPageLabelUsesSingularOnlyForOneTotalResult() {
+        #expect(LibraryResults().pageLabel(0) == "0 results")
+        #expect(LibraryResults(rows: [0]).pageLabel(0) == "1 result")
+        #expect(LibraryResults(rows: [0, 1]).pageLabel(0) == "1–2 of 2 results")
+        let paged = LibraryResults(rows: Array(0...LibraryResults.pageSize))
+        #expect(paged.pageLabel(0) == "1–60 of 61 results")
+        #expect(paged.pageLabel(1) == "61–61 of 61 results")
+    }
+
     @Test func libraryLargeMarketplaceIsSearchableAcrossPagesAndDoesNotHideAssignedTools() async throws {
         var replies: [ExtensionSettingsPeer.Response] = []
         for page in 0..<74 {

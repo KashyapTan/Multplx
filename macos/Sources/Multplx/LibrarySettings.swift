@@ -257,11 +257,9 @@ struct LibrarySettings: View {
     }
 
     private var pageControls: some View {
-        let total = model.matches.rows.count
-        let start = model.page * LibraryResults.pageSize
-        let range = total == 0 ? "0 results" : "\(start + 1)–\(min(total, start + LibraryResults.pageSize)) of \(total) results"
-        return HStack(spacing: 8) {
-            Text(verbatim: range).monospacedDigit().accessibilityIdentifier("library-range")
+        HStack(spacing: 8) {
+            Text(verbatim: model.matches.pageLabel(model.page))
+                .monospacedDigit().accessibilityIdentifier("library-range")
             AstraIconButton("Previous page", icon: "chevron-left", size: 14) { model.movePage(-1) }
                 .disabled(model.page == 0).accessibilityIdentifier("library-previous-page")
             AstraIconButton("Next page", icon: "chevron-right", size: 14) { model.movePage(1) }

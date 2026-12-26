@@ -390,10 +390,27 @@ extension MultplxUITests {
         for name in ["monthly-sales", "invoices"] {
             try librarySearch(name, in: app)
             try libraryStatus(name, "Enabled", in: app)
-            XCTAssertEqual(app.buttons.matching(identifier: "library-available-" + name).count, 1)
+            let library = settingsWindow(app)
+            XCTAssertEqual(library.buttons.matching(identifier: "library-details-" + name).count, 1)
+            XCTAssertEqual(library.staticTexts["library-range"].value as? String, "1 result")
+            XCTAssertEqual(library.buttons.matching(identifier: "library-manage-" + name).count, 1)
+
+            // This fixture defers account setup. Each saved assignment is enabled,
+            // but the chat's access remains unverified until a provider is connected.
+            let selectors = library.checkBoxes.matching(identifier: "library-select-" + name)
+            XCTAssertEqual(selectors.count, 1)
+            XCTAssertTrue(selectors.element.isEnabled)
+            XCTAssertEqual(library.buttons["library-page-selection"].value as? String, "0 of 1 selected")
+            XCTAssertFalse(library.buttons["library-available-" + name].exists)
             XCTAssertFalse(app.buttons["library-add-" + name].exists)
             try libraryClick("library-manage-" + name, in: app)
-            XCTAssertTrue(app.buttons["library-remove-" + name].existsOrWait(timeout: 5))
+            try libraryDetailStatus(name, "Enabled", in: app)
+            let management = app.windows["Multplx"].sheets.firstMatch
+            let unverified = NSPredicate(format: "value == %@ OR label == %@", "Access unverified", "Access unverified")
+            XCTAssertEqual(management.staticTexts.matching(unverified).count, 1)
+            let removals = management.buttons.matching(identifier: "library-remove-" + name)
+            XCTAssertTrue(removals.firstMatch.existsOrWait(timeout: 5))
+            XCTAssertEqual(removals.count, 1)
             closeSheet(app, "library-close")
         }
         let events = try await peer()

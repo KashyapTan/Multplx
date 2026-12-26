@@ -108,6 +108,14 @@ struct LibraryResults: Sendable {
 
     var pages: Int { (rows.count + Self.pageSize - 1) / Self.pageSize }
 
+    func pageLabel(_ number: Int) -> String {
+        let total = rows.count
+        if total == 0 { return "0 results" }
+        if total == 1 { return "1 result" }
+        let start = number * Self.pageSize
+        return "\(start + 1)–\(min(total, start + Self.pageSize)) of \(total) results"
+    }
+
     func page(_ number: Int) -> ArraySlice<Int> {
         guard (0..<pages).contains(number) else { return [] }
         return rows.dropFirst(number * Self.pageSize).prefix(Self.pageSize)
