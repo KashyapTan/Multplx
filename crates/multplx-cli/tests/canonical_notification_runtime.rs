@@ -49,9 +49,8 @@ fn write_task(home: &Path, record: &TaskRecord) {
     .expect("metadata");
 }
 
-// The second case added another cold watcher process tree to this target.
-// Keep both one-second wall-clock checks isolated, including under llvm-cov.
-// They still launch the actual checkpoint and watcher in separate processes.
+// Serialize the real checkpoint process trees, including under llvm-cov.
+// The maintenance regression below still has its own one-second deadline.
 static CHECKPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -99,7 +98,7 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
         );
         result
     };
-    let watch = || {
+    let watch = |seconds: &str| {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         run(mx(&home)
             .env("MX_RUST_SOURCE_ROOT", source)
@@ -109,15 +108,53 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
             .env("MX_POLL", "0.05")
             .env("MX_HEARTBEAT", "999999")
             .env("MX_CHECK_INTERVAL", "999999")
-            .args(["supervision", "mx-watch-checkpoint.sh", "--seconds", "1"]))
+            .args([
+                "supervision",
+                "mx-watch-checkpoint.sh",
+                "--seconds",
+                seconds,
+            ]))
     };
     for (state, id) in [("needs-decision", "question"), ("done", "completion")] {
         report(state, id);
         let before = fs::read(home.join("state/.wake-queue")).unwrap();
-        let output = watch();
+        let status = fs::read_to_string(home.join("state/worker.status")).unwrap();
+        let endpoint = (
+            status.len() as u64,
+            status.lines().last().unwrap().to_owned(),
+        );
+        let check_endpoint = |pending| {
+            let notifications = multplx_domain::supervision::status_report_notifications(
+                &home.join("state"),
+                "worker",
+            );
+            let notification = notifications
+                .get(&endpoint)
+                .expect("canonical status endpoint");
+            assert!(notification.current, "stale {id} endpoint");
+            assert_eq!(notification.pending, pending, "{id} endpoint");
+        };
+        check_endpoint(true);
+        let phase = || {
+            let state = home.join("state");
+            let marker = fs::read_to_string(state.join(".seen-worker_status")).ok();
+            let beat = fs::metadata(state.join(".last-watcher-beat"))
+                .and_then(|file| file.modified())
+                .ok();
+            let size = fs::metadata(state.join("worker.status")).unwrap().len();
+            (beat, marker, size)
+        };
+        let prior = phase();
+        let started = std::time::Instant::now();
+        // A signal closes the checkpoint immediately. Allow cold startup,
+        // reconciliation and relay the same bound as mx-watch-checkpoint.test.sh.
+        let output = watch("8");
         assert!(
             output.status.success(),
-            "{state}: code={:?}; stdout={}; stderr={}; queue={}; metadata={}",
+            "{state}: elapsed={:?}; prior(beat, marker, bytes)={prior:?}; after={:?}; same_queue={}; code={:?}; stdout={}; stderr={}; queue={}; metadata={}",
+            started.elapsed(),
+            phase(),
+            fs::read(home.join("state/.wake-queue")).unwrap() == before,
             output.status.code(),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
@@ -136,30 +173,34 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
         let owner = probe.identity(std::process::id()).unwrap();
         let queue = WakeQueue::new(home.join("state"));
         let now = std::time::SystemTime::now();
-        for item in queue.claim_available(&owner, now, 64, &probe).unwrap() {
-            queue
-                .record_disposition(
-                    &item.event_id,
-                    &owner,
-                    WakeDisposition {
-                        kind: WakeDispositionKind::Handled,
-                        recorded_at: 1,
-                        detail: "verified canonical handoff".into(),
-                        condition: None,
-                        resume_trigger: None,
-                        recheck_after_epoch: None,
-                        follow_up_id: None,
-                    },
-                    &probe,
-                )
-                .unwrap();
-            queue
-                .acknowledge(&item.event_id, &owner, now, &probe)
-                .unwrap();
-        }
+        let claims = queue.claim_available(&owner, now, 64, &probe).unwrap();
+        let [item] = claims.as_slice() else {
+            panic!("expected one {id} wake, got {}", claims.len());
+        };
+        assert_eq!(item.record.key, format!("message-{id}"));
+        assert_eq!(item.record.render().as_bytes(), before, "wrong {id} claim");
+        queue
+            .record_disposition(
+                &item.event_id,
+                &owner,
+                WakeDisposition {
+                    kind: WakeDispositionKind::Handled,
+                    recorded_at: 1,
+                    detail: "verified canonical handoff".into(),
+                    condition: None,
+                    resume_trigger: None,
+                    recheck_after_epoch: None,
+                    follow_up_id: None,
+                },
+                &probe,
+            )
+            .unwrap();
+        queue
+            .acknowledge(&item.event_id, &owner, now, &probe)
+            .unwrap();
         // Acknowledged reports must stay quiet even across endpoint rescan.
         fs::remove_file(home.join("state/.seen-worker_status")).unwrap();
-        let quiet = watch();
+        let quiet = watch("1");
         assert_eq!(
             quiet.status.code(),
             Some(124),
@@ -167,6 +208,9 @@ fn canonical_question_and_done_close_watcher_without_republishing_wakes() {
             String::from_utf8_lossy(&quiet.stdout)
         );
         assert!(!String::from_utf8_lossy(&quiet.stdout).contains("signal:"));
+        // Check the exact endpoint again independently of quiet checkpoint startup.
+        check_endpoint(false);
+        assert!(fs::read(home.join("state/.wake-queue")).unwrap().is_empty());
     }
 }
 
