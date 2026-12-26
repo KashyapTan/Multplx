@@ -133,6 +133,47 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.combine()
 
+    def test_companion_fixture_requires_every_signed_map_and_unions_all_lines(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            name = "Multplx/CompanionGitHubFixture.swift"
+            source = Path(tmp) / name
+            source.parent.mkdir()
+            source.write_text("#if MULTPLX_UI_TESTS\nfunc a() {}\nfunc b() {}\nfunc c() {}\n#endif\n")
+            _, sizes = coverage.inventory()
+            self.assertEqual(sizes, {name: 5})
+            self.sizes.update(sizes)
+            for suite in coverage.SUITES[1:]:
+                self.reports[suite]["files"][name] = {"hit": [], "miss": [2, 3, 4]}
+            self.reports["chat"]["files"][name] = {"hit": [2], "miss": [3]}
+            self.reports["workspace-2"]["files"][name] = {"hit": [3], "miss": [2]}
+            self.assertEqual(self.combine()[name], (2, 3))
+            for suite in coverage.SUITES[1:]:
+                files = self.reports[suite]["files"]
+                with self.subTest(suite=suite), patch.dict(files):
+                    del files[name]
+                    with self.assertRaisesRegex(ValueError, suite):
+                        self.combine()
+                    files[name] = {"hit": [], "miss": []}
+                    with self.assertRaisesRegex(ValueError, "invalid or empty"):
+                        self.combine()
+
+    def test_unit_requires_mixed_sources_and_unknown_ui_guards(self):
+        with TemporaryDirectory() as tmp, patch.object(coverage, "SOURCES", Path(tmp)):
+            folder = Path(tmp) / "Multplx"
+            folder.mkdir()
+            for filename, text in [
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS\na()\n#else\nb()\n#endif"),
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS || DEBUG\na()\n#endif"),
+                ("CompanionGitHubFixture.swift", "#if MULTPLX_UI_TESTS\na()\n#endif\nb()"),
+                ("Other.swift", "#if MULTPLX_UI_TESTS\na()\n#endif"),
+            ]:
+                with self.subTest(filename=filename, text=text):
+                    (folder / filename).write_text(text)
+                    name = "Multplx/" + filename
+                    sizes = {**self.sizes, name: len(text.splitlines())}
+                    with self.assertRaisesRegex(ValueError, "unit: missing"):
+                        coverage.validate(self.reports["unit"], "unit", "revision", sizes)
+
     def test_requires_all_suites_and_does_not_round_up_to_threshold(self):
         with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(
             coverage, "inventory", return_value=("revision", {"View.swift": 30_000})
