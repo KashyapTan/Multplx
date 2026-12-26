@@ -22,6 +22,8 @@ import SwiftUI
     }
 }
 
+enum LibraryInspectionAnchor: Hashable { case credentials }
+
 extension LibrarySettings {
     var editorPresented: Binding<Bool> {
         Binding(get: { active && (inspecting != nil || model.reviewing || !model.removals.isEmpty) },
@@ -93,15 +95,24 @@ extension LibrarySettings {
         let stale = latest == nil || model.catalog?.cachedIDs.contains(item.id) == true
         return VStack(alignment: .leading, spacing: 12) {
             if stale { Text("Showing saved details. Wait for verification before making changes.") }
-            AstraScrollView {
-                LibraryRow(workspace: workspace, model: model, item: item, scope: scope(item),
-                           rescan: rescan, navigate: navigate.map { navigate in
-                               { destination in
-                                   inspecting = nil
-                                   navigate(destination)
-                               }
-                           }, expanded: true, protection: protection)
-                    .disabled(stale || model.busy)
+            ScrollViewReader { reader in
+                AstraScrollView {
+                    LibraryRow(workspace: workspace, model: model, item: item, scope: scope(item),
+                               rescan: rescan, navigate: navigate.map { navigate in
+                                   { destination in
+                                       inspecting = nil
+                                       navigate(destination)
+                                   }
+                               }, expanded: true, protection: protection)
+                        .disabled(stale || model.busy)
+                }
+                .onChange(of: protection.enteringSecrets) { _, entering in
+                    // Reveal once on entry. Editing and validation must leave the reader in control.
+                    guard entering else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        reader.scrollTo(LibraryInspectionAnchor.credentials, anchor: .top)
+                    }
+                }
             }
             Divider()
             HStack {

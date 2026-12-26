@@ -78,6 +78,7 @@ private struct ServiceEntry: View {
             if protection.enteringSecrets {
                 ToolDetail(item: item)
                 Text("Only continue if you trust this server. It receives the values when it starts or connects.")
+                    .accessibilityIdentifier("library-credential-trust-" + item.name)
                 ForEach(item.environment, id: \.self) { key in
                     LabeledContent {
                         if let file = files[key] {
@@ -120,6 +121,7 @@ private struct ServiceEntry: View {
                             .disabled(!ServiceCredentials.valid(values, required: required))
                     }
                     Button("Cancel") { reset() }
+                        .accessibilityIdentifier("library-credential-cancel-" + item.name)
                 }
                 if !files.isEmpty {
                     Text("Multplx remembers the selected file paths for this server. If a file changes, choose it again.")

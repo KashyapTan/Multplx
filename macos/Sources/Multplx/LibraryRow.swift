@@ -104,7 +104,8 @@ struct LibraryRow: View {
                 if item.imported || item.enabled || item.exclusionRequested {
                     grantedAccess
                 }
-                LibraryDetails(item: item, includeDestinations: item.providerPluginOnly || !item.blockedDestinations)
+                LibraryDetails(item: item, includeDestinations: item.providerPluginOnly || !item.blockedDestinations,
+                               editingCredentials: protection.enteringSecrets)
                 linkedFiles
                 if let native = item.native, native.available && (!native.selectable || item.effective?["assigned"]?.isEmpty == false)
                     && !item.enabled && !item.exclusionRequested {
@@ -119,6 +120,7 @@ struct LibraryRow: View {
                 if item.native == nil && item.savedEnabled && !item.changed && item.blocked == nil && !item.environment.isEmpty {
                     LibraryServiceSecrets(workspace: workspace, item: item, rescan: rescan, model: model,
                                           protection: protection)
+                        .id(LibraryInspectionAnchor.credentials)
                         .disabled(!connected)
                 }
                 if item.native == nil && item.serviceAuth != nil {
@@ -298,6 +300,7 @@ struct LibraryRow: View {
 struct LibraryDetails: View {
     let item: LibraryItem
     var includeDestinations = true
+    var editingCredentials = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -324,7 +327,8 @@ struct LibraryDetails: View {
                     Text(verbatim: invocation).font(.astra(.callout))
                 }
             } else {
-                ToolDetail(item: item)
+                // During entry the same command or endpoint is shown beside the trust notice.
+                if !editingCredentials { ToolDetail(item: item) }
                 if item.kind == "mcp" && item.active {
                     Text("Shared MCP connection · Full access permits validated calls. Provider and organization rules still apply.")
                 }

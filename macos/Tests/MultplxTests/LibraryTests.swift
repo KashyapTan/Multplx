@@ -1905,9 +1905,30 @@ extension ExtensionSettingsTests {
     }
 
     @Test func libraryBackdropCancelsOnlyCredentialConfirmationAndPreservesDraft() async throws {
+        try await checkCredentialDraft(compact: false)
+    }
+
+    @Test func libraryCompactWrappedServerRevealsCredentialsAndPreservesDraft() async throws {
+        try await checkCredentialDraft(compact: true)
+    }
+
+    private func checkCredentialDraft(compact: Bool) async throws {
         var server = libraryRow("draft", kind: "mcp", imported: true, enabled: true,
                                 environment: ["MULTPLX_TEST_ONLY_DRAFT"])
         server["authentication"] = "Enter a value."
+        if compact {
+            server["local_stdio"] = true
+            server["summary"] = "Local command"
+            server["detail"] = #"/fixture/commands/inventory-wrapper ["--offline"]"#
+            server["source_path"] = "/fixture/config.toml"
+            server["warnings"] = [
+                "Only the current server definition is used. Extra metadata stays in the source profile.",
+                "Working directory — /fixture/commands",
+                "Share MULTPLX_TEST_ONLY_DRAFT with this server.",
+                "Share the source value for MODE with this server.",
+                "Trust the launcher and its dependencies. It can run other programs and fetch packages when started."
+            ]
+        }
         let peer = ExtensionSettingsPeer([try libraryScan([server])])
         let host = await peer.connect()
         let domain = "LibraryCredentials." + UUID().uuidString
@@ -1918,8 +1939,10 @@ extension ExtensionSettingsTests {
         }
         let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
         let model = host.toolDiscovery.library
+        // The Settings title and spacing take 64 pt above the compact 534 pt inspection sheet.
         let view = HostedView(LibrarySettings(workspace: workspace)
-            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel())
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(),
+            width: compact ? 860 : 1080, height: compact ? 598 : 760)
         defer { view.close() }
         view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
         try await view.wait(for: "credential fixture") { model.current(host) }
@@ -1934,17 +1957,40 @@ extension ExtensionSettingsTests {
         sheet.alphaValue = 0
         let content = try #require(sheet.contentView)
         func button(_ id: String) -> AnyObject? { skillTestButton(id, in: content) }
-        try await view.wait(for: "credential entry") { button("library-credentials-draft") != nil }
-        try #require(button("library-credentials-draft")?.accessibilityPerformPress?() == true)
-        func secureField(in parent: NSView) -> NSSecureTextField? {
-            if let field = parent as? NSSecureTextField { return field }
+        func descendant<T: NSView>(_ type: T.Type, in parent: NSView) -> T? {
+            if let match = parent as? T { return match }
             for child in parent.subviews {
-                if let field = secureField(in: child) { return field }
+                if let match = descendant(type, in: child) { return match }
             }
             return nil
         }
-        try await view.wait(for: "draft field") { secureField(in: content) != nil }
-        let field = try #require(secureField(in: content))
+        if compact {
+            // Scroll only to the original Enter credentials action, before expanding the form.
+            try await view.wait(for: "wrapped command overflows the inspection pane") {
+                guard let scroll = descendant(NSScrollView.self, in: content), let document = scroll.documentView
+                else { return false }
+                let height = scroll.contentView.bounds.height
+                return height > 0 && document.bounds.height > height
+            }
+            let scroll = try #require(descendant(NSScrollView.self, in: content))
+            let document = try #require(scroll.documentView)
+            let clip = scroll.contentView
+            clip.scroll(to: CGPoint(x: 0, y: document.bounds.maxY - clip.bounds.height))
+            scroll.reflectScrolledClipView(clip)
+        }
+        try await view.wait(for: "credential entry") { button("library-credentials-draft") != nil }
+        try #require(button("library-credentials-draft")?.accessibilityPerformPress?() == true)
+        try await view.wait(for: "draft field") { descendant(NSSecureTextField.self, in: content) != nil }
+        let field = try #require(descendant(NSSecureTextField.self, in: content))
+        let viewport = try #require(field.enclosingScrollView?.contentView)
+        try await view.wait(for: "credential prompt revealed without another scroll") {
+            guard let cancel = button("library-credential-cancel-draft")?.accessibilityFrame?() else { return false }
+            let cancelFrame = viewport.convert(sheet.convertFromScreen(cancel), from: nil)
+            let frame = field.convert(field.bounds, to: viewport)
+            return !frame.isEmpty && viewport.bounds.contains(frame) &&
+                !cancelFrame.isEmpty && viewport.bounds.contains(cancelFrame)
+        }
+        try #require(button("library-session-draft")?.isAccessibilityEnabled?() == false)
         field.stringValue = "synthetic-only"
         field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
         try await view.wait(for: "unsent draft") { button("library-session-draft")?.isAccessibilityEnabled?() == true }
@@ -1984,7 +2030,7 @@ extension ExtensionSettingsTests {
         try clickBackdrop()
         try await view.wait(for: "only confirmation dismissed") { sheet.attachedSheet == nil }
         #expect(view.window.attachedSheet === sheet)
-        #expect(secureField(in: content)?.stringValue == "synthetic-only")
+        #expect(descendant(NSSecureTextField.self, in: content)?.stringValue == "synthetic-only")
         #expect(button("library-session-draft")?.isAccessibilityEnabled?() == true)
         #expect(model.selected.isEmpty && !model.busy)
         #expect(await peer.kinds == ["library_scan"])

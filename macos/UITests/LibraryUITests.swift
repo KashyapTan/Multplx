@@ -417,6 +417,39 @@ extension MultplxUITests {
         XCTAssertTrue(events.isEmpty)
     }
 
+    @MainActor
+    private func openInventoryCredentials(in sheet: XCUIElement, app: XCUIApplication) throws {
+        let id = "library-credentials-inventory"
+        let pane = sheet.scrollViews.containing(.button, identifier: id).element
+        let entry = pane.buttons.matching(identifier: id).element
+        try requireSetup(entry.existsOrWait(timeout: 10), "Missing inventory credential action")
+        try requireSetup(entry.isEnabled || entry.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+                         "Disabled inventory credential action")
+        try requireSetup(ownsForeground(app), "Lost foreground before revealing inventory credentials")
+        try scrollIntoLibraryPane(entry, id: id, pane: pane)
+
+        // After scrolling, XCTest can reject a fully visible button as unhittable.
+        // Require the button to own its center, then send one physical click there.
+        let bounds = pane.frame
+        let frame = entry.frame
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        var hits: [String] = []
+        @MainActor func collect(_ node: any XCUIElementSnapshot) {
+            if node.children.isEmpty && node.frame.contains(point) { hits.append(node.identifier) }
+            for child in node.children { collect(child) }
+        }
+        try collect(sheet.snapshot())
+        try requireSetup(hits == [id] && !frame.isEmpty && bounds.contains(frame) && sheet.frame.contains(bounds),
+                         "Inventory credential action clipped or covered")
+        try requireSetup(app.windows["Multplx"].sheets.count == 1 && !app.popovers.firstMatch.exists &&
+                         !app.alerts.firstMatch.exists && entry.label == "Enter credentials…" &&
+                         entry.isEnabled && pane.frame == bounds && entry.frame == frame && ownsForeground(app),
+                         "Inventory credential action unavailable in the active sheet")
+        pane.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: point.x - bounds.minX, dy: point.y - bounds.minY
+        )).click()
+    }
+
     @MainActor @objc
     func testLibraryWrappedServerRequiresFreshEnvironmentConsent() async throws {
         let app = try await launch(profile: "compatibility")
@@ -446,13 +479,39 @@ extension MultplxUITests {
         }
         try libraryStatus("inventory", "Needs sign-in", in: app)
         try libraryClick("library-details-inventory", in: app)
-        try libraryClick("library-credentials-inventory", in: app)
-        let session = app.buttons["library-session-inventory"]
-        XCTAssertFalse(session.isEnabled)
+        try libraryDetailStatus("inventory", "Needs sign-in", in: app)
         let input = "library-credential-LIBRARY_FIXTURE_MISSING_KEY"
-        try libraryClick(input, in: app)
+        let field = sheet.secureTextFields[input]
+        let session = sheet.buttons["library-session-inventory"]
+        try requireSetup(!field.exists && !session.exists, "Inventory credential form already open")
+        try openInventoryCredentials(in: sheet, app: app)
+        try requireSetup(field.existsOrWait(timeout: 10) && session.exists && !session.isEnabled &&
+                         sheet.buttons["library-close"].value as? String == "Unsaved credentials",
+                         "Expected protected inventory credentials with submission disabled")
+        // The app must reveal the form itself. Do not use a helper that scrolls to the field.
+        let pane = sheet.scrollViews.containing(.secureTextField, identifier: input).element
+        let command = pane.staticTexts.matching(NSPredicate(
+            format: "value == %@ OR label == %@", "inventory-wrapper", "inventory-wrapper"))
+        let arguments = pane.buttons.matching(NSPredicate(format: "label == %@", "1 argument"))
+        let trust = pane.staticTexts["library-credential-trust-inventory"]
+        let cancel = pane.buttons["library-credential-cancel-inventory"]
+        let controls = [command.firstMatch, arguments.firstMatch, trust, field, session, cancel]
+        let revealed = NSPredicate { _, _ in
+            guard pane.exists else { return false }
+            let bounds = pane.frame
+            return controls.allSatisfy { control in
+                guard control.exists else { return false }
+                let frame = control.frame
+                return !frame.isEmpty && bounds.contains(frame)
+            }
+        }
+        expect(pane, revealed, timeout: 5)
+        try requireSetup(command.count == 1 && arguments.count == 1, "Expected one reviewed wrapper and argument list")
+        try requireSetup(trust.frame.maxY <= field.frame.minY && cancel.isEnabled && field.isEnabled &&
+                         field.isHittable && ownsForeground(app), "Credential form unavailable after opening")
+        field.click()
         try requireSetup(ownsForeground(app), "Lost foreground before entering fixture value")
-        app.secureTextFields[input].typeText("fixture-only")
+        field.typeText("fixture-only")
         try libraryClick("library-session-inventory", in: app)
         let forget = app.buttons["library-forget-inventory"]
         XCTAssertTrue(forget.existsOrWait(timeout: 8) && forget.isEnabled)
