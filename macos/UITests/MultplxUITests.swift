@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import XCTest
 
 final class MultplxUITests: WorkspaceUITestCase {
@@ -1029,7 +1030,13 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertTrue(button.isHittable, file: file, line: line)
     }
 
-    private enum SetupFailure: Error { case unmetPrerequisite }
+    private enum SetupFailure: String, LocalizedError {
+        case unmetPrerequisite = "A test prerequisite failed."
+        case lostForegroundOpeningModels = "The fixture lost the foreground while opening model settings."
+        case missingSettingsWindow = "The Settings window did not appear after clicking Workspace settings."
+
+        var errorDescription: String? { rawValue }
+    }
 
     // Async XCTest can keep running after a failed click even when
     // continueAfterFailure is false. Never type or confirm in the wrong panel.
@@ -1157,11 +1164,19 @@ class WorkspaceUITestCase: XCTestCase {
 
     @discardableResult
     func peer(_ command: String = "events") async throws -> [Event] {
-        let data = try await fixtureRequest(command)
+        try await Self.readEvents(fixturePost(command))
+    }
+
+    private static func readEvents(_ request: URLRequest) async throws -> [Event] {
+        let data = try await fixtureData(request)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]]).map(Event.init)
     }
 
     func fixtureRequest(_ command: String) async throws -> Data {
+        try await Self.fixtureData(fixturePost(command))
+    }
+
+    private func fixturePost(_ command: String) throws -> URLRequest {
         var url = URLComponents()
         url.scheme = "http"
         url.host = "127.0.0.1"
@@ -1169,6 +1184,10 @@ class WorkspaceUITestCase: XCTestCase {
         url.path = try "/" + fixtureValue("FixtureToken") + "/" + caseDirectory + "/" + command
         var request = URLRequest(url: try XCTUnwrap(url.url), timeoutInterval: 10)
         request.httpMethod = "POST"
+        return request
+    }
+
+    private static func fixtureData(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try XCTUnwrap(response as? HTTPURLResponse)
         guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -1181,6 +1200,20 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertEqual(events.filter { $0.name == "input" }.map(\.text), inputs, file: file, line: line)
         XCTAssertFalse(events.contains { $0.name == "turn/steer" }, file: file, line: line)
         return events
+    }
+
+    // XCTest interrupts an assertion inline on the main actor. Waiting
+    // there for an async main-actor teardown would deadlock. Register the
+    // async peer read outside that actor. XCTest runs the blocks last
+    // registered first, so capture the UI, count events, then terminate.
+    private nonisolated func registerFailureSummary(_ request: URLRequest) -> OSAllocatedUnfairLock<String?> {
+        let captured = OSAllocatedUnfairLock(initialState: nil as String?)
+        addTeardownBlock {
+            guard let snapshot = captured.withLock({ $0 }) else { return }
+            let events = try? await Self.readEvents(request)
+            print(Self.failureSummary(snapshot, events: events?.map(\.name)))
+        }
+        return captured
     }
 
     @MainActor
@@ -1206,9 +1239,13 @@ class WorkspaceUITestCase: XCTestCase {
         ]
         if let dark { app.launchEnvironment["MX_UI_TEST_APPEARANCE"] = dark ? "dark" : "light" }
         addTeardownBlock { @MainActor in
+            if app.state != .notRunning { app.terminate() }
+        }
+        let captured = registerFailureSummary(try fixturePost("events"))
+        addTeardownBlock { @MainActor in
             if app.state != .notRunning {
                 let window = app.windows["Multplx"]
-                if (self.testRun?.failureCount ?? 0) > 0, window.exists {
+                if (self.testRun?.totalFailureCount ?? 0) > 0, window.exists {
                     if self.ownsForeground(app) {
                         let screenshot = XCTAttachment(screenshot: window.screenshot())
                         screenshot.name = "Multplx window at failure"
@@ -1216,14 +1253,12 @@ class WorkspaceUITestCase: XCTestCase {
                         self.add(screenshot)
                     }
                     let snapshot = app.debugDescription
-                    let events = try? await self.peer()
-                    print(Self.failureSummary(snapshot, events: events?.map(\.name)))
+                    captured.withLock { $0 = snapshot }
                     let hierarchy = XCTAttachment(string: snapshot)
                     hierarchy.name = "Multplx accessibility hierarchy at failure"
                     hierarchy.lifetime = .keepAlways
                     self.add(hierarchy)
                 }
-                app.terminate()
             }
         }
         app.launch()
@@ -1462,7 +1497,14 @@ class WorkspaceUITestCase: XCTestCase {
         try requireSetup(!element("workspace-first-setup", app).exists, "Connected workspace still shows setup")
         let settings = window.buttons["workspace-setup"]
         try requireSetup(settings.existsOrWait(timeout: 8), "Missing model settings")
+        guard ownsForeground(app) else { throw SetupFailure.lostForegroundOpeningModels }
         settings.click()
+        // A failed assertion can interrupt an async XCTest and resume it
+        // after teardown. Unwind before trying any Settings navigation.
+        guard element("settings-window", app).existsOrWait(timeout: 5) else {
+            throw SetupFailure.missingSettingsWindow
+        }
+        guard ownsForeground(app) else { throw SetupFailure.lostForegroundOpeningModels }
         selectSettings("settings-models", in: app)
         let sheet = settingsWindow(app)
         let verified = sheet.buttons.matching(identifier: "models-details-codex")
