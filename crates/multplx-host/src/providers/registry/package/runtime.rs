@@ -158,6 +158,36 @@ mod tests {
     }
 
     #[test]
+    fn cursor_repeated_pid_reuse_still_requires_a_conclusive_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("123");
+        let user = rustix::process::geteuid().as_raw();
+        // Keep each superseded inode open, as if the worker exited between
+        // openat and fstat. Only a fresh lookup can confirm the current state.
+        let superseded = ["node|", "cursor-agent|Thu Jan  1 01:15:25 2026", "other|"].map(|body| {
+            fs::write(&path, body).unwrap();
+            let file = fs::File::open(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            file
+        });
+        let inspect = |count| {
+            let mut files = superseded.iter().take(count);
+            check_marker(user, || {
+                files.next().map_or_else(
+                    || open(&path, OFlags::RDONLY | OFlags::NOFOLLOW, Mode::empty()),
+                    rustix::io::dup,
+                )
+            })
+        };
+        assert_eq!(inspect(2), Ok(()));
+        fs::write(&path, b"node|").unwrap();
+        assert_eq!(inspect(2), Ok(()));
+        assert_eq!(inspect(3), Err(Error::CursorRuntime));
+        fs::write(&path, b"invalid").unwrap();
+        assert_eq!(inspect(2), Err(Error::CursorRuntime));
+    }
+
+    #[test]
     fn cursor_identity_markers_allow_initialization_and_reject_malformed_contents() {
         let tmp = tempfile::tempdir().unwrap();
         let marker = tmp.path().join("9301");
@@ -211,13 +241,17 @@ mod tests {
         fs::create_dir(&running).unwrap();
         let start = std::sync::Barrier::new(3);
         std::thread::scope(|scope| {
-            for pid in ["101", "102"] {
-                let marker = running.join(pid);
-                let staged = tmp.path().join(pid);
+            for worker in 0..2 {
+                let running = &running;
+                let staged = tmp.path().join(worker.to_string());
                 let barrier = &start;
                 scope.spawn(move || {
                     barrier.wait();
-                    for _ in 0..100 {
+                    // Each launch owns one PID. Its original and replacement
+                    // can both disappear, leaving a third lookup to confirm
+                    // absence. Immediate reuse could exhaust that safety bound.
+                    for launch in 0..100 {
+                        let marker = running.join((1 + 2 * launch + worker).to_string());
                         fs::write(&marker, b"node|").unwrap();
                         fs::write(&marker, b"cursor-agent|Thu Jan  1 01:15:25 2026").unwrap();
                         fs::write(&staged, b"other|").unwrap();
