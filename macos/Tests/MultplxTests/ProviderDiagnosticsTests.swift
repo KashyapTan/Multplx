@@ -88,6 +88,23 @@ struct ProviderDiagnosticsTests {
         }
     }
 
+    @Test func localProjectOverlapKeepsTheAccountReadyAndDiagnosticsPathFree() throws {
+        let info = try provider(.codex, details: "{}")
+        let wire = Data("""
+        {"provider":"codex","checked_at_ms":1800000000000,"custom_certificate":false,
+         "proxy":false,"recovery_ready":false,"recovery":"Connected",
+         "last_failure":{"operation":"execution","category":"project_profile_overlap","capability":"CLI",
+                         "retryable":false,"recommendation":"secret-path","at_ms":1799999999000}}
+        """.utf8)
+        let report = try JSONDecoder().decode(ProviderDiagnostics.self, from: wire)
+        let failure = try #require(report.lastFailure)
+        let health = ProviderHealth(provider: .codex, info: info, diagnostics: report, inventory: nil, now: now)
+        #expect(health.readiness == "Ready")
+        #expect(health.sanitizedReport.contains("execution / project_profile_overlap"))
+        #expect(!health.sanitizedReport.contains("secret-path"))
+        #expect(failure.technicalDetails.contains("Next step: Start a new session with a separate project folder."))
+    }
+
     @Test func exportExcludesAllDynamicProviderContent() throws {
         let info = try provider(.claude, details: #"{"subscription":"secret-plan","organization":"secret-org"}"#)
         let wire = Data("""

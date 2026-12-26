@@ -226,10 +226,19 @@ struct NativeChatConversation: View {
                 let drafts = controller.drafts.drafts(for: agent.target)
                 if drafts.edit == nil {
                     HStack {
-                        Text(drafts.draft.hasContent
-                             ? "This worker failed. Your unsent draft stays here."
-                             : "This worker failed and can’t receive new messages.")
-                            .fixedSize(horizontal: false, vertical: true)
+                        if agent.hasPausedAssignment {
+                            if agent.projectProfileOverlap == true {
+                                Text("Resume uses the same checkout.")
+                            }
+                            if drafts.draft.hasContent {
+                                Text("Your unsent draft stays here.")
+                            }
+                        } else {
+                            Text(drafts.draft.hasContent
+                                 ? "This worker failed. Your unsent draft stays here."
+                                 : "This worker failed and can’t receive new messages.")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Spacer()
                         if let workspace, let main = controller.main {
                             Button("Open orchestrator") { _ = workspace.showAgent(main.target) }

@@ -114,6 +114,10 @@ struct AgentLifecycle: View {
                 if intent.action == .cancel && !agent.queue.isEmpty {
                     Text("Routed messages will stay in the assignment history. If any unsent drafts remain, cancellation will stop without deleting them.")
                 }
+                if intent.action == .resume && agent.projectProfileOverlap == true {
+                    Text("Resume uses the same checkout.")
+                    if let reason = agent.reason { Text(verbatim: reason) }
+                }
                 if let review = intent.resume?.review { Text(verbatim: review) }
                 if intent.target != agent.target || !actions.contains(intent.action) {
                     Text("This action is no longer available. Go back to review the latest assignment details.")
@@ -140,7 +144,7 @@ struct AgentLifecycle: View {
     }
 
     @ViewBuilder private func controls(_ actions: [AgentAction]) -> some View {
-        Button("Check delivery") {
+        Button(agent.hasPausedAssignment ? "Refresh status" : "Check delivery") {
             working = true
             result = nil
             recoveryPath = nil
@@ -150,10 +154,12 @@ struct AgentLifecycle: View {
                 if let updated = host.snapshot?.agents.first(where: { $0.target.belongsToAssignment(agent.target) }),
                    host.problem == nil {
                     result = "Last recorded state · \(updated.portfolioLabel)"
-                } else { result = "Delivery remains unverified." }
+                } else {
+                    result = agent.hasPausedAssignment ? "Couldn’t refresh the status." : "Delivery remains unverified."
+                }
             }
         }
-        .help("Refresh the delivery record without resending anything")
+        .help(agent.hasPausedAssignment ? "Refresh the status without resending anything" : "Refresh the delivery record without resending anything")
         .accessibilityIdentifier("agent-check-delivery")
         ForEach(actions) { action in
             let resume = action == .resume ? AgentResume(agent.target, in: host.snapshot) : nil

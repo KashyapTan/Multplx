@@ -16,7 +16,7 @@ struct ProviderDiagnostics: Decodable, Sendable {
         // codes and derived values are eligible for the portable report.
         var safeCategory: String {
             switch category {
-            case "account_changed", "cursor_alias", "cursor_package", "cursor_runtime", "cursor_entitlement",
+            case "account_changed", "project_profile_overlap", "cursor_alias", "cursor_package", "cursor_runtime", "cursor_entitlement",
                  "signed_out", "invalid_auth", "credential_mode", "workspace_trust", "environment", "certificate", "proxy", "timeout", "outage",
                  "transport", "metadata", "organization_policy", "permission", "hooks", "tools", "installation",
                  "model", "quota", "billing", "recovery", "busy", "protocol", "oversize", "configuration": category
@@ -40,6 +40,7 @@ struct ProviderDiagnostics: Decodable, Sendable {
             case "cursor_alias", "cursor_runtime", "cursor_package", "installation": "Recheck the CLI installation."
             case "cursor_entitlement", "model": "Review model access."
             case "account_changed": "Restore the original CLI account and workspace."
+            case "project_profile_overlap": "Start a new session with a separate project folder."
             case "signed_out", "invalid_auth", "credential_mode": "Check the original CLI login."
             case "permission", "organization_policy", "hooks": "Review provider policy."
             case "billing", "quota": "Check spending limits and refresh usage."
