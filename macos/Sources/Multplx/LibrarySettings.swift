@@ -35,7 +35,6 @@ struct LibrarySettings: View {
     }
 
     @Environment(\.settingsPageActive) var active
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State private var reading: LibraryItem?
     @State var inspecting: LibraryItem?
     @State var protection = LibraryDraftProtection()

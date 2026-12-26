@@ -76,12 +76,9 @@ private struct ServiceEntry: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if protection.enteringSecrets {
-                VStack(alignment: .leading, spacing: 8) {
-                    ToolDetail(item: item)
-                    Text("Only continue if you trust this server. It receives the values when it starts or connects.")
-                        .accessibilityIdentifier("library-credential-trust-" + item.name)
-                }
-                .id(LibraryInspectionAnchor.credentials)
+                ToolDetail(item: item)
+                Text("Only continue if you trust this server. It receives the values when it starts or connects.")
+                    .accessibilityIdentifier("library-credential-trust-" + item.name)
                 ForEach(item.environment, id: \.self) { key in
                     LabeledContent {
                         if let file = files[key] {
@@ -127,12 +124,6 @@ private struct ServiceEntry: View {
                     Button("Cancel") { reset() }
                         .accessibilityIdentifier("library-credential-cancel-" + item.name)
                 }
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: LibraryCredentialActionsReady.self,
-                                               value: geometry.size.width > 0 && geometry.size.height > 0)
-                    }
-                }
                 if !files.isEmpty {
                     Text("Multplx remembers the selected file paths for this server. If a file changes, choose it again.")
                         .font(.astra(.callout)).foregroundStyle(.secondary)
@@ -171,6 +162,13 @@ private struct ServiceEntry: View {
             if let failure { Text(failure).foregroundStyle(.orange) }
         }
         .font(.astra(.body))
+        .background {
+            if protection.enteringSecrets {
+                // Mount a single reveal with the expanded form. Later edits keep their scroll position.
+                SettingsScrollAnchor(alignTop: true)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .disabled(protection.savingSecrets)
         .onDisappear { reset() }
     }

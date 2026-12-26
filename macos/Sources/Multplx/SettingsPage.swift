@@ -47,9 +47,12 @@ extension EnvironmentValues {
 /// A cold settings page can mount before SwiftUI's scroll proxy knows the
 /// positions of its rows. Resolve only the requested control, in its own
 /// native clip view, once the document and the reserved gutter are laid out.
-private struct SettingsScrollAnchor: NSViewRepresentable {
+struct SettingsScrollAnchor: NSViewRepresentable {
+    var alignTop = false
+
     func makeNSView(context: Context) -> Anchor {
         let anchor = Anchor()
+        anchor.alignTop = alignTop
         anchor.setAccessibilityElement(false)
         return anchor
     }
@@ -57,6 +60,7 @@ private struct SettingsScrollAnchor: NSViewRepresentable {
     func updateNSView(_ anchor: Anchor, context: Context) { anchor.schedule() }
 
     final class Anchor: NSView {
+        var alignTop = false
         private var scheduled = false
         private var revealed = false
 
@@ -86,8 +90,8 @@ private struct SettingsScrollAnchor: NSViewRepresentable {
                 let row = convert(bounds, to: clip)
                 let viewport = clip.bounds
                 guard !viewport.contains(row.insetBy(dx: 0, dy: -12)) else { return }
-                let center = row.midY - viewport.height / 2
-                let y = max(document.frame.minY, min(center, document.frame.maxY - viewport.height))
+                let target = alignTop ? row.minY : row.midY - viewport.height / 2
+                let y = max(document.frame.minY, min(target, document.frame.maxY - viewport.height))
                 clip.scroll(to: CGPoint(x: viewport.minX, y: y))
                 scroll.reflectScrolledClipView(clip)
             }
