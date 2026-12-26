@@ -160,7 +160,14 @@ struct TaskBrowser: View {
                 ForEach(model.lanes) { lane in
                     column(lane, selection: laneID == lane.id ? selected : nil)
                         .frame(width: width)
-                        .id(lane.id)
+                        .background {
+                            if let selected, lane.id == laneID, width * CGFloat(model.lanes.count) > available {
+                                TaskLaneReveal(width: width)
+                                    .frame(width: 0, height: 0)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                                    .id(selected)
+                            }
+                        }
                 }
             }
             .padding(.horizontal, 22).padding(.top, 20)
@@ -169,14 +176,7 @@ struct TaskBrowser: View {
                 // hits on the per-lane vertical documents.
                 lanes.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                ScrollViewReader { horizontal in
-                    AstraScrollView(.horizontal) { lanes }
-                        .task(id: laneID) {
-                            guard let laneID else { return }
-                            await Task.yield()
-                            if !Task.isCancelled { horizontal.scrollTo(laneID) }
-                        }
-                }
+                AstraScrollView(.horizontal) { lanes }
             }
         }
     }
@@ -226,6 +226,42 @@ struct TaskBrowser: View {
                     await Task.yield()
                     if !Task.isCancelled { vertical.scrollTo(selection) }
                 }
+            }
+        }
+    }
+}
+
+// The horizontal scroll document may not be laid out when SwiftUI first
+// publishes the selection. Reveal its actual column once on attachment,
+// never on routine board updates or while the user scrolls through lanes.
+private struct TaskLaneReveal: NSViewRepresentable {
+    let width: CGFloat
+
+    func makeNSView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.setAccessibilityElement(false)
+        marker.width = width
+        return marker
+    }
+
+    func updateNSView(_ marker: Marker, context: Context) { marker.width = width }
+
+    final class Marker: NSView {
+        var width: CGFloat = 0
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, let scroll = self.enclosingScrollView,
+                      let document = scroll.documentView else { return }
+                document.layoutSubtreeIfNeeded()
+                let center = self.convert(self.bounds, to: document).midX
+                let rect = NSRect(x: center - self.width / 2, y: document.visibleRect.minY,
+                                  width: self.width, height: 1)
+                document.scrollToVisible(rect)
             }
         }
     }

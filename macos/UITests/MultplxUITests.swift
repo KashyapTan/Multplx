@@ -297,7 +297,14 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(archived.existsOrWait(timeout: 5))
         XCTAssertTrue(archived.isSelected)
         XCTAssertTrue(window.buttons["task-row-/sample/Commerce#task:checkout"].exists)
-        _ = try taskChatButton(for: archived, model: "Provider unknown, Model not reported", in: app)
+        let openChat = try taskChatButton(for: archived, model: "Provider unknown, Model not reported", in: app)
+        openChat.click()
+        expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To Document local setup"))
+        XCTAssertTrue(button("agent-tab-chat", app).isSelected)
+        inspectTask(app)
+        try requireSetup(archived.existsOrWait(timeout: 5) && archived.isSelected
+                         && archived.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                         "Returning from Chat did not reveal the completed task")
         archived.click()
         XCTAssertFalse(archived.isSelected)
         XCTAssertFalse(window.buttons["task-view-agent"].exists)
@@ -891,9 +898,11 @@ class WorkspaceUITestCase: XCTestCase {
         try requireSetup(metadata.existsOrWait(timeout: 5), "Expanded card has no model information")
         XCTAssertTrue(metadata.label == model || metadata.value as? String == model, "Expected " + model)
         let arrows = board.buttons.matching(identifier: "task-view-agent")
-        try requireSetup(arrows.count == 1 && arrows.element.isEnabled && arrows.element.isHittable,
-                         "Expected a single usable Chat action")
+        try requireSetup(arrows.count == 1, "Expected exactly one Chat action on the board")
         let arrow = arrows.element
+        try requireSetup(arrow.isEnabled && arrow.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                         "The selected task's Chat action is not usable")
+        XCTAssertTrue(board.frame.contains(arrow.frame), "Chat action is clipped by the board")
         XCTAssertEqual(arrow.label, "Open chat")
         XCTAssertLessThanOrEqual(metadata.frame.maxX, arrow.frame.minX)
         XCTAssertEqual(metadata.frame.midY, arrow.frame.midY, accuracy: 3)

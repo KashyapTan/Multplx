@@ -110,6 +110,18 @@ extension ExtensionSettingsTests {
         try await view.wait(for: "argument path without flag") { board.string(forType: .string) == argument }
     }
 
+    @Test func libraryFilterListFitsBelowTheToolbarAtShortHeights() {
+        // The short Library pane has 534 pt below its page heading and a
+        // 36 pt search row. Include the native panel chrome in the budget.
+        for available: CGFloat in [534 - 36, 428 - 36, 342 - 48] {
+            let list = ToolFilterSizing.listHeight(spaceBelow: available)
+            #expect(list >= 112)
+            #expect(list + ToolFilterSizing.header + 40 <= available)
+        }
+        #expect(ToolFilterSizing.listHeight(spaceBelow: 900) == 472)
+        #expect(ToolFilterSizing.listHeight(spaceBelow: nil) == 472)
+    }
+
     @Test func librarySearchStaysInPlaceWhenARefreshFailsAndRecovers() async throws {
         let scan = try libraryScan([libraryRow("draft-notes")])
         let peer = ExtensionSettingsPeer([scan, .rejected, scan])

@@ -1,10 +1,22 @@
 import ScrollChrome
 import SwiftUI
 
+enum ToolFilterSizing {
+    static let header: CGFloat = 52
+
+    // Leave room for the divider, popover insets and arrow. A too-tall
+    // popover flips to the side and can cover the Settings close button.
+    static func listHeight(spaceBelow: CGFloat?) -> CGFloat {
+        guard let spaceBelow else { return 472 }
+        return min(472, max(112, floor(spaceBelow) - header - 40))
+    }
+}
+
 /// Shared by Tool library, Skills and MCPs. Keep one button mounted as
 /// choices change, including when discovery adds another source.
 struct ToolFilterButton<Content: View>: View {
     let count: Int
+    var spaceBelow: CGFloat? = nil
     let clear: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var showing = false
@@ -31,14 +43,14 @@ struct ToolFilterButton<Content: View>: View {
                     Text("Filters").font(.astra(.headline)).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Clear all", action: clear).buttonStyle(.plain).disabled(count == 0)
-                }.padding(.horizontal, 17).frame(minHeight: 52)
+                }.padding(.horizontal, 17).frame(minHeight: ToolFilterSizing.header)
                 Divider()
                 AstraScrollView {
                     VStack(alignment: .leading, spacing: 0) { content() }
                         .padding(.horizontal, 17)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 472)
+                .frame(maxHeight: ToolFilterSizing.listHeight(spaceBelow: spaceBelow))
                 .fixedSize(horizontal: false, vertical: true)
             }
             .font(.astra(.body))

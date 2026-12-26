@@ -2,13 +2,14 @@ import SwiftUI
 
 struct LibraryFilterMenu<Scope: View>: View {
     @Bindable var model: LibraryModel
+    let spaceBelow: CGFloat
     @ViewBuilder let scope: () -> Scope
 
     var body: some View {
         let filters = model.filters
         let providers = Set(LibraryAudience.providers + model.index.sources + [model.source, filters.provider])
         let types = Set(model.index.types + ["Skill", "MCP", filters.type])
-        ToolFilterButton(count: filters.count + (model.source.isEmpty ? 0 : 1)) {
+        ToolFilterButton(count: filters.count + (model.source.isEmpty ? 0 : 1), spaceBelow: spaceBelow) {
             model.filters = LibraryFilters()
             model.source = ""
         } content: {

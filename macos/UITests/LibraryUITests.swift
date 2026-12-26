@@ -525,6 +525,10 @@ extension MultplxUITests {
             } else {
                 let close = settingsWindow(app).buttons["settings-close"]
                 try requireSetup(close.exists && !close.frame.isEmpty, "Missing Settings close target")
+                let filters = app.popovers.firstMatch
+                try requireSetup(filters.exists && !filters.frame.isEmpty, "Missing Filters bounds")
+                let target = CGPoint(x: close.frame.midX, y: close.frame.midY)
+                try requireSetup(!filters.frame.contains(target), "Filters cover the Settings close target")
                 close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
             }
             XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
@@ -533,6 +537,19 @@ extension MultplxUITests {
             ))
             XCTAssertTrue(button("library-filters", app).isEnabled)
         }
+        // The final Compatibility row must remain reachable in a short
+        // popover. Inspect it without changing the bulk-selection fixture.
+        try libraryClick("library-filters", in: app)
+        let popup = app.popovers.firstMatch
+        let list = popup.scrollViews.firstMatch
+        let last = popup.buttons["Blocked"]
+        try requireSetup(last.existsOrWait(timeout: 5) && list.exists, "Missing Compatibility filter")
+        try scrollIntoLibraryPane(last, id: "Blocked", pane: list)
+        XCTAssertTrue(last.isEnabled && last.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        try requireSetup(ownsForeground(app), "Lost foreground after scrolling Filters")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(button("library-filters", app).value as? String, "None")
         // Each fixture summary is “Read the <name> guide.” Narrow the search
         // to the source that changes, even when it is outside the rendered rows.
         try librarySearch("annual-report guide", in: app)

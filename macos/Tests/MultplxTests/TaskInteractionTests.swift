@@ -32,6 +32,34 @@ extension NativeSessionTests {
         await #expect(throws: WorkspaceFailure.self) { try await workspace.send("Approve", to: .orchestrator, attachments: []) }
     }
 
+    // Tasks sheet widths when the workspace is 860 and 1024 points wide.
+    @Test(arguments: [CGFloat(791), CGFloat(942)])
+    func archivedTaskOpensInViewOnCompactBoards(width: CGFloat) async throws {
+        @Bindable var workspace = Workspace(demo: true)
+        let snapshot = try #require(workspace.store.snapshot)
+        let key = "/sample/Multplx#task:docs"
+        workspace.showTask(key)
+        let view = HostedView(TaskBrowser(
+            snapshot: snapshot, store: workspace.store, selected: $workspace.selected,
+            filter: $workspace.filter, showAgent: { workspace.openTaskChat($0, in: snapshot) }
+        ).environment(\.accessibilityEnabled, true), width: width, height: 527)
+        defer { view.close() }
+
+        func visibleFrame(_ id: String) -> CGRect? {
+            guard let button = view.inboxButton(id), let frame = button.accessibilityFrame?() else { return nil }
+            let local = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+            return !local.isEmpty && view.host.bounds.contains(local) ? local : nil
+        }
+        try await view.wait(for: "selected completion and chat action fully inside the board") {
+            visibleFrame("task-row-" + key) != nil && visibleFrame("task-view-agent") != nil
+        }
+        let arrow = try #require(visibleFrame("task-view-agent"))
+        try view.click(CGPoint(x: arrow.midX, y: arrow.midY))
+        try await view.wait(for: "exact completed task's chat") {
+            workspace.sheet?.agent?.node.id == key
+        }
+    }
+
     @Test func taskCardsTrackArchiveFilteringAndNewSearches() async throws {
         @Bindable var workspace = Workspace(demo: true)
         let snapshot = try #require(workspace.store.snapshot)

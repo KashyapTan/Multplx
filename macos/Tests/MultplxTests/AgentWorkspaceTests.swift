@@ -58,6 +58,13 @@ private actor AgentEventPeer: NativeHostTransport {
     private(set) var reads = [Operation]()
     private(set) var writes = [Operation]()
     let state: NativeHostSnapshot
+    private var interruptedReads = 0
+    private var firstReadGate: AsyncStream<Void>?
+
+    func interruptReads(_ count: Int, after gate: AsyncStream<Void>? = nil) {
+        interruptedReads = count
+        firstReadGate = gate
+    }
 
     init(_ state: NativeHostSnapshot) { self.state = state }
 
@@ -72,6 +79,14 @@ private actor AgentEventPeer: NativeHostTransport {
             reads.append(op)
             guard op.scoped == true, let target = op.target, state.agents.contains(where: { $0.target == target }) else {
                 throw NativeHostError.invalidFrame
+            }
+            if interruptedReads > 0 {
+                interruptedReads -= 1
+                if let gate = firstReadGate {
+                    firstReadGate = nil
+                    for await _ in gate { break }
+                }
+                throw CancellationError()
             }
             let page = String(decoding: try JSONEncoder().encode(AgentSample.page(target)), as: UTF8.self)
             return Data(#"{"v":1,"type":"events","id":"\#(id)","page":\#(page)}"#.utf8)
@@ -398,11 +413,108 @@ struct AgentWorkspaceTests {
         try await visit(.files, "Files and evidence")
         try await visit(.transcript, "Include tax?")
         let reads = await fixture.peer.reads
-        #expect(!reads.isEmpty)
+        #expect(reads.count == 1)
         #expect(reads.allSatisfy { $0.target == AgentSample.target && $0.scoped == true })
         #expect(await fixture.peer.writes.isEmpty)
         #expect(worker.draft.text == "Only for the reviewer")
         #expect(main.draft.text == "Only for main")
+    }
+
+    @Test func enteringTimelineRecoversAnInterruptedFirstPageOnlyForTheSelectedWorker() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        await fixture.peer.interruptReads(1)
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.isEmpty {
+            try #require(ContinuousClock.now < deadline, "No initial worker read")
+            await Task.yield()
+        }
+        try await view.wait(for: "interrupted first page in Chat") {
+            feed.following && !feed.isLoading && view.displayedText("Include tax?") != nil
+        }
+        try #require(!feed.hasPage && feed.problem == nil)
+        for _ in 0..<2 {
+            fixture.selection.workspaceTab = .timeline
+            try await view.wait(for: "worker Timeline after interruption") {
+                feed.isCurrent && view.displayedText(AgentSample.update) != nil
+            }
+            #expect(view.displayedText("Result verified") != nil)
+            #expect(view.displayedText("Event history unavailable.") == nil)
+            fixture.selection.workspaceTab = .transcript
+            try await view.wait(for: "same worker Chat") { view.displayedText("Include tax?") != nil }
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+        #expect(feed.rows.allSatisfy { !$0.read && !$0.acknowledged })
+    }
+
+    @Test(arguments: [false, true])
+    func interruptedReadSettlesWhileTimelineIsVisible(restored: Bool) async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        await fixture.peer.interruptReads(1, after: gate)
+        if restored { fixture.selection.workspaceTab = .timeline }
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.isEmpty {
+            try #require(ContinuousClock.now < deadline, "No pending read")
+            await Task.yield()
+        }
+        if !restored {
+            try await view.wait(for: "active worker Chat") { view.displayedText("Include tax?") != nil }
+            fixture.selection.workspaceTab = .timeline
+        }
+        try await view.wait(for: "Timeline awaiting worker events") {
+            feed.isLoading && view.displayedText("Include tax?") == nil && !view.views(NSScrollView.self).isEmpty
+        }
+        #expect(await fixture.peer.reads.count == 1)
+        release.finish()
+        try await view.wait(for: "same worker Timeline") {
+            feed.isCurrent && view.displayedText(AgentSample.update) != nil
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 2)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func repeatedlyInterruptedTimelineHasOneRecoveryPerVisit() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        await fixture.peer.interruptReads(2)
+        fixture.selection.workspaceTab = .timeline
+        let view = fixture.open()
+        defer { view.close() }
+        let feed = fixture.workspace.host.events(for: AgentSample.target)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await fixture.peer.reads.count < 2 {
+            try #require(ContinuousClock.now < deadline, "Missing single recovery")
+            await Task.yield()
+        }
+        try await view.wait(for: "quiet unavailable Timeline") {
+            !feed.isLoading && view.displayedText("Event history unavailable.") != nil
+        }
+        #expect(!feed.hasPage && feed.following)
+        fixture.selection.workspaceTab = .transcript
+        try await view.wait(for: "same worker Chat") { view.displayedText("Include tax?") != nil }
+        #expect(await fixture.peer.reads.count == 2)
+        fixture.selection.workspaceTab = .timeline
+        try await view.wait(for: "new visit can load again") {
+            feed.isCurrent && view.displayedText(AgentSample.update) != nil
+        }
+        let reads = await fixture.peer.reads
+        #expect(reads.count == 3)
+        #expect(reads.allSatisfy { $0.scoped == true && $0.target == AgentSample.target })
+        #expect(await fixture.peer.writes.isEmpty)
     }
 
     @Test func taskActionsStayCollapsedAndOpeningThemDoesNotActOnTheAssignment() async throws {

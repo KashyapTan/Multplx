@@ -16,6 +16,13 @@ struct AgentWorkspace: View {
     @State private var optionsOpen = false
     @State private var gallery = false
     @State private var artifact: PortfolioArtifact?
+    @State private var restartEvents = false
+    @State private var recoveredTarget: NativeTarget?
+
+    private struct EventSubscription: Equatable {
+        let target: NativeTarget?
+        let restart: Bool
+    }
 
     private var agent: NativeAgent { scope.agent }
     private var feed: NativeEventFeed { host.events(for: scope.target) }
@@ -69,9 +76,16 @@ struct AgentWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .astraPanel()
         .interactiveDismissDisabled()
-        .task(id: current ? scope.target : nil) {
-            guard current else { return }
+        .task(id: EventSubscription(target: current ? scope.target : nil, restart: restartEvents)) {
+            guard !Task.isCancelled, current else { return }
             await feed.follow()
+        }
+        .onChange(of: tab) { _, destination in
+            if destination != .timeline && destination != .task { recoveredTarget = nil }
+            recoverEventsIfNeeded()
+        }
+        .onChange(of: feed.interruptedFirstPage) { _, interrupted in
+            if interrupted != nil { recoverEventsIfNeeded() }
         }
         .onDisappear {
             guard let resumeVisit, workspace.resumePointsEnabled, current, host.hasLiveSnapshot,
@@ -81,6 +95,15 @@ struct AgentWorkspace: View {
             workspace.resumePoints.record(point, defaults: workspace.widgetDefaults)
         }
         .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
+    }
+
+    // A first read can be interrupted before or after entering a data pane.
+    // Recover once per visit, using the existing scoped subscription.
+    private func recoverEventsIfNeeded() {
+        guard tab == .timeline || tab == .task, recoveredTarget != scope.target,
+              current, host.isReady, !feed.hasPage, !feed.isLoading, feed.problem == nil else { return }
+        recoveredTarget = scope.target
+        restartEvents.toggle()
     }
 
     private func close() {

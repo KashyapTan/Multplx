@@ -88,6 +88,7 @@ private struct EventMark: Encodable, Sendable {
     private var loaded: [NativeEvent] = []
     private var next: String?
     private(set) var isLoading = false
+    private(set) var interruptedFirstPage: UUID?
     private(set) var problem: NativeHostError?
 
     init(host: NativeHostStore, target: NativeTarget? = nil) {
@@ -321,7 +322,16 @@ private struct EventMark: Encodable, Sendable {
         let token = UUID()
         operation = token
         isLoading = true
-        defer { if operation == token { isLoading = false } }
+        defer {
+            if operation == token {
+                isLoading = false
+                // A short read can begin and end in one SwiftUI update.
+                // Notify the mounted pane only for an unfulfilled first page.
+                if target != nil, before == nil, !hasPage, problem == nil, host?.isReady == true {
+                    interruptedFirstPage = token
+                }
+            }
+        }
         // A pending invalidation schedules another read through follow().
         // Do not replace a valid page with a stale-target error between reads.
         if let host, before == nil, !host.isReady, awaitingProjection { return }

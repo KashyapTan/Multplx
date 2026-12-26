@@ -40,6 +40,7 @@ struct LibrarySettings: View {
     @State var protection = LibraryDraftProtection()
     @State private var showHeld = false
     @FocusState private var searchFocused: Bool
+    @State private var filterRowHeight: CGFloat = 36
 
     private struct RefreshKey: Equatable {
         let context: LibraryContext
@@ -57,7 +58,7 @@ struct LibrarySettings: View {
         SettingsPage(.library) {
             if !workspace.demo && workspace.home == host.home {
                 GeometryReader { bounds in
-                    browse(width: bounds.size.width)
+                    browse(width: bounds.size.width, height: bounds.size.height)
                         .sheet(isPresented: editorPresented, onDismiss: { protection = LibraryDraftProtection() }) {
                             editor(width: bounds.size.width, height: bounds.size.height)
                         }
@@ -146,10 +147,10 @@ struct LibrarySettings: View {
         }
     }
 
-    private func browse(width: CGFloat) -> some View {
+    private func browse(width: CGFloat, height: CGFloat) -> some View {
         let columns = LibraryColumns(width: width)
         return VStack(alignment: .leading, spacing: 0) {
-            filters(narrow: width < 565).padding(.bottom, 20)
+            filters(narrow: width < 565, spaceBelow: height - filterRowHeight).padding(.bottom, 20)
             LibraryTableHeader(model: model, columns: columns)
             AstraScrollView(gutter: .reserved) {
                 LazyVStack(spacing: 0) {
@@ -193,16 +194,17 @@ struct LibrarySettings: View {
         }.foregroundStyle(AstraStyle.muted).multilineTextAlignment(.center)
     }
 
-    private func filters(narrow: Bool) -> some View {
+    private func filters(narrow: Bool, spaceBelow: CGFloat) -> some View {
         let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                             : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             HStack(spacing: 10) {
                 search.frame(minWidth: 110, maxWidth: 380)
                     .settingsTarget("library.search")
-                LibraryFilterMenu(model: model) { projectScope }
+                LibraryFilterMenu(model: model, spaceBelow: spaceBelow) { projectScope }
                     .settingsTarget("library.filters")
             }
+            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { filterRowHeight = $0 }
             if !narrow { Spacer(minLength: 0) }
             pageControls.settingsTarget("library.page")
         }
