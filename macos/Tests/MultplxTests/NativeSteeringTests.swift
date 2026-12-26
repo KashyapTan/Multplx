@@ -161,6 +161,8 @@ import Testing
                 }
                 #expect(await peer.inspections == ["guide"])
                 #expect(drafts.deliveries.first?.state == .uncertain)
+                let inspected = try #require(chat.messages.first { $0.id == "guide" })
+                #expect(inspected.deliveryDetail == "Message saved. Delivery remains unconfirmed.")
             }
         }
         #expect(await peer.sends.map(\.id) == ["guide"])

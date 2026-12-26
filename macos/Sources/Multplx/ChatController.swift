@@ -506,7 +506,7 @@ struct ChatActionScope: Hashable {
                         local.discardDelivery(message.id)
                     } else if receipt.submissionState == "uncertain" {
                         local.transition(message.id, from: [.checking], to: .uncertain,
-                                         detail: "The workspace saved this message. The turn is still unconfirmed.")
+                                         detail: "Message saved. Delivery remains unconfirmed.")
                     } else {
                         local.transition(message.id, from: [.checking], to: .accepted)
                     }

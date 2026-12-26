@@ -559,6 +559,9 @@ import Testing
             try await wait { reopened.messages.first?.localDelivery == expected }
             #expect(reopened.messages.first?.text == "Final")
             #expect(reopened.messages.first?.attachments.first?.reference == "final-file")
+            if state == "uncertain" {
+                #expect(reopened.messages.first?.deliveryDetail == "Message saved. Delivery remains unconfirmed.")
+            }
         }
         await peer.inspect("saved", state: "settled")
         reopened.checkDelivery(row, for: agent)
