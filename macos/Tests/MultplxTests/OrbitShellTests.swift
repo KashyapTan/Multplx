@@ -737,31 +737,44 @@ extension NativeSessionTests {
         let target = view.window.convertFromScreen(try #require(recenter.frame))
         let point = CGPoint(x: target.midX, y: target.midY)
         try #require(view.window.contentLayoutRect.contains(point))
-        let outside = view.host.convert(point, from: nil)
+        func clickRecenterPoint() throws {
+            try #require(view.window.frame == frame && view.window.contentLayoutRect.contains(point))
+            try view.clickMessage(view.host.convert(point, from: nil))
+        }
         workspace.showPrimaryChat()
         let origin = try #require(workspace.sheet?.agent)
         try await view.wait(for: "agent overlay") { element("agent-window") != nil }
         workspace.sheet = .setup
         try await view.wait(for: "settings overlay") { element("settings-window") != nil }
+        await view.settleWorkspaceFrame()
         let settings = try #require(element("settings-window")?.frame)
         #expect(abs(settings.width - view.host.bounds.width) < 2)
         #expect(view.window.frame == frame && view.window.attachedSheet == nil)
         #expect(element("agent-window") == nil)
         workspace.closeSettings()
-        try await view.wait(for: "same overlay") {
+        // Settings retains the agent content but replaces its backdrop.
+        // Let the restored layer finish mounting before sending a real click.
+        await view.settleWorkspaceFrame()
+        try await view.wait(for: "same overlay with active backdrop") {
             element("agent-window") != nil && element("settings-window") == nil
+                && view.views(AstraModalAnchor.Anchor.self).contains { $0.window === view.window }
         }
         #expect(workspace.sheet?.agent === origin)
         let agentFrame = try #require(element("agent-window")?.frame)
         try #require(!agentFrame.contains(view.window.convertPoint(toScreen: point)))
-        try view.clickMessage(outside)
+        try clickRecenterPoint()
         try await view.wait(for: "outside click dismissed agent only") { workspace.sheet == nil }
         #expect(view.views(OrbitSurface.self).first === surface)
         #expect(surface.camera.zoom == camera.zoom && surface.camera.pan == camera.pan)
         #expect(view.window.frame == frame && workspace.resetSequence == 0)
         // The very same click must reach Recenter once the backdrop is gone.
-        try await view.wait(for: "Recenter enabled") { element("workspace-recenter")?.isEnabled == true }
-        try view.clickMessage(outside)
+        await view.settleWorkspaceFrame()
+        try await view.wait(for: "Recenter enabled without backdrop") {
+            element("workspace-recenter")?.isEnabled == true && view.views(AstraModalAnchor.Anchor.self).isEmpty
+        }
+        let uncovered = try #require(element("workspace-recenter")?.frame)
+        try #require(uncovered.contains(view.window.convertPoint(toScreen: point)))
+        try clickRecenterPoint()
         try await view.wait(for: "uncovered Recenter") { workspace.resetSequence == 1 }
     }
 
