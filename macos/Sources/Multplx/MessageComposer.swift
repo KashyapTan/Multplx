@@ -752,6 +752,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         let initialWidth = scroll.contentView.bounds.width
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
         editor.isRichText = false
+        // Preserve literal quotes and command-line flags in prompts.
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
         editor.importsGraphics = false
         editor.drawsBackground = false
         editor.font = .astra(ofSize: textSize)
