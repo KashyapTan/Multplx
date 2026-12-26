@@ -144,21 +144,29 @@ private struct TrackingText: NSViewRepresentable {
         .defaultScrollAnchor(.bottom).chatMessageSurface().environment(\.accessibilityEnabled, true)
         let view = HostedView(content, width: 782, height: 382)
         defer { view.close() }
+        let scroll = try #require(view.views(NSScrollView.self).first)
         func first() -> CGRect? {
-            let area = view.views(ChatMessageHitArea.Area.self).first { $0.messageID == "u1" }
+            let area = view.views(ChatMessageHitArea.Area.self).first {
+                $0.messageID == "u1" && $0.enclosingScrollView === scroll && !$0.visibleRect.isEmpty
+            }
             return area.map { $0.convert($0.bounds, to: view.host) }
         }
         func copy() -> AnyObject? { buttons("chat-message-copy", in: view.host).first }
-        let scroll = try #require(view.views(NSScrollView.self).first)
         try await view.wait(for: "scrollable history") { scroll.contentView.bounds.minY > 0 }
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        try await view.wait(for: "first prompt at top") { (first()?.minY ?? -1) > 0 }
+        try await view.wait(for: "first prompt at top") {
+            guard let rect = first() else { return false }
+            return scroll.contentView.bounds.minY == 0 && rect.minY > 0 && view.host.bounds.contains(rect)
+        }
         func click(_ delta: CGFloat) throws {
             let box = try #require(first())
+            // Press.finish compares native window points. Apply the fractional
+            // offset after conversion so host geometry cannot shift the release.
+            let center = view.host.convert(CGPoint(x: box.midX, y: box.midY), to: nil)
             func event(_ type: NSEvent.EventType, _ dx: CGFloat) throws -> NSEvent {
-                let point = CGPoint(x: box.midX.rounded() - dx, y: box.midY)
-                return try #require(NSEvent.mouseEvent(with: type, location: view.host.convert(point, to: nil),
+                let point = CGPoint(x: center.x.rounded() - dx, y: center.y.rounded())
+                return try #require(NSEvent.mouseEvent(with: type, location: point,
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             }

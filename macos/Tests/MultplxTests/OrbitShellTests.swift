@@ -82,6 +82,19 @@ private extension ChatPeer {
     func publishDockUpdate(_ update: NativeHostSnapshot) { snapshot = update }
 }
 
+private extension HostedView {
+    // The title bar queues a main-thread resize to the display's visible
+    // frame on attachment. On compact desktops it can move both the graph
+    // and the toolbar after their first synchronous layout.
+    func settleWorkspaceFrame() async {
+        host.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        window.displayIfNeeded()
+    }
+}
+
 @Test func orbitShellDockPreservesSpaceForGraphAndShortDisplays() {
     let compact = WorkspaceDockLayout(availableHeight: 480, demo: false)
     #expect(480 - compact.inset >= 325)
@@ -123,6 +136,7 @@ extension NativeSessionTests {
             view.views(OrbitSurface.self).first?.scene != nil
                 && (editor()?.enclosingScrollView?.frame.height ?? 0) >= ComposerMetrics.minimumEditorHeight
         }
+        await view.settleWorkspaceFrame()
         let surface = try #require(view.views(OrbitSurface.self).first)
         let input = try #require(editor())
         let scroll = try #require(input.enclosingScrollView)
@@ -700,6 +714,7 @@ extension NativeSessionTests {
         let view = HostedView(root, width: 1100, height: 740)
         defer { view.close() }
         try await view.wait(for: "graph") { view.views(OrbitSurface.self).first?.scene != nil }
+        await view.settleWorkspaceFrame()
         let surface = try #require(view.views(OrbitSurface.self).first)
         let scene = try #require(surface.scene)
         surface.update(model: GraphModel(snapshot), scene: scene, paused: false, reduced: true,

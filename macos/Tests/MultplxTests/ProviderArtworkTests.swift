@@ -49,11 +49,19 @@ struct ProviderArtworkTests {
     }
 
     private func verify(_ view: some View, product: ProviderProduct, scheme: ColorScheme, points: CGFloat) throws {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let cg = try #require(renderer.cgImage)
+        // AppKit picks the menu image representation at the environment's display scale.
+        // Match it to the output scale so a 1x host doesn't upscale a raster into a 2x test.
+        for scale: CGFloat in [1, 2] {
+            let renderer = ImageRenderer(content: view.environment(\.displayScale, scale))
+            renderer.scale = scale
+            let cg = try #require(renderer.cgImage)
+            #expect(cg.width == Int(points * scale))
+            verifyPixels(cg, product: product, scheme: scheme)
+        }
+    }
+
+    private func verifyPixels(_ cg: CGImage, product: ProviderProduct, scheme: ColorScheme) {
         let pixels = NSBitmapImageRep(cgImage: cg)
-        #expect(cg.width == Int(points * 2))
         #expect(cg.height == cg.width)
         var ink = 0
         var correct = 0

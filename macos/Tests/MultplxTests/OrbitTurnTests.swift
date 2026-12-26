@@ -280,6 +280,9 @@ extension NativeSessionTests {
 
     @Test @MainActor func orbitTurnDrivesEvenALoneOrchestratorAndStopsWhenCovered() throws {
         final class FixtureWindow: NSWindow {
+            // Begin at the packaged sprite's scale. An idle resize would need
+            // a MainActor callback between these synchronous clock advances.
+            override var backingScaleFactor: CGFloat { 2 }
             override var isKeyWindow: Bool { true }
             override var occlusionState: NSWindow.OcclusionState { .visible }
         }
@@ -299,13 +302,16 @@ extension NativeSessionTests {
                            focus: nil, resetSequence: 0, working: working)
         }
         update(false)
+        let idle = try #require(OrbitCatalog.restingTurn(dark: true))
+        let radius = try #require(surface.points.first?.radius)
+        #expect(surface.turn.pose(radius: radius, scale: window.backingScaleFactor) == idle.pose)
         #expect(!surface.wantsMotion && surface.link == nil)
         update(true)
         #expect(surface.link != nil)
         surface.advance(at: 1)
         surface.advance(at: 1.1)
         let motion = surface.turn.pose(radius: 20, scale: 2)
-        #expect(motion != OrbitCatalog.restingTurn(dark: true)?.pose)
+        #expect(motion.seconds > idle.pose.seconds)
         update(true, covered: true)
         #expect(surface.link == nil)
         update(true)
@@ -376,6 +382,66 @@ extension NativeSessionTests {
         let reduced = surface.turn.pose(radius: 20, scale: 2)
         surface.advance(at: 1_980)
         #expect(surface.staticTurn && surface.link == nil && surface.turn.pose(radius: 20, scale: 2) == reduced)
+    }
+
+    @Test @MainActor func orbitTurnStartsAfterOneXIdleResizeOrPresentsFallback() async throws {
+        final class FixtureWindow: NSWindow {
+            override var backingScaleFactor: CGFloat { 1 }
+            override var isKeyWindow: Bool { true }
+            override var occlusionState: NSWindow.OcclusionState { .visible }
+        }
+        _ = NSApplication.shared
+        let rect = CGRect(x: 0, y: 0, width: 960, height: 558)
+        let window = FixtureWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let surface = OrbitSurface(frame: rect)
+        surface.wantsLayer = true
+        window.contentView = surface
+        defer { surface.stop(); window.close() }
+        let model = GraphModel(try AgentFixture.portfolio())
+        let scene = OrbitScene(layout: GraphLayout(rootID: GraphModel.rootID, branches: []), branches: [])
+        func update(_ working: Bool) {
+            surface.update(model: model, scene: scene, paused: false, reduced: false,
+                           focus: nil, resetSequence: 0, working: working)
+        }
+        // Observe publication, not a presumed GPU latency. The test supplies
+        // every presentation timestamp, including those before the resize.
+        func waitForFrame(after seconds: Double) async throws {
+            func ready() -> Bool { surface.staticTurn || (surface.turnFrame?.pose.seconds ?? -1) > seconds }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !ready(), ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+            try #require(ready())
+        }
+        update(false)
+        surface.updateLayer()
+        let layer = try #require(surface.layer)
+        #expect(layer.contentsScale == 1 && layer.contents != nil)
+        update(true)
+        let display = try #require(surface.link)
+        display.isPaused = true
+        surface.advance(at: 1)
+        surface.advance(at: 1.1)
+        #expect(surface.turn.progress == 0)
+        try await waitForFrame(after: -1)
+        if MTLCreateSystemDefaultDevice() == nil {
+            surface.updateLayer()
+            #expect(surface.staticTurn && surface.turnFrame == nil && surface.link == nil)
+            #expect(OrbitCatalog.restingTurn(dark: true) != nil && layer.contents != nil)
+        } else {
+            let idle = try #require(surface.turnFrame)
+            #expect(idle.pose.radius == 32 && idle.pose.seconds == 0)
+            #expect(surface.link === display && !surface.staticTurn)
+            surface.advance(at: 100)
+            #expect(surface.turn.progress == 0)
+            surface.advance(at: 100.1)
+            try await waitForFrame(after: 0)
+            let moving = try #require(surface.turnFrame)
+            #expect(moving.pose.radius == 32 && moving.pose.seconds > 0 && moving.pose.seconds < 0.01)
+            #expect(moving.image !== idle.image)
+        }
     }
 
     @Test @MainActor func orbitTurnKeepsNamesOnInspectionOnlyAndPreservesPicking() throws {
