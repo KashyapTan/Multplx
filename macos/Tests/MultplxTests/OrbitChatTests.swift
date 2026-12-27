@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -121,6 +122,56 @@ import Testing
             #expect(view.views(ChatMessageHitArea.Area.self).count == 4)
         }
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func homeComposerStaysCenteredAndClearOfTheOverflowTrack() async throws {
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        let projection = ChatFixture.projection([main])
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let host = NativeHostStore(home: directory.appending(path: "home"), transport: ChatPeer(projection))
+        let workspace = Workspace(demo: true, host: host)
+        workspace.chat.bind(host: host)
+        await host.refresh()
+        let snapshot = try PortfolioSnapshot(native: projection, home: host.home)
+        let draft = workspace.chat.drafts.drafts(for: main.target).draft
+        // Mount with a tall draft so the scroller gets installed after
+        // SwiftUI has already laid out an overflowing document.
+        let multiline = String(repeating: "Long draft line.\n", count: 12)
+        draft.text = multiline
+        let dock = OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false),
+                                 maximumHeight: 150)
+            .environment(workspace).environment(host).environment(\.accessibilityEnabled, true)
+        let wide: CGFloat = 540
+        let view = HostedView(dock, width: wide, height: 300)
+        defer { view.close() }
+        let editor = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        let scroll = try #require(editor.enclosingScrollView?.enclosingScrollView)
+        for (width, text) in [(wide, multiline), (wide, "Next"), (396, multiline), (wide, multiline)] {
+            view.window.setContentSize(CGSize(width: width, height: 300))
+            draft.text = text
+            try await view.wait(for: "Home overflow at \(width) with \(text.count) characters") {
+                view.host.layoutSubtreeIfNeeded()
+                guard let bar = scroll.verticalScroller as? AstraScroller else { return false }
+                return editor.string == text && bar.isHidden == (text != multiline)
+            }
+            let clip = scroll.contentView.convert(scroll.contentView.bounds, to: view.host)
+            let elements = view.widgetElements()
+            func frame(_ id: String) throws -> CGRect {
+                let screen = try #require(elements.first { $0.id == id }?.frame)
+                return view.host.convert(view.window.convertFromScreen(screen), from: nil)
+            }
+            let composer = try frame("chat-composer-container")
+            let add = try frame("chat-composer-add")
+            let send = try frame("chat-composer-send")
+            #expect(composer.minX >= clip.minX && composer.maxX <= clip.maxX)
+            #expect(abs(composer.midX - view.host.bounds.midX) < 1)
+            if width == wide { #expect(abs(composer.width - ComposerMetrics.homeWidth) < 1) }
+            #expect(clip.contains(send))
+            let leading = add.minX - composer.minX
+            let trailing = composer.maxX - send.maxX
+            #expect(trailing > 0 && abs(leading - trailing) < 1)
+        }
     }
 
     @Test func homeRetainsTheLastFourMessagesInDeliveryOrder() {

@@ -42,11 +42,13 @@ struct OrbitHomeChat: View {
     var body: some View {
         Group {
             if let maximumHeight {
-                // Preserve one mounted editor and transcript as the window
-                // resizes. Scroll the entire dock only when extra controls
-                // and the minimum transcript cannot fit in the reserved area.
-                AstraScrollView {
+                // Keep one editor mounted when extra controls and the minimum
+                // transcript need to scroll together. Mirror the reserved track
+                // on the leading side to keep the composer centered.
+                let gutter = AstraScrollGutter.reserved
+                AstraScrollView(gutter: gutter) {
                     contents
+                        .padding(.leading, gutter.width)
                         .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
                             dockHeight = $0
                         }
@@ -54,11 +56,11 @@ struct OrbitHomeChat: View {
                 .defaultScrollAnchor(.bottom)
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(maximumHeight, dockHeight ?? maximumHeight))
+                .frame(maxWidth: ComposerMetrics.homeWidth + 2 * gutter.width)
             } else {
-                contents
+                contents.frame(maxWidth: ComposerMetrics.homeWidth)
             }
         }
-        .frame(maxWidth: ComposerMetrics.homeWidth)
         .id(controller.main?.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-home-chat")
