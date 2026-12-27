@@ -206,6 +206,7 @@ import SwiftUI
 struct GitPatchPreview: View {
     let text: String
     let truncated: Bool
+    var remote = false
 
     static func rows(_ text: String) -> (lines: [String], clipped: Bool) {
         var clipped = false
@@ -223,13 +224,14 @@ struct GitPatchPreview: View {
     var body: some View {
         let rows = Self.rows(text)
         if truncated || rows.clipped {
-            Text("Partial preview. Inspect the checkout for the full patch.").foregroundStyle(.orange)
+            Text(remote ? "Partial preview. Open on GitHub for the full patch."
+                        : "Partial preview. Inspect the checkout for the full patch.").foregroundStyle(.orange)
         }
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(rows.lines.indices, id: \.self) { i in
                 let line = rows.lines[i]
                 Text(verbatim: line.isEmpty ? " " : line)
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.system(remote ? .body : .caption, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6).padding(.vertical, 2)

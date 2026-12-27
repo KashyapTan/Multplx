@@ -1,0 +1,119 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct GitPullRequestViewerTests {
+    private func row(_ number: Int, _ state: GitHubPullState?, draft: Bool = false) throws -> GitPullRequestRow {
+        let pull = try #require(GitHubPull("https://github.com/tools/common/pull/\(number)"))
+        let summary = state.map {
+            GitHubPullSummary(pull: pull, state: $0, title: "Review workspace \(number)", author: "alex",
+                              source: "desktop", destination: "main", updated: "2026-12-12T12:00:00Z",
+                              sha: String(repeating: "a", count: 40), draft: draft, additions: 3, deletions: 2,
+                              changedFiles: 2, commits: 1, observed: Date())
+        }
+        return GitPullRequestRow(id: pull, agent: "Nested worker", summary: summary, stale: false,
+                                 issue: nil, loading: false)
+    }
+
+    @Test func persistentIdentityAndOfficialStateArtwork() throws {
+        let widget = WidgetKind.gitPullRequests
+        #expect(widget.title == "Git" && widget.briefTitle == "Git")
+        #expect(widget.rawValue == "gitPullRequests")
+        let icons = GitHubPullState.allCases.map(\.octicon)
+        let draft = try #require(try row(1, .open, draft: true).summary)
+        #expect(draft.state == .open && draft.statusLabel == "Draft")
+        #expect(icons == ["octicons/git-pull-request-16", "octicons/git-merge-16", "octicons/git-pull-request-closed-16"])
+        #expect(draft.statusIcon == "octicons/git-pull-request-draft-16")
+        var artwork = Set<Data>()
+        for icon in icons + [draft.statusIcon] {
+            let image = try #require(AstraResources.image("Icons/\(icon).svg"))
+            #expect(image.size == CGSize(width: 16, height: 16))
+            let pixels = try #require(image.tiffRepresentation)
+            #expect(artwork.insert(pixels).inserted)
+        }
+    }
+
+    @Test(arguments: [CGFloat(148), 248, 396])
+    func filtersExposeDistinctStatesAndKeepUnverifiedLinksReachable(width: CGFloat) async throws {
+        let rows = try [row(1, .open), row(2, .merged), row(3, .closed), row(4, .open, draft: true), row(5, nil)]
+        let size = CGSize(width: width, height: 268)
+        var opened: GitHubPull?
+        let list = GitPullRequestList(rows: rows, partial: false, size: size, canRefresh: true,
+                                      showGit: {}, settings: {}, refresh: {}, open: { opened = $0 })
+        let view = HostedView(list.environment(\.accessibilityEnabled, true), width: width, height: size.height)
+        defer { view.close() }
+        func visible() -> Set<String> {
+            Set(view.widgetElements().filter { $0.id.hasPrefix("widget-pr-github.com/") }.map(\.label))
+        }
+        func labels(_ indices: [Int]) -> Set<String> { Set(indices.map { "View " + rows[$0 - 1].id.label }) }
+        try await view.wait(for: "open, draft and pending only") { visible() == labels([1, 4, 5]) }
+        for (name, count) in [("Open", "2"), ("Merged", "1"), ("Closed", "1")] {
+            let control = try #require(view.widgetElements().first { $0.label == name })
+            #expect(control.value == count)
+            #expect(control.help.contains(name))
+        }
+        #expect(rows[0].matches("nested") && rows[0].matches("COMMON") && !rows[0].matches("missing"))
+        try await view.pressWidget("Merged")
+        try await view.wait(for: "merged only") { visible() == labels([2]) }
+        try await view.pressWidget("View " + rows[1].id.label)
+        try await view.wait(for: "opens selected PR") { opened == rows[1].id }
+        try await view.pressWidget("Closed")
+        try await view.wait(for: "closed only") { visible() == labels([3]) }
+        try await view.pressWidget("Open")
+        try await view.wait(for: "original view") { visible() == labels([1, 4, 5]) }
+    }
+
+    @Test(arguments: [CGFloat(420), 1280])
+    func readerUsesWindowSpaceWithLiteralDiscussionAndReadOnlyDiff(width: CGFloat) async throws {
+        let row = try row(17, .open)
+        let summary = try #require(row.summary)
+        let account = GitHubAccount(registration: GitHubRegistration(cli: row.id.site), id: 1)
+        let snapshot = GitHubSnapshot(key: .init(account: account, pull: row.id, sha: summary.sha),
+                                      title: summary.title, state: "Open", source: summary.source, destination: "main",
+                                      updated: summary.updated, checks: ["Build · success"], statuses: [],
+                                      reviews: [.init(name: "Sam", state: "APPROVED", commit: summary.sha)],
+                                      warnings: [], observed: Date())
+        let file = GitHubPullFile(path: "Sources/A.swift", status: "modified", previous: nil,
+                                  patch: "@@ -1 +1 @@\n-prev\n+new", additions: 1, deletions: 1, truncated: true)
+        let image = GitHubPullFile(path: "logo.png", status: "renamed", previous: "old.png",
+                                   patch: nil, additions: 0, deletions: 0, truncated: false)
+        let comment = GitHubPullComment(id: "1", author: "sam", body: "Check this line.", created: summary.updated,
+                                        path: file.path, line: 1, reviewState: nil)
+        let text = "[Local file](file:///sample) ![tracker](https://example.test/icon.png)"
+        let details = GitHubPullDetails(summary: summary, snapshot: snapshot, body: text,
+                                        files: [file, image], comments: [comment])
+        let content = WidgetContext.Inspector(style: .reader) { close in
+            AnyView(GitPullRequestViewer(row: row, details: details, canRead: true, settings: {}, refresh: {},
+                                         openExternal: { Issue.record("Unexpected external action") }, close: close))
+        }
+        let inspector = WidgetInspector(kind: .gitPullRequests, detail: content)
+        let view = HostedView(WidgetInspectorOverlay(selection: .constant(inspector))
+            .environment(\.accessibilityEnabled, true).textSelection(.enabled)
+            .environment(\.openURL, OpenURLAction { _ in .discarded }), width: width, height: 800)
+        defer { view.close() }
+        try await view.wait(for: "summary and literal markdown") {
+            view.displayedText(text) != nil && view.displayedText("Sam · approved") != nil
+        }
+        let frame = try #require(view.widgetElements().first { $0.id == "widget-inspector-gitPullRequests" }?.frame)
+        #expect(abs(frame.width - (width - 44)) < 2)
+        #expect(abs(frame.height - 756) < 2)
+        #expect(WidgetInspectorStyle.sidebar.width(in: CGSize(width: 1280, height: 800)) == 550.4)
+        #expect(!view.widgetElements().contains { $0.role == .link })
+        try await view.pressWidget("Timeline")
+        try await view.wait(for: "inline review") { view.displayedText("Check this line.") != nil }
+        try await view.pressWidget("View Sources/A.swift · line 1")
+        try await view.wait(for: "inline review opens patch") { view.displayedText("+new") != nil }
+        #expect(view.displayedText("Partial preview. Open on GitHub for the full patch.") != nil)
+        #expect(view.widgetElements().contains { $0.id == "pr-viewer-patch" })
+        if width < 760 { try await view.pressWidget("Show all files") }
+        try await view.pressWidget("View changes to logo.png")
+        try await view.wait(for: "missing patch") {
+            view.displayedText("No patch available. Open on GitHub for the full change.") != nil
+        }
+        #expect(view.displayedText("+new") == nil)
+        #expect(view.displayedText("From old.png") != nil)
+        try await view.pressWidget("Summary")
+        try await view.wait(for: "back to summary") { view.displayedText(text) != nil }
+    }
+}

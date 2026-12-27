@@ -102,11 +102,6 @@ struct GitChanges: Decodable, Sendable {
 /// A link in a conversation is never promoted to a branch association.
 /// Historical turns have no assignment ID on individual message records.
 enum GitWidgetMentions {
-    static func outsideList(_ links: [GitHubPull], list: GitHubOpenPulls?) -> [GitHubPull] {
-        let shown = Set(list?.items.map(\.id) ?? [])
-        return links.filter { !shown.contains($0) }
-    }
-
     static func links(agent: NativeAgent, evidence: [NativeEvidence], site: GitHubSite?) -> [GitHubPull] {
         let messages = agent.messages.suffix(80).reversed().map(\.text)
         let summaries = evidence.lazy.filter {

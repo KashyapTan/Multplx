@@ -509,24 +509,28 @@ struct CompanionGitHubCards: View {
     }
 
     private var links: [Item] {
-        guard let agent else { return [] }
-        let snapshot = workspace.host.snapshot
-        let agents = agent.target.taskID == "main" ? [agent] + (snapshot?.agents.filter { $0.target.taskID != "main" } ?? []) : [agent]
-        let site = workspace.github.connection?.account.registration.site ?? (try? GitHubSite("github.com"))
-        var seen = Set<GitHubPull>()
-        var items: [Item] = []
-        for chat in agents {
-            let evidence = snapshot?.evidence.filter {
-                $0.target?.conversationID == chat.target.conversationID && $0.target?.homeID == chat.target.homeID
-            }.map(\.summary) ?? []
-            for text in chat.messages.suffix(80).reversed().map(\.text) + evidence {
-                for pull in GitHubPull.links(in: text, site: site) where seen.insert(pull).inserted {
-                    items.append(Item(id: pull, target: chat.target))
-                    if items.count == 30 { return items }
-                }
+        guard let agent, let snapshot = workspace.host.snapshot else { return [] }
+        let connected = workspace.github.connection?.account.registration.site
+        let site = connected ?? (try? GitHubSite("github.com"))
+        let session = summary || agent.target.taskID == "main"
+        // Main and Settings share the widget's graph, including overflow pages.
+        // A single chat still shows its own mentions when a second agent also
+        // referred to that PR. Legacy hosts only have the loaded conversation.
+        if session && (snapshot.sessionPullRequestRevision != nil || !snapshot.sessionPullRequests.isEmpty) {
+            guard let scope = GitPullRequestScope(workspace) else { return [] }
+            let targets = Dictionary(uniqueKeysWithValues: snapshot.agents.map { ($0.id, $0.target) })
+            return scope.references(in: workspace).compactMap { ref in
+                targets[ref.conversationID].map { Item(id: ref.pull, target: $0) }
             }
         }
-        return items
+        var seen = Set<GitHubPull>()
+        return (session ? [agent] + snapshot.agents.filter { $0.id != agent.id } : [agent]).flatMap { chat in
+            GitWidgetMentions.links(agent: chat, evidence: snapshot.evidence, site: site).compactMap { pull in
+                guard GitPullRequestScope.isGitHub(pull.site, connected: connected),
+                      seen.insert(pull).inserted else { return nil }
+                return Item(id: pull, target: chat.target)
+            }
+        }
     }
 
     var body: some View {

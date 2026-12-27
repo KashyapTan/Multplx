@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor struct GitPullRequestsWidget: View {
     let context: WidgetContext
     @State private var choice: NativeTarget?
-    @State private var pulls = false
+    @State private var pulls = true
     @State private var observation: GitObservation?
     @State private var failure: String?
     @State private var reload = UUID()
@@ -36,7 +36,9 @@ import SwiftUI
     }
 
     var body: some View {
-        if context.collapsed {
+        if pulls {
+            GitWidgetPulls(context: context) { pulls = false }
+        } else if context.collapsed {
             ViewThatFits(in: .horizontal) {
                 Text(summary).fixedSize()
                 Text(agent?.target.taskID == "main" && observation == nil ? "Main" : summary).lineLimit(1)
@@ -48,9 +50,7 @@ import SwiftUI
                     if context.stale || !host.hasLiveSnapshot {
                         Text("Reconnect the workspace to inspect Git.").foregroundStyle(.secondary)
                     } else if let agent {
-                        if pulls {
-                            GitWidgetPulls(workspace: workspace, agent: agent, origin: current?.data.origin)
-                        } else if let current {
+                        if let current {
                             details(current)
                         } else if agent.projectID == nil {
                             Text("Choose an assignment above or a project in Settings.")
@@ -113,16 +113,16 @@ import SwiftUI
 
     private var controls: some View {
         HStack(spacing: 4) {
-            let label = pulls ? "Show Git" : "Show pull requests"
-            Button { pulls.toggle() } label: {
+            let label = "Show pull requests"
+            Button { pulls = true } label: {
                 HStack(spacing: 4) {
-                    WidgetSymbol(pulls ? .branch : .pullRequest, label: label)
-                    if context.size.width >= 295 { Text(pulls ? "Git" : "Pull requests").font(.astra(.callout)) }
+                    AstraIcon(GitHubPullState.open.octicon, size: 15)
+                    if context.size.width >= 295 { Text("Pull requests").font(.astra(.callout)) }
                 }
                 .frame(minWidth: 22, minHeight: 22).contentShape(Rectangle())
             }
             .accessibilityLabel(label).help(label)
-            if !pulls, scope != nil {
+            if scope != nil {
                 Button { statusOnly = nil; reload = UUID() } label: {
                     ZStack {
                         WidgetSymbol(.retry, label: "Refresh local Git status").opacity(loading ? 0 : 1)

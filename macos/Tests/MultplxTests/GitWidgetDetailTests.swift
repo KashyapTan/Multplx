@@ -20,6 +20,7 @@ struct GitWidgetDetailTests {
             .environment(\.openURL, OpenURLAction { _ in .discarded }),
             width: context.size.width, height: context.size.height)
         defer { widget.close() }
+        try await widget.pressWidget("Show Git")
         func exposesCommit() -> Bool { widget.widgetElements().contains { $0.label == "Copy full HEAD commit ID" } }
         try await widget.wait(for: "Commit details") { widget.widgetElements().contains { $0.label == "Commit IDs" } }
         #expect(!exposesCommit())
@@ -30,6 +31,7 @@ struct GitWidgetDetailTests {
         try await widget.pressWidget("Open Changes")
         try await widget.wait(for: "Changes inspector") { presented != nil }
         let inspector = try #require(presented)
+        #expect(inspector.style == .sidebar)
         var closed = false
         let view = HostedView(inspector { closed = true }.textSelection(.enabled)
             .environment(\.accessibilityEnabled, true))
@@ -67,14 +69,17 @@ struct GitWidgetDetailTests {
         try await view.wait(for: "close callback") { closed }
 
         try await widget.pressWidget("Show pull requests")
-        try await widget.wait(for: "GitHub reader prompt") {
-            widget.displayedText(matching: { $0.contains("Links work without signing in") }) != nil
+        try await widget.wait(for: "session pull requests") {
+            widget.displayedText("No pull requests in this session.") != nil
         }
         #expect(widget.displayedText("feature-branch") == nil)
         try await widget.pressWidget("Show Git")
         try await widget.wait(for: "original checkout") { widget.displayedText("feature-branch") != nil }
+        try await widget.wait(for: "updated checkout") {
+            widget.widgetElements().contains { $0.label == "Refresh local Git status" && $0.isEnabled }
+        }
         #expect(await fixture.peer.requests.isEmpty)
-        #expect(await peer.reads == 4)
+        #expect(await peer.reads == 5)
 
         try await widget.selectAstraMenu("widget-git-checkout", option: "Shop / Details")
         try await widget.wait(for: "Managed checkout and its comparison") {
@@ -82,7 +87,7 @@ struct GitWidgetDetailTests {
             return controls.contains { $0.id == "widget-git-checkout" && $0.role == .button && $0.value == "Shop / Details" }
                 && controls.contains { $0.label == "Open Changes" && $0.value.hasPrefix("Base → working tree,") }
         }
-        #expect(await peer.reads == 5)
+        #expect(await peer.reads == 6)
     }
 
     @Test func comparingCommitsClearsPatchAndAReplacedAssignmentHidesItsFiles() async throws {
@@ -121,53 +126,83 @@ struct GitWidgetDetailTests {
         #expect(!scope.current(host))
     }
 
-    @Test func discoveryMergesMentionsAndKeepsOfflineDetailsOnlyUntilRevocation() async throws {
-        let fixture = try await PanelFixture(demo: false, message: "Review org/demo#8")
+    @Test func sessionLinksOpenInternallyAndSurviveOfflineAndRevocation() async throws {
+        let fixture = try await PanelFixture(demo: false)
         defer { fixture.close() }
-        let agent = try #require(fixture.workspace.host.snapshot?.main)
-        let view = HostedView(GitWidgetPulls(workspace: fixture.workspace, agent: agent, origin: "github.com/org/demo")
-            .textSelection(.enabled).environment(\.accessibilityEnabled, true)
-            .environment(\.openURL, OpenURLAction { _ in .discarded }))
-        defer { view.close() }
-        let link = "Open github.com/org/demo#8 on GitHub"
-        try await view.wait(for: "signed-out mention") { view.widgetElements().contains { $0.label == link } }
-        #expect(view.displayedText("Sign in to check pull requests. Links work without signing in.") != nil)
+        let peer = ChangesPeer(pulls: [.init(pull: fixture.pull, conversationID: "leaf")])
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host, github: fixture.reader)
+        var presented: WidgetContext.Inspector?
+        let context = WidgetContext(workspace: workspace, snapshot: try AgentFixture.portfolio(),
+                                    size: CGSize(width: 270, height: 174), collapsed: false, stale: false,
+                                    present: { presented = $0 })
+        let widget = HostedView(GitPullRequestsWidget(context: context).textSelection(.enabled)
+            .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active),
+            width: context.size.width, height: context.size.height)
+        defer { widget.close() }
+        let label = "View " + fixture.pull.label
+        try await widget.wait(for: "unverified reference from a grandchild") {
+            widget.widgetElements().contains { $0.label == label && $0.value.contains("Details") }
+        }
+        #expect(widget.widgetElements().contains { $0.label == "Open" && $0.value == "0" })
         #expect(await fixture.peer.requests.isEmpty)
+        #expect(await peer.reads == 0)
 
-        try await fixture.restore()
-        try await view.pressWidget("Load open pull requests")
-        try await view.wait(for: "open pull request") { view.displayedText("List preview") != nil }
-        #expect(view.displayedText("Mentioned in conversation") != nil)
-        #expect(view.widgetElements().filter { $0.label == link }.count == 1)
-        #expect(view.widgetElements().contains { $0.label == "Refresh open pull requests" && $0.value == "org/demo" })
-        #expect(await fixture.peer.requests.last?.url?.path == "/repos/org/demo/pulls")
+        try await fixture.restore(confirm: false)
+        fixture.reader.confirm(discoverAccess: true)
+        await fixture.reader.operation?.value
+        try #require(fixture.reader.canRead(fixture.pull))
+        try await widget.wait(for: "automatically read draft") {
+            widget.widgetElements().contains { $0.label == label && $0.value.contains("Draft") }
+        }
+        #expect(widget.widgetElements().contains { $0.label == "Open" && $0.value == "1" })
+        #expect(await fixture.peer.requests.last?.url?.path == "/repos/org/demo/pulls/8")
+        #expect(await fixture.peer.requests.allSatisfy { $0.url?.path != "/repos/org/demo/pulls" })
 
-        try await view.pressWidget("Refresh pull request details")
-        try await view.wait(for: "expanded pull request") { view.displayedText("Report for account 17") != nil }
-        #expect(view.displayedText("Draft · feature → main") != nil)
-        #expect(view.displayedText("Observed head bbbbbbbbbb") != nil)
-        #expect(view.displayedText("List preview") == nil)
+        try await widget.pressWidget(label)
+        try await widget.wait(for: "native viewer") { presented != nil }
+        let inspector = try #require(presented)
+        #expect(inspector.style == .reader)
+        var closed = false
+        var opened: URL?
+        let view = HostedView(inspector { closed = true }.textSelection(.enabled)
+            .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active)
+            .environment(\.openURL, OpenURLAction { opened = $0; return .handled }),
+            width: 318, height: 760)
+        defer { view.close() }
+        try await view.wait(for: "verified checks and reviews") {
+            view.displayedText("CI · skipped") != nil && view.displayedText("reviewer · dismissed · older commit") != nil
+        }
+        #expect(view.displayedText("Report for account 17") != nil)
+        #expect(opened == nil)
+        try await view.pressWidget("Open " + fixture.pull.label + " on GitHub")
+        try await view.wait(for: "normalized explicit link") { opened == fixture.pull.url }
 
         await fixture.peer.configure(status: 503)
-        try await view.pressWidget("Refresh pull request details")
-        try await view.wait(for: "stale details") {
-            view.displayedText(matching: { $0.hasPrefix("Stale · Checked") }) != nil
-        }
+        try await view.pressWidget("Refresh pull request")
+        try await view.wait(for: "stale details") { view.displayedText("Stale · Draft") != nil }
         #expect(view.displayedText(matching: { $0.contains("Couldn’t reach GitHub") }) != nil)
         #expect(view.displayedText("Report for account 17") != nil)
-
         await fixture.peer.configure(status: 401)
-        try await view.pressWidget("Refresh pull request details")
-        try await view.wait(for: "revoked account") {
-            view.displayedText(matching: { $0.contains("Authorization expired") }) != nil
+        try await view.pressWidget("Refresh pull request")
+        try await view.wait(for: "account revoked") {
+            view.widgetElements().contains { $0.id == "pr-viewer-settings" }
         }
         #expect(view.displayedText("Report for account 17") == nil)
-        #expect(view.displayedText("List preview") == nil)
-        #expect(view.widgetElements().contains { $0.label == link })
-        #expect(!view.widgetElements().contains { $0.label == "Refresh pull request details" })
+        #expect(!view.widgetElements().contains { $0.id == "pr-viewer-refresh" })
+
+        workspace.displayedSessionID = "another"
+        try await view.wait(for: "session invalidation") {
+            view.displayedText(matching: { $0.contains("no longer available") }) != nil
+        }
+        #expect(!view.widgetElements().contains { $0.id == "pr-viewer-external" })
+        #expect(!widget.widgetElements().contains { $0.label == label })
+        try await view.pressWidget("Close pull request")
+        try await view.wait(for: "closed viewer") { closed }
     }
 
-    @Test func changedOrInvalidOriginCannotReuseAnotherRepositoryList() async throws {
+    @Test func manualRepositoryDiscoveryCannotPopulateAnUnrelatedSession() async throws {
         let fixture = try await PanelFixture(demo: false)
         defer { fixture.close() }
         try await fixture.restore()
@@ -176,25 +211,14 @@ struct GitWidgetDetailTests {
         await fixture.reader.operation?.value
         try #require(fixture.reader.discovery?.items.first?.id == fixture.pull)
         let count = await fixture.peer.requests.count
-        let agent = try #require(fixture.workspace.host.snapshot?.main)
-        for origin in ["github.com/org/other", "lab.ghe.com/org/demo", "github.com/org/.."] {
-            let view = HostedView(GitWidgetPulls(workspace: fixture.workspace, agent: agent, origin: origin)
-                .textSelection(.enabled).environment(\.accessibilityEnabled, true)
-                .environment(\.openURL, OpenURLAction { _ in .discarded }))
-            defer { view.close() }
-            if origin == "github.com/org/other" {
-                try await view.wait(for: "fresh discovery action") {
-                    view.widgetElements().contains { $0.label == "Load open pull requests" && $0.value == "org/other" }
-                }
-            } else {
-                try await view.wait(for: "checkout guidance") {
-                    view.displayedText(matching: { $0.contains("Choose a checkout on this GitHub host") }) != nil
-                }
-                #expect(!view.widgetElements().contains { $0.label == "Load open pull requests" })
-            }
-            #expect(view.displayedText("List preview") == nil)
-            #expect(!view.widgetElements().contains { $0.label == "Refresh pull request details" })
-        }
+        let context = WidgetContext(workspace: fixture.workspace, snapshot: try AgentFixture.portfolio(),
+                                    size: CGSize(width: 290, height: 185), collapsed: false, stale: false)
+        let view = HostedView(GitPullRequestsWidget(context: context).textSelection(.enabled)
+            .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active))
+        defer { view.close() }
+        try await view.wait(for: "empty session") { view.displayedText("No pull requests in this session.") != nil }
+        #expect(view.displayedText("List preview") == nil)
+        #expect(!view.widgetElements().contains { $0.label == "View " + fixture.pull.label })
         #expect(await fixture.peer.requests.count == count)
     }
 }

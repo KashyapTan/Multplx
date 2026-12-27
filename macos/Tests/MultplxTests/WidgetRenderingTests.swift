@@ -498,7 +498,7 @@ private struct HostedBoard: View {
         case .draftsQueues: return row("Launch", "1 queued, Held for editing")
         case .resumePoints: return row("Details", "Task tab in Shop")
         case .projectUpdates: return row("Shop, Failed", "Mobile export omitted tax")
-        case .gitPullRequests: return row("Show pull requests") && !row("Open Changes")
+        case .gitPullRequests: return row("Show Git") && row("Open", "0") && !row("Open Changes")
         case .artifacts: return row("Report", "Current assignment") && row("Original", "Earlier assignment")
         case .projects: return row("Shop", "Details is blocked")
         case .usage:
