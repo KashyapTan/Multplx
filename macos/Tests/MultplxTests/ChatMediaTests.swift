@@ -233,3 +233,49 @@ extension ChatMediaTests {
         #expect(view.views(NSScrollView.self).isEmpty)
     }
 }
+
+// Route synthetic keystrokes solely to this invisible window without
+// activating the test process or taking focus from any desktop app.
+private final class ChatMediaKeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+extension ChatMediaTests {
+    @Test(arguments: [false, true])
+    func keyboardCanOpenImagesOutsideTheInitialViewport(compact: Bool) async throws {
+        _ = NSApplication.shared
+        let target = ChatFixture.agent().target
+        let items = (1...9).map { ChatImageItem(target: target, image: image(String($0))) }
+        var opened = [String]()
+        let content = ChatMediaStrip(items: items, style: compact ? .compact : .answer, available: true,
+                                     thumbnail: { _ in nil }, open: { opened.append($0) })
+            .frame(width: 398, height: 250)
+        let window = ChatMediaKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 398, height: 250),
+                                        styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        let host = NSHostingView(rootView: content)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        try await Task.sleep(for: .milliseconds(80))
+        try #require(window.makeFirstResponder(host))
+        window.selectNextKeyView(nil)
+        let right = String(try #require(UnicodeScalar(NSRightArrowFunctionKey)))
+        let left = String(try #require(UnicodeScalar(NSLeftArrowFunctionKey)))
+        let end = String(try #require(UnicodeScalar(NSEndFunctionKey)))
+        let home = String(try #require(UnicodeScalar(NSHomeFunctionKey)))
+        let strokes: [(String, UInt16)] = [(right, 124), ("\r", 36), (left, 123), (" ", 49),
+                                           (end, 119), ("\r", 36), (home, 115), ("\r", 36)]
+        for (key, code) in strokes {
+            try await Task.sleep(for: .milliseconds(80))
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: code > 100 ? [.function, .numericPad] : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        #expect(opened == [1, 0, 8, 0].map { items[$0].id })
+    }
+}

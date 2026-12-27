@@ -87,7 +87,8 @@ struct ChatMediaStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPalette) private var palette
     @State private var position: String?
-    @FocusState private var focused: String?
+    @FocusState private var focused: Bool
+    @State private var keyboardDestination: String?
 
     var body: some View {
         Group {
@@ -105,7 +106,7 @@ struct ChatMediaStrip: View {
             }
         }
         .foregroundStyle(style == .compact ? Color.primary : palette?.text.color ?? Color.primary)
-        .preference(key: ChatRowInteraction.self, value: focused != nil)
+        .preference(key: ChatRowInteraction.self, value: focused)
     }
 
     @ViewBuilder private func gallery(_ track: ChatMediaLayout.Track) -> some View {
@@ -114,17 +115,21 @@ struct ChatMediaStrip: View {
                 .frame(width: track.width, height: track.height)
         }
         if track.visible == items.count {
-            HStack(spacing: style.spacing) { tiles }
+            keyboard(visible: track.visible) {
+                HStack(spacing: style.spacing) { tiles }
+            }
         } else {
             VStack(spacing: style.controlGap) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: style.spacing) { tiles }
-                        .scrollTargetLayout()
+                keyboard(visible: track.visible) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: style.spacing) { tiles }
+                            .scrollTargetLayout()
+                    }
+                    .frame(height: track.height)
+                    .scrollTargetBehavior(.viewAligned)
+                    .scrollPosition(id: $position, anchor: track.visible == 1 ? .center : .leading)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
-                .frame(height: track.height)
-                .scrollTargetBehavior(.viewAligned)
-                .scrollPosition(id: $position, anchor: track.visible == 1 ? .center : .leading)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 controls(visible: track.visible)
             }
         }
@@ -151,34 +156,60 @@ struct ChatMediaStrip: View {
         }
     }
 
-    private func move(to index: Int) {
+    private func move(to index: Int, animated: Bool = true) {
         guard items.indices.contains(index) else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+        withAnimation(reduceMotion || !animated ? nil : .easeInOut(duration: 0.2)) {
             position = items[index].id
         }
     }
 
-    private func tile(_ item: ChatImageItem, at index: Int, visible: Int) -> some View {
-        ChatMediaTile(item: item, index: index, count: items.count, style: style,
-                      available: available, thumbnail: thumbnail, open: open)
-            .focused($focused, equals: item.id)
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { press in
-                guard items.count > 1,
+    private func selected(visible: Int) -> Int {
+        let start = first(visible: visible)
+        guard let keyboardDestination,
+              let index = items.firstIndex(where: { $0.id == keyboardDestination }),
+              (start..<(start + visible)).contains(index) else { return start }
+        return index
+    }
+
+    // The viewport owns keyboard focus. Individual lazy cells may not exist
+    // when Home or End moves directly to a distant image.
+    private func keyboard<Content: View>(visible: Int, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .focusable(available)
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .space, .return]) { press in
+                guard available,
                       press.modifiers.intersection([.command, .control, .shift, .option]).isEmpty else { return .ignored }
+                let index = selected(visible: visible)
                 let next: Int
                 switch press.key {
                 case .leftArrow: next = index - 1
                 case .rightArrow: next = index + 1
                 case .home: next = 0
                 case .end: next = items.count - 1
+                case .space, .return:
+                    if press.phase == .down { open(items[index].id) }
+                    return .handled
                 default: return .ignored
                 }
-                guard items.indices.contains(next) else { return .ignored }
+                guard items.indices.contains(next) else { return .handled }
                 let start = first(visible: visible)
-                if next < start { move(to: next) }
-                if next >= start + visible { move(to: next - visible + 1) }
-                focused = items[next].id
+                if next < start { move(to: next, animated: false) }
+                if next >= start + visible { move(to: next - visible + 1, animated: false) }
+                keyboardDestination = items[next].id
                 return .handled
+            }
+    }
+
+    private func tile(_ item: ChatImageItem, at index: Int, visible: Int) -> some View {
+        ChatMediaTile(item: item, index: index, count: items.count, style: style,
+                      available: available, thumbnail: thumbnail, open: open)
+            .overlay {
+                if focused && index == selected(visible: visible) {
+                    RoundedRectangle(cornerRadius: style == .compact ? 6 : 10)
+                        .strokeBorder(Color.accentColor, lineWidth: 3).allowsHitTesting(false)
+                }
             }
     }
 }
@@ -236,7 +267,7 @@ private struct ChatMediaTile: View {
         }
         .buttonStyle(.plain)
         .disabled(!available)
-        .focusable(available)
+        .focusable(available && count == 1)
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard available, press.modifiers.isEmpty else { return .ignored }
             open(item.id)
