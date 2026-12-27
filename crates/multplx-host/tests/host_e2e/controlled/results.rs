@@ -59,6 +59,10 @@ fn messages(snapshot: &Value) -> &[Value] {
 }
 
 fn tool<'a>(snapshot: &'a Value, id: &str, status: &str) -> &'a Value {
+    activity(snapshot, id, status, "")
+}
+
+fn activity<'a>(snapshot: &'a Value, id: &str, status: &str, outcome: &str) -> &'a Value {
     let main = agent(snapshot, "main");
     let key = format!(
         "{}:tool:{id}",
@@ -77,7 +81,7 @@ fn tool<'a>(snapshot: &'a Value, id: &str, status: &str) -> &'a Value {
         "cursor" => "Tool call",
         _ => unreachable!(),
     };
-    assert_eq!(row["text"], label);
+    assert_eq!(row["text"], format!("{label}{outcome}"));
     row
 }
 
@@ -109,6 +113,7 @@ fn compact(snapshot: &Value) {
     for private in [
         "iVBORw0KGgo",
         "private-cell,125,87",
+        "WlpaWlpaWlpa",
         "private-navigation",
         "private-output",
     ] {
@@ -197,8 +202,20 @@ fn large_results(provider: &str) {
 
     let data = reply(&mut host, "controlled dataset");
     assert!(tool(&data, "dataset", "completed")["images"].is_null());
+    let malformed = reply(&mut host, "controlled invalid preview");
+    let missing = activity(
+        &malformed,
+        "invalid-preview",
+        "completed",
+        " · Image unavailable",
+    );
+    assert!(missing["images"].is_null());
+    assert_eq!(shown(&malformed), retained);
     let next = reply(&mut host, "after results");
-    assert_eq!(main_target(&next)["session_id"], target["session_id"]);
+    assert!(target["session_id"].is_string());
+    for continued in [&data, &malformed, &next] {
+        assert_eq!(main_target(continued)["session_id"], target["session_id"]);
+    }
     assert_eq!(shown(&next), retained);
     host.quit();
     lab.no_children();
@@ -229,6 +246,7 @@ fn large_results(provider: &str) {
         [
             "controlled image results",
             "controlled dataset",
+            "controlled invalid preview",
             "after results"
         ]
     );

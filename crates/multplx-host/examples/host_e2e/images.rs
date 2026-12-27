@@ -34,6 +34,17 @@ pub fn results(text: &str, record: impl Fn(&str, Value)) -> Vec<(&'static str, V
                 ("output", vec![large, portrait]),
             ]
         }
+        "controlled invalid preview" => {
+            // Valid transport and successful tool, invalid declared image.
+            // The failed display must not erase tool settlement or block chat.
+            let data = STANDARD.encode(vec![0x5au8; 1024 * 1024 + 1]);
+            vec![(
+                "invalid-preview",
+                vec![json!({
+                    "type":"image","mimeType":"image/png","data":data
+                })],
+            )]
+        }
         "controlled dataset" => {
             let table = "private-cell,125,87\n".repeat(65_536);
             assert!(table.len() > 1024 * 1024);
