@@ -307,3 +307,35 @@ extension ChatMediaTests {
         })
     }
 }
+
+extension ChatMediaTests {
+    @Test func omittedImagesKeepValidSiblingsAndRecognizedToolLabels() throws {
+        var agent = ChatFixture.agent()
+        let suffix = " · Some images unavailable"
+        agent.messages = [
+            message("a:tool:1", "system", "Workspace tool" + suffix, ["1", "2"]),
+            message("a:tool:2", "system", "Integration tool" + suffix, ["3"]),
+            message("a:tool:3", "system", "Command · exit 0" + suffix, ["4"]),
+            message("a:tool:4", "system", "Unknown private label" + suffix, ["5"]),
+            message("a:tool:5", "system", "Integration tool" + suffix + " at https://private.invalid")
+        ]
+        let rows = ChatTranscript.rows(for: agent)
+        let entries = try #require(rows.first?.activity?.entries)
+        try #require(entries.count == 5)
+        #expect(ChatTranscript.recent(rows).isEmpty)
+        #expect(entries.map { $0.images.map(\.image) } == [
+            [image("1"), image("2")], [image("3")], [image("4")], [image("5")], []
+        ])
+        #expect(entries.prefix(3).map(\.title) == [
+            "1. Workspace tool · Completed", "2. Integration tool · Completed", "3. Command · Completed"
+        ])
+        #expect(entries[2].output?.contains("Exit code 0") == true)
+        #expect(entries.prefix(3).allSatisfy {
+            $0.status == .completed && $0.output?.contains("Some images unavailable") == true
+        })
+        #expect(entries.suffix(2).allSatisfy {
+            $0.title.contains("Tool call") && $0.output?.contains("private") == false
+                && $0.output?.contains("Some images unavailable") == false
+        })
+    }
+}

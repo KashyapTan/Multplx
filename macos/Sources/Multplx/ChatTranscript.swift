@@ -226,15 +226,18 @@ extension NativeMessage {
                       "Integration tool", "Workspace tool", "Tool call", "Skill invocation"]
         // Host omission markers describe the display result, separately
         // from whether the action completed. Still require a known label.
-        let suffix = " · Image unavailable"
-        let unavailable = status == "completed" && text.hasSuffix(suffix)
+        let separator = " · "
+        let omission = ["Image unavailable", "Some images unavailable"].first {
+            status == "completed" && text.hasSuffix(separator + $0)
+        }
         let partial = text == "Integration tool · Some result content could not be displayed"
-        let base = unavailable ? String(text.dropLast(suffix.count)) : partial ? "Integration tool" : text
+        let base = omission.map { String(text.dropLast(separator.count + $0.count)) }
+            ?? (partial ? "Integration tool" : text)
         let prefix = "Command · exit "
         let code = base.hasPrefix(prefix) ? Int32(base.dropFirst(prefix.count)) : nil
         let known = labels.contains(base)
         let label = skillRead ?? (code != nil ? "Command" : known ? base : "Tool call")
-        let missingImage = unavailable && (known || code != nil)
+        let imageNotice = known || code != nil ? omission : nil
         var title = "\(step). \(label)"
         var state = ChatActivityStatus.unknown
         var details = [String]()
@@ -262,7 +265,7 @@ extension NativeMessage {
                     details.append("Multplx supplied instructions to the agent. Helper runs are reported separately.")
                 } else if !images.isEmpty {
                     details.append("The provider returned image output.")
-                } else if code == nil && !missingImage && !partial {
+                } else if code == nil && imageNotice == nil && !partial {
                     details.append("The provider reported completion. No output was saved.")
                 }
             case "declined":
@@ -281,8 +284,8 @@ extension NativeMessage {
                 details.append("No outcome was recorded for this tool.")
             }
         }
-        if missingImage {
-            details.append("Image unavailable. Ask the agent for a smaller copy or a different format.")
+        if let imageNotice {
+            details.append("\(imageNotice). Ask the agent for a smaller size or a different format.")
         } else if partial {
             details.append("Some result content could not be displayed. Ask the agent for a smaller selection.")
         }
