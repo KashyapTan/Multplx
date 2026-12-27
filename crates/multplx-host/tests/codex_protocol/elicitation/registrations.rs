@@ -571,6 +571,48 @@ fn app_tool_placeholders_inherit_the_correct_tool_and_link_approval_rule() {
 }
 
 #[test]
+fn legacy_connector_ids_can_revoke_but_never_authorize_an_open_prompt() {
+    for (context, revoke) in [
+        (Value::Null, "legacy"),
+        (json!({"connectorId":"current"}), "legacy"),
+        (json!({"connectorId":"current"}), "current"),
+    ] {
+        let mut p = full_session(
+            json!({"apps":{"current":{"enabled":true},"legacy":{"enabled":true}}}),
+            Value::Null,
+            false,
+            "orchestrator",
+        );
+        let origin = json!({"connectorId":"legacy","appContext":context});
+        p.notify("item/started", native_call("one", "term", &origin))
+            .unwrap();
+        let metadata = if origin["appContext"].is_null() {
+            json!({})
+        } else {
+            json!({"source":"connector","connector_id":"current"})
+        };
+        p.apply(Input::Frame(confirmation(701, "term", metadata)))
+            .unwrap();
+        let id = prompt(&p, "one-time confirmation");
+        assert!(!p.sent.iter().any(|msg| msg["id"] == 701));
+        p.notify(
+            "app/list/updated",
+            json!({"data":[{"id":revoke,"isEnabled":false}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.current(),
+            &json!({"id":701,"result":{"action":"decline"}})
+        );
+        assert!(p.events.contains(&Event::Resolved(id.clone())));
+        assert_eq!(
+            p.apply(Input::Decide { id, allow: true }),
+            Err(Error::Stale)
+        );
+    }
+}
+
+#[test]
 fn app_update_can_revoke_but_never_grant_access_even_with_oversized_artwork() {
     for large in [false, true] {
         for affected in [false, true] {

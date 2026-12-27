@@ -10,6 +10,9 @@ pub(in crate::providers::codex) struct ActiveMcp {
     arguments: Option<[u8; 32]>,
     plugin: Option<String>,
     connector: Option<String>,
+    // Legacy activity can supply a different top-level ID. It can revoke
+    // consent but must never attest a connector or authorize a lookup.
+    legacy_connector: Option<String>,
     link: Option<String>,
     scoped: bool,
     requirement: Option<ReviewReason>,
@@ -68,6 +71,9 @@ impl ActiveMcp {
     pub(in crate::providers::codex) fn new(item: &Value, adapter: &Adapter) -> Result<Self> {
         let app = &item["appContext"];
         let connector = key(&app["connectorId"]).ok();
+        let legacy_connector = key(&item["connectorId"])
+            .ok()
+            .filter(|id| Some(id) != connector.as_ref());
         let link = key(&app["linkId"]).ok();
         let scoped = (app.is_null() || connector.is_some())
             && Self::auto_possible(item)
@@ -88,6 +94,7 @@ impl ActiveMcp {
             arguments: digest(&item["arguments"]),
             plugin: key(&item["pluginId"]).ok(),
             connector,
+            legacy_connector,
             link,
             scoped,
             lookup,
@@ -227,12 +234,13 @@ impl Adapter {
         for (item, call) in &mut self.mcp_sources {
             if method == "mcpServer/startupStatus/updated" {
                 call.observe_status(update);
-            } else if self
-                .registrations
-                .disabled(call.plugin.as_deref(), call.connector.as_deref())
-                || method == "thread/environment/disconnected"
-                    && update["environmentId"].is_string()
-                    && update["environmentId"] == call.identity.1
+            } else if self.registrations.disabled(
+                call.plugin.as_deref(),
+                call.connector.as_deref(),
+                call.legacy_connector.as_deref(),
+            ) || method == "thread/environment/disconnected"
+                && update["environmentId"].is_string()
+                && update["environmentId"] == call.identity.1
             {
                 call.invalidate();
             }

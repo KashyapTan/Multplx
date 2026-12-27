@@ -332,9 +332,17 @@ impl Registrations {
         }
     }
 
-    pub(super) fn disabled(&self, plugin: Option<&str>, app: Option<&str>) -> bool {
+    pub(super) fn disabled(
+        &self,
+        plugin: Option<&str>,
+        app: Option<&str>,
+        legacy_app: Option<&str>,
+    ) -> bool {
         plugin.is_some_and(|id| self.disabled_plugins.contains(id))
-            || app.is_some_and(|id| self.apps_disabled || self.disabled_apps.contains(id))
+            || app
+                .into_iter()
+                .chain(legacy_app)
+                .any(|id| self.apps_disabled || self.disabled_apps.contains(id))
     }
 
     pub(in crate::providers::codex) fn requirements(&mut self, requirements: &Value) {
