@@ -166,7 +166,7 @@ private struct FilePreviewDocument: View {
             }
         case .text(let text) where request.isReceipt && !source && !text.isEmpty:
             let receipt = FilePreviewReceipt(text: text)
-            readingColumn(ChatFileLinks.Reading(displayed: receipt.displayed).actions) { receipt }
+            readingColumn(receipt.actions) { receipt }
         case .html(let text), .markdown(let text), .text(let text):
             if text.isEmpty {
                 Text("Empty file").foregroundStyle(AstraStyle.muted)
@@ -193,29 +193,6 @@ private struct FilePreviewDocument: View {
         case nil:
             WorkspaceLoading("Loading preview…")
         }
-    }
-}
-
-/// Preserve every report field, including checks and limitations. Only
-/// explicit file links are styled and routed on user action.
-private struct FilePreviewReceipt: View {
-    let displayed: AttributedString
-
-    init(text: String) {
-        // The host prefixes Branch/Base/Commit with its absolute checkout.
-        // Only abbreviate that metadata line. Source retains the full receipt.
-        let preview = text.replacingOccurrences(
-            of: #"\n\n/[^\r\n]+(?=\nBranch [^\r\n]+\nBase [^\r\n]+\nCommit [^\r\n]+)"#,
-            with: "\n\nWorkspace", options: .regularExpression)
-        displayed = ChatFileLinks.display(AttributedString(preview))
-    }
-
-    var body: some View {
-        ChatLinkText(displayed)
-            .font(.astra(size: 15))
-            .lineSpacing(5)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
     }
 }
 

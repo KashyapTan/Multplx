@@ -165,9 +165,8 @@ struct FilePreviewViewerTests {
             // view is still attached. Inspect the settled receipt itself.
             var elements: [HostedWidgetElement] = []
             try await view.wait(for: "receipt links after the source or file has detached") {
-                guard !view.views(NSTextView.self).contains(where: {
-                    $0.accessibilityIdentifier() == "file-preview-text"
-                }) else { return false }
+                let texts = view.views(NSTextView.self).map { $0.accessibilityIdentifier() }
+                guard texts.contains("file-preview-receipt-text"), !texts.contains("file-preview-text") else { return false }
                 elements = view.widgetElements()
                 return !elements.contains { $0.id == "file-preview-text" }
                     && elements.contains { $0.id == "file-preview-link-0" }
@@ -176,6 +175,26 @@ struct FilePreviewViewerTests {
             #expect(!elements.contains { $0.role == .link })
             #expect(!elements.contains { ($0.id + $0.label + $0.value + $0.help).contains(notes.path) })
             #expect(!elements.contains { ($0.id + $0.label + $0.value + $0.help).contains(checkout) })
+            let body = try #require(view.views(NSTextView.self).first {
+                $0.accessibilityIdentifier() == "file-preview-receipt-text"
+            })
+            #expect(body.isSelectable && !body.isEditable)
+            #expect(!body.isAutomaticDataDetectionEnabled && !body.isAutomaticLinkDetectionEnabled)
+            let native = body.attributedString()
+            #expect(!native.string.contains(notes.path) && !native.string.contains(checkout))
+            // Accessibility child suppression alone can hide an underlying
+            // NSLink attribute on one OS and expose it on another.
+            var destinations = 0
+            var underlines = 0
+            native.enumerateAttributes(in: NSRange(location: 0, length: native.length)) { attributes, _, _ in
+                if attributes[.underlineStyle] != nil { underlines += 1 }
+                if attributes[.link] != nil || attributes.values.contains(where: { value in
+                    let text = String(describing: value)
+                    return text.contains(notes.path) || text.contains(checkout)
+                }) { destinations += 1 }
+            }
+            #expect(destinations == 0)
+            #expect(underlines == 3)
             let buttons = elements.filter { $0.id.hasPrefix("file-preview-link-") }.sorted { $0.id < $1.id }
             #expect(buttons.map(\.label) == ["Open Dashboard · Notes.txt", "Open Second · Notes.txt"])
             #expect(buttons.allSatisfy { $0.role == .button && $0.isEnabled })
@@ -194,6 +213,57 @@ struct FilePreviewViewerTests {
             #expect(navigation.current?.request.path == notes.path)
             try await view.clickButton("Go back")
             buttons = try await receiptActions()
+        }
+    }
+
+    @Test func receiptPointerUsesTheSelectedOccurrenceAndPreservesTextSelection() async throws {
+        try await PromptTrackingLoop().run {
+            let previews = FilePreviewNavigation()
+            let receipt = FilePreviewReceipt(text: """
+            ✅ [Overview](file:///tmp/First/Notes.txt)
+            Report [Other](sandbox:/tmp/Second/Notes.txt)
+            Again [Repeat](file:///tmp/First/Notes.txt)
+            """)
+            #expect(receipt.actions.count == 2)
+            let view = HostedView(receipt.filePreviewLinks(for: AgentFixture.target("leaf"))
+                .environment(previews)
+                .environment(\.accessibilityEnabled, true), width: 480, height: 180)
+            defer { view.close() }
+            let text = try #require(view.views(NSTextView.self).first)
+            let layout = try #require(text.layoutManager)
+            let container = try #require(text.textContainer)
+            @MainActor func point(_ label: String) throws -> CGPoint {
+                let range = (text.string as NSString).range(of: label)
+                try #require(range.location != NSNotFound)
+                let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                let origin = text.textContainerOrigin
+                return text.convert(CGPoint(x: rect.midX + origin.x, y: rect.midY + origin.y), to: view.host)
+            }
+
+            try #require(view.window.makeFirstResponder(text))
+            let first = (text.string as NSString).range(of: "Overview")
+            try #require(first.location != NSNotFound)
+            text.setSelectedRange(NSRange(location: first.location, length: 0))
+            text.moveRightAndModifySelection(nil)
+            #expect(text.selectedRange() == NSRange(location: first.location, length: 1))
+            #expect(!previews.isPresented)
+
+            let start = try point("Overview")
+            let end = try point("Other")
+            try view.clickMessage(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
+            #expect(!previews.isPresented)
+            text.setSelectedRange(.init(location: 0, length: 0))
+            try view.clickMessage(start, draggingTo: end)
+            try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
+            #expect(!previews.isPresented)
+            text.setSelectedRange(.init(location: 0, length: 0))
+            for (label, folder) in [("Other", "Second"), ("Repeat", "First"), ("Overview", "First")] {
+                try view.clickMessage(try point(label))
+                try await view.wait(for: "receipt file opened for \(label)") { previews.current != nil }
+                #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt")
+                previews.close()
+            }
         }
     }
 

@@ -239,6 +239,30 @@ struct FilePreviewKeyboardTests {
         #expect(window.focusedID == "chat-file-link-0")
     }
 
+    @Test func tabReachesReceiptActionsAlongsideTheSelectableText() async throws {
+        let file = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: UUID().uuidString + ".txt")
+        try "Completed".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let peer = NativePortfolioPeer(source: "See [Report](\(file.absoluteString))", path: nil)
+        let store = PortfolioStore(host: NativeHostStore(transport: peer))
+        await store.refresh()
+        let previews = FilePreviewNavigation()
+        let receipt = try #require(store.snapshot?.artifacts.first)
+        previews.open(.init(artifact: receipt))
+        let window = makeWindow(Color.clear.filePreviewLayer(previews, store: store, host: nil, scale: 1))
+        defer { window.contentView = nil; window.close() }
+        try #require(window.makeFirstResponder(window.contentView))
+        try await window.focus("file-preview-link-0")
+        window.sendEvent(try window.key("\r", code: 36))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !previews.canGoBack {
+            try #require(ContinuousClock.now < deadline, "Return did not follow the selected receipt action")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(previews.current?.request.path == file.path)
+    }
+
     @Test func tabStaysOutOfTheCoveredEditorAndEscapeRestoresTheDraft() async throws {
         let previews = FilePreviewNavigation()
         let draft = MessageDraft()
