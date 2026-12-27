@@ -130,10 +130,31 @@ struct ModelChoiceViewsTests {
                 let identifiers = Set(view.widgetElements().map(\.id))
                 return identifiers.contains("provider-setup-detail") && identifiers.contains("models-provider-codex")
             }
+            #expect(!view.widgetElements(scanVisibleContent: true).contains { $0.id == "provider-update-manual-codex" })
             #expect(await peer.changes.isEmpty)
             #expect(await peer.adoptions.isEmpty)
             #expect(await peer.connectSources.isEmpty)
         }
+    }
+
+    @Test func readyCLIWithoutAnUpdateOfferShowsManualGuidance() async throws {
+        let peer = SettingsPeer("connected")
+        await peer.supportsCLI(true, source: "cli")
+        let host = await settingsHost(peer)
+        let connections = ProviderConnections()
+        connections.bind(host: host)
+        #expect(connections.setup.phase == .ready)
+        let view = HostedView(ModelsPane(host: host, connections: connections)
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.clickButton("Codex account details")
+        try await view.wait(for: "manual update guidance for the connected CLI") {
+            view.widgetElements(scanVisibleContent: true).contains { $0.id == "provider-update-manual-codex" }
+        }
+        #expect(!view.widgetElements(scanVisibleContent: true).contains { $0.id == "provider-update-codex" })
+        #expect(await peer.changes.isEmpty)
+        #expect(await peer.adoptions.isEmpty)
+        #expect(await peer.connectSources.isEmpty)
     }
 
     @Test func staleDisplayedAccountNeverRefreshesOrDisconnectsTheReplacement() async throws {

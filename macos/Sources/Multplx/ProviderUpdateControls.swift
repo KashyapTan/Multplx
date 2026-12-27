@@ -29,7 +29,8 @@ struct ProviderUpdateControls: View {
                             .help("Check for and install updates using " + review.installer)
                             .disabled(!updates.canInstall(provider) || connections.host?.isReady != true)
                     }
-                } else if info.canUseCLI, info.automaticUpdate == nil, info.connectID == nil, !info.needsPackage {
+                } else if info.canUseCLI, info.automaticUpdate == nil, info.connectID == nil,
+                          connections.setup(for: provider).phase == .ready {
                     Text(verbatim: version + " · Update with the original installer, then choose Check again.")
                         .foregroundStyle(AstraStyle.muted)
                         .accessibilityIdentifier("provider-update-manual-" + provider.rawValue)
