@@ -26,7 +26,7 @@ fn image_rows<'a>(agent: &'a Agent, target: &'a Target) -> impl Iterator<Item = 
 }
 
 impl State {
-    fn image_turn(&self, target: &Target) -> Result<&Chat, String> {
+    pub(super) fn image_turn(&self, target: &Target) -> Result<&Chat, String> {
         let chat = self.chats.get(&target.conversation_id).ok_or(CHANGED)?;
         if &chat.agent.target != target
             || target.session_id.is_none()
@@ -71,6 +71,10 @@ impl State {
         let evidence = self.tree.completion(child)?.ok_or(CHANGED)?;
         let chat = self.chats.get(&child.conversation_id).ok_or(CHANGED)?;
         if &chat.agent.target != child
+            || chat.agent.archived
+            || !chat.no_execution_effects()
+            || self.tree.quiescent(child).is_err()
+            || !self.tree.verified(child, evidence)
             || !self.same_session(actor, child)
             || self.tree.parent(child)? != Some(actor)
             || !self.tree.delivered(child)?

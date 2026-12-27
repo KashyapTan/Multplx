@@ -86,7 +86,7 @@ impl ImagePayload {
             return None;
         }
         RESIDENT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(bytes.capacity())
                     .filter(|&total| total <= MAX_RESIDENT_BYTES)
             })
