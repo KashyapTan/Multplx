@@ -16,6 +16,11 @@ struct ArtifactsWidgetRow: Identifiable {
         snapshot.artifacts.filter { $0.chatImage?.image.saved == true }
     }
 
+    static func summary(count: Int, hasImages: Bool) -> String {
+        if hasImages { return count == 1 ? "1 artifact" : "\(count) artifacts" }
+        return count == 1 ? "1 report" : "\(count) reports"
+    }
+
     static func rows(_ snapshot: PortfolioSnapshot) -> [Self] {
         guard let main = snapshot.primary?.nativeAgent else { return [] }
         let tasks = Dictionary(grouping: snapshot.tasks, by: \.id)
@@ -52,14 +57,16 @@ struct ArtifactsWidgetRow: Identifiable {
         let unavailable = context.snapshot.tasks.flatMap(\.unavailableEvidence)
         let images = ArtifactsWidgetRow.images(context.snapshot)
         let count = rows.count + images.count + unavailable.count
-        let summary = count == 1 ? "1 artifact" : "\(count) artifacts"
+        let summary = ArtifactsWidgetRow.summary(count: count, hasImages: !images.isEmpty)
         if context.collapsed {
             WidgetRecordSummary(value: String(count), label: summary, stale: context.stale)
         } else {
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if context.stale { Text("Last known artifacts").foregroundStyle(.secondary) }
-                    if count == 0 { Text("No artifacts yet").foregroundStyle(.secondary) }
+                    if context.stale {
+                        Text(images.isEmpty ? "Last known reports" : "Last known artifacts").foregroundStyle(.secondary)
+                    }
+                    if count == 0 { Text("No reports yet").foregroundStyle(.secondary) }
                     ForEach(images) { file in
                         Button {
                             context.workspace.filePreviews.open(FilePreviewRequest(artifact: file))
@@ -116,7 +123,7 @@ struct ArtifactsWidgetRow: Identifiable {
                         .help(Text(verbatim: "Verification unavailable for " + report.displayTitle))
                     }
                 }
-            }.widgetCount(context.stale || count < 2 ? 0 : count, label: "All artifacts")
+            }.widgetCount(context.stale || count < 2 ? 0 : count, label: images.isEmpty ? "All reports" : "All artifacts")
         }
     }
 }

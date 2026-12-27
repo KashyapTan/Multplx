@@ -3,6 +3,14 @@ import Testing
 @testable import Multplx
 
 struct ArtifactsWidgetTests {
+    @Test func reportLabelsOnlyChangeWhenSavedImagesArePresent() {
+        #expect(ArtifactsWidgetRow.summary(count: 0, hasImages: false) == "0 reports")
+        #expect(ArtifactsWidgetRow.summary(count: 1, hasImages: false) == "1 report")
+        #expect(ArtifactsWidgetRow.summary(count: 3, hasImages: false) == "3 reports")
+        #expect(ArtifactsWidgetRow.summary(count: 1, hasImages: true) == "1 artifact")
+        #expect(ArtifactsWidgetRow.summary(count: 3, hasImages: true) == "3 artifacts")
+    }
+
     @Test func verifiedCurrentAndEarlierReportsRetainTheirSource() throws {
         var host = AgentFixture.snapshot()
         host.evidence.append(NativeEvidence(id: "missing", summary: "Unbound", path: "/tmp/untrusted",
