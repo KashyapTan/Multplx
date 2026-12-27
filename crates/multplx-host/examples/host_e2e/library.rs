@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 #[path = "assignment.rs"]
 mod assignment;
 
+#[path = "images.rs"]
+pub mod images;
+
 pub fn check_environment(controls: &std::path::Path, provider: &str) {
     use std::env;
     let user = env::var("USER").unwrap();
@@ -92,6 +95,10 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    if text == "controlled image results" {
+        images::promote(rpc);
+        return None;
+    }
     if let Some(stage) = text.strip_prefix("assignment ") {
         return Some(assignment::run(stage, rpc));
     }

@@ -329,6 +329,22 @@ fn main() {
                 );
                 trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
+                for (id, blocks) in
+                    library::images::results(text, |name, data| trace.record(name, data))
+                {
+                    let mut start = native_call(id);
+                    start["sessionUpdate"] = json!("tool_call");
+                    update(&trace, start);
+                    let content = blocks
+                        .into_iter()
+                        .map(|block| json!({"type":"content","content":block}))
+                        .collect::<Vec<_>>();
+                    update(
+                        &trace,
+                        json!({"sessionUpdate":"tool_call_update",
+                        "toolCallId":id,"status":"completed","content":content}),
+                    );
+                }
                 let mut sequence = 1;
                 let mut invoke = |name: &str, args: Value| {
                     sequence += 1;
@@ -369,8 +385,8 @@ fn main() {
                 if let Some((name, args)) = tool(text) {
                     let result = invoke(name, args);
                     assert_eq!(result["isError"], false, "{result}");
-                } else if text == "permission" {
-                    permission(&trace);
+                } else if matches!(text, "permission" | "controlled native consent") {
+                    permission(&trace, text == "controlled native consent");
                 }
                 trace.record("terminal", json!(false));
                 json!({"stopReason":"end_turn"})
@@ -401,10 +417,18 @@ fn main() {
     }
 }
 
-fn permission(trace: &Trace) {
+fn native_call(id: &str) -> Value {
+    json!({"toolCallId":id,"kind":"other","title":"Sample lookup","status":"pending",
+        "_meta":{"mcpServerName":"fixture-service","mcpToolName":"search"}})
+}
+
+fn permission(trace: &Trace, native: bool) {
     let key = format!("tool-{}", trace.turn);
-    let call =
-        json!({"toolCallId":key,"kind":"read","title":"Read fixture.txt","status":"pending"});
+    let call = if native {
+        native_call(&key)
+    } else {
+        json!({"toolCallId":key,"kind":"read","title":"Read fixture.txt","status":"pending"})
+    };
     let mut start = call.clone();
     start["sessionUpdate"] = json!("tool_call");
     update(trace, start);
@@ -421,8 +445,13 @@ fn permission(trace: &Trace) {
         "permission",
         answer["result"]["outcome"]["optionId"].clone(),
     );
+    let status = if native && answer["result"]["outcome"]["optionId"] == "deny" {
+        "cancelled"
+    } else {
+        "completed"
+    };
     update(
         trace,
-        json!({"sessionUpdate":"tool_call_update","toolCallId":key,"status":"completed"}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":key,"status":status}),
     );
 }

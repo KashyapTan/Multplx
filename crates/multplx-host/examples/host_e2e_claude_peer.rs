@@ -194,6 +194,11 @@ fn main() {
                 );
                 continue;
             }
+            for (id, blocks) in
+                library::images::results(text, |name, data| trace.record(name, data))
+            {
+                native_result(&trace, id, blocks);
+            }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
                 assert!(mcp);
@@ -459,6 +464,42 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         json!({"subtype":"mcp_message","server_name":"multplx","message":message}),
     )["mcp_response"]
         .clone()
+}
+
+fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>) {
+    let name = "mcp__fixture-connector__lookup";
+    let args = json!({"query":id});
+    assistant(
+        trace,
+        id,
+        json!({"type":"tool_use","name":name,"id":id,"input":args}),
+    );
+    let approved = control(
+        trace,
+        &format!("approve-{id}"),
+        json!({
+            "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args
+        }),
+    );
+    assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
+    trace.record("native-decision", approved["behavior"].clone());
+    let content = blocks
+        .into_iter()
+        .map(|block| {
+            if block["type"] == "image" {
+                json!({"type":"image","source":{"type":"base64",
+                "media_type":block["mimeType"],"data":block["data"]}})
+            } else {
+                block
+            }
+        })
+        .collect::<Vec<_>>();
+    frame(
+        trace,
+        json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"is_error":false,"content":content}
+        ]}}),
+    );
 }
 
 fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool, sequence: u32) -> Value {

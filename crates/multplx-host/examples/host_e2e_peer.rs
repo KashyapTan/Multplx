@@ -20,6 +20,9 @@ mod cli;
 #[path = "host_e2e/library.rs"]
 mod library;
 
+#[path = "host_e2e/native.rs"]
+mod native;
+
 use serde_json::{Value, json};
 use std::{
     env,
@@ -178,6 +181,7 @@ impl Peer {
                     }
                 }
                 self.cli_config(&mut response["config"]);
+                self.native_config(&mut response["config"]);
                 if self.controls.join("new-managed-hook").exists() {
                     response["config"]["features"]["hooks"] = json!(true);
                 }
@@ -723,6 +727,13 @@ impl Peer {
                     "last":{"inputTokens":7,"outputTokens":1,"totalTokens":8},"modelContextWindow":32}}),
             );
         }
+        if matches!(
+            self.text.as_str(),
+            "controlled lost tool" | "controlled held tool"
+        ) {
+            return self.lost_tool();
+        }
+        self.native_results();
         let mut sequence = 0;
         if let Some(answer) = library::run(&self.text.clone(), |name, args| {
             sequence += 1;
@@ -1134,9 +1145,12 @@ impl Peer {
             }
             return;
         }
-        if self.text == "wait" && self.controls.join("drop-active").exists() {
-            // The test has observed our turn ID. Simulate transport loss
-            // without a terminal event or an interrupt acknowledgement.
+        if self.text == "controlled lost tool"
+            || (matches!(self.text.as_str(), "wait" | "controlled held tool")
+                && self.controls.join("drop-active").exists())
+        {
+            // Lose the transport without a terminal event or interrupt ack.
+            // Held cases let the client enqueue or edit first.
             self.record("peer-loss", Value::Null);
             process::exit(1);
         }
