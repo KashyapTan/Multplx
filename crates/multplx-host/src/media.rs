@@ -10,6 +10,17 @@ pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IMAGES: usize = 16;
 
+/// Constructed only after the host action has validated the request and,
+/// for deliveries, verified the receiving parent's accepted child result.
+pub enum Selection {
+    Existing(String),
+    Import(ImagePayload),
+    Delivered {
+        child: Box<crate::protocol::Target>,
+        id: String,
+    },
+}
+
 /// Temporary, redacted and shared across in-process provider observations.
 /// No serializer, public byte accessor, or provider-controlled MIME labels.
 #[derive(Clone, PartialEq, Eq)]

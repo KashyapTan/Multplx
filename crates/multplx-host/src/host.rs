@@ -276,6 +276,7 @@ impl State {
             needs_session_recovery: false,
             follow_up_message_id: None,
             prompt_suggestion: None,
+            saved_images: vec![],
             can_compact: false,
             can_handoff: false,
             handoff_pending: false,

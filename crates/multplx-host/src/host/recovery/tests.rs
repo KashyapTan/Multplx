@@ -162,6 +162,7 @@ fn seed_with_cancellation(
         });
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: "first".into(),
             role: "user".into(),

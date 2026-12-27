@@ -281,6 +281,7 @@ mod tests {
             role: "assistant".into(),
             status: "completed".into(),
             text: "x".repeat(pad),
+            images: vec![],
             actual_model: None,
             attachments: vec![],
         });

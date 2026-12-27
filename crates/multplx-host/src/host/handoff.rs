@@ -67,6 +67,7 @@ impl Chat {
             id: key("handoff", &[request, stage]),
             timestamp_ms: Some(now()),
             role: "system".into(),
+            images: vec![],
             actual_model: None,
             status: if stage == "failed" {
                 "failed"

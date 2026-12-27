@@ -500,6 +500,7 @@ impl Host {
                 chat.agent.messages.push(Message {
                     id: format!("{}:tool:skill-read:{id}", job.target.execution_id),
                     timestamp_ms: Some(now()),
+                    images: vec![],
                     actual_model: None,
                     role: "system".into(),
                     text,

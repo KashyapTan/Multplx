@@ -298,6 +298,7 @@ impl Host {
         uncertain_message_ids.insert(id.clone());
         chat.agent.messages.push(Message {
             timestamp_ms: Some(now()),
+            images: vec![],
             actual_model: None,
             id,
             role: "system".into(),

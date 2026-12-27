@@ -116,6 +116,7 @@ mod tests {
                 attachments: vec![],
                 timestamp_ms: None,
                 status: "completed".into(),
+                images: vec![],
                 actual_model: None,
             })
             .collect();

@@ -1157,6 +1157,9 @@ impl std::fmt::Debug for PromptSuggestion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    /// Saved originals remain discoverable when transcript rows are clipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_images: Vec<ChatImage>,
     /// Ephemeral, populated only on the client-facing snapshot clone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestion: Option<PromptSuggestion>,
@@ -1282,8 +1285,21 @@ pub struct QueueItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatImage {
+    pub id: String,
+    pub mime: String,
+    pub size: u64,
+    pub sha256: String,
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
+    /// Host-issued references only. Assistant rows carry explicit outputs.
+    /// System tool rows keep intermediate captures inside their activity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
     /// Time this row first entered the conversation, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<u64>,

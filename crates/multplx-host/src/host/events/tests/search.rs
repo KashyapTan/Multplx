@@ -33,6 +33,7 @@ fn message(id: &str, role: &str, text: &str) -> Message {
         timestamp_ms: Some(now()),
         status: "completed".into(),
         attachments: vec!["hidden-attachment".into()],
+        images: vec![],
         actual_model: None,
     }
 }

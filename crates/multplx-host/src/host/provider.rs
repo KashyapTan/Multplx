@@ -121,6 +121,7 @@ impl Chat {
         }
         self.agent.messages.push(Message {
             timestamp_ms: Some(now()),
+            images: vec![],
             actual_model: None,
             id,
             role: "system".into(),
@@ -147,6 +148,7 @@ impl Chat {
         } else {
             self.agent.messages.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: None,
                 id: item,
                 role: "system".into(),
@@ -223,6 +225,7 @@ impl Chat {
         } else {
             current.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: self.execution.as_ref().and_then(|d| d.actual_model.clone()),
                 id,
                 text,
@@ -498,6 +501,7 @@ impl State {
                 );
                 self.chat(&parent)?.agent.messages.push(Message {
                     timestamp_ms: Some(now()),
+                    images: vec![],
                     actual_model: None,
                     id: format!("{}:denied", target.execution_id),
                     role: "system".into(),
@@ -1324,6 +1328,7 @@ impl Host {
                     let chat = state.chat(&target)?;
                     chat.agent.messages.push(Message {
                         timestamp_ms: Some(now()),
+                        images: vec![],
                         actual_model: None,
                         id: format!(
                             "{}:declined:{}",
@@ -1644,6 +1649,7 @@ fn terminal_fixture(outcome: Outcome) -> (State, Target, ProcessProof) {
     ] {
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: id.into(),
             role: role.into(),
@@ -1947,6 +1953,7 @@ impl State {
         let message = chat.queue.active().unwrap().message.clone();
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: message.id,
             role: "user".into(),

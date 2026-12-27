@@ -83,6 +83,7 @@ fn fixture() -> (TempDir, Host, Target, Target) {
     chat.account = Some("cli:verified".into());
     chat.agent.messages.push(Message {
         timestamp_ms: None,
+        images: vec![],
         actual_model: None,
         id: "m".into(),
         role: "assistant".into(),

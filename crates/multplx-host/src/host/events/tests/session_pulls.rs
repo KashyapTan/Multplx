@@ -3,6 +3,7 @@ use super::*;
 fn message(role: &str, n: u64, text: &str) -> Message {
     Message {
         timestamp_ms: Some(n),
+        images: vec![],
         actual_model: None,
         role: role.into(),
         text: text.into(),

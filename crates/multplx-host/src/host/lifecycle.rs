@@ -170,6 +170,7 @@ impl Host {
                 chat.agent.context_window = None;
                 chat.agent.messages.push(Message {
                     timestamp_ms: Some(now()),
+                    images: vec![],
                     actual_model: None,
                     id: format!("replacement:{}", req.id),
                     role: "system".into(),

@@ -54,6 +54,7 @@ impl Chat {
         for message in self.queue.take_unsent_routes(&self.routed) {
             self.agent.messages.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: None,
                 id: message.id,
                 role: "system".into(),
@@ -366,6 +367,7 @@ impl State {
                 needs_session_recovery: false,
                 follow_up_message_id: None,
                 prompt_suggestion: None,
+                saved_images: vec![],
                 can_compact: false,
                 can_handoff: false,
                 handoff_pending: false,
