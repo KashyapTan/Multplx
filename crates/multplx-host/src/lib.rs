@@ -11,6 +11,7 @@ pub mod owner;
 pub mod projects;
 pub mod protocol;
 pub mod providers;
+mod pull_requests;
 pub mod queue;
 pub mod settings;
 pub mod store;

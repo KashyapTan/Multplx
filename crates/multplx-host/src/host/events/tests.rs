@@ -989,6 +989,8 @@ mod outcomes;
 
 mod records;
 
+mod session_pulls;
+
 mod sessions;
 
 #[test]

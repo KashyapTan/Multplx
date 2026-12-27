@@ -373,6 +373,10 @@ impl QueueState {
             .map(|message| message.text.as_str())
     }
 
+    pub(crate) fn pending_messages(&self) -> impl Iterator<Item = &Message> {
+        self.pending.iter().map(|item| &item.message)
+    }
+
     pub fn items(&self) -> Vec<QueueItem> {
         self.pending
             .iter()

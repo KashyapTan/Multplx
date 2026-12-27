@@ -1348,15 +1348,18 @@ impl Host {
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
-                    } else if tools.remove(&id)
-                        && let Some(source) = activity.integration
-                    {
-                        state.observe_integration(
-                            &target,
-                            run.seen_account.as_deref(),
-                            &source,
-                            None,
-                        );
+                    } else if tools.remove(&id) {
+                        if let Some(pull) = activity.created_pull {
+                            chat.created_pulls.insert(pull.url(), now());
+                        }
+                        if let Some(source) = activity.integration {
+                            state.observe_integration(
+                                &target,
+                                run.seen_account.as_deref(),
+                                &source,
+                                None,
+                            );
+                        }
                     }
                 }
                 Event::Ended { turn, status } => {

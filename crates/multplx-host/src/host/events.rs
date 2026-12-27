@@ -466,7 +466,7 @@ fn timestamp_ms(ns: i128) -> Option<u64> {
     u64::try_from(ns / 1_000_000).ok()
 }
 
-fn fact_stamp_ns(fact: &Wake) -> Option<i128> {
+pub(super) fn fact_stamp_ns(fact: &Wake) -> Option<i128> {
     OffsetDateTime::parse(&fact.envelope.created_at, &Rfc3339)
         .ok()
         .map(|dt| dt.unix_timestamp_nanos())

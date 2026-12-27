@@ -354,6 +354,11 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    ReadSessionPullRequests {
+        target: Target,
+        revision: String,
+        offset: usize,
+    },
     ReadDependencies {
         target: Target,
         project_id: Option<String>,
@@ -818,6 +823,7 @@ impl Command {
             | Self::SetPreferences { target, .. }
             | Self::SetModel { target, .. }
             | Self::Handoff { target, .. }
+            | Self::ReadSessionPullRequests { target, .. }
             | Self::ReadDependencies { target, .. }
             | Self::ReadDecisions { target, .. }
             | Self::ReadEvents { target, .. }
@@ -1005,6 +1011,14 @@ pub struct WorkspaceSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPullRequest {
+    pub url: String,
+    pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Absent on legacy frames. App snapshots advertise even an explicit opt-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1025,6 +1039,12 @@ pub struct Snapshot {
     pub native_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_pull_requests: Vec<SessionPullRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_pull_request_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_pull_request_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1588,6 +1608,14 @@ impl Request {
                 {
                     identifier(workspace_session_id)?;
                 }
+            }
+            Command::ReadSessionPullRequests {
+                target, revision, ..
+            } => {
+                if !target.is_main() {
+                    return Err("session pull requests require the main conversation".into());
+                }
+                identifier(revision)?;
             }
             Command::ReadDependencies {
                 before,

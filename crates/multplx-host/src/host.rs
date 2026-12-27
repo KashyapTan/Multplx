@@ -41,6 +41,7 @@ mod preferences;
 mod provider;
 mod recovery;
 mod servers;
+mod session_pulls;
 mod sessions;
 mod setup;
 mod skills;
@@ -135,6 +136,9 @@ struct Chat {
     pending_handoff: Option<handoff::Intent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<handoff::Transfer>,
+    // Only canonical PR identifiers from matched creation results survive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    created_pulls: BTreeMap<String, u64>,
     // Valid only alongside the same Codex thread's cumulative token count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage_cache: Option<(u64, u64)>,
@@ -301,6 +305,7 @@ impl State {
             agent,
             pending_handoff: None,
             handoff: None,
+            created_pulls: Default::default(),
             usage_cache: None,
             session_defaults: None,
             follow_up: None,
@@ -528,6 +533,7 @@ impl Chat {
 }
 
 struct Host {
+    session_pulls: std::cell::RefCell<session_pulls::Index>,
     brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
     suggestions: suggestions::Offers,
     previews: BTreeMap<String, setup::Account>,
@@ -631,6 +637,7 @@ impl Host {
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            session_pulls: Default::default(),
             brew_handoff,
             suggestions: Default::default(),
             previews: BTreeMap::new(),
@@ -747,18 +754,27 @@ impl Host {
             providers,
             projects: state.projects.list(),
             groups: state.projects.groups(),
+            session_pull_requests: vec![],
+            session_pull_request_count: None,
+            session_pull_request_revision: None,
         };
         self.project_preferences(&mut snapshot);
         if let Some(page) = history {
             page.install(&mut snapshot);
+            self.describe_session_pulls(&mut snapshot);
             self.suggestions.project(state, &mut snapshot);
             self.project_suggestion_reads(&mut snapshot);
         }
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
-        while let Ok(bytes) = serde_json::to_vec(&snapshot)
-            && bytes.len() > MAX_FRAME_BYTES - 4096
-        {
+        while let Ok(bytes) = serde_json::to_vec(&snapshot) {
+            if let Some(room) = (MAX_FRAME_BYTES - 4096).checked_sub(bytes.len()) {
+                // Fill only spare capacity. Extra PRs have a separate read path.
+                if snapshot.session_pull_request_count.is_some() {
+                    self.fill_session_pulls(&mut snapshot, room);
+                }
+                break;
+            }
             // Optional guidance cannot displace transcript rows or controls.
             if snapshot
                 .agents
@@ -924,6 +940,12 @@ impl Host {
             Command::CreateWorkspaceSession { .. } | Command::SelectWorkspaceSession { .. }
         ) {
             return self.navigate_session(req, target, &key);
+        }
+        if let Command::ReadSessionPullRequests {
+            revision, offset, ..
+        } = &req.command
+        {
+            return self.read_session_pulls(id, target, revision, *offset);
         }
         if let Command::InspectSend { request_id, .. } | Command::InspectEdit { request_id, .. } =
             &req.command

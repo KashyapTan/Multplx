@@ -1,5 +1,6 @@
 //! Public tool activity is a closed projection. Never use provider titles,
 //! tool identifiers, arguments, results, paths or command text as labels.
+use crate::pull_requests::CreatedPull;
 use serde_json::Value;
 mod integration;
 pub(crate) use integration::Integration;
@@ -10,6 +11,7 @@ pub struct ToolActivity {
     pub(crate) status: &'static str,
     exit: Option<i32>,
     pub(crate) integration: Option<Box<Integration>>,
+    pub(crate) created_pull: Option<CreatedPull>,
 }
 
 impl ToolActivity {
@@ -23,6 +25,13 @@ impl ToolActivity {
     pub(in crate::providers) fn with_integration(mut self, use_: Option<Integration>) -> Self {
         if self.status == "completed" {
             self.integration = use_.map(Box::new);
+        }
+        self
+    }
+
+    pub(in crate::providers) fn with_created_pull(mut self, pull: Option<CreatedPull>) -> Self {
+        if self.status == "completed" {
+            self.created_pull = pull;
         }
         self
     }
@@ -56,10 +65,24 @@ impl ToolActivity {
             Some("completed") => "completed",
             _ => "ended",
         };
+        let created_pull = match kind {
+            "commandExecution"
+                if status == "completed"
+                    && exit == Some(0)
+                    && item["command"].as_str().is_some_and(CreatedPull::gh_create) =>
+            {
+                CreatedPull::command(&item["aggregatedOutput"])
+            }
+            "mcpToolCall" if status == "completed" => item["tool"]
+                .as_str()
+                .and_then(|tool| CreatedPull::integration(tool, &item["result"])),
+            _ => None,
+        };
         Self {
             label,
             status,
             exit,
+            created_pull,
             integration: None,
         }
     }
@@ -83,6 +106,7 @@ impl ToolActivity {
             status,
             exit: None,
             integration: None,
+            created_pull: None,
         }
     }
 
@@ -107,6 +131,7 @@ impl ToolActivity {
             status,
             exit: None,
             integration: None,
+            created_pull: None,
         }
     }
 }
@@ -148,6 +173,56 @@ mod tests {
             &json!({"status":"failed","exitCode":"PRIVATE"}),
         );
         assert_eq!((bad.text().as_str(), bad.status), ("Command", "failed"));
+    }
+
+    #[test]
+    fn pull_requests_from_codex_require_a_matching_success_and_unambiguous_output() {
+        let url = "https://github.com/org/project/pull/43";
+        let mut item = json!({
+            "type":"commandExecution", "status":"completed", "exitCode":0,
+            "command":"/bin/zsh -lc 'gh pr create --title PRIVATE --body PRIVATE'",
+            "aggregatedOutput":format!("{url}\n")
+        });
+        let activity = ToolActivity::codex("commandExecution", &item);
+        assert_eq!(activity.text(), "Command · exit 0");
+        let rendered = format!("{activity:?}");
+        assert!(!rendered.contains("PRIVATE") && !rendered.contains(url));
+        assert_eq!(activity.created_pull.unwrap().url(), url);
+        item["status"] = json!("failed");
+        assert!(
+            ToolActivity::codex("commandExecution", &item)
+                .created_pull
+                .is_none()
+        );
+        item["status"] = json!("completed");
+        item["exitCode"] = json!(1);
+        assert!(
+            ToolActivity::codex("commandExecution", &item)
+                .created_pull
+                .is_none()
+        );
+        item["exitCode"] = json!(0);
+        item["command"] = json!("cat PRIVATE");
+        assert!(
+            ToolActivity::codex("commandExecution", &item)
+                .created_pull
+                .is_none()
+        );
+
+        let mut item = json!({
+            "status":"completed", "server":"github", "tool":"create_pull_request",
+            "arguments":{"title":"PRIVATE"}, "result":{"structuredContent":{"html_url":url,"body":"PRIVATE"}}
+        });
+        let activity = ToolActivity::codex("mcpToolCall", &item);
+        assert_eq!(activity.text(), "Integration tool");
+        assert!(!format!("{activity:?}").contains("PRIVATE"));
+        assert_eq!(activity.created_pull.unwrap().url(), url);
+        item["result"]["isError"] = json!(true);
+        assert!(
+            ToolActivity::codex("mcpToolCall", &item)
+                .created_pull
+                .is_none()
+        );
     }
 
     #[test]

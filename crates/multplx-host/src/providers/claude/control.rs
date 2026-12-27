@@ -491,9 +491,22 @@ impl Adapter {
             {
                 return Err(Error::Policy);
             }
+            use crate::pull_requests::CreatedPull;
+            let created = if block["is_error"] != false {
+                None
+            } else if tool.name == "Bash"
+                && tool.input["command"]
+                    .as_str()
+                    .is_some_and(CreatedPull::gh_create)
+            {
+                CreatedPull::command(&block["content"])
+            } else {
+                CreatedPull::integration(&tool.name, &block["content"])
+            };
             out.push(event(Event::Tool {
                 id: id.into(),
                 activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool())
+                    .with_created_pull(created)
                     .with_integration(self.native.integration(&tool.name)),
                 name: tool.name,
                 active: false,

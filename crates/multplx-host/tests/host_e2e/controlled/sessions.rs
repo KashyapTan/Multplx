@@ -146,6 +146,39 @@ fn hidden_queue_runs_once_and_held_edit_remains_with_its_original_thread() {
     assert_eq!(lab.inputs().len(), 4);
 }
 
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn session_pulls_capture_only_a_successful_creation_before_any_assistant_reply() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    host.queue("fixture-pr-created");
+    let first = host.until(|s| s["session_pull_request_count"] == 1);
+    let rows = json!([{"url":"https://github.com/team/project/pull/43", "conversation_id":"main"}]);
+    assert_eq!(first["session_pull_requests"], rows);
+    let transcript = &agent(&first, "main")["messages"];
+    assert!(
+        transcript
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["role"] != "assistant")
+    );
+    assert!(!transcript.to_string().contains("github.com"));
+    assert!(!first.to_string().contains("PRIVATE"));
+    let next = create(&mut host, &first);
+    assert!(next["session_pull_requests"].is_null());
+    lab.mark("finish-wait");
+    select(&mut host, &first);
+    assert_eq!(host.idle()["session_pull_requests"], rows);
+    host.quit();
+    lab.no_children();
+    let mut host = lab.launch();
+    let restored = host.read("hello");
+    assert_eq!(restored["session_pull_requests"], rows);
+    assert!(!restored.to_string().contains("PRIVATE"));
+    host.quit();
+}
+
 fn assert_one_worker(host: &mut Host, snapshot: &Value) {
     let response = host.ask(json!({"op":"settings","target":main_target(snapshot),
         "action":{"kind":"concurrency"}}));

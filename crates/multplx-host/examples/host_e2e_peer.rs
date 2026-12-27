@@ -841,6 +841,30 @@ impl Peer {
                     "availableDecisions":["accept",negative]}})
                 );
             }
+            "fixture-pr-created" => {
+                // Simulated provider frames only. Never run a command or call GitHub.
+                for (id, command, exit, number) in [
+                    ("read", "cat PRIVATE", 0, 41),
+                    ("failed", "gh pr create --body PRIVATE", 1, 42),
+                    ("success", "/bin/zsh -lc 'gh pr create --fill'", 0, 43),
+                ] {
+                    let mut item = json!({"id":id,"type":"commandExecution","status":"inProgress","command":command});
+                    notify(
+                        "item/started",
+                        json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+                    );
+                    item["status"] = json!(if exit == 0 { "completed" } else { "failed" });
+                    item["exitCode"] = json!(exit);
+                    item["aggregatedOutput"] =
+                        json!(format!("https://github.com/Team/Project/pull/{number}\n"));
+                    notify(
+                        "item/completed",
+                        json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+                    );
+                }
+                // Let the test inspect discovery before a final answer exists.
+                self.waiting = Some("finish-wait");
+            }
             "suggestion fixture" | "Measure suggestions." => self.offer_sample(p),
             _ if self.controls.join("prompt-suggestions").exists() => self.offer_sample(p),
             _ => self.finish("completed"),

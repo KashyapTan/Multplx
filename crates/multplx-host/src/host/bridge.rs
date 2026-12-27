@@ -464,6 +464,13 @@ impl Host {
             && value["isError"] == false
         {
             let mut state = self.store.state().clone();
+            if let Some(pull) = crate::pull_requests::CreatedPull::integration(&source.tool, value)
+            {
+                state
+                    .chat(&job.target)?
+                    .created_pulls
+                    .insert(pull.url(), now());
+            }
             let account = self.runs[&job.target.execution_id].seen_account.as_deref();
             state.observe_integration(
                 &job.target,

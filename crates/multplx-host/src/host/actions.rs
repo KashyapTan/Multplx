@@ -400,6 +400,7 @@ impl State {
                     agent,
                     pending_handoff: None,
                     handoff: None,
+                    created_pulls: Default::default(),
                     usage_cache: None,
                     session_defaults: None,
                     follow_up: None,

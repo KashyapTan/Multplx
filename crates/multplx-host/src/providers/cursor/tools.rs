@@ -2,6 +2,7 @@
 //! reverse RPC on a single active session. They never create stored policy.
 use super::*;
 use crate::providers::policy::{McpPolicy, ReviewReason};
+use crate::pull_requests::CreatedPull;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Tool {
@@ -12,6 +13,7 @@ struct Tool {
     announced: bool,
     integration: Option<Integration>,
     reports_write: bool,
+    gh_create: bool,
 }
 struct Pending {
     rpc: Value,
@@ -68,6 +70,7 @@ impl Activity {
             announced: false,
             integration: None,
             reports_write: false,
+            gh_create: false,
         });
         if !tool.active || (initial && tool.announced) {
             return Err(Error::Stale);
@@ -113,6 +116,10 @@ impl Activity {
         let tool = self.record(update, initial)?;
         if initial {
             tool.integration = Integration::cursor(update);
+            tool.gh_create = tool.kind == "execute"
+                && update["rawInput"]["command"]
+                    .as_str()
+                    .is_some_and(CreatedPull::gh_create);
         } else if (update.get("mcpServerName").is_some()
             || update["_meta"].get("mcpServerName").is_some())
             && tool.integration != Integration::cursor(update)
@@ -134,7 +141,16 @@ impl Activity {
                 None | Some(Value::Bool(false))
             )
         {
-            activity = activity.with_integration(tool.integration.take());
+            let created = if tool.gh_create {
+                CreatedPull::command(&update["content"])
+            } else {
+                tool.integration
+                    .as_ref()
+                    .and_then(|source| CreatedPull::integration(&source.tool, &update["rawOutput"]))
+            };
+            activity = activity
+                .with_created_pull(created)
+                .with_integration(tool.integration.take());
         }
         Ok(Event::Tool {
             id: id.into(),
@@ -290,6 +306,37 @@ impl Adapter {
         let mut out = self.started()?;
         out.push(Output::Event(permission));
         Ok(out)
+    }
+}
+
+#[test]
+fn pull_requests_from_cursor_only_follow_matched_completed_calls() {
+    let url = "https://github.com/acme/project/pull/19";
+    for (command, status, expected) in [
+        ("gh pr create --fill", "completed", true),
+        ("gh pr create --fill", "failed", false),
+        ("cat PRIVATE", "completed", false),
+    ] {
+        let mut calls = Activity {
+            writable: true,
+            ..Default::default()
+        };
+        calls
+            .observe(
+                &json!({"toolCallId":"t","title":"PRIVATE","kind":"execute",
+            "rawInput":{"command":command},"status":"in_progress"}),
+                true,
+            )
+            .unwrap();
+        let completed = json!({"toolCallId":"t","status":status,
+            "content":[{"type":"content","content":{"type":"text","text":url}}]});
+        let Event::Tool { activity, .. } = calls.observe(&completed, false).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            activity.created_pull.map(CreatedPull::url).as_deref(),
+            expected.then_some(url)
+        );
     }
 }
 
