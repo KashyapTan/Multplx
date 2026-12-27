@@ -50,9 +50,8 @@ struct FilePreviewReceipt: NSViewRepresentable {
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
         view.setAccessibilityIdentifier("file-preview-receipt-text")
-        let click = NSClickGestureRecognizer(target: view, action: #selector(ReceiptText.follow(_:)))
+        let click = ReceiptClick(target: nil, action: nil)
         click.delaysPrimaryMouseButtonEvents = true
-        click.delegate = view
         view.addGestureRecognizer(click)
         return view
     }
@@ -73,7 +72,43 @@ struct FilePreviewReceipt: NSViewRepresentable {
         return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
     }
 
-    final class ReceiptText: NSTextView, NSGestureRecognizerDelegate {
+    // Observe the actual press and release. NSTextView has its own click
+    // recognizers which can supersede an NSClickGestureRecognizer after a drag.
+    private final class ReceiptClick: NSGestureRecognizer {
+        private var pressed: Int?
+
+        override func canBePrevented(by other: NSGestureRecognizer) -> Bool { false }
+
+        override func mouseDown(with event: NSEvent) {
+            super.mouseDown(with: event)
+            pressed = event.clickCount == 1 ? (view as? ReceiptText)?.link(at: event) : nil
+            if pressed == nil { state = .failed }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            super.mouseDragged(with: event)
+            // Release the original events to native text selection.
+            pressed = nil
+            state = .failed
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            super.mouseUp(with: event)
+            guard let pressed, let text = view as? ReceiptText, text.link(at: event) == pressed else {
+                state = .failed
+                return
+            }
+            state = .ended
+            text.activate?(pressed)
+        }
+
+        override func reset() {
+            super.reset()
+            pressed = nil
+        }
+    }
+
+    final class ReceiptText: NSTextView {
         var activate: ((Int) -> Void)?
         private var ranges = [NSRange]()
 
@@ -92,24 +127,12 @@ struct FilePreviewReceipt: NSViewRepresentable {
             textStorage?.setAttributedString(contents)
         }
 
-        // Leave ordinary selection, modifier clicks and drags to NSTextView.
-        func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
-                               shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
-            guard event.type == .leftMouseDown, event.clickCount == 1,
-                  event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty else { return false }
-            return link(at: convert(event.locationInWindow, from: nil)) != nil
-        }
-
-        // NSTextView has its own recognizers even in a read-only view.
-        func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: NSGestureRecognizer) -> Bool { true }
-
-        @objc func follow(_ click: NSClickGestureRecognizer) {
-            if let index = link(at: click.location(in: self)) { activate?(index) }
-        }
-
-        private func link(at point: CGPoint) -> Int? {
-            guard let layout = layoutManager, let container = textContainer else { return nil }
+        fileprivate func link(at event: NSEvent) -> Int? {
+            guard event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
+                  let window, event.window === window, !isHiddenOrHasHiddenAncestor,
+                  let layout = layoutManager, let container = textContainer else { return nil }
+            let point = convert(event.locationInWindow, from: nil)
+            guard visibleRect.contains(point) else { return nil }
             let position = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
             let glyph = layout.glyphIndex(for: position, in: container)
             // AppKit also returns the nearest glyph for blank line endings.

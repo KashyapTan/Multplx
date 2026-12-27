@@ -142,11 +142,14 @@ final class HostedView<Content: View> {
     }
 
     /// Message observers need AppKit's normal local-event path, including drag cancellation.
-    func clickMessage(_ point: CGPoint, draggingTo destination: CGPoint? = nil) throws {
-        try click(point, draggingTo: destination, pointerOnly: true, dispatch: NSApplication.shared.sendEvent)
+    func clickMessage(_ point: CGPoint, draggingTo destination: CGPoint? = nil,
+                      releasingAt release: CGPoint? = nil) throws {
+        try click(point, draggingTo: destination, releasingAt: release,
+                  pointerOnly: true, dispatch: NSApplication.shared.sendEvent)
     }
 
-    private func click(_ point: CGPoint, draggingTo destination: CGPoint?, pointerOnly: Bool = false,
+    private func click(_ point: CGPoint, draggingTo destination: CGPoint?, releasingAt release: CGPoint? = nil,
+                       pointerOnly: Bool = false,
                        dispatch: (NSEvent) -> Void) throws {
         host.layoutSubtreeIfNeeded()
         func mouse(_ type: NSEvent.EventType, at location: CGPoint) throws -> NSEvent {
@@ -161,7 +164,8 @@ final class HostedView<Content: View> {
         }
         try window.sendClick(down: mouse(.leftMouseDown, at: point),
                              drag: destination.map { try mouse(.leftMouseDragged, at: $0) },
-                             up: mouse(.leftMouseUp, at: destination ?? point), pointerOnly: pointerOnly, dispatch: dispatch)
+                             up: mouse(.leftMouseUp, at: release ?? destination ?? point),
+                             pointerOnly: pointerOnly, dispatch: dispatch)
     }
 
     /// SwiftUI can commit an event on the next run loop turn or after an animation.

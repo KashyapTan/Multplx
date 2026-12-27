@@ -223,6 +223,7 @@ struct FilePreviewViewerTests {
             ✅ [Overview](file:///tmp/First/Notes.txt)
             Report [Other](sandbox:/tmp/Second/Notes.txt)
             Again [Repeat](file:///tmp/First/Notes.txt)
+            [Left](file:///tmp/First/Notes.txt)[Right](sandbox:/tmp/Second/Notes.txt)
             """)
             #expect(receipt.actions.count == 2)
             let view = HostedView(receipt.filePreviewLinks(for: AgentFixture.target("leaf"))
@@ -232,13 +233,17 @@ struct FilePreviewViewerTests {
             let text = try #require(view.views(NSTextView.self).first)
             let layout = try #require(text.layoutManager)
             let container = try #require(text.textContainer)
-            @MainActor func point(_ label: String) throws -> CGPoint {
-                let range = (text.string as NSString).range(of: label)
-                try #require(range.location != NSNotFound)
+            @MainActor func point(_ label: String, fromLeft offset: CGFloat? = nil,
+                                  selectedOnly: Bool = false) throws -> CGPoint {
+                let labelRange = (text.string as NSString).range(of: label)
+                try #require(labelRange.location != NSNotFound)
+                let range = selectedOnly ? NSIntersectionRange(labelRange, text.selectedRange()) : labelRange
+                try #require(range.length > 0)
                 let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
                 let origin = text.textContainerOrigin
-                return text.convert(CGPoint(x: rect.midX + origin.x, y: rect.midY + origin.y), to: view.host)
+                let x = offset.map { rect.minX + $0 } ?? rect.midX
+                return text.convert(CGPoint(x: x + origin.x, y: rect.midY + origin.y), to: view.host)
             }
 
             try #require(view.window.makeFirstResponder(text))
@@ -257,9 +262,31 @@ struct FilePreviewViewerTests {
             try view.clickMessage(start, draggingTo: end)
             try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
             #expect(!previews.isPresented)
+
+            // A click on selected text can move slightly without becoming a drag.
+            let press = try point("Other", selectedOnly: true)
+            try view.clickMessage(press, releasingAt: CGPoint(x: press.x + 1, y: press.y))
+            try await view.wait(for: "selected receipt link") { previews.current != nil }
+            #expect(previews.current?.request.path == "/tmp/Second/Notes.txt")
+            previews.close()
             text.setSelectedRange(.init(location: 0, length: 0))
-            for (label, folder) in [("Other", "Second"), ("Repeat", "First"), ("Overview", "First")] {
-                try view.clickMessage(try point(label))
+
+            // Moving even a point across consecutive links must never follow the other one.
+            let left = try point("Right", fromLeft: -1)
+            let right = try point("Right", fromLeft: 1)
+            try view.clickMessage(left, releasingAt: right)
+            #expect(!previews.isPresented, "Changing links between press and release must cancel the click")
+            try view.clickMessage(start, draggingTo: CGPoint(x: start.x + 1, y: start.y))
+            #expect(!previews.isPresented, "A small drag within a link must still count as a drag")
+
+            for (label, position, folder) in [
+                ("Other", try point("Other"), "Second"),
+                ("Repeat", try point("Repeat"), "First"),
+                ("Overview", start, "First"),
+                ("Left", left, "First"),
+                ("Right", right, "Second")
+            ] {
+                try view.clickMessage(position)
                 try await view.wait(for: "receipt file opened for \(label)") { previews.current != nil }
                 #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt")
                 previews.close()
