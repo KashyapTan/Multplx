@@ -1,5 +1,16 @@
 import Foundation
 
+struct NativeUsage: Codable, Equatable, Sendable {
+    let inputTokens, outputTokens: UInt64
+    enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens", outputTokens = "output_tokens"
+    }
+}
+
+struct NativeCompaction: Codable, Equatable, Sendable {
+    let id, status, message: String
+}
+
 /// One provider observation bound to the containing agent's session and execution.
 struct NativeContextWindow: Codable, Equatable, Sendable {
     let usedTokens, capacityTokens: UInt64

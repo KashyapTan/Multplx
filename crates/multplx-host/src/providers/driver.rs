@@ -209,6 +209,7 @@ enum Phase {
     Login,
     Ready,
     Submitted,
+    Compacting,
     Active,
     Interrupting,
     Terminal,
@@ -288,6 +289,14 @@ impl Session {
                 self.phase = Phase::Login
             }
             Input::CancelLogin if self.phase == Phase::Login => self.phase = Phase::Opening,
+            Input::Compact { session }
+                if self.phase == Phase::Ready
+                    && !self.config.verify_checkpoint
+                    && self.config.resume.as_ref() == Some(session)
+                    && self.session.as_ref() == Some(session) =>
+            {
+                self.phase = Phase::Compacting;
+            }
             Input::Start { id: message, text }
             | Input::StartAttached {
                 id: message, text, ..
@@ -411,7 +420,10 @@ impl Session {
                 account,
                 observed_at_ms,
                 ..
-            } if opening
+            } if (opening
+                || running
+                    && self.config.provider == "codex"
+                    && self.config.existing_codex.is_some())
                 && !self.config.logout
                 && *observed_at_ms > 0
                 && self.account.as_ref() == Some(account) => {}
@@ -539,6 +551,11 @@ impl Session {
                 self.session = Some(session.clone());
                 self.phase = Phase::Ready;
             }
+            Event::Compacted { session }
+                if self.phase == Phase::Compacting && self.session.as_ref() == Some(session) =>
+            {
+                self.phase = Phase::Terminal;
+            }
             Event::Started { turn } if self.phase == Phase::Submitted && id(turn) => {
                 self.turn = Some(turn.clone());
                 self.phase = Phase::Active;
@@ -580,7 +597,8 @@ impl Session {
             Event::Steer {
                 id: message, turn, ..
             } if running && id(message) && self.turn.as_ref() == Some(turn) => {}
-            Event::Usage { .. } | Event::ContextWindow(_) if running => {}
+            Event::Usage { .. } | Event::ContextWindow(_)
+                if running || self.phase == Phase::Compacting => {}
             Event::Progress(_) if self.phase != Phase::Terminal => {}
             Event::CommandRefused(_) if running && self.config.provider == "codex" => {}
             Event::Ended { turn, .. } if running && self.turn.as_ref() == Some(turn) => {
@@ -691,6 +709,14 @@ impl Driver {
 
     pub fn input(&mut self, input: Input) -> Result<Vec<Event>, Error> {
         self.state.request(&input)?;
+        if matches!(input, Input::Compact { .. }) {
+            let config = &self.state.config;
+            if config.provider == "codex" && config.existing_codex.is_none() {
+                super::personal::check_private(config)?;
+            } else {
+                super::Registry::check_cli_launch(config)?;
+            }
+        }
         if let Input::Steer { id, turn, .. } = &input {
             // Recheck the same pinned profile as the initial input, before
             // changing adapter state. Refusal leaves the current turn intact.
@@ -723,7 +749,9 @@ impl Driver {
                 }
             }
             if self.state.phase == Phase::Opening
-                && (self.state.config.discovery || !self.state.config.mcp_servers.is_empty())
+                && (self.state.config.discovery
+                    || self.state.config.provider == "codex" && self.state.config.usage_only
+                    || !self.state.config.mcp_servers.is_empty())
             {
                 let outputs = self.adapter.discovery_tick(std::time::Instant::now());
                 if !outputs.is_empty() {

@@ -5,6 +5,20 @@ struct LibraryMenus: View {
     var item: LibraryItem?
     let update: (LibraryAudience) -> Void
 
+    // Bulk review checks only choices common to every selected tool.
+    // Selecting a partial choice adds it to all, preserving the other choices.
+    static func options(_ keys: [String], all: String, id: String, selected: Set<String>, providers: Bool,
+                        change: @escaping (String?, Bool) -> Void) -> [AstraMenuItem] {
+        let reset = AstraMenuItem(all, id: id + "-all") { change(nil, true) }
+        return [reset, .separator] + keys.map { key in
+            let checked = selected.contains(key)
+            return AstraMenuItem(LibraryAudience.label(key), product: providers ? ProviderProduct(source: key) : nil,
+                                 selected: checked, id: id + "-" + key) {
+                change(key, !checked)
+            }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 14) {
             choices("Destinations", options: item?.compatible ?? LibraryAudience.providers,
@@ -17,28 +31,21 @@ struct LibraryMenus: View {
                          path: WritableKeyPath<LibraryAudience, Set<String>>) -> some View {
         let selected = audience[keyPath: path].intersection(options)
         let label = selected.count == options.count ? title : "\(title) · \(selected.count)"
-        return Menu(label) {
-            Button(all) {
-                var value = audience
+        let id = "library-" + title.lowercased() + (item.map { "-" + $0.name } ?? "")
+        let items = Self.options(options, all: all, id: id, selected: selected, providers: path == \.destinations) {
+            key, checked in
+            var value = audience
+            if let key {
+                if checked { value[keyPath: path].insert(key) } else { value[keyPath: path].remove(key) }
+            } else {
                 value[keyPath: path] = Set(options)
-                update(value)
             }
-            Divider()
-            ForEach(options, id: \.self) { key in
-                Toggle(isOn: Binding(get: { selected.contains(key) }, set: { on in
-                    var value = audience
-                    if on { value[keyPath: path].insert(key) } else { value[keyPath: path].remove(key) }
-                    update(value)
-                })) {
-                    ProviderMenuLabel(title: LibraryAudience.label(key),
-                                      product: path == \.destinations ? ProviderProduct(source: key) : nil)
-                }
-            }
+            update(value)
         }
-        .font(SettingsLayout.secondaryFont)
-        .menuStyle(.borderlessButton).fixedSize()
-        .accessibilityIdentifier("library-" + title.lowercased() + (item.map { "-" + $0.name } ?? ""))
-        .help(LibraryAudience.names(options.filter(selected.contains)))
+        return AstraMenu(label, style: .plain, items: items)
+            .fixedSize()
+            .accessibilityIdentifier(id)
+            .help(LibraryAudience.names(options.filter(selected.contains)))
     }
 }
 

@@ -55,6 +55,75 @@ import Testing
         #expect(empty.first == nil && empty.last == nil)
     }
 
+    @Test func alignedPlotsUseSeparateScalesAndKeepTinyReadingsDistinct() throws {
+        var app = PerformanceWidgetHistory()
+        app.record(sample(1, 0, memory: 1_250_000_000))
+        #expect(app.reading(.cpu) == "…")
+        #expect(app.reading(.memory) == 1.25.formatted(.number) + " GB")
+        #expect(PerformanceWidgetHistory().reading(.memory) == "—")
+        app.record(sample(4, 4_500_000_000, memory: 1_100_000_000))
+        var runtime = PerformanceWidgetHistory()
+        runtime.record(sample(2, 10))
+        runtime.record(sample(5, 11))
+        #expect(runtime.reading(.cpu) == "<" + 0.1.formatted(.number) + "%")
+        #expect(runtime.reading(.memory, compact: true) == "12MB")
+
+        let cpu = PerformanceWidgetGraph.Plot(app: app, runtime: runtime, metric: .cpu)
+        let memory = PerformanceWidgetGraph.Plot(app: app, runtime: runtime, metric: .memory)
+        #expect(cpu.first == memory.first && cpu.last == memory.last)
+        #expect(cpu.maximum == 150 && cpu.ceiling == 200)
+        #expect(memory.maximum == 1_250_000_000 && memory.ceiling == 2_000_000_000)
+        // The first CPU rate belongs at t=4 on the same [1,5] axis as memory.
+        let entry = try #require(cpu.app.first)
+        #expect(cpu.position(entry, size: CGSize(width: 120, height: 40)) == CGPoint(x: 90, y: 10))
+    }
+
+    @Test func simultaneousReadingsFitEveryRailAndTextScale() {
+        for width in stride(from: CGFloat(82), through: 482, by: 4) {
+            for height in stride(from: CGFloat(52), through: 384, by: 4) {
+                for preferred in [CGFloat(14), 28] {
+                    let layout = PerformanceWidgetLayout(size: CGSize(width: width, height: height), preferred: preferred)
+                    let total = layout.row + 2 * (layout.row + layout.gap + layout.chartHeight)
+                        + (layout.timeAxis ? layout.row + layout.gap : 0)
+                    guard total <= height, layout.columnWidth >= 28, layout.row >= 13,
+                          abs(layout.titleWidth + 2 * (layout.columnWidth + layout.spacing) - width) < 0.01 else {
+                        Issue.record("Compressed reading at \(width) × \(height)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func processKeysExplainBothVisibleMetricsWithoutASelector() async throws {
+        var app = PerformanceWidgetHistory()
+        app.record(sample(1, 0))
+        app.record(sample(4, 4_500_000_000))
+        var runtime = PerformanceWidgetHistory()
+        runtime.record(sample(1, 0, memory: 30_000_000))
+        runtime.record(sample(4, 300_000_000, memory: 36_000_000))
+        for size in [CGSize(width: 82, height: 52), CGSize(width: 248, height: 152), CGSize(width: 610, height: 420)] {
+            let content = PerformanceWidgetContent(size: size, app: app, runtime: runtime, thermal: .nominal)
+            let view = HostedView(content.environment(\.accessibilityEnabled, true),
+                                  width: size.width, height: size.height)
+            defer { view.close() }
+            try await view.wait(for: "CPU and memory together") {
+                let elements = view.widgetElements()
+                return elements.contains { $0.label == "CPU" && $0.value.contains("150%") && $0.value.contains("10%") }
+                    && elements.contains { $0.label == "Memory" && $0.value.contains("12 MB") && $0.value.contains("36 MB") }
+            }
+            let elements = view.widgetElements()
+            // macOS drops the reading if the grouped row has no AX role.
+            #expect(elements.contains { $0.id == "widget-performance-cpu" && $0.role == .staticText })
+            #expect(elements.contains { $0.id == "widget-performance-memory" && $0.role == .staticText })
+            #expect(elements.contains { $0.help.contains("coordinates agents") })
+            #expect(elements.contains { $0.help.contains("Mac app") })
+            #expect(!elements.contains { $0.id == "widget-performance-metric" })
+            #expect(view.views(NSSegmentedControl.self).isEmpty)
+            #expect(view.views(NSPopUpButton.self).isEmpty)
+        }
+    }
+
     @Test func offInactiveCollapsedAndCancellation() async {
         typealias Sampling = PerformanceWidgetSampling
         var calls = 0

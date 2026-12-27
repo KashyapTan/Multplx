@@ -9,6 +9,7 @@ import HostBridge
     let home: URL
     let toolDiscovery = LibraryDiscovery()
     let graphVisibility = AgentGraphVisibility()
+    let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
     private(set) var snapshot: NativeHostSnapshot? {
@@ -404,6 +405,7 @@ import HostBridge
         let publish = restored || !verifying.isEmpty || snapshot?.sameContent(as: current) != true
         if publish {
             conversationRecovery.observe(current, replacing: snapshot)
+            compactions.reconcile(current, verified: verifying)
             self.snapshot = current
         }
         lastObservation = Date(timeIntervalSince1970: Double(current.observedAtMs) / 1000)
@@ -498,6 +500,14 @@ import HostBridge
         try await dispatch(operation, payload, id: id, decodeInBackground: decodeInBackground, stopping: nil)
     }
 
+    /// A snapshot already in flight cannot rule out intake of a lost write.
+    /// After a disconnect the next successful hello performs the same check.
+    func verifyAfterLoss(_ id: String) {
+        guard !verifying.contains(id), pendingChecks.insert(id).inserted else { return }
+        needsProjection = true
+        if connected { Task { await refresh() } }
+    }
+
     private func dispatch<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
         _ operation: String, _ payload: Payload, id: String,
         decodeInBackground: Bool, stopping: NativeTarget?
@@ -564,13 +574,7 @@ import HostBridge
             if failure == .unresolved || failure.code == "overloaded" { throw failure }
             if failure.operationOnly && !shutdown {
                 let policy = operationPolicy(data)
-                if !policy.readOnly {
-                    // Request a read that starts after the loss. A snapshot
-                    // already in flight can't reconcile this mutation.
-                    pendingChecks.insert(id)
-                    needsProjection = true
-                    Task { await refresh() }
-                }
+                if !policy.readOnly { verifyAfterLoss(id) }
                 throw HostDiagnostic.timeout(policy)
             }
             invalidate(failure)

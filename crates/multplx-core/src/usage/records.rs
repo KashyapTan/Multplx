@@ -1,13 +1,32 @@
 use super::{Event, Limit, Scan, Tokens};
 use csv::StringRecord;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+mod claude;
+mod codex;
+#[cfg(test)]
+mod tests;
+
+pub(super) use codex::Session;
+
+// Scan-local only. The ingest budget covers this state as well as emitted events.
 #[derive(Default)]
-pub(super) struct Session {
-    model: String,
-    id: Option<String>,
-    cumulative: Option<(u64, Tokens)>,
+pub(super) struct RecordState {
+    before_window: HashSet<String>,
+    streams: HashMap<String, claude::Stream>,
+    codex_sources: HashMap<String, codex::Source>,
+    codex_models: HashMap<String, codex::Model>,
+}
+
+impl RecordState {
+    pub(super) fn len(&self) -> usize {
+        // Cap each secondary index just like events and cumulative counters.
+        (self.before_window.len() + self.streams.len())
+            .max(self.codex_sources.len())
+            .max(self.codex_models.len())
+    }
 }
 
 fn timestamp(value: &str) -> Option<OffsetDateTime> {
@@ -45,15 +64,16 @@ impl Session {
         let kind = row["type"].as_str()?;
         let p = &row["payload"];
         if scan.id == "codex" && kind == "session_meta" {
-            self.id = short(&p["id"]).map(str::to_owned);
+            self.identify(&row);
             return Some(());
         }
         if scan.id == "codex" && kind == "turn_context" {
-            self.model = short(&p["model"]).unwrap_or_default().to_owned();
+            self.turn(p);
             return Some(());
         }
         let msg = &row["message"];
         match (scan.id, kind) {
+            ("codex", "token_usage_record") => {}
             ("codex", "event_msg") if p["type"] == "token_count" => {}
             ("codex", "response_item")
                 if matches!(
@@ -75,129 +95,36 @@ impl Session {
         if at > scan.now {
             return Some(());
         }
-        if scan.id == "codex" && kind == "event_msg" {
-            if at >= scan.start {
-                scan.snapshot(at, &p["rate_limits"]);
-            }
-            let info = &p["info"];
-            if info.is_null() {
-                return Some(());
-            }
-            self.codex(scan, at, info)
-        } else if at < scan.start {
-            Some(())
-        } else if scan.id == "codex" {
-            scan.tool(at, short(&p["call_id"]).or_else(|| short(&p["id"]))?);
-            Some(())
-        } else if scan.id == "claude" {
-            scan.claude(at, msg)
-        } else {
-            scan.pi(at, &row, if kind == "message" { msg } else { &row })
-        }
-    }
-
-    fn codex(&mut self, scan: &mut Scan, at: OffsetDateTime, info: &Value) -> Option<()> {
-        let total = &info["total_token_usage"];
-        let last = &info["last_token_usage"];
-        let previous = self.cumulative;
-        let mut serial = 0;
-        if total.is_object() {
-            let current = Tokens::codex(total)?;
-            serial = total["total_tokens"]
-                .as_u64()
-                .unwrap_or_else(|| current.total());
-            // Codex re-emits the latest usage when only the rate limit changes.
-            if previous.is_some_and(|(n, _)| n == serial) {
-                return Some(());
-            }
-            self.cumulative = Some((serial, current));
-        }
-        if at < scan.start {
-            if let Some(id) = &self.id
-                && serial > 0
-            {
-                let key = scan.codex_counters.entry((id.clone(), serial)).or_default();
-                scan.events.remove(key);
-                key.clear();
-            }
-            return Some(());
-        }
-        let tokens = if last.is_object() {
-            Tokens::codex(last)?
-        } else {
-            // Only compute a delta with a known baseline. A resumed thread's
-            // first total might represent days of unrelated historical usage.
-            let (_, before) = previous?;
-            let (_, after) = self.cumulative.filter(|_| total.is_object())?;
-            Tokens {
-                input: after.input.checked_sub(before.input)?,
-                output: after.output.checked_sub(before.output)?,
-                read: after.read.checked_sub(before.read)?,
-                write: after.write.checked_sub(before.write)?,
-            }
-        };
-        if tokens.total() == 0 && last["total_tokens"].as_u64().unwrap_or_default() > 0 {
-            // Synthetic context-size updates have no billable breakdown.
-            return Some(());
-        }
-        let key = format!(
-            "{}:{serial}:{}:{}:{}:{}",
-            at.unix_timestamp_nanos(),
-            tokens.input,
-            tokens.output,
-            tokens.read,
-            tokens.write
-        );
-        // A resumed rollout can repeat a snapshot with a newer timestamp.
-        // Attribute it to the earliest observation regardless of traversal order.
-        if let Some(id) = &self.id
-            && serial > 0
-        {
-            let previous = scan
-                .codex_counters
-                .entry((id.clone(), serial))
-                .or_insert_with(|| key.clone());
-            if previous.is_empty() {
-                return Some(());
-            }
-            if let Some(event) = scan.events.get(previous) {
-                if event.at <= at {
-                    return Some(());
+        match (scan.id, kind) {
+            ("codex", "token_usage_record") => self.request(scan, at, p),
+            ("codex", "event_msg") => self.snapshot(scan, at, p),
+            ("claude", _) => scan.claude(at, &row),
+            _ if at < scan.start => Some(()),
+            ("codex", _) => {
+                if !self.copied(at) {
+                    scan.tool(at, short(&p["call_id"]).or_else(|| short(&p["id"]))?);
                 }
-                scan.events.remove(previous);
-                previous.clone_from(&key);
+                Some(())
             }
+            _ => scan.pi(at, &row, if kind == "message" { msg } else { &row }),
         }
-        scan.events.entry(key).or_insert(Event {
-            at,
-            tokens,
-            // Missing counters and synthetic updates do not establish zero.
-            has_tokens: tokens.total() > 0
-                || measured_zero(last, "input_tokens", "output_tokens", "total_tokens"),
-            estimated: tokens.estimate(&self.model, 0),
-            reported: None,
-            tools: 0,
-        });
-        Some(())
-    }
-}
-
-impl Tokens {
-    fn codex(value: &Value) -> Option<Self> {
-        let read = count(&value["cached_input_tokens"])?;
-        let write = count(&value["cache_write_input_tokens"])?;
-        // Cache hits and reasoning are already in the input and output totals.
-        let input = count(&value["input_tokens"])?.checked_sub(read + write)?;
-        Some(Self {
-            input,
-            output: count(&value["output_tokens"])?,
-            read,
-            write,
-        })
     }
 }
 
 impl Scan {
+    // A copied response may appear with a newer timestamp. Process files in
+    // either order without moving an old request into the report window.
+    fn in_window(&mut self, key: &str, at: OffsetDateTime) -> bool {
+        if at < self.start {
+            self.events.remove(key);
+            self.records.streams.remove(key);
+            self.records.codex_models.remove(key);
+            self.records.before_window.insert(key.to_owned());
+            return false;
+        }
+        !self.records.before_window.contains(key)
+    }
+
     pub(super) fn recent_limit(&mut self, line: &[u8]) {
         if let Ok(row) = serde_json::from_slice::<Value>(line)
             && row["type"] == "event_msg"
@@ -211,7 +138,10 @@ impl Scan {
     }
 
     fn snapshot(&mut self, at: OffsetDateTime, v: &Value) {
-        if !v.is_object()
+        // A shared CLI profile cannot establish account limits or even a
+        // device activity date from a quota-only update.
+        if self.workspace.is_some()
+            || !v.is_object()
             || !(v["limit_id"].is_null() || v["limit_id"] == "codex")
             || self.latest_limit.is_some_and(|old| old > at)
         {
@@ -254,6 +184,7 @@ impl Scan {
 
     fn tool(&mut self, at: OffsetDateTime, id: &str) {
         self.events.entry(format!("tool:{id}")).or_insert(Event {
+            workspace: None,
             at,
             tools: 1,
             has_tokens: false,
@@ -261,47 +192,6 @@ impl Scan {
             estimated: None,
             reported: None,
         });
-    }
-
-    fn claude(&mut self, at: OffsetDateTime, msg: &Value) -> Option<()> {
-        for block in msg["content"].as_array().into_iter().flatten() {
-            if matches!(block["type"].as_str(), Some("tool_use" | "server_tool_use")) {
-                self.tool(at, short(&block["id"])?);
-            }
-        }
-        let u = &msg["usage"];
-        if !u.is_object() {
-            return Some(());
-        }
-        let tokens = Tokens {
-            input: count(&u["input_tokens"])?,
-            output: count(&u["output_tokens"])?,
-            read: count(&u["cache_read_input_tokens"])?,
-            write: count(&u["cache_creation_input_tokens"])?,
-        };
-        let long = count(&u["cache_creation"]["ephemeral_1h_input_tokens"])?;
-        let key = format!("assistant:{}", short(&msg["id"])?);
-        // Streamed content blocks share one assistant message and usage.
-        // Keep the fullest snapshot even if copied files arrive out of order.
-        if self
-            .events
-            .get(&key)
-            .is_none_or(|e| tokens.total() > e.tokens.total())
-        {
-            self.events.insert(
-                key,
-                Event {
-                    at,
-                    tokens,
-                    has_tokens: tokens.total() > 0
-                        || measured_zero(u, "input_tokens", "output_tokens", "total_tokens"),
-                    estimated: tokens.estimate(short(&msg["model"]).unwrap_or_default(), long),
-                    reported: None,
-                    tools: 0,
-                },
-            );
-        }
-        Some(())
     }
 
     fn pi(&mut self, at: OffsetDateTime, row: &Value, msg: &Value) -> Option<()> {
@@ -324,11 +214,12 @@ impl Scan {
             .count() as u64;
         let key = format!("{}:{}", at.unix_timestamp_nanos(), short(&row["id"])?);
         self.events.entry(key).or_insert(Event {
+            workspace: None,
             at,
             tokens,
             reported,
             has_tokens: tokens.total() > 0 || measured_zero(u, "input", "output", "totalTokens"),
-            estimated: tokens.estimate(short(&msg["model"]).unwrap_or_default(), 0),
+            estimated: tokens.estimate_at("pi", short(&msg["model"]).unwrap_or_default(), at, 0),
             tools,
         });
         Some(())
@@ -378,11 +269,13 @@ impl Scan {
         self.events.insert(
             index.to_string(),
             Event {
+                workspace: None,
                 at,
                 tokens,
                 has_tokens: true,
                 reported,
-                estimated: None,
+                estimated: get("Model")
+                    .and_then(|model| tokens.estimate_at("cursor", model, at, 0)),
                 tools: 0,
             },
         );

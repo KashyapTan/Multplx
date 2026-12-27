@@ -1,0 +1,248 @@
+use super::*;
+use crate::{
+    host::{Host, MAIN, provider::Dispatch},
+    protocol::{Command, Reply, Request, SettingsAction, VERSION},
+    store::Lease,
+};
+use serde_json::{Value, json};
+
+fn observed() -> (State, Target) {
+    let mut state = State::initial(&Lease {
+        root_id: "root".into(),
+        owner_id: "owner".into(),
+        epoch: 1,
+    });
+    let chat = state.chats.get_mut(MAIN).unwrap();
+    chat.agent.target.session_id = Some("private-session".into());
+    chat.agent.requested_model = Some("secret-request".into());
+    chat.account = Some("secret-identity".into());
+    chat.execution = Some(Dispatch {
+        actual_model: Some("gpt-5.4".into()),
+        submitted: true,
+        new_session: true,
+        ..Default::default()
+    });
+    let target = chat.agent.target.clone();
+    (state, target)
+}
+
+fn detail(read: u64) -> UsageDetail {
+    UsageDetail {
+        cached_input: Some(read),
+        cache_write: Some(0),
+        ..Default::default()
+    }
+}
+
+fn day(state: &State) -> Value {
+    state.usage_summary(30).unwrap()["providers"][0]["daily"][0].clone()
+}
+
+#[test]
+fn model_and_cache_deltas_are_priced_before_aggregation_and_survive_restart() {
+    let (mut state, target) = observed();
+    state
+        .record_tokens(&target, "codex", 1000, 20, detail(600))
+        .unwrap();
+    // Ignore repeated callbacks and out-of-order lower counts, including
+    // a replay after the lower counter. They must not decrease a baseline.
+    for (i, o, r) in [(1000, 20, 600), (990, 18, 590), (1000, 20, 600)] {
+        state
+            .record_tokens(&target, "codex", i, o, detail(r))
+            .unwrap();
+    }
+    assert_eq!(state.usage_revision, Some(1));
+    let mut state: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    state
+        .chat(&target)
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .actual_model = Some("gpt-5.4-mini".into());
+    state
+        .record_tokens(&target, "codex", 1100, 30, detail(660))
+        .unwrap();
+    assert_eq!(state.usage_revision, Some(2));
+    let row = day(&state);
+    assert_eq!(row["input_tokens"], 440);
+    assert_eq!(row["cache_read_tokens"], 660);
+    assert_eq!(row["output_tokens"], 30);
+    assert_eq!(row["total_tokens"], 1130);
+    assert_eq!(row["unpriced_tokens"], 0);
+    let first = 400. * 2.5 + 600. * 0.25 + 20. * 15.;
+    let second = 40. * 0.75 + 60. * 0.075 + 10. * 4.5;
+    assert!((row["estimated_usd"].as_f64().unwrap() - (first + second) / 1_000_000.).abs() < 1e-12);
+    let s = state.usage_summary(30).unwrap().to_string();
+    for secret in [
+        "secret-identity",
+        "private-session",
+        "secret-request",
+        "gpt-5.4",
+    ] {
+        assert!(!s.contains(secret));
+    }
+}
+
+#[test]
+fn old_rows_and_unknown_models_stay_unpriced_without_losing_later_estimates() {
+    let (mut state, target) = observed();
+    let today = OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .div_euclid(86_400);
+    let old = json!({(today.to_string()): {"codex":{"input_tokens":150,"output_tokens":9}}});
+    state.usage_history = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&state.usage_history).unwrap(), old);
+    assert_eq!(day(&state)["unpriced_tokens"], 159);
+    assert!(day(&state)["estimated_usd"].is_null());
+    let chat = state.chat(&target).unwrap();
+    chat.agent.usage = Some(Usage {
+        input_tokens: 150,
+        output_tokens: 9,
+    });
+    // A legacy baseline lacks its previous cache count. Charge a token
+    // delta but never price it as entirely uncached.
+    state
+        .record_tokens(&target, "codex", 160, 10, detail(50))
+        .unwrap();
+    state
+        .record_tokens(&target, "codex", 170, 11, detail(52))
+        .unwrap();
+    state
+        .chat(&target)
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .actual_model = None;
+    state
+        .record_tokens(&target, "codex", 180, 12, detail(54))
+        .unwrap();
+    let row = day(&state);
+    assert_eq!(row["total_tokens"], 192);
+    assert_eq!(row["unpriced_tokens"], 181);
+    assert!(row["estimated_usd"].as_f64().unwrap() > 0.);
+    assert!(row["reported_usd"].is_null());
+}
+
+#[test]
+fn provider_results_are_additive_but_billing_and_estimates_are_disjoint() {
+    let mut history = History::default();
+    let t = OffsetDateTime::now_utc();
+    let at = t.unix_timestamp() * 1000;
+    let detail = UsageDetail {
+        cached_input: Some(40),
+        cache_write: Some(20),
+        cache_write_1h: Some(5),
+        cache_write_5m: Some(15),
+        ..Default::default()
+    };
+    for event in [
+        detail,
+        UsageDetail {
+            reported_usd_nanos: Some(150_000_000),
+            ..detail
+        },
+        UsageDetail {
+            mixed_model: true,
+            ..detail
+        },
+    ] {
+        assert!(history.add("claude", at, Some("claude-sonnet-4-5"), 100, 3, event));
+    }
+    let mut report = Report::workspace(30, t);
+    history.include_in(&mut report);
+    let row = &serde_json::to_value(report).unwrap()["providers"][1]["daily"][0];
+    assert_eq!(row["input_tokens"], 120);
+    assert_eq!(row["cache_read_tokens"], 120);
+    assert_eq!(row["cache_write_tokens"], 60);
+    assert_eq!(row["total_tokens"], 309);
+    assert_eq!(row["unpriced_tokens"], 103);
+    assert_eq!(row["reported_usd"], 0.15);
+    assert_eq!(row["estimated_usd"], 0.00026325);
+}
+
+#[test]
+fn sessions_and_workers_are_not_filtered_by_the_selected_chat_or_active_account() {
+    let (mut state, target) = observed();
+    state
+        .record_tokens(&target, "codex", 120, 10, detail(30))
+        .unwrap();
+    let mut worker = state.chat(&target).unwrap().clone();
+    worker.agent.target.conversation_id = "archived-worker".into();
+    worker.agent.target.task_id = "worker".into();
+    worker.agent.target.session_id = Some("other-private-thread".into());
+    worker.agent.project_id = Some("another-project".into());
+    worker.agent.usage = None;
+    worker.account = Some("second-private-account".into());
+    let other = worker.agent.target.clone();
+    state.chats.insert(other.conversation_id.clone(), worker);
+    state
+        .record_tokens(&other, "codex", 120, 10, detail(30))
+        .unwrap();
+    state.retain_thread(&other);
+    state.chats.remove(&other.conversation_id);
+    let hashes = state.usage_threads();
+    for sid in ["private-session", "other-private-thread"] {
+        assert!(hashes.contains(&key("thread", &["codex", sid])));
+    }
+    let summary = state.usage_summary(30).unwrap();
+    assert_eq!(summary["providers"][0]["scope"], "local");
+    assert_eq!(day(&state)["total_tokens"], 260);
+    assert_eq!(summary["providers"][0]["limits"], json!([]));
+    assert!(!summary.to_string().contains("private"));
+    assert!(state.usage_summary(0).is_err());
+    assert!(state.usage_summary(31).is_err());
+}
+
+#[test]
+fn summary_is_read_only_and_does_not_confuse_missing_with_recorded_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let req = Request {
+        v: VERSION,
+        id: "summary".into(),
+        command: Command::Settings {
+            target: target.clone(),
+            action: SettingsAction::UsageSummary { days: 30 },
+        },
+    };
+    req.validate().unwrap();
+    assert!(matches!(
+        host.handle(&req),
+        Err(crate::host::Fault("hello_required", _))
+    ));
+    let hello = Request {
+        v: VERSION,
+        id: "connect".into(),
+        command: Command::Hello,
+    };
+    assert!(matches!(host.handle(&hello), Ok(Reply::Snapshot { .. })));
+    let cursor = host.store.cursor();
+    let Ok(Reply::Settings { value, .. }) = host.handle(&req) else {
+        panic!()
+    };
+    assert!(
+        value["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["daily"] == json!([]) && p["has_tokens"] == false)
+    );
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(host.snapshot().usage_revision, Some(0));
+    assert!(host.snapshot_for(MAIN).usage_revision.is_none());
+    for days in [0, 31] {
+        let mut invalid = req.clone();
+        invalid.command = Command::Settings {
+            target: target.clone(),
+            action: SettingsAction::DeviceUsage { days },
+        };
+        assert!(invalid.validate().is_err());
+    }
+    let (mut state, t) = observed();
+    state.record_tokens(&t, "codex", 0, 0, detail(0)).unwrap();
+    assert_eq!(day(&state)["has_tokens"], true);
+    assert!(day(&state)["estimated_usd"].is_null());
+}

@@ -244,7 +244,8 @@ struct ChatActionScope: Hashable {
     }
 
     func canDisplayReplacement(_ target: NativeTarget) -> Bool {
-        guard canDisplayQueueManagement(target), let current = queueAgent(target), target.sessionID != nil,
+        guard canDisplayQueueManagement(target), let current = queueAgent(target),
+              current.needsSessionRecovery == true, target.sessionID?.isEmpty == false,
               target.turnID == nil, current.queue.isEmpty || current.paused else { return false }
         return ["idle", "interrupted", "failed", "completed"].contains(current.state)
     }

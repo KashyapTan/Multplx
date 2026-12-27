@@ -1,122 +1,301 @@
 import Foundation
 
-/// An expired reading may stay on screen, but only within the same verified
-/// connection. Never show a private account key or persist these readings.
-struct UsageWidgetAccount: Equatable {
-    private let home, owner, account: String
-    private let source: ProviderSignIn
-    private let provider: ChatHarness
-    private let version: String?
-    let sample: NativeAccountUsage?
+enum UsageWidgetPeriod: Int, CaseIterable, Identifiable {
+    case today = 1, week = 7, month = 30
+    var id: Int { rawValue }
+    var title: String { self == .today ? "Today" : "\(rawValue) days" }
+    var label: String { self == .today ? "Today UTC" : "Last \(rawValue) days including today UTC" }
+    var short: String { "\(rawValue)D" }
+}
 
-    init?(_ snapshot: NativeHostSnapshot, provider: ChatHarness = .codex) {
-        guard let info = snapshot.providers.first(where: { $0.id == provider.rawValue }),
-              ProviderAccount(info).status == .connected,
-              let account = info.account, let source = info.accountSource else { return nil }
-        home = snapshot.homeID
-        owner = snapshot.ownerID
-        self.account = account
-        self.source = source
-        self.provider = provider
-        version = info.version
-        sample = info.usage
-    }
+/// Account totals have their own observation time. A fresh limit or a local
+/// turn never extends the validity of an older account-wide token reading.
+struct UsageAccountTokens {
+    let tokens: UInt64
+    let days: Int
+    let expires: Date
 
-    func retaining(_ prior: Self?) -> Self {
-        guard sample == nil, let prior, home == prior.home, owner == prior.owner,
-              source == prior.source, version == prior.version, account == prior.account, provider == prior.provider else { return self }
-        return prior
+    init?(_ details: UsageDetails?, period: UsageWidgetPeriod, now: Date) {
+        guard let rows = details?.dailyTokens, (1...30).contains(rows.count),
+              let timestamp = details?.dailyTokensObservedAtMs else { return nil }
+        let sampled = Date(timeIntervalSince1970: Double(timestamp) / 1000)
+        guard (0..<60).contains(now.timeIntervalSince(sampled)) else { return nil }
+        let today = Int(now.timeIntervalSince1970 / 86_400)
+        var seen = Set<Int>()
+        var count = 0
+        var sum: UInt64 = 0
+        for row in rows {
+            guard row.count == 2, let day = Int(exactly: row[0]), day <= today, day > today - 30,
+                  seen.insert(day).inserted, row[1] <= UInt64(Int.max / 10_000) else { return nil }
+            if day > today - period.rawValue {
+                count += 1
+                sum += row[1]
+            }
+        }
+        guard count > 0 else { return nil }
+        tokens = sum
+        days = count
+        expires = sampled.addingTimeInterval(60)
     }
 }
 
-struct UsageWidgetReading {
-    /// A passive selection follows turns within one owner, provider and
-    /// assignment. The current snapshot supplies all displayed data.
-    struct Choice {
-        let provider: ChatHarness
-        let owner: String
+/// The host prices observations before aggregation, while the actual model
+/// and its cache categories are known. Never apply today's rate to a total.
+struct UsageWidgetActivity {
+    let amounts: UsageAmounts
+    let device: Bool
+    let partial: Bool
+    let readIncomplete: Bool
+    let incompletePrice: Bool
+
+    init(_ source: UsageReport.Provider, since firstDay: String, updates: UsageReport.Provider?) {
+        device = source.scope == "device"
+        readIncomplete = source.readIncomplete == true || updates?.readIncomplete == true
+        partial = readIncomplete || source.status == "partial"
+        var totals = UsageAmounts()
+        var unpriced = false
+        let baseline = Dictionary(uniqueKeysWithValues: (source.workspaceDaily ?? []).map { ($0.date, $0) })
+        var covered = Set<String>()
+        for day in source.daily where day.date >= firstDay {
+            if day.hasTokens ?? (day.totalTokens > 0 || day.tools == 0) { covered.insert(day.date) }
+            totals.add(day, source: source)
+            if day.totalTokens > 0 && day.estimatedUsd == nil && day.reportedUsd == nil { unpriced = true }
+        }
+        // A device scan includes Multplx activity known at scan time. Only
+        // append the subsequent workspace increase, never two full totals.
+        if let updates {
+            for current in updates.daily where current.date >= firstDay {
+                let day: UsageReport.Day
+                if covered.contains(current.date) {
+                    guard source.workspaceDaily != nil,
+                          let delta = current.increase(since: baseline[current.date]) else { continue }
+                    day = delta
+                } else {
+                    day = current
+                }
+                totals.add(day, source: updates)
+                if day.totalTokens > 0 && day.estimatedUsd == nil && day.reportedUsd == nil { unpriced = true }
+            }
+        }
+        amounts = totals
+        incompletePrice = unpriced || totals.unpriced > 0 || (totals.estimate != nil && totals.reported != nil)
+    }
+
+    var input: Int? { amounts.tokens.map { _ in amounts.input + amounts.cacheRead + amounts.cacheWrite } }
+    var output: Int? { amounts.tokens.map { _ in amounts.output } }
+
+    var price: String? {
+        let qualifier = incompletePrice ? "Partial " : ""
+        if let estimate = amounts.estimate {
+            return qualifier + "≈" + UsageAmounts.usd(estimate)
+        }
+        if let reported = amounts.reported {
+            return qualifier + UsageAmounts.usd(reported)
+        }
+        return nil
+    }
+
+    var priceDetails: [String] {
+        var lines = [String]()
+        if let estimate = amounts.estimate {
+            lines.append("Est. API cost · \(UsageAmounts.usd(estimate)) USD")
+        }
+        if let reported = amounts.reported {
+            lines.append("Reported · \(UsageAmounts.usd(reported)) USD")
+        }
+        if amounts.unpriced > 0 { lines.append("\(amounts.unpriced.formatted()) tokens without prices") }
+        if lines.isEmpty, amounts.tokens != nil { lines.append("Price unavailable") }
+        return lines
+    }
+}
+
+/// Process bounded daily aggregates once on receipt, never on a layout pass.
+/// A scoped Cursor export is applied separately so clearing it restores this data.
+struct UsageWidgetHistory {
+    private(set) var totals: [UsageWidgetPeriod: [ChatHarness: UsageWidgetActivity]] = [:]
+    let generated: Date
+
+    init(report: UsageReport, day: Int, backfill: UsageReport? = nil) throws {
+        try report.validate(days: 30)
+        guard Int(report.generatedAt.timeIntervalSince1970 / 86_400) == day else { throw NativeHostError.stale }
+        if let backfill {
+            try backfill.validate(days: 30)
+            guard Int(backfill.generatedAt.timeIntervalSince1970 / 86_400) == day else { throw NativeHostError.stale }
+        }
+        generated = report.generatedAt
+        let format = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
+        for period in UsageWidgetPeriod.allCases {
+            let first = generated.addingTimeInterval(-Double(period.rawValue - 1) * 86_400).formatted(format)
+            for provider in ChatHarness.allCases {
+                let current = report.providers.first { $0.id == provider.rawValue }
+                let scan = backfill?.providers.first { $0.id == provider.rawValue }
+                // A local-only scan (e.g. Cursor without CLI history)
+                // and the live summary cover the same workspace counters.
+                let newer = report.generatedAt >= (backfill?.generatedAt ?? .distantFuture)
+                let preferSummary = newer && scan?.scope != "device" && current?.hasTokens == true
+                guard let source = preferSummary ? current : scan ?? current else { continue }
+                let updates = newer && source.scope == "device" ? current : nil
+                totals[period, default: [:]][provider] = UsageWidgetActivity(source, since: first, updates: updates)
+            }
+        }
+    }
+
+    private struct Query: Encodable, Sendable {
+        struct Action: Encodable, Sendable {
+            let kind: String
+            let days = 30
+        }
         let target: NativeTarget
+        let action: Action
     }
 
-    let provider: ChatHarness
+    private struct Reply: Decodable, Sendable {
+        let type: String
+        let value: UsageReport
+    }
+
+    @MainActor static func load(host: NativeHostStore, scope: UsageCache.Scope, device: Bool = false) async throws -> UsageReport {
+        guard await host.readySnapshot(for: scope.target) != nil,
+              scope == UsageCache.Scope(host: host, home: scope.home) else { throw NativeHostError.stale }
+        let query = Query(target: scope.target, action: .init(kind: device ? "device_usage" : "usage_summary"))
+        let reply: Reply = try await host.request("settings", query, decodeInBackground: true)
+        try Task.checkCancellation()
+        guard reply.type == "settings",
+              let current = UsageCache.Scope(displaying: host, home: scope.home),
+              current.identity == scope.identity, device || current.target == scope.target else {
+            throw NativeHostError.stale
+        }
+        return reply.value
+    }
+}
+
+struct UsageWidgetReading: Identifiable {
+    let id: ChatHarness
     let quota: UsageQuota
-    let cached: Bool
-    let conversations: [NativeAgent]
-    let expiry: Date?
-    let conversation: NativeAgent?
-    private let owner: String
+    let account: UsageAccountTokens?
+    let activity: UsageWidgetActivity?
+    let period: UsageWidgetPeriod
+    let importedAt: Date?
+    private let dailyExpiry: Date?
 
-    init(snapshot: NativeHostSnapshot, selection: ChatHarness?, choice: Choice? = nil,
-         previous: UsageWidgetAccount?,
-         stale: Bool, checking: Bool, failure: String?, now: Date) {
-        let provider = choice?.provider ?? selection ?? snapshot.main.flatMap { ChatHarness(rawValue: $0.provider) } ?? .codex
-        self.provider = provider
-        let current = UsageWidgetAccount(snapshot, provider: provider)?.retaining(previous)
+    static func providers(in snapshot: NativeHostSnapshot) -> [ChatHarness] {
+        ChatHarness.allCases.filter { provider in
+            let info = snapshot.providers.first { $0.id == provider.rawValue }
+            return [.connected, .planReview].contains(ProviderAccount(info).status)
+        }
+    }
+
+    init(provider: ChatHarness, snapshot: NativeHostSnapshot, history: UsageWidgetHistory?,
+         period: UsageWidgetPeriod, checking: Bool, failure: String?, now: Date, imported: UsageReport? = nil) {
+        id = provider
+        self.period = period
         let info = snapshot.providers.first { $0.id == provider.rawValue }
-        let quota = UsageQuota(info: info, previous: current?.sample, checking: checking,
-                               failure: failure, now: now)
-        self.quota = quota
-        cached = stale || snapshot.readOnly || snapshot.service == "recovery" || quota.status == .stale
-            || quota.status == .checking
-        if case .observed = quota.status, !cached, let observed = quota.observedAt {
-            expiry = ([observed.addingTimeInterval(60)] + quota.windows.compactMap(\.reset)).min()
+        quota = UsageQuota(info: info, previous: nil, checking: checking, failure: failure, now: now)
+        // UsageCache grants access only within the same workspace, owner,
+        // accounts and UTC day. An explicit import replaces Cursor alone.
+        if provider == .cursor, let imported, imported.providers.count == 1,
+           let source = imported.providers.first, source.id == provider.rawValue,
+           Int(imported.generatedAt.timeIntervalSince1970 / 86_400) == Int(now.timeIntervalSince1970 / 86_400) {
+            importedAt = imported.generatedAt
+            let format = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
+            let first = imported.generatedAt.addingTimeInterval(-Double(period.rawValue - 1) * 86_400)
+            activity = UsageWidgetActivity(source, since: first.formatted(format), updates: nil)
         } else {
-            expiry = nil
+            importedAt = nil
+            activity = history?.totals[period]?[provider]
         }
-        owner = snapshot.ownerID
-        conversations = snapshot.agents.filter { $0.provider == provider.rawValue }
-        if let choice {
-            conversation = choice.owner == snapshot.ownerID ? conversations.first {
-                $0.target.ownerID == choice.target.ownerID && $0.target.belongsToAssignment(choice.target)
-            } : nil
+        if !snapshot.readOnly, snapshot.service != "recovery",
+           [.connected, .planReview].contains(ProviderAccount(info).status) {
+            let details = info?.usage?.details
+            account = UsageAccountTokens(details, period: period, now: now)
+            // Older days can be present without a bucket today. Expire
+            // them on schedule regardless of the chosen display period.
+            dailyExpiry = account?.expires ?? UsageAccountTokens(details, period: .month, now: now)?.expires
         } else {
-            conversation = conversations.first { $0.target.taskID == "main" } ?? conversations.first
+            account = nil
+            dailyExpiry = nil
         }
     }
 
-    func choice(for agent: NativeAgent) -> Choice {
-        Choice(provider: provider, owner: owner, target: agent.target)
+    var expiry: Date? {
+        var deadlines = [dailyExpiry].compactMap { $0 }
+        if case .observed = quota.status, let observed = quota.observedAt {
+            deadlines.append(observed.addingTimeInterval(60))
+            deadlines.append(contentsOf: quota.windows.compactMap(\.reset))
+        }
+        return deadlines.min()
     }
 
-    // Build labels once per menu, even when many workers share a name.
-    var conversationLabels: [String: String] {
-        var counts = [String: Int]()
-        for agent in conversations { counts[agent.name, default: 0] += 1 }
-        var labels = [String: String]()
-        for agent in conversations {
-            labels[agent.id] = counts[agent.name] == 1 ? agent.name : "\(agent.name) · \(agent.id)"
+    var limit: String? {
+        switch quota.status {
+        case .observed(false): return quota.details?.restriction ?? "Limit reached"
+        case .observed:
+            if let percent = quota.details?.percent { return "\(percent)% remaining" }
+            if let window = quota.windows.compactMap(\.summary).first { return window }
+            return quota.details?.balance
+        default: return nil
         }
-        return labels
+    }
+
+    var scope: String {
+        if importedAt != nil { return "Imported" }
+        guard let activity else { return "" }
+        return activity.device ? "Device usage" : "Workspace"
+    }
+
+    var accountLabel: String? {
+        guard let account else { return nil }
+        let coverage = account.days == period.rawValue ? "" : " · \(account.days)/\(period.rawValue) days"
+        return "Account · \(account.tokens.formatted()) tokens" + coverage
     }
 
     var summary: String {
-        if quota.status == .observed(false), !cached { return quota.details?.restriction ?? "Limit reached" }
-        if let balance = quota.details?.balance { return (cached ? "Cached " : "") + balance }
-        if let used = quota.windows.compactMap(\.used).first {
-            return cached ? "Cached \(used)%" : "\(used)% used"
+        var lines = [period.label]
+        if let activity, let input = activity.input, let output = activity.output {
+            lines += [scope, "\(input.formatted()) input tokens", "\(output.formatted()) output tokens"]
+            if activity.partial { lines.append("Partial history") }
+            if activity.incompletePrice { lines.append("Incomplete pricing") }
+            lines += activity.priceDetails
         }
-        switch quota.status {
-        case .checking: return "Checking…"
-        case .observed(true) where !cached: return "Available"
-        default: return "No quota data"
+        if let activity, activity.input == nil {
+            lines.append(activity.readIncomplete ? "History unavailable" : "No token data")
         }
+        if let importedAt {
+            lines.append("Imported \(importedAt.formatted(date: .abbreviated, time: .shortened))")
+        } else if id == .cursor, activity?.amounts.tokens == nil {
+            lines.append("Import a Cursor dashboard CSV in Settings → Usage.")
+        }
+        if let accountLabel { lines.append(accountLabel) }
+        if let limit { lines.append("Account limit · " + limit) }
+        return lines.joined(separator: ", ")
     }
+}
 
-    var compactSummary: String {
-        if quota.status == .observed(false), !cached { return "At limit" }
-        if let percent = quota.details?.percent { return (cached ? "Last " : "") + "\(percent)% left" }
-        if let used = quota.windows.compactMap(\.used).first { return cached ? "Last \(used)%" : "\(used)%" }
-        switch quota.status {
-        case .checking: return "Checking"
-        case .observed(true) where !cached: return "Available"
-        default: return "No data"
+private extension UsageReport.Day {
+    func increase(since baseline: Self?) -> Self? {
+        guard let baseline else { return self }
+        let output = outputTokens - baseline.outputTokens
+        let total = totalTokens - baseline.totalTokens
+        let input = total - output
+        guard input >= 0, output >= 0, total > 0 else { return nil }
+        // Cache classification can improve after the first observation.
+        // Compare inclusive input first. If classifications or price totals
+        // regressed, count the increase without inventing its price.
+        let read = cacheReadTokens - baseline.cacheReadTokens
+        let write = cacheWriteTokens - baseline.cacheWriteTokens
+        let missing = unpricedTokens - baseline.unpricedTokens
+        let valid = min(read, write) >= 0 && read + write <= input
+        let priced = valid && (0...total).contains(missing)
+            && (estimatedUsd ?? 0) >= (baseline.estimatedUsd ?? 0)
+            && (reportedUsd ?? 0) >= (baseline.reportedUsd ?? 0)
+        func amount(_ current: Double?, _ previous: Double?) -> Double? {
+            guard priced, missing < total, let current, current > (previous ?? 0) else { return nil }
+            return current - (previous ?? 0)
         }
-    }
-
-    var spokenSummary: String {
-        guard quota.details?.balance == nil, quota.status != .observed(false), let window = quota.windows.first(where: { $0.used != nil }) else {
-            return "\(provider.displayName), \(summary)"
-        }
-        return "\(provider.displayName), \(window.name), \(summary)"
+        return Self(date: date, hasTokens: true, inputTokens: valid ? input - read - write : input,
+                    outputTokens: output, cacheReadTokens: valid ? read : 0, cacheWriteTokens: valid ? write : 0,
+                    totalTokens: total, unpricedTokens: priced ? missing : total,
+                    estimatedUsd: amount(estimatedUsd, baseline.estimatedUsd),
+                    reportedUsd: amount(reportedUsd, baseline.reportedUsd), tools: 0)
     }
 }

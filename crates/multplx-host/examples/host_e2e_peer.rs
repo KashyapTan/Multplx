@@ -8,6 +8,9 @@
 #[path = "host_e2e/catalog.rs"]
 mod catalog;
 
+#[path = "host_e2e/compact.rs"]
+mod compact;
+
 #[path = "host_e2e/cli.rs"]
 mod cli;
 
@@ -203,6 +206,16 @@ impl Peer {
             "mcpServerStatus/list" => self.mcp_page(p),
             "configRequirements/read" if self.controls.join("deny-local").exists() => {
                 json!({"requirements":{"allowLocal":false}})
+            }
+            "account/usage/read" => {
+                assert_eq!(p, &json!({}));
+                let daily = self.controls.join("daily-usage").exists().then(|| {
+                    let now = time::OffsetDateTime::now_utc();
+                    let day = |ago| (now - time::Duration::days(ago)).date().to_string();
+                    json!([{"startDate":day(0),"tokens":12400},
+                        {"startDate":day(4),"tokens":10000},{"startDate":day(17),"tokens":5000}])
+                });
+                json!({"summary":{},"dailyUsageBuckets":daily})
             }
             "account/rateLimits/read" if self.controls.join("quota-expired").exists() => {
                 json!({"accountId":"personal-1","ordinaryUsageAllowed":true,
@@ -411,6 +424,20 @@ impl Peer {
                     serde_json::from_str::<String>(arg.strip_prefix("model_reasoning_effort=")?)
                         .ok()
                 });
+                let requested = env::args().find_map(|arg| {
+                    serde_json::from_str::<String>(arg.strip_prefix("model=")?).ok()
+                });
+                if self.controls.join("trace-native-effort").exists() {
+                    self.record(
+                        "thread-effort",
+                        json!([
+                            method,
+                            requested,
+                            effort,
+                            p["config"]["model_reasoning_effort"]
+                        ]),
+                    );
+                }
                 let restore = method == "thread/resume" && p.get("sandbox").is_none() && self.full;
                 if self.full && !restore {
                     assert_eq!(p["sandbox"], "danger-full-access");
@@ -430,8 +457,29 @@ impl Peer {
                         expected["approvalsReviewer"] = json!("user");
                     }
                     if self.controls.join("preferences").exists() || p.get("model").is_some() {
-                        let (model, effort) = if env::args().any(|arg| arg == r#"model="compact""#)
-                        {
+                        let catalog = self.controls.join("catalog");
+                        let rows: Value;
+                        let (model, effort) = if catalog.exists() {
+                            rows = serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+                            let model = requested.as_deref().unwrap();
+                            let row = rows
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|r| r["model"] == model)
+                                .unwrap();
+                            let level = effort
+                                .as_deref()
+                                .unwrap_or_else(|| row["defaultReasoningEffort"].as_str().unwrap());
+                            assert!(
+                                row["supportedReasoningEfforts"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|e| e["reasoningEffort"] == level)
+                            );
+                            (model, level)
+                        } else if requested.as_deref() == Some("compact") {
                             ("compact", "low")
                         } else {
                             ("fixture", "medium")
@@ -479,9 +527,6 @@ impl Peer {
                 } else {
                     json!({"type":"readOnly","networkAccess":false})
                 };
-                let requested = env::args().find_map(|arg| {
-                    serde_json::from_str::<String>(arg.strip_prefix("model=")?).ok()
-                });
                 let model = if self.controls.join("hold-ready").exists() {
                     self.record("ready-held", Value::Null);
                     let start = std::time::Instant::now();
@@ -554,6 +599,7 @@ impl Peer {
                 }
                 return self.start(id, p);
             }
+            "thread/compact/start" => return self.compact(id, p),
             "turn/steer" => {
                 assert!(self.loaded && !self.text.is_empty());
                 assert_eq!(p["threadId"], self.session);
@@ -620,12 +666,16 @@ impl Peer {
         let turn = json!({"id":self.turn,"status":"inProgress"});
         reply(id, json!({"turn":turn}));
         notify("turn/started", json!({"threadId":self.session,"turn":turn}));
-        notify(
-            "thread/tokenUsage/updated",
-            json!({"threadId":self.session, "turnId":self.turn,
-            "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3},
-                "last":{"inputTokens":7,"outputTokens":1,"totalTokens":8},"modelContextWindow":32}}),
-        );
+        if self.text == "Measure context." {
+            self.measure_context(150000);
+        } else {
+            notify(
+                "thread/tokenUsage/updated",
+                json!({"threadId":self.session, "turnId":self.turn,
+                "tokenUsage":{"total":{"inputTokens":12,"outputTokens":3},
+                    "last":{"inputTokens":7,"outputTokens":1,"totalTokens":8},"modelContextWindow":32}}),
+            );
+        }
         let mut sequence = 0;
         if let Some(answer) = library::run(&self.text.clone(), |name, args| {
             sequence += 1;
@@ -981,6 +1031,13 @@ impl Peer {
     }
 
     fn progress(&mut self) {
+        if self.waiting == Some("hold-compact") {
+            if !self.controls.join("hold-compact").exists() {
+                self.waiting = None;
+                self.finish_compact();
+            }
+            return;
+        }
         if self.text == "wait" && self.controls.join("drop-active").exists() {
             // The test has observed our turn ID. Simulate transport loss
             // without a terminal event or an interrupt acknowledgement.

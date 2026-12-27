@@ -172,21 +172,7 @@ struct ProviderWelcomeControls: View {
                 .accessibilityIdentifier("provider-check-again")
             }
             if setup.usesOptionsMenu {
-                Menu {
-                    ForEach(setup.menuOptions, id: \.title) { option in
-                        Button(option.title) { connections.selectDisplayedAction(option.action, from: setup) }
-                            .accessibilityIdentifier(option.action == .choose ? "provider-choose-cli" :
-                                option.action == .guide ? "provider-install-guide" : "provider-cli-sign-in")
-                    }
-                } label: {
-                    AstraIcon("more-horizontal", size: 16)
-                        .frame(width: 28, height: 28).contentShape(Rectangle())
-                        .accessibilityElement(children: .ignore)
-                }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                .astraSelection(false)
-                .accessibilityLabel("More options").help("More options")
-                .accessibilityIdentifier("provider-more-options")
+                ProviderOptionsMenu(connections: connections, setup: setup, style: .iconOnly)
             }
         }
     }

@@ -187,6 +187,11 @@ impl Adapter {
         // Both pins can finish initial routing discovery after account/read
         // or thread/start. This exact notification is for the same owner.
         // It grants no authority and cannot replace our account checks.
+        if self.compaction.is_some()
+            && let Some(result) = self.compact_notification(method, p)
+        {
+            return result;
+        }
         if method == "account/updated"
             && p["reason"] == "workspaceRoutingReady"
             && p["authMode"] == "chatgpt"
@@ -245,7 +250,28 @@ impl Adapter {
                     return Err(Error::Auth);
                 }
             }
-            "account/rateLimits/updated" => setup::quota(p)?,
+            "account/rateLimits/updated" => {
+                setup::quota(p)?;
+                if running
+                    && self.compaction.is_none()
+                    && self.config.existing_codex.is_some()
+                    && p["rateLimits"]["limitId"] == "codex"
+                {
+                    let (mut sample, _) = self.identity.usage(p)?;
+                    if let Event::AccountUsage {
+                        primary,
+                        secondary,
+                        allowed,
+                        ..
+                    } = &mut sample
+                        && (primary.is_some() || secondary.is_some())
+                    {
+                        // A notification can update the meter, never grant billing.
+                        *allowed = None;
+                        return Ok(vec![event(sample)]);
+                    }
+                }
+            }
             "model/rerouted" => return Err(Error::Model),
             "thread/started" => self.context(&p["thread"], "idle")?,
             "thread/settings/updated" => self.settings(&p["threadSettings"], "sandboxPolicy")?,
@@ -308,10 +334,7 @@ impl Adapter {
                 let total = &usage["total"];
                 return Ok(vec![
                     event(Event::ContextWindow(window)),
-                    event(Event::Usage {
-                        input: total["inputTokens"].as_u64().ok_or(Error::Protocol)?,
-                        output: total["outputTokens"].as_u64().ok_or(Error::Protocol)?,
-                    }),
+                    event(UsageDetail::codex(total)?),
                 ]);
             }
             "item/agentMessage/delta" => {

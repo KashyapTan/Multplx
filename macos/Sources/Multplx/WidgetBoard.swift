@@ -38,11 +38,12 @@ struct OrbitTaskTile: View {
                             .offset(y: proxy.size.height - area.size.height)
                     }
                     if compact && expanded == nil {
-                        Menu("Widgets") {
-                            ForEach(items) { item in
-                                Button(item.id.title) { expanded = item.id }
+                        AstraMenu("Widgets", items: items.map { item in
+                            AstraMenuItem(item.id.title, id: "widget-open-" + item.id.rawValue) {
+                                if layout[item.id].visible { expanded = item.id }
                             }
-                        }
+                        })
+                        .accessibilityIdentifier("widget-chooser")
                         .fixedSize().padding(12)
                     } else if crowded && expanded == nil { pager(plan) }
                     if expanded != nil {

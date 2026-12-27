@@ -458,3 +458,167 @@ fn mixed_display_names_and_provider_overlap_leave_only_the_ambiguous_task_pendin
     assert_eq!(actual, expected);
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn persistent_effort_survives_restart_and_scopes_default_and_directed_workers() {
+    let lab = Lab::new();
+    let model = "atlas-9";
+    let catalog = json!([
+        {"model":"fixture","isDefault":true,"defaultReasoningEffort":"medium",
+            "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
+        {"model":model,"isDefault":false,"defaultReasoningEffort":"high",
+            "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"ultra"},
+                                         {"reasoningEffort":"persistent"}]}
+    ]);
+    fs::write(lab.controls.join("catalog"), catalog.to_string()).unwrap();
+    lab.mark("trace-native-effort");
+    let mut h = lab.adopt();
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    let initial = h.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(
+        codex(&initial)["efforts"][model],
+        json!(["high", "ultra", "persistent"])
+    );
+
+    let choice =
+        |model: &str, effort: &str| json!({"harness":"codex","model":model,"effort":effort});
+    h.reject(
+        json!({"op":"settings","target":main_target(&initial),"action":{
+        "kind":"save_models","expected":{},"defaults":{"worker":choice("fixture","persistent")}}}),
+    );
+    let persistent = choice(model, "persistent");
+    h.main(
+        json!({"op":"settings","action":{"kind":"save_models","expected":{},
+        "defaults":{"primary":persistent,"worker":persistent,"researcher":choice(model,"high")}}}),
+    );
+    let current = h.read("snapshot");
+    assert_eq!(agent(&current, "main")["preferences"]["model"], "fixture");
+    let fresh = sessions::create(&mut h, &current);
+    let main = &agent(&fresh, "main")["preferences"];
+    assert_eq!(main["effort"], "persistent");
+    let mut set = json!({"op":"set_preferences","target":main_target(&fresh),"provider":"codex",
+        "account":codex(&fresh)["account"],"model":"fixture","effort":"persistent",
+        "permission":"read_only","revision":main["revision"]});
+    h.reject(set.clone());
+    set["model"] = json!(model);
+    h.accept(set.clone());
+    h.queue("Check the plan");
+    let before = h.idle();
+    h.quit();
+
+    let mut h = lab.launch();
+    let restored = h.read("hello");
+    assert_eq!(
+        main_target(&restored)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(
+        agent(&restored, "main")["preferences"]["effort"],
+        "persistent"
+    );
+    let mut worker = item("scope");
+    worker["role"] = json!("coordinator");
+    let s = delegate(
+        &lab,
+        &mut h,
+        "Use Codex for Atlas 9 Persistent mode for task directed.",
+        json!([worker, requested("directed", model), item("ordinary")]),
+    );
+    no_picker(&s);
+    for (task, level) in [
+        ("scope", "persistent"),
+        ("directed", "persistent"),
+        ("ordinary", "high"),
+    ] {
+        verify(&lab, &mut h, task, "codex", model, Some(level));
+    }
+    let main_session = &main_target(&before)["session_id"];
+    let trace = |event: &str| {
+        lab.events()
+            .into_iter()
+            .filter(|e| e["session"] == *main_session && e["event"] == event)
+            .map(|e| e["data"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        trace("thread-effort"),
+        [
+            json!(["thread/start", model, "persistent", "persistent"]),
+            json!(["thread/resume", model, "persistent", "persistent"])
+        ]
+    );
+    assert_eq!(
+        trace("selection"),
+        vec![json!([model, "persistent", false]); 2]
+    );
+
+    // Clearing an explicit choice must not inherit the saved thread's
+    // previous effort or the role default.
+    let now = h.read("snapshot");
+    set["target"] = main_target(&now).clone();
+    set["revision"] = agent(&now, "main")["preferences"]["revision"].clone();
+    set["effort"] = Value::Null;
+    h.accept(set.clone());
+    h.queue("Check with provider defaults");
+    let cleared = h.idle();
+    assert!(agent(&cleared, "main")["preferences"]["effort"].is_null());
+    assert_eq!(trace("selection")[2], json!([model, "high", false]));
+    assert_eq!(
+        trace("thread-effort")[2],
+        json!(["thread/resume", model, null, "high"])
+    );
+
+    // A restored preference must still pass the live provider catalog.
+    set["target"] = main_target(&cleared).clone();
+    set["revision"] = agent(&cleared, "main")["preferences"]["revision"].clone();
+    set["effort"] = json!("persistent");
+    h.accept(set);
+    let mut changed = catalog;
+    changed[1]["supportedReasoningEfforts"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    fs::write(lab.controls.join("catalog"), changed.to_string()).unwrap();
+    h.queue("Review again");
+    let failed = h.until(|s| agent(s, "main")["state"] == "failed");
+    assert_eq!(agent(&failed, "main")["paused"], true);
+    assert_eq!(agent(&failed, "main")["queue"][0]["text"], "Review again");
+    assert_eq!(trace("selection").len(), 3);
+    assert_eq!(trace("thread-effort").len(), 3);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn persistent_effort_tracks_catalog_refresh_on_the_same_cli_and_account() {
+    let lab = Lab::new();
+    let publish = |efforts: &[&str]| {
+        let levels: Vec<_> = efforts
+            .iter()
+            .map(|v| json!({"reasoningEffort":v}))
+            .collect();
+        let catalog = json!([{"model":"fixture","isDefault":true,"defaultReasoningEffort":"medium",
+                              "supportedReasoningEfforts":levels}]);
+        fs::write(lab.controls.join("catalog"), catalog.to_string()).unwrap();
+    };
+    publish(&["medium"]);
+    let mut h = lab.adopt();
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    let initial = h.until(|s| codex(s)["state"] == "connected");
+    let account = &codex(&initial)["account"];
+    let version = &codex(&initial)["version"];
+    assert_eq!(codex(&initial)["efforts"]["fixture"], json!(["medium"]));
+    for levels in [&["medium", "persistent"][..], &["medium"][..]] {
+        publish(levels);
+        h.main(json!({"op":"verify_account","provider":"codex","account":account}));
+        let updated = h.until(|s| codex(s)["state"] == "connected");
+        assert_eq!(codex(&updated)["account"], *account);
+        assert_eq!(codex(&updated)["version"], *version);
+        assert_eq!(codex(&updated)["efforts"]["fixture"], json!(levels));
+    }
+    h.quit();
+    lab.no_children();
+    assert!(lab.inputs().is_empty());
+}

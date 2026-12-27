@@ -136,8 +136,11 @@ struct MessageComposer: View {
     private var busy: Bool { content.busy }
     private var containsSkill: Bool { attachments.contains(where: \.isSkill) }
     private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
+    // Return can still reach the text view while a popover owns the selection.
+    @State private var modelEditor: AgentSettings?
     private var ready: Bool {
-        !busy && !content.changingSettings && !content.unconfirmed && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
+        modelEditor == nil && !busy && !content.changingSettings && !content.unconfirmed
+            && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
@@ -199,7 +202,8 @@ struct MessageComposer: View {
                             }
                         if let host {
                             ComposerSessionFooter(host: host, recipient: recipient, draft: content,
-                                                  editorID: editorID, writable: settingsWritable)
+                                                  editorID: editorID, writable: settingsWritable,
+                                                  modelEditor: $modelEditor)
                         } else { Spacer(minLength: 0) }
                     } else {
                         attachButton
@@ -340,17 +344,7 @@ struct MessageComposer: View {
         if compact {
             // Home has room for one leading control. Keep file selection
             // independent of opening the provider inventory.
-            ComposerMenu {
-                Button("Attach files…", action: pickFiles)
-                    .accessibilityIdentifier(editorID + "-attach")
-                Button("Skills and tools…", action: tools.show)
-                    .accessibilityIdentifier(editorID + "-tools")
-            } label: {
-                AstraIcon("plus", size: ComposerMetrics.iconSize)
-            }
-            .accessibilityLabel("Add files, skills or tools")
-            .accessibilityIdentifier(editorID + "-add")
-            .help("Add files, skills or tools. Type / or @ in chat to search.")
+            ComposerAddMenu(editorID: editorID, pickFiles: pickFiles, showTools: tools.show)
         } else {
             AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
                             help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)

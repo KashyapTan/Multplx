@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod account;
 mod catalog;
+mod compact;
 mod discovery;
 mod hooks;
 mod mcp;
@@ -19,6 +20,7 @@ mod shell;
 pub use shell::ShellPolicy;
 mod setup;
 mod stream;
+mod usage;
 
 pub const MAX_EXCLUSIONS: usize = 256;
 
@@ -84,6 +86,7 @@ enum Rpc {
     Cancel,
     Models,
     Quota,
+    TokenUsage,
     Apps,
     Installed,
     Plugins,
@@ -100,6 +103,7 @@ enum Rpc {
     Resume,
     Background,
     Turn,
+    Compact,
     Steer,
     Interrupt,
 }
@@ -117,6 +121,7 @@ impl Rpc {
             Self::Cancel => "account/login/cancel",
             Self::Models => "model/list",
             Self::Quota => "account/rateLimits/read",
+            Self::TokenUsage => "account/usage/read",
             Self::Apps => "app/list",
             Self::Installed => "app/installed",
             Self::Plugins => "plugin/list",
@@ -133,6 +138,7 @@ impl Rpc {
             Self::Resume => "thread/resume",
             Self::Background => "thread/backgroundTerminals/list",
             Self::Turn => "turn/start",
+            Self::Compact => "thread/compact/start",
             Self::Steer => "turn/steer",
             Self::Interrupt => "turn/interrupt",
         }
@@ -144,11 +150,13 @@ pub struct Adapter {
     phase: Phase,
     next: u64,
     waiting: BTreeMap<u64, Rpc>,
+    compaction: Option<compact::Progress>,
     steers: BTreeMap<u64, Option<String>>,
     steer_ids: BTreeSet<String>,
     login: Option<String>,
     login_check: Option<LoginCheck>,
     identity: account::Identity,
+    usage_probe: Option<usage::Pending>,
     hooks: hooks::Policy,
     session: String,
     mcp: Vec<McpStatus>,
@@ -185,11 +193,13 @@ pub fn new(config: &Config) -> Result<Adapter> {
         phase: Phase::New,
         next: 0,
         waiting: BTreeMap::new(),
+        compaction: None,
         steers: BTreeMap::new(),
         steer_ids: BTreeSet::new(),
         login: None,
         login_check: None,
         identity: Default::default(),
+        usage_probe: None,
         hooks: Default::default(),
         session: config.resume.clone().unwrap_or_default(),
         mcp: vec![],
@@ -226,12 +236,14 @@ pub fn new(config: &Config) -> Result<Adapter> {
 
 impl AdapterProtocol for Adapter {
     fn can_steer(&self) -> bool {
-        self.phase == Phase::Active
+        self.phase == Phase::Active && self.compaction.is_none()
     }
 
     fn discovery_tick(&mut self, now: std::time::Instant) -> Vec<Output> {
         if self.config.discovery {
             self.expire_discovery(now)
+        } else if self.config.usage_only {
+            self.expire_usage(now)
         } else {
             self.expire_mcp(now)
         }
@@ -272,6 +284,7 @@ impl AdapterProtocol for Adapter {
                 Ok(vec![self.request(Rpc::Login, json!({"type":"chatgpt"}))])
             }
             Input::CancelLogin if self.phase == Phase::Login => self.cancel_login(),
+            Input::Compact { session } => self.compact(&session),
             Input::Start { id, text } => self.start(id, text, vec![]),
             Input::StartAttached {
                 id,
@@ -286,7 +299,10 @@ impl AdapterProtocol for Adapter {
                 attachments,
             } if session == self.session && turn == self.turn => self.steer(id, text, attachments),
             Input::Interrupt { session, turn }
-                if self.phase == Phase::Active && session == self.session && turn == self.turn =>
+                if self.phase == Phase::Active
+                    && self.compaction.is_none()
+                    && session == self.session
+                    && turn == self.turn =>
             {
                 self.phase = Phase::Stopping;
                 Ok(vec![self.request(
@@ -379,6 +395,9 @@ impl Adapter {
         if let Some(method) = frame.get("method") {
             let method = text(method)?;
             if let Some(id) = frame.get("id") {
+                if self.compaction.is_some() {
+                    return Err(Error::Policy);
+                }
                 return self.server_request(id, method, &frame["params"]);
             }
             return self.notify(method, &frame["params"]);
@@ -420,6 +439,12 @@ impl Adapter {
         }
         let rpc = self.waiting.remove(&id).ok_or(Error::Stale)?;
         self.discovery.deadlines.remove(&id);
+        if rpc == Rpc::TokenUsage {
+            return self.usage_response(&frame);
+        }
+        if rpc == Rpc::Compact {
+            return self.compact_reply(&frame);
+        }
         if rpc == Rpc::Mcp {
             if frame.get("params").is_some()
                 || frame.get("error").is_some() == frame.get("result").is_some()

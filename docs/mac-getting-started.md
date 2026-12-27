@@ -29,8 +29,8 @@ To explore first, choose **Set up later** and return through **Settings → Mode
 New sessions request **Full access** by default.
 Agents can run commands, edit files outside a project, use the network and call [authorized tools](mac-app.md#approving-server-access) without asking first.
 Provider, organization, tool and macOS restrictions still apply.
-Check **Settings → Chat → Permissions** for the current conversation.
-To use a narrower [permission](mac-app.md#session-permissions) for future sessions, change **Permissions for new sessions** and choose **Save default**.
+In **Settings → Chat → Permissions**, review **Current conversation** before sending your first message.
+To set a narrower [permission](mac-app.md#session-permissions) for future sessions, change **New sessions** and choose **Save default**.
 Existing conversations keep their permissions.
 
 ## Send a first message

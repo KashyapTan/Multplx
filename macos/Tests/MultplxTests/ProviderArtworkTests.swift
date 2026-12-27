@@ -23,14 +23,8 @@ struct ProviderArtworkTests {
             for product in ProviderProduct.allCases {
                 let source = try #require(AstraResources.image(product.asset(scheme)))
                 let original = source.size
-                let item = NSMenuItem(title: String(describing: product), action: nil, keyEquivalent: "")
-                item.image = product.menuImage(scheme)
-                let menu = try #require(item.image)
-                #expect(menu.size == NSSize(width: 22, height: 22))
-                #expect(!menu.isTemplate)
-                try verify(Image(nsImage: menu), product: product, scheme: scheme, points: 22)
-
-                for size: CGFloat in [10, 16, 28] {
+                // Shared ProviderMark sizes include 15 pt in Astra menu rows.
+                for size: CGFloat in [10, 15, 16, 22, 28] {
                     let row = try #require(product.rowImage(scheme, size: size))
                     #expect(!row.isTemplate)
                     let ratio = row.size.width / row.size.height
@@ -43,13 +37,22 @@ struct ProviderArtworkTests {
         }
     }
 
+    @Test func destinationMenusKeepMarksWithTheirProviderLabels() {
+        let providers = LibraryMenus.options(["codex", "claude", "cursor", "grok"], all: "All compatible",
+                                             id: "destinations", selected: ["claude"], providers: true) { _, _ in }
+        let choices = providers.dropFirst(2)
+        #expect(choices.map(\.product) == [.codex, .claudeCode, .cursor, .grokBuild])
+        #expect(choices.map(\.selected) == [false, true, false, false])
+        #expect(providers.first?.product == nil)
+    }
+
     @Test func selectedChipUsesTheOppositeBackground() throws {
         let mark = ProviderMark(product: .cursor, size: 12, inverted: true).environment(\.colorScheme, .light)
         try verify(mark, product: .cursor, scheme: .dark, points: 12)
     }
 
     private func verify(_ view: some View, product: ProviderProduct, scheme: ColorScheme, points: CGFloat) throws {
-        // AppKit picks the menu image representation at the environment's display scale.
+        // AppKit picks the image representation at the environment's display scale.
         // Match it to the output scale so a 1x host doesn't upscale a raster into a 2x test.
         for scale: CGFloat in [1, 2] {
             let renderer = ImageRenderer(content: view.environment(\.displayScale, scale))

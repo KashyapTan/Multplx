@@ -2,6 +2,7 @@
 //! The provider receives its real HOME, the host keeps separate scratch space.
 use crate::providers::driver::environment;
 mod admissible;
+pub(super) mod history;
 use super::{Config, Error, Registry, location};
 use crate::{
     providers::{claude, cursor},
@@ -72,13 +73,40 @@ fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Prefe
         config.personal_instructions_approved
             || (config.probe && !config.native_login && config.account.is_none()),
     )?;
+    Ok((codex_pin(profile, &meta, &prefs.store), prefs))
+}
+
+fn codex_pin(profile: &Path, meta: &std::fs::Metadata, store: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(profile.as_os_str().as_encoded_bytes());
     digest.update(meta.dev().to_le_bytes());
     digest.update(meta.ino().to_le_bytes());
     // Tool changes require a fresh launch check, not a new account.
-    digest.update(prefs.store.as_bytes());
-    Ok((format!("{:x}", digest.finalize()), prefs))
+    digest.update(store.as_bytes());
+    format!("{:x}", digest.finalize())
+}
+
+fn controlled_codex(_root: &Path, fixture: PathBuf) -> Result<PathBuf, Error> {
+    // A project cannot be registered inside Workspace. Only a
+    // pinned test peer can opt into the lab's sibling CODEX_HOME.
+    #[cfg(all(feature = "host-fixtures", debug_assertions))]
+    let fixture = if _root.ends_with("Workspace")
+        && let Some(lab) = _root.parent()
+        && super::package::private(lab).is_ok()
+        && super::package::private(&lab.join(".host-e2e")).is_ok()
+    {
+        let profile = lab.join(".host-e2e/cli-profile");
+        match profile.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fixture,
+            _ => {
+                super::package::private(&profile)?;
+                profile
+            }
+        }
+    } else {
+        fixture
+    };
+    Ok(fixture)
 }
 
 impl Registry {
@@ -127,26 +155,7 @@ impl Registry {
             }
             config.native_home = Some(fixture.clone());
             if id == "codex" {
-                // A project cannot be registered inside Workspace. Only a
-                // pinned test peer can opt into the lab's sibling CODEX_HOME.
-                #[cfg(all(feature = "host-fixtures", debug_assertions))]
-                let fixture = if self.root.ends_with("Workspace")
-                    && let Some(lab) = self.root.parent()
-                    && super::package::private(lab).is_ok()
-                    && super::package::private(&lab.join(".host-e2e")).is_ok()
-                {
-                    let profile = lab.join(".host-e2e/cli-profile");
-                    match profile.symlink_metadata() {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fixture,
-                        _ => {
-                            super::package::private(&profile)?;
-                            profile
-                        }
-                    }
-                } else {
-                    fixture
-                };
-                fixture
+                controlled_codex(&self.root, fixture)?
             } else {
                 fixture.join(format!(".{id}"))
             }

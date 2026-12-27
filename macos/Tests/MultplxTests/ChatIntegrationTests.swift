@@ -54,7 +54,21 @@ actor ChatPeer: NativeHostTransport {
                 let id: String
                 let snapshot: NativeHostSnapshot
             }
-            let reply = try JSONEncoder().encode(Response(id: id, snapshot: snapshot))
+            var reply = try JSONEncoder().encode(Response(id: id, snapshot: snapshot))
+            // The cache encoder intentionally drops masked labels. Live host
+            // snapshots include them, so model the wire response separately.
+            if snapshot.providers.contains(where: { $0.accountDisplay != nil }) {
+                guard var frame = try JSONSerialization.jsonObject(with: reply) as? [String: Any],
+                      var body = frame["snapshot"] as? [String: Any],
+                      var providers = body["providers"] as? [[String: Any]],
+                      providers.count == snapshot.providers.count else { throw NativeHostError.invalidFrame }
+                for index in providers.indices {
+                    providers[index]["account_display"] = snapshot.providers[index].accountDisplay
+                }
+                body["providers"] = providers
+                frame["snapshot"] = body
+                reply = try JSONSerialization.data(withJSONObject: frame)
+            }
             if let (later, stream) = overtake {
                 overtake = nil
                 snapshot = later

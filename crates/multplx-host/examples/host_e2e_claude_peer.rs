@@ -150,10 +150,18 @@ fn main() {
             trace.turn = v["uuid"].as_str().unwrap().to_owned();
             let text = v["message"]["content"].as_str().unwrap();
             let invoked = text == "/example check" && tools.split(',').any(|t| t == "Skill");
-            assert_eq!(v["client_composed"], !invoked);
+            let compact = text == "/compact" && v["client_composed"] == false;
+            assert_eq!(v["client_composed"], !(invoked || compact));
             trace.record("selection", json!([arg("--model"), arg("--effort")]));
             trace.record("full_access", json!(full_access));
-            trace.record("input", json!(text));
+            if compact {
+                assert!(
+                    resume.is_some() && !mcp && !trace.controls.join("compact-shadowed").exists()
+                );
+                trace.record("compact", json!(true));
+            } else {
+                trace.record("input", json!(text));
+            }
             lifecycle(&trace, "queued");
             lifecycle(&trace, "started");
             let servers = if mcp {
@@ -164,9 +172,13 @@ fn main() {
             frame(
                 &trace,
                 json!({"type":"system","subtype":"init","model":MODEL,"cwd":env::current_dir().unwrap(),
-                "permissionMode":mode,"tools":tools.split(',').collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
+                "user_message_uuids":[trace.turn],"permissionMode":mode,"tools":tools.split(',').collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
                 "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1","interrupt_cancel_queued_v1"]}),
             );
+            if compact {
+                compact_session(&trace);
+                continue;
+            }
             if text == "wait" {
                 waiting = true;
                 continue;
@@ -201,7 +213,11 @@ fn main() {
                 use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true, 2);
             }
             assistant(&trace, "reply", json!({"type":"text","text":answer}));
-            finish(&trace, false, None);
+            if text == "Measure Claude usage." {
+                measured_turn(&trace);
+            } else {
+                finish(&trace, false, None);
+            }
             continue;
         }
         assert_eq!(v["type"], "control_request");
@@ -212,7 +228,8 @@ fn main() {
                     "capabilities":["get_usage_detached_v1"],
                     "account":{"apiProvider":"firstParty","tokenSource":"claude.ai","email":trace.email(),
                     "organization":"fixture","orgId":"org001","subscriptionType": if enterprise {"Claude Enterprise"} else {plan}},
-                    "commands":[{"name":"example","builtin":false}],
+                    "commands":[{"name":"example","builtin":false},
+                        {"name":"compact","builtin":!trace.controls.join("compact-shadowed").exists()}],
                     "models":[{"value":"fixture","resolvedModel":MODEL,"supportedEffortLevels":["low","medium","high"]}]})
             }
             "get_settings" => {
@@ -309,6 +326,53 @@ fn lifecycle(trace: &Trace, state: &str) {
         trace,
         json!({"type":"command_lifecycle","command_uuid":trace.turn,"state":state}),
     );
+}
+
+fn compact_session(trace: &Trace) {
+    frame(
+        trace,
+        json!({"type":"system","subtype":"compact_boundary",
+        "compact_metadata":{"trigger":"manual","pre_tokens":2800,"post_tokens":467}}),
+    );
+    frame(
+        trace,
+        json!({"type":"user","isSynthetic":true,"message":{"role":"user","content":"private summary"}}),
+    );
+    frame(
+        trace,
+        json!({"type":"user","isReplay":true,"uuid":trace.turn,"message":{"role":"user","content":"command replay"}}),
+    );
+    frame(
+        trace,
+        json!({"type":"result","subtype":"success","is_error":false,
+        "num_turns":0,"local_command":"compact","queued_turn_count":0,"stop_reason":null,
+        "usage":{"input_tokens":0,"output_tokens":0},
+        "model_usage_since_last_result":{(MODEL):{"contextWindow":200000,
+            "inputTokens":5000,"outputTokens":600,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}},
+        "user_message_uuid":trace.turn,"user_message_uuids":[trace.turn]}),
+    );
+    lifecycle(trace, "completed");
+}
+
+// A complete SDK usage delta without a reported price. Keep the usual
+// partial 20/3 cases separate to exercise the host's unpriced fallback.
+fn measured_turn(trace: &Trace) {
+    trace.record("terminal", json!(false));
+    let usage = json!({"input_tokens":1000,"output_tokens":500,
+        "cache_read_input_tokens":6000,"cache_creation_input_tokens":3000,
+        "cache_creation":{"ephemeral_5m_input_tokens":2000,"ephemeral_1h_input_tokens":1000}});
+    let delta = json!({(MODEL):{"inputTokens":1000,"outputTokens":500,
+        "cacheReadInputTokens":6000,"cacheCreationInputTokens":3000,
+        "cacheCreationEphemeral5mInputTokens":2000,"cacheCreationEphemeral1hInputTokens":1000,
+        "contextWindow":200000,"maxOutputTokens":32000,"canonicalModel":MODEL,"provider":"firstParty"}});
+    frame(
+        trace,
+        json!({"type":"result","terminal_reason":"completed","subtype":"success",
+        "is_error":false,"num_turns":1,"stop_reason":"end_turn","queued_turn_count":0,
+        "usage":usage,"model_usage_since_last_result":delta,
+        "user_message_uuid":trace.turn,"user_message_uuids":[trace.turn]}),
+    );
+    lifecycle(trace, "completed");
 }
 
 fn finish(trace: &Trace, interrupted: bool, steer: Option<&str>) {

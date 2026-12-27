@@ -10,11 +10,12 @@ use std::collections::{HashMap, HashSet};
 mod account;
 mod callback;
 mod catalog;
+mod compact;
 mod control;
 mod native;
 mod profile;
 mod usage;
-pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
+pub(crate) use profile::{check_cli_launch, profile_pin, supports_cli_login, use_cli_profile};
 mod steer;
 mod stream;
 
@@ -51,6 +52,7 @@ pub struct Adapter {
     interrupt_confirmed: bool,
     result: Option<End>,
     commands: steer::Commands,
+    compact: compact::State,
     initialized: bool,
     mcp: Mcp,
     listed: bool,
@@ -61,6 +63,7 @@ pub struct Adapter {
     stream: stream::Blocks,
     native: native::Native,
     usage_available: bool,
+    usage_reported: bool,
 }
 
 fn token(v: &Value) -> Result<&str, Error> {
@@ -199,6 +202,7 @@ impl AdapterProtocol for Adapter {
     fn can_steer(&self) -> bool {
         self.phase == Phase::Running
             && self.initialized
+            && !self.compact.active()
             && self.commands.enabled
             && self.interrupt.is_none()
             && self.result.is_none()
@@ -320,13 +324,16 @@ impl AdapterProtocol for Adapter {
                     if !self.config.tools.is_empty() {
                         init["sdkMcpServers"] = json!(["multplx"]);
                     }
-                    init["appendSystemPrompt"] = json!(self.config.instructions);
+                    if !self.config.instructions.is_empty() {
+                        init["appendSystemPrompt"] = json!(self.config.instructions);
+                    }
                 }
                 Ok(vec![rpc("init", init)])
             }
             Input::Login | Input::CancelLogin => {
                 Ok(vec![event(Event::Blocked(Error::Unsupported))])
             }
+            Input::Compact { session } => self.compact(&session),
             Input::Start { id, text } => self.start(id, json!(text)),
             Input::StartAttached {
                 id,
@@ -342,6 +349,7 @@ impl AdapterProtocol for Adapter {
             } => self.steer(id, text, attachments, session, turn),
             Input::Interrupt { session, turn }
                 if session == self.session
+                    && !self.compact.active()
                     && turn == self.turn
                     && self.phase == Phase::Running
                     && self.interrupt.is_none() =>
@@ -523,6 +531,7 @@ impl Adapter {
         self.usage_available = r["capabilities"]
             .as_array()
             .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"));
+        self.compact = compact::State::from_init(r);
         self.native.initialize(r);
         self.native.select_skills(&self.config.native_capabilities);
         self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];

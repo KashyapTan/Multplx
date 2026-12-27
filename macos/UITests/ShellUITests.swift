@@ -210,7 +210,7 @@ extension WorkspaceUITestCase {
             XCTAssertEqual(control.frame.midX, settings.frame.midX - CGFloat(actions.count - 1 - index) * 36, accuracy: 2)
             XCTAssertGreaterThan(control.frame.minX, window.buttons["orbit-inbox-button"].frame.maxX)
         }
-        XCTAssertFalse(window.menuButtons["workspace-agent-menu"].exists)
+        XCTAssertFalse(element("workspace-agent-menu", app).exists)
         XCTAssertFalse(window.buttons["workspace-freshness"].exists)
         XCTAssertFalse(window.buttons["workspace-github"].exists)
         XCTAssertFalse(window.buttons["tools-button"].exists)
@@ -274,7 +274,7 @@ extension MultplxUITests {
         try clickOutside(element("orbit-agent-finder", app), over: covered, in: app)
         try checkHome()
 
-        func dismissAfterSettings(over frame: CGRect) throws {
+        func returnFromChat(over point: CGPoint, usingEscape: Bool) throws {
             primary(app)
             let chat = agentWindow(app)
             app.typeKey(",", modifierFlags: .command)
@@ -284,10 +284,21 @@ extension MultplxUITests {
             app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
             transcript(app, recipient: "Orchestrator")
             XCTAssertEqual(editor.value as? String, "Preserve this draft")
-            try clickOutside(chat, over: frame, in: app)
+            checkSheet(app)
+            let bounds = window.frame
+            let close = chat.buttons["Close conversation"]
+            try requireSetup(chat.frame.contains(point) && !close.frame.contains(point) && ownsForeground(app),
+                             "Expected an unoccupied part of the conversation header")
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.x - bounds.minX, dy: point.y - bounds.minY)).click()
+            XCTAssertTrue(close.isHittable)
+            XCTAssertFalse(element("settings-window", app).exists)
+            if usingEscape { app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: []) }
+            else { close.click() }
             try checkHome()
         }
-        try dismissAfterSettings(over: covered)
+        // The close control can overlap the trailing side of Settings.
+        try returnFromChat(over: CGPoint(x: covered.minX + covered.width / 6, y: covered.midY), usingEscape: false)
 
         // A tap over the covered Recenter control must preserve the zoom.
         // The same point on Home must actually reset it.
@@ -298,13 +309,9 @@ extension MultplxUITests {
         expect(graph, NSPredicate(format: "value != %@", "100%"))
         let zoomed = try XCTUnwrap(graph.value as? String)
         try requireSetup(zoomed != "100%", "Graph did not zoom")
-        // On compact displays the panel can cover the center of Recenter.
-        // Use the top quarter of its live button frame for both clicks.
-        let control = recenter.frame
-        let target = control.divided(atDistance: control.height / 4, from: .minYEdge).slice
-        try dismissAfterSettings(over: target)
+        let point = CGPoint(x: recenter.frame.midX, y: recenter.frame.midY)
+        try returnFromChat(over: point, usingEscape: true)
         XCTAssertEqual(graph.value as? String, zoomed)
-        let point = CGPoint(x: target.midX, y: target.midY)
         try requireSetup(recenter.isHittable && recenter.frame.contains(point) && ownsForeground(app),
                          "Recenter moved or the test window lost focus")
         let bounds = window.frame
@@ -844,8 +851,24 @@ extension MultplxUITests {
         XCTAssertTrue(row.label.contains("Choose the release date"))
         reviewWindow(app, named: "P32 All Inbox events")
         let category = element("orbit-inbox-category", app)
+        let search = element("orbit-inbox-search", app)
+        try requireSetup(search.isHittable && ownsForeground(app), "Inbox search unavailable")
+        search.click()
+        app.typeText("unmatched-inbox-filter")
+        let empty = element("orbit-inbox-empty", app)
+        try requireSetup(empty.existsOrWait(timeout: 5), "Missing filtered empty state")
         category.click()
-        app.menuItems["Updates"].click()
+        let updates = app.buttons["inbox-filter-update"]
+        try requireSetup(updates.existsOrWait(timeout: 5), "Missing Inbox update filter")
+        reviewWindow(app, named: "P26 Inbox filters")
+        updates.click()
+        expect(category, NSPredicate(format: "value == %@", "Updates"))
+        expect(search, NSPredicate(format: "value == %@", "unmatched-inbox-filter"))
+        XCTAssertTrue(empty.existsOrWait(timeout: 5))
+        search.click()
+        search.typeKey("a", modifierFlags: .command)
+        search.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        expect(search, NSPredicate(format: "value == %@", ""))
         XCTAssertTrue(row.waitForNonExistence(timeout: 5))
         func update(_ text: String) -> XCUIElement {
             app.buttons.matching(NSPredicate(
@@ -877,7 +900,14 @@ extension MultplxUITests {
         expect(older, NSPredicate(format: "label CONTAINS %@", "Acknowledged"))
         XCTAssertFalse(newer.label.contains("Acknowledged"))
         category.click()
-        app.menuItems["Questions"].click()
+        let questions = app.buttons["inbox-filter-question"]
+        try requireSetup(questions.existsOrWait(timeout: 5), "Missing Inbox question filter")
+        // From Updates, skip Approvals to choose Questions using the keyboard.
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.upArrow.rawValue, modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        XCTAssertTrue(questions.waitForNonExistence(timeout: 5))
+        expect(category, NSPredicate(format: "value == %@", "Questions"))
         try requireSetup(row.existsOrWait(timeout: 5), "Question disappeared after acknowledging progress")
         XCTAssertTrue(row.label.contains("Choose the release date"))
         let questionHeight = app.windows["Multplx"].sheets.firstMatch.frame.height
@@ -896,7 +926,6 @@ extension MultplxUITests {
         // Search writes its value back when focus moves to the reply. Send
         // keystrokes through the app so XCTest cannot refocus a replaced field.
         let questionID = row.identifier
-        let search = element("orbit-inbox-search", app)
         try requireSetup(search.isHittable && ownsForeground(app), "Inbox search unavailable")
         search.click()
         try requireSetup(ownsForeground(app), "Lost foreground before searching Inbox")
@@ -910,6 +939,21 @@ extension MultplxUITests {
                          "Moving focus out of Search dismissed the reply")
         app.typeText("Check calendar")
         expect(reply, NSPredicate(format: "value == %@", "Check calendar"))
+        for dismissWithEscape in [true, false] {
+            category.click()
+            try requireSetup(updates.existsOrWait(timeout: 5), "Missing filters over a pending reply")
+            app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: [])
+            if dismissWithEscape {
+                app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            } else {
+                // A click outside the list must not activate the covered close button.
+                app.buttons["orbit-inbox-close"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            }
+            XCTAssertTrue(updates.waitForNonExistence(timeout: 5))
+            expect(category, NSPredicate(format: "value == %@", "Questions"))
+            expect(reply, NSPredicate(format: "value == %@", "Check calendar"))
+            XCTAssertEqual(search.value as? String, "release")
+        }
         XCTAssertEqual(search.value as? String, "release")
         XCTAssertEqual(row.identifier, questionID)
         XCTAssertEqual(row.value as? String, "Expanded")
@@ -1042,6 +1086,7 @@ extension MultplxUITests {
         draft("keep agent draft", in: app)
         button("agent-tab-timeline", app).click()
         XCTAssertTrue(button("agent-tab-timeline", app).isSelected)
+        checkSheet(app)
         XCTAssertFalse(element("chat-composer", app).exists)
         noAgentTerminal(app)
         button("agent-tab-chat", app).click()
@@ -1409,12 +1454,14 @@ extension MultplxUITests {
 
         func review() -> XCUIElement {
             openTaskActions(in: app)
-            let transfer = element("agent-transfer", app)
+            let transfer = app.buttons["agent-transfer"]
             XCTAssertTrue(transfer.existsOrWait(timeout: 5))
             revealSettingsControl(transfer, in: agentWindow(app), paneAnchor: "agent-check-delivery")
             transfer.click()
-            let lead = app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Lead · ")).firstMatch
+            let lead = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+                                                        "agent-transfer-to-", "Lead · ")).element
             XCTAssertTrue(lead.existsOrWait(timeout: 5))
+            XCTAssertTrue(lead.isEnabled && lead.wait(for: \.isHittable, toEqual: true, timeout: 5))
             lead.click()
             return button("agent-confirm-transfer", app)
         }

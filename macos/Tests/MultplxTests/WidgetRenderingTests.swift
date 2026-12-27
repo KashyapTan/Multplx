@@ -57,7 +57,7 @@ private actor WidgetBoardPeer: NativeHostTransport {
             let row = NativeDecision(question: question, decision: decision, reply: nil, submitted: true,
                                      choices: [], projectID: "shop", taskName: "Details")
             let page = NativeDecisionPage(ownerID: "owner", homeID: "home-main", cursor: 1,
-                                          projectID: nil, rows: [row], nextBefore: nil)
+                                          projectID: payload["project_id"] as? String, rows: [row], nextBefore: nil)
             return try encoder.encode(Frame(id: id, type: "decisions", page: page))
         case "read_events":
             let event = NativeEvent(id: "update", origin: origin, target: origin, category: "update", kind: "failed",
@@ -123,10 +123,14 @@ private struct HostedBoard: View {
 
         try await view.wait(for: "Widget controls") {
             toggles().count == WidgetKind.allCases.count &&
-                view.widgetElements().contains { $0.menuName == "Arrange Tasks" }
+                view.widgetElements().contains {
+                    $0.role == .button && $0.id == "widget-options-tasks" && $0.label == "Arrange Tasks"
+                }
         }
         let elements = view.widgetElements()
-        #expect(elements.contains { $0.menuName == "Arrange Dependencies" })
+        #expect(elements.contains {
+            $0.role == .button && $0.id == "widget-options-dependencies" && $0.label == "Arrange Dependencies"
+        })
         #expect(!elements.contains { ["widgets-arrange", "widgets-reset"].contains($0.id) })
         #expect(!elements.contains { $0.value == WidgetKind.tasks.detail })
         let switches = toggles()
@@ -144,6 +148,34 @@ private struct HostedBoard: View {
         try await view.wait(for: "Turned off Tasks") { !saved().enabled }
         try view.click(point)
         try await view.wait(for: "Restored Tasks") { saved() == WidgetItem(.tasks) }
+
+        try await view.selectAstraMenu("widget-options-tasks", option: "Collapse")
+        try await view.wait(for: "Collapsed Tasks without hiding them") { saved().visible && saved().collapsed }
+        try await view.selectAstraMenu("widget-options-tasks", option: "Expand")
+        try await view.wait(for: "Expanded Tasks") { saved() == WidgetItem(.tasks) }
+    }
+
+    @Test func compactWidgetMenuOpensAndReturnsToTheChooser() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: name),
+                                   transport: WidgetBoardPeer())
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let snapshot = try #require(workspace.store.snapshot)
+        let view = HostedView(HostedBoard(workspace: workspace, snapshot: snapshot)
+            .environment(\.accessibilityEnabled, true), width: 520, height: 500)
+        defer { view.close() }
+        try await view.selectAstraMenu("widget-chooser", option: "Tasks")
+        try await view.wait(for: "Enlarged Tasks") {
+            view.widgetElements().contains { $0.id == "widget-enlarge-tasks" && $0.label == "Close enlarged Tasks" }
+        }
+        #expect(!view.widgetElements().contains { $0.id == "widget-chooser" })
+        try await view.pressWidget("Close enlarged Tasks")
+        try await view.wait(for: "Compact widget chooser") {
+            view.widgetElements().contains { $0.id == "widget-chooser" && $0.role == .button && $0.label == "Widgets" }
+        }
     }
 
     @Test func perWidgetMenusPreserveFoldingAndIndependentBackgroundWork() throws {
@@ -190,6 +222,14 @@ private struct HostedBoard: View {
         let tile = HostedView(DecisionHistoryWidget(context: context)
             .environment(\.accessibilityEnabled, true), width: 400, height: 400)
         defer { tile.close() }
+        func showsHistory(_ filter: String) -> Bool {
+            let controls = tile.widgetElements()
+            return controls.contains { $0.id == "widget-history-project" && $0.role == .button && $0.value == filter }
+                && controls.contains { $0.id == "widget-history-record" && $0.label == "Keep receipts?" }
+        }
+        try await tile.wait(for: "All decisions") { showsHistory("All projects") }
+        try await tile.selectAstraMenu("widget-history-project", option: "Shop")
+        try await tile.wait(for: "Decisions for Shop") { showsHistory("Shop") }
         try await tile.pressWidget("Keep receipts?")
         try await tile.wait(for: "decision detail") { detail != nil }
         // Inspect the actual requested content without the obscured board's
@@ -384,10 +424,13 @@ private struct HostedBoard: View {
         case .projectUpdates: try await waitFor("0 new events")
         case .artifacts: try await waitFor("3 reports")
         case .projects: try await waitFor("1 project")
-        case .usage:
-            try await view.wait(for: "Provider summary") {
-                view.widgetElements().contains { $0.value.hasPrefix("Codex, ") }
+        case .performance:
+            try await view.wait(for: "Both app readings while folded") {
+                view.widgetElements().contains {
+                    $0.id == "widget-performance-summary" && $0.value.contains("CPU") && $0.value.contains("Memory")
+                }
             }
+        case .usage: try await waitFor("No connected providers")
         case .notes: try await waitFor("On this Mac")
         case .reviewGroups: try await waitFor("Review groups, 0 of 0 ready")
         case .screenshotTray: try await waitFor("16 saved")
@@ -459,12 +502,12 @@ private struct HostedBoard: View {
         case .artifacts: return row("Report", "Current assignment") && row("Original", "Earlier assignment")
         case .projects: return row("Shop", "Details is blocked")
         case .usage:
-            // The provider mark and selection are now one accessible menu.
-            // AppKit exposes either the attributed title or the spoken label.
-            let provider = elements.first { $0.id == "widget-usage-provider" && $0.role == .menuButton }
-            let conversation = elements.first { $0.id == "widget-usage-conversation" && $0.role == .menuButton }
-            return provider?.menuName?.contains("Codex") == true && conversation?.menuName?.contains("Main") == true
-        case .performance: return row("CPU") && row("Memory")
+            // This fixture has agents but no verified provider account.
+            return elements.contains { $0.label == "No connected providers" || $0.value == "No connected providers" }
+                && !elements.contains { $0.id == "widget-usage-provider" || $0.id == "widget-usage-conversation" }
+        case .performance:
+            return row("CPU", "Runtime") && row("Memory", "Runtime")
+                && !elements.contains { $0.id == "widget-performance-metric" }
         case .notes: return row("Notes", "Review totals")
         case .reviewGroups: return row("Create a review group")
         case .stayAwake: return row("Increase minutes") && row("Open lid")

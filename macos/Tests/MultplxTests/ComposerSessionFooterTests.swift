@@ -70,6 +70,42 @@ struct ComposerSessionFooterTests {
         #expect(await peer.writes.map(\.op) == ["set_preferences"])
     }
 
+    @Test(arguments: ["main", "worker"])
+    func effortUsesReviewedConversationAndOnlyAdvertisedLevels(_ name: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        var agent = ChatFixture.agent(name, state: "idle", turn: nil)
+        func preferences(_ effort: String, revision: UInt64) -> NativePreferences {
+            NativePreferences(model: "test-model", effort: effort, permission: "read_only",
+                              permissions: ["read_only", "full_access"], editable: true, revision: revision,
+                              providers: ["codex"], workerPermission: "read_only", workerPermissionLimit: "full_access")
+        }
+        agent.preferences = preferences("ultra", revision: 1)
+        var snapshot = ChatFixture.projection(name == "main" ? [agent] : [main, agent])
+        snapshot.providers[0].efforts = ["test-model": ["persistent", "ultra"], "another": ["high"]]
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        await host.refresh()
+        let review = AgentSettings(agent: agent, snapshot: snapshot)
+        var choice = try #require(review.choice)
+        let provider = try #require(review.provider)
+        #expect(choice.efforts(in: provider).map(ModelChoice.effortName) == ["Ultra", "Persistent"])
+        choice.effort = "high"
+        await #expect(throws: NativeHostError.self) {
+            try await review.saveComposerChoice(choice, host: host)
+        }
+        #expect(await peer.writes.isEmpty)
+        choice.effort = "persistent"
+        agent.preferences = preferences(choice.effort, revision: 2)
+        var updated = ChatFixture.projection(name == "main" ? [agent] : [main, agent], cursor: 3)
+        updated.providers = snapshot.providers
+        await peer.afterWrite(updated)
+        try await review.saveComposerChoice(choice, host: host)
+        #expect(await peer.writes.map(\.target) == [agent.target])
+        #expect(host.snapshot?.settingsAgent(agent.target)?.preferences == agent.preferences)
+    }
+
     @Test func contextPercentagesAlwaysComplementAndNeverUseBilling() throws {
         let partial = try #require(NativeContextWindow(usedTokens: 8, capacityTokens: 32))
         #expect(partial.percentageSummary == "25% used · 75% available")
@@ -118,7 +154,14 @@ struct ComposerSessionFooterTests {
                     && parts.contains { $0.id == "chat-stop" && $0.isEnabled }
                     && parts.contains { $0.id == prefix + "-send" && $0.isEnabled }
             }
-            let ids = Set(view.widgetElements().map(\.id))
+            let controls = view.widgetElements()
+            let ids = Set(controls.map(\.id))
+            #expect(!ids.contains(prefix + "-permissions"))
+            #expect(!controls.contains { $0.label == "Permissions" })
+            for suffix in ["-model", "-effort"] {
+                let button = try #require(controls.first { $0.id == prefix + suffix })
+                #expect(button.role == .button && !button.isEnabled)
+            }
             let working = ids.contains("chat-activity") || ids.contains("chat-working-static")
             #expect(working == (agent == main && modal))
             #expect(draft.text == "Keep this draft")
@@ -126,30 +169,28 @@ struct ComposerSessionFooterTests {
         #expect(await peer.writes.isEmpty)
     }
 
-    @Test func nativeMenusKeepVisibleLabelsAndFullHitTargetsInBothThemes() throws {
+    @Test func composerButtonsKeepVisibleLabelsAndFullHitTargetsInBothThemes() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = ChatFixture.agent(state: "idle", turn: nil)
+        main.preferences = NativePreferences(model: "fixture", permission: "read_only", permissions: ["read_only"],
+                                             editable: true, revision: 1, providers: ["codex"])
+        var snapshot = ChatFixture.projection([main])
+        snapshot.providers[0].models = ["fixture"]
+        snapshot.providers[0].efforts = ["fixture": ["low"]]
+        let store = NativeHostStore(home: root.appending(path: "home"), transport: ChatPeer(snapshot))
+        await store.refresh()
         for dark in [false, true] {
             let menus = HStack(spacing: 3) {
-                ComposerMenu { Button("Attach files…") {} } label: {
-                    AstraIcon("plus", size: ComposerMetrics.iconSize)
-                }
-                .accessibilityLabel("Add files, skills or tools")
-                .accessibilityIdentifier("test-add")
-                ComposerMenu { Button("fixture") {} } label: {
-                    ComposerSelectorLabel(value: "fixture")
-                }
-                .accessibilityLabel("Model").accessibilityValue("fixture")
-                .accessibilityIdentifier("test-model")
-                ComposerMenu { Button("Default") {} } label: {
-                    ComposerSelectorLabel(value: "Default")
-                }
-                .accessibilityLabel("Reasoning effort").accessibilityValue("Default")
-                .accessibilityIdentifier("test-effort")
+                ComposerAddMenu(editorID: "test", pickFiles: {}, showTools: {})
+                ComposerSessionFooter(host: store, recipient: main, draft: MessageDraft(),
+                                      editorID: "test", writable: true, modelEditor: .constant(nil))
             }
-            .frame(width: 160, height: 32)
+            .frame(width: 220, height: 32)
             .background(dark ? Color.black : Color.white)
             .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.accessibilityEnabled, true)
-            let view = HostedView(menus, width: 160, height: 32)
+            let view = HostedView(menus, width: 220, height: 32)
             defer { view.close() }
             view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let parts = view.widgetElements()
@@ -161,7 +202,7 @@ struct ComposerSessionFooterTests {
                                        ("test-model", "Model", "fixture"),
                                        ("test-effort", "Reasoning effort", "Default")] {
                 let item = try #require(parts.first { $0.id == id })
-                #expect(item.menuName == title)
+                #expect(item.role == .button && item.label == title && item.isEnabled)
                 if !value.isEmpty { #expect(item.value == value) }
                 let screen = try #require(item.frame)
                 let frame = host.convert(view.window.convertFromScreen(screen), from: nil)
@@ -169,7 +210,8 @@ struct ComposerSessionFooterTests {
                 // Count ink columns, excluding the chevron. AX alone missed
                 // the black 24pt SVG that AppKit substituted for the label.
                 let end = frame.maxX - (value.isEmpty ? 0 : ComposerMetrics.chevronSize + 3)
-                let columns = Int(ceil(frame.minX * scale))..<Int(floor(end * scale))
+                let start = frame.minX + (id == "test-model" ? ComposerMetrics.iconSize + 3 : 0)
+                let columns = Int(ceil(start * scale))..<Int(floor(end * scale))
                 let ink = columns.filter { x in
                     (0..<rep.pixelsHigh).contains { y in
                         guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }

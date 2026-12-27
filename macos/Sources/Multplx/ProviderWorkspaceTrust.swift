@@ -88,13 +88,13 @@ struct CursorTrustView: View {
         if let target {
             AstraDisclosure("Workspace trust") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Conversation", selection: Binding(get: { target.conversationID }, set: { chosen = $0 })) {
-                        ForEach(chats) { chat in
-                            Text(verbatim: chat.name + (chat.paused ? " · Paused" : "")).tag(chat.id)
-                        }
+                    HStack {
+                        Text("Conversation")
+                        AstraPicker("Conversation", selection: Binding(get: { target.conversationID }, set: { chosen = $0 }),
+                                    options: chats.map { AstraChoice($0.id, $0.name + ($0.paused ? " · Paused" : "")) })
+                            .disabled(working)
+                            .accessibilityIdentifier("cursor-trust-conversation")
                     }
-                    .disabled(working)
-                    .accessibilityIdentifier("cursor-trust-conversation")
                     if let review, review.binding == CursorWorkspaceReview.binding(in: host.snapshot, for: target) {
                         Text(review.scratch ? "Multplx working folder" : "Project folder").fontWeight(.medium)
                         HStack {

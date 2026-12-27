@@ -274,6 +274,7 @@ extension ChatRecoveryTests {
     @Test func replacementStartsNoTurnAndPreservesTheQueue() async throws {
         var original = ChatFixture.agent(state: "failed", turn: nil)
         original.paused = true
+        original.needsSessionRecovery = true
         original.queue = [.init(id: "first@1", text: "Saved", held: false)]
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([original]))
         let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
@@ -294,7 +295,8 @@ extension ChatRecoveryTests {
 
     @Test(arguments: ["uncertain", "busy", "starting", "stopping", "blocked"])
     func unverifiedSessionsCannotBeReplaced(_ state: String) async throws {
-        let agent = ChatFixture.agent(state: state, turn: nil)
+        var agent = ChatFixture.agent(state: state, turn: nil)
+        agent.needsSessionRecovery = true
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
         await #expect(throws: NativeHostError.self) { try await chat.replaceSession(agent.target) }
         #expect(await peer.writes.isEmpty)

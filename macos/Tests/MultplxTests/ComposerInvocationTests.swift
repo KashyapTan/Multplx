@@ -217,7 +217,8 @@ struct ComposerInvocationTests {
             }
             try await view.wait(for: "enabled Home Add menu") {
                 view.widgetElements().contains {
-                    $0.id == "chat-composer-add" && $0.menuName == "Add files, skills or tools" && $0.isEnabled
+                    $0.id == "chat-composer-add" && $0.role == .button && $0.isEnabled
+                        && $0.label == "Add files, skills or tools"
                 }
             }
             #expect(await peer.kinds.isEmpty)

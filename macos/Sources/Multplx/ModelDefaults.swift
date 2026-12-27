@@ -103,16 +103,43 @@ struct ModelChoice: Codable, Equatable, Sendable {
         effort == "xhigh" ? "Extra high" : effort.capitalized
     }
 
-    func efforts(in provider: NativeProviderInfo) -> [String] {
-        let available = provider.efforts[model] ?? []
+    /// Order only the options advertised by this model. Keep the wire values
+    /// and the provider's ordering for all other efforts.
+    static func orderedEfforts(_ values: [String], providerID: String) -> [String] {
         var seen: Set<String> = ["default"]
-        return available.filter { !$0.isEmpty && seen.insert($0).inserted }
+        var levels = values.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard providerID == ChatHarness.codex.rawValue,
+              let index = levels.firstIndex(of: "persistent") else { return levels }
+        let persistent = levels.remove(at: index)
+        let position = levels.firstIndex(of: "ultra").map { $0 + 1 } ?? levels.endIndex
+        levels.insert(persistent, at: position)
+        return levels
+    }
+
+    func efforts(in provider: NativeProviderInfo) -> [String] {
+        guard provider.id == harness.rawValue else { return [] }
+        return Self.orderedEfforts(provider.efforts[model] ?? [], providerID: provider.id)
     }
 
     func allowed(in provider: NativeProviderInfo, role: ModelRole) -> Bool {
         provider.id == harness.rawValue && provider.models(for: role.assignmentRole).contains(model)
             && supportsOptions(in: provider) && (role != .current || options == nil)
             && (effort == "default" || (role != .current && efforts(in: provider).contains(effort)))
+    }
+}
+
+extension NativeProviderInfo {
+    /// Healthy account reads update counters and timestamps while a picker
+    /// is open. Keep every authority and capability field in the comparison,
+    /// including future additions, and never normalize a usage restriction.
+    func matchesModelReview(_ other: Self) -> Bool {
+        var candidate = other
+        candidate.verifiedAtMs = verifiedAtMs
+        if usage?.allowed != false, other.usage?.allowed != false,
+           usage?.details?.restriction == nil, other.usage?.details?.restriction == nil {
+            candidate.usage = usage
+        }
+        return candidate == self
     }
 }
 
@@ -167,7 +194,7 @@ struct ModelDefaults: Codable, Equatable, Sendable {
         guard host.isReady, let main = host.snapshot?.main, main.target == target else { throw NativeHostError.stale }
         if let choice {
             guard let provider, choice.allowed(in: provider, role: role),
-                  host.snapshot?.providers.first(where: { $0.id == provider.id }) == provider
+                  host.snapshot?.providers.first(where: { $0.id == provider.id })?.matchesModelReview(provider) == true
             else { throw NativeHostError.stale }
         }
         let unconfirmed = NativeHostError(code: "unconfirmed",
@@ -191,6 +218,10 @@ struct ModelDefaults: Codable, Equatable, Sendable {
         let request = Request(target: target, action: .init(kind: "save_models", defaults: next, expected: self))
         let receipt: NativeReceipt = try await host.request("settings", request)
         guard receipt.status == "saved", (try? await Self.load(host: host, target: target)) == next else { throw unconfirmed }
+        if let reviewed {
+            guard let provider, let current = host.snapshot?.providers.first(where: { $0.id == provider.id }),
+                  provider.matchesModelReview(current), reviewed.allowed(in: current, role: role) else { throw unconfirmed }
+        }
         return next
     }
 }

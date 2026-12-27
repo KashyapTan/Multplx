@@ -96,12 +96,14 @@ struct AgentTransferButton: View {
     var body: some View {
         let choices = host.snapshot.map { AgentTransfer.choices(for: agent.target, in: $0) } ?? []
         VStack(alignment: .leading, spacing: 8) {
-            if !choices.isEmpty {
-                Menu("Transfer assignment…") {
-                    ForEach(choices, id: \.parent) { choice in
-                        Button("\(choice.label) · \(choice.parent.conversationID)") { selected = choice }
+            if let first = choices.first {
+                AstraMenu("Transfer assignment…", items: choices.map { choice in
+                    AstraMenuItem("\(choice.label) · \(choice.parent.conversationID)",
+                                  id: "agent-transfer-to-" + choice.parent.conversationID) {
+                        selected = choice
                     }
-                }
+                })
+                .id([first.target, first.previousParent] + choices.map(\.parent))
                 .fixedSize().disabled(working || host.pendingAgentActions[agent.target] != nil || submission == .uncertain || !host.hasLiveSnapshot)
                 .accessibilityIdentifier("agent-transfer")
             }

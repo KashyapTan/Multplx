@@ -130,6 +130,7 @@ struct ProjectSettings: View {
             .settingsTarget("projects.newGroup")
         }
         .font(SettingsLayout.rowFont).frame(width: 220).padding(10)
+        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         .onExitCommand { showFilters = false }
     }
 

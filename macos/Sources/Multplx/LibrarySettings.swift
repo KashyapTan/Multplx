@@ -231,24 +231,31 @@ struct LibrarySettings: View {
         }.padding(.horizontal, 11).frame(minHeight: 36).astraCard()
     }
 
+    private var projectChoices: [AstraChoice<String?>] {
+        var choices = [AstraChoice(String?.none, "Workspace", id: "library-scope-workspace")]
+        for project in projects {
+            choices.append(AstraChoice(project.id, project.label(in: projects), id: "library-scope-project-" + project.id))
+        }
+        if let id = model.projectID, !projects.contains(where: { $0.id == id }) {
+            choices.append(AstraChoice(id, "Unavailable project", enabled: false))
+        }
+        return choices
+    }
+
     @ViewBuilder private var projectScope: some View {
         if !projects.isEmpty || model.projectID != nil {
             ToolFilterGroup("Scope") {
-                Picker("Include project", selection: Binding(get: { model.projectID }, set: { project in
+                AstraPicker("Include project", selection: Binding(get: { model.projectID }, set: { project in
                     Task {
                         if let target = host.snapshot?.main?.target, await host.readySnapshot(for: target) != nil {
                             await model.scan(host: host, project: project)
                         }
                     }
-                })) {
-                    Text("Workspace").tag(String?.none)
-                    ForEach(projects) { Text($0.label(in: projects)).tag(Optional($0.id)) }
-                    if let id = model.projectID, !projects.contains(where: { $0.id == id }) {
-                        Text("Unavailable project").tag(Optional(id))
-                    }
-                }.font(SettingsLayout.secondaryFont).labelsHidden().frame(width: 220)
-                    .accessibilityIdentifier("library-project").disabled(!host.hasLiveSnapshot || model.busy || model.scanning)
-                    .help("Include a project’s tools. Project assignments stay in that project.")
+                }), options: projectChoices)
+                .frame(width: 220)
+                .accessibilityIdentifier("library-project")
+                .disabled(!host.hasLiveSnapshot || model.busy || model.scanning)
+                .help("Include a project’s tools. Project assignments stay in that project.")
                 if let project = projects.first(where: { $0.id == model.projectID }) {
                     WorkspacePathButton(path: project.path, actionLabel: "Copy project path")
                 }
@@ -286,6 +293,7 @@ struct LibrarySettings: View {
                             .accessibilityIdentifier("library-held")
                             .astraPopover(isPresented: $showHeld) {
                                 AstraScrollView { heldItems.padding(14) }.font(.astra(.body)).frame(width: 340, height: 280)
+                                    .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
                             }
                     }
                     if model.review.contains(where: { $0.item.imported }) {

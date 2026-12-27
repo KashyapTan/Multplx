@@ -5,6 +5,7 @@ import Testing
 actor UsageFixture: NativeHostTransport {
     private let today = Date()
     private var account = "test"
+    private var cursorAccount: String?
     private var turn = "turn"
     private var recovery = false
     private let verified: Bool
@@ -26,6 +27,7 @@ actor UsageFixture: NativeHostTransport {
     func omitLimits() { metadataOnly = true }
     func setHistory(_ history: History) { self.history = history }
     func changeAccount() { account = "other"; reading = nil }
+    func setCursorAccount(_ value: String?) { cursorAccount = value }
     func disconnect() { recovery = true }
     func hold() { held = true }
     func release() { held = false; waiting?.resume(); waiting = nil }
@@ -54,11 +56,17 @@ actor UsageFixture: NativeHostTransport {
                 provider["usage"] = reading
                 provider["account_display"] = "ChatGPT · Personal · plus"
             }
+            var providers = [provider]
+            if let cursorAccount {
+                providers.append(["id": "cursor", "state": "connected", "account": cursorAccount,
+                                  "version": "1", "models": ["composer"], "auth_source": "cli",
+                                  "supports_cli_login": true, "requires_plan_consent": true, "plan_approved": true])
+            }
             let snapshot: [String: Any] = [
                 "home_id": "home", "owner_id": "owner", "cursor": 1, "observed_at_ms": 1,
                 "service": recovery ? "recovery" : "foreground", "read_only": recovery,
                 "agents": [["target": target, "name": "Root", "state": "busy", "provider": "codex", "role": "orchestrator"]],
-                "providers": [provider]
+                "providers": providers
             ]
             return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "snapshot", "id": id, "snapshot": snapshot])
         }

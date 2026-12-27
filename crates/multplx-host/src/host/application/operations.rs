@@ -899,7 +899,15 @@ impl Host {
             }
             "providers" | "usage" => {
                 let rows=self.provider_info().into_iter().map(|p|match name{
-                    "usage"=>json!({"provider":p.id,"usage":p.usage}),
+                    "usage"=> {
+                        // Device/account history belongs to the desktop only.
+                        let usage = p.usage.map(|mut sample| {
+                            sample.details.daily_tokens.clear();
+                            sample.details.daily_tokens_observed_at_ms = None;
+                            sample
+                        });
+                        json!({"provider":p.id,"usage":usage})
+                    },
                     _=>json!({"provider":p.id,"state":p.state,"version":p.version,"models":p.models,"efforts":p.efforts,
                         "controls":p.controls,"roles":p.roles,"auth_source":p.auth_source,
                         "requires_plan_consent":p.requires_plan_consent,"plan_approved":p.plan_approved}),

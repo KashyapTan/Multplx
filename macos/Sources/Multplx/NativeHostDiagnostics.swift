@@ -53,7 +53,7 @@ struct HostDiagnostic: Identifiable, Sendable {
         let name = operation.name
         switch name {
         case "health", "hello", "snapshot", "send", "answer", "decide", "batch", "inspect_batch", "inspect_send",
-             "stop", "resume", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
+             "stop", "compact", "resume", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
              "cleanup", "retire", "cancel", "add_attachment", "remove_attachment", "adopt_provider",
              "create_group", "rename_group", "delete_group", "set_group_member", "rename_project", "review_project",
              "locate_project", "add_project", "select_project", "connect", "approve_plan", "disconnect",
@@ -74,7 +74,7 @@ struct HostDiagnostic: Identifiable, Sendable {
              "settings.set_skill", "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.add_mcp", "settings.review_mcp", "settings.set_mcp_enabled",
              "settings.read_mcp", "settings.library_read_local", "settings.library_preview_edit_local",
              "settings.mcp_refresh", "settings.edit_mcp", "settings.library_edit_local",
-             "settings.remove_mcp", "settings.usage", "update.status", "update.recheck", "update.defer",
+             "settings.remove_mcp", "settings.usage", "settings.usage_summary", "settings.device_usage", "update.status", "update.recheck", "update.defer",
              "update.recover", "update.rollback", "event_stream":
             return name
         default: return "workspace"

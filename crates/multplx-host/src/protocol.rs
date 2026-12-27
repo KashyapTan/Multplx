@@ -94,6 +94,9 @@ pub enum Command {
         target: Target,
         request_id: String,
     },
+    Compact {
+        target: Target,
+    },
     Stop {
         target: Target,
     },
@@ -302,6 +305,10 @@ pub enum Command {
         /// the actor already reads only. Preserve older receipt identities.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pin_read_only: bool,
+        /// The Settings access sheet echoes the model for validation only.
+        /// Older clients still submit an explicit model and account choice.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        permission_only: bool,
         revision: u64,
     },
     SetModel {
@@ -603,6 +610,12 @@ pub enum SettingsAction {
         name: String,
         revision: String,
     },
+    DeviceUsage {
+        days: u16,
+    },
+    UsageSummary {
+        days: u16,
+    },
     Usage {
         days: u16,
         cursor_csv: Option<String>,
@@ -689,6 +702,8 @@ impl SettingsAction {
                 | Self::McpRefresh {}
                 | Self::McpPage { .. }
                 | Self::ReviewMcp { .. }
+                | Self::DeviceUsage { .. }
+                | Self::UsageSummary { .. }
                 | Self::Usage { .. }
                 | Self::HistoryReview { .. }
                 | Self::HistoryList { .. }
@@ -709,6 +724,7 @@ impl Command {
             | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
             | Self::InspectEdit { target, .. }
+            | Self::Compact { target }
             | Self::Stop { target }
             | Self::Resume { target, .. }
             | Self::Hold { target, .. }
@@ -952,6 +968,8 @@ pub struct Snapshot {
     pub application_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1031,6 +1049,24 @@ pub enum TurnVerification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compaction {
+    pub id: String,
+    pub status: CompactionStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStatus {
+    Running,
+    Completed,
+    Failed,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub target: Target,
     pub name: String,
@@ -1075,9 +1111,19 @@ pub struct Agent {
     /// A local failure before submission. Never enables any provider action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_profile_overlap: Option<bool>,
+    /// A saved session failed to reopen or cannot be verified with this installation.
+    /// This display hint never authorizes a replacement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_session_recovery: bool,
     /// Direct Send that opened this exact revision after completion or failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_compact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<Compaction>,
     /// This exact live provider turn can receive additional input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_steer: bool,
@@ -1235,6 +1281,11 @@ pub struct UsageDetails {
     pub has_credits: Option<bool>,
     pub unlimited: Option<bool>,
     pub extra_usage_enabled: Option<bool>,
+    /// Verified account totals, keyed by UTC epoch day. Separate from workspace activity.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daily_tokens: Vec<(i64, u64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_observed_at_ms: Option<u64>,
 }
 
 impl UsageDetails {
@@ -1845,6 +1896,12 @@ impl Request {
                         if *expected < MIN_ACTIVE_TURNS || *limit < MIN_ACTIVE_TURNS {
                             return Err(INVALID_CONCURRENCY.into());
                         }
+                    }
+                    SettingsAction::UsageSummary { days }
+                    | SettingsAction::DeviceUsage { days }
+                        if !(1..=30).contains(days) =>
+                    {
+                        return Err("invalid usage interval".into());
                     }
                     SettingsAction::Usage { days, cursor_csv } => {
                         if !(1..=365).contains(days) {

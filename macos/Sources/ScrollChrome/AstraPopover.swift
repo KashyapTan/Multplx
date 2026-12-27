@@ -6,6 +6,7 @@ private struct AstraPopover<Item: Identifiable, Panel: View>: ViewModifier {
     @Binding var item: Item?
     let edge: Edge
     let panel: (Item) -> Panel
+    var menuKey: ((NSEvent) -> Bool)?
     @State private var layer = AstraModalMonitor(.popover)
 
     func body(content: Content) -> some View {
@@ -13,7 +14,7 @@ private struct AstraPopover<Item: Identifiable, Panel: View>: ViewModifier {
         return content
             .background {
                 if item != nil {
-                    AstraModalAnchor(popover: layer) { selection.wrappedValue = nil }
+                    AstraModalAnchor(popover: layer, menuKey: menuKey) { selection.wrappedValue = nil }
                         .accessibilityHidden(true)
                 }
             }
@@ -41,8 +42,9 @@ extension View {
     }
 
     package func astraPopover<Item: Identifiable, Panel: View>(
-        item: Binding<Item?>, arrowEdge: Edge = .top, @ViewBuilder content: @escaping (Item) -> Panel
+        item: Binding<Item?>, arrowEdge: Edge = .top, menuKey: ((NSEvent) -> Bool)? = nil,
+        @ViewBuilder content: @escaping (Item) -> Panel
     ) -> some View {
-        modifier(AstraPopover(item: item, edge: arrowEdge, panel: content))
+        modifier(AstraPopover(item: item, edge: arrowEdge, panel: content, menuKey: menuKey))
     }
 }

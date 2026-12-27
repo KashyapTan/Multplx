@@ -7,13 +7,26 @@ import Testing
         for scheme in [ColorScheme.light, .dark] {
             var environment = EnvironmentValues()
             environment.colorScheme = scheme
-            let normal = WidgetFrameMetrics.background(reduceTransparency: false, contrast: .standard)
-            #expect(abs(normal.resolve(in: environment).opacity - 0.42) < 0.001)
+            let normal = WidgetFrameMetrics.background(expanded: false, reduceTransparency: false, contrast: .standard)
+            let enlarged = WidgetFrameMetrics.background(expanded: true, reduceTransparency: false, contrast: .standard)
+            #expect(abs(normal.fill.resolve(in: environment).opacity - 0.25) < 0.001)
+            #expect(normal.material == nil)
+            #expect(enlarged.fill == normal.fill)
+            #expect(enlarged.material != nil)
+            let border = WidgetFrameMetrics.border(resizing: false, contrast: .standard)
+            let strong = WidgetFrameMetrics.border(resizing: false, contrast: .increased)
+            let active = WidgetFrameMetrics.border(resizing: true, contrast: .standard)
+            #expect(abs(border.resolve(in: environment).opacity - 0.08) < 0.001)
+            #expect(strong.resolve(in: environment).opacity >= 0.5)
+            #expect(active.resolve(in: environment).opacity > strong.resolve(in: environment).opacity)
             #expect(AstraStyle.text.resolve(in: environment).opacity == 1)
             #expect(AstraStyle.muted.resolve(in: environment).opacity == 1)
             for (reduce, contrast) in [(true, ColorSchemeContrast.standard), (false, .increased), (true, .increased)] {
-                let accessible = WidgetFrameMetrics.background(reduceTransparency: reduce, contrast: contrast)
-                #expect(accessible.resolve(in: environment).opacity == 1)
+                for expanded in [false, true] {
+                    let panel = WidgetFrameMetrics.background(expanded: expanded, reduceTransparency: reduce, contrast: contrast)
+                    #expect(panel.fill.resolve(in: environment).opacity == 1)
+                    #expect(panel.material == nil)
+                }
             }
         }
     }

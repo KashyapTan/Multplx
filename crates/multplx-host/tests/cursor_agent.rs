@@ -536,6 +536,71 @@ fn model_effort_and_mode_must_converge_before_ready() {
     );
 }
 #[test]
+fn compact_is_never_a_custom_command_or_prompt_on_a_resumed_cursor_session() {
+    let c = Config {
+        resume: Some("saved".into()),
+        ..config()
+    };
+    let (mut a, _) = session(&c);
+    let load = a
+        .handle(reply(
+            3,
+            json!({"sessions":[{"sessionId":"saved","cwd":c.cwd}]}),
+        ))
+        .unwrap();
+    assert_eq!(send(&load)["method"], "session/load");
+    a.handle(reply(4, options("ask", "composer", "low")))
+        .unwrap();
+    let commands = Input::Frame(json!({"jsonrpc":"2.0","method":"session/update",
+    "params":{"sessionId":"saved","update":{"sessionUpdate":"available_commands_update",
+        "availableCommands":[
+            {"name":"compact","description":"Compact context"},
+            {"name":"summarize","description":"Summarize thread"},
+            {"name":"compress","description":"Compress conversation"}
+        ]}}}));
+    assert!(a.handle(commands).unwrap().is_empty());
+    assert_eq!(
+        a.handle(Input::Compact {
+            session: "other".into()
+        }),
+        Err(Error::Stale)
+    );
+    assert_eq!(
+        a.handle(Input::Compact {
+            session: "saved".into()
+        }),
+        Err(Error::Unsupported)
+    );
+    let out = a
+        .handle(Input::Start {
+            id: "prompt".into(),
+            text: "continue".into(),
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(send(&out)["method"], "session/prompt");
+    assert_eq!(
+        send(&out)["params"],
+        json!({"sessionId":"saved","prompt":[{"type":"text","text":"continue"}]})
+    );
+    assert_eq!(
+        a.handle(Input::Compact {
+            session: "saved".into()
+        }),
+        Err(Error::Stale)
+    );
+    assert!(matches!(
+        a.handle(reply("prompt", json!({"stopReason":"end_turn"})))
+            .unwrap()
+            .last(),
+        Some(Output::Event(Event::Ended {
+            status: End::Completed,
+            ..
+        }))
+    ));
+}
+
+#[test]
 fn exact_resume_never_opens_a_new_session_or_replays_history() {
     let c = config();
     let (_, r) = session(&c);

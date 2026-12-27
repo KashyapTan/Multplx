@@ -1,7 +1,9 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 mod activity;
 mod labels;
+mod meter;
 pub(crate) use labels::{ModelLabels, spelling as model_spelling};
+pub use meter::UsageDetail;
 pub(crate) mod projection;
 pub(crate) use activity::Integration;
 pub use activity::ToolActivity;
@@ -128,6 +130,9 @@ pub enum Input {
     Open, // begins handshake
     Login,
     CancelLogin, // explicit only
+    Compact {
+        session: String,
+    },
     Start {
         id: String,
         text: String,
@@ -216,6 +221,9 @@ pub enum Event {
         session: String,
         model: String,
     }, // negotiated verified idle + account and requested model
+    Compacted {
+        session: String,
+    },
     Started {
         turn: String,
     },
@@ -247,6 +255,7 @@ pub enum Event {
     Usage {
         input: u64,
         output: u64,
+        detail: UsageDetail,
     },
     Permission {
         reason: crate::protocol::ReviewReason,
@@ -336,6 +345,8 @@ impl std::fmt::Display for Deadline {
 pub enum Error {
     #[error("Check the approved installation and provider profile")]
     InvalidConfig,
+    #[error("The provider could not complete context compaction.")]
+    Compaction,
     #[error("This provider or version is unavailable")]
     Unsupported,
     #[error("Verify the provider account and sign in again")]
@@ -471,7 +482,7 @@ pub enum Error {
     )]
     CursorAmbient(&'static str),
     #[error(
-        "The provider could not reopen this session. Check the original account and retry, or choose New session to keep local history."
+        "The provider could not reopen this session. Check the original account and retry, or choose New provider session if available."
     )]
     Resume,
     #[error("Unexpected response from the provider")]

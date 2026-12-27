@@ -25,6 +25,7 @@ mod accounts;
 mod actions;
 mod application;
 mod bridge;
+mod compact;
 mod delivery;
 mod diagnostics;
 mod events;
@@ -71,6 +72,8 @@ struct State {
     observations: observations::History,
     #[serde(default, skip_serializing_if = "usage::History::is_empty")]
     usage_history: usage::History,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_revision: Option<u64>,
     // Preserve absence through Store::open's lease publication. A missing
     // field identifies the format before users could set delegation policy.
     #[serde(
@@ -122,6 +125,9 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    // Valid only alongside the same Codex thread's cumulative token count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage_cache: Option<(u64, u64)>,
     // A saved orchestrator default belongs to new sessions. Missing on
     // legacy chats until the first change to the workspace defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +202,7 @@ impl State {
             native: Default::default(),
             observations: Default::default(),
             usage_history: Default::default(),
+            usage_revision: None,
             default_permission: Some(FileAccess::FullAccess),
             history: Default::default(),
             upgrades: crate::upgrade::Upgrades::default(),
@@ -250,7 +257,11 @@ impl State {
             reported_blocker: None,
             pending_application_approval: None,
             project_profile_overlap: None,
+            needs_session_recovery: false,
             follow_up_message_id: None,
+            can_compact: false,
+            compact_unavailable: None,
+            compaction: None,
             can_steer: false,
             can_interrupt_and_follow_up: false,
             paused: false,
@@ -270,6 +281,7 @@ impl State {
         };
         Chat {
             agent,
+            usage_cache: None,
             session_defaults: None,
             follow_up: None,
             assigned_permission: Some(FileAccess::FullAccess),
@@ -330,6 +342,7 @@ impl Chat {
         let mut agent = self.agent.clone();
         agent.has_pending_effects = Some(self.has_pending_effects());
         let live = self.active_guidance_target();
+        self.project_compaction(state, &mut agent);
         agent.can_steer &= live;
         agent.can_interrupt_and_follow_up &= live && agent.provider == "cursor";
         agent.parent_delivered = state.tree.delivered(&agent.target).ok();
@@ -574,6 +587,7 @@ impl Host {
                 }
                 state.history.restore(chat);
             }
+            state.recover_compactions()?;
             store.commit(state).map_err(|e| e.to_string())?;
         }
         let home = home.canonicalize().map_err(|e| e.to_string())?;
@@ -624,6 +638,7 @@ impl Host {
     fn project_session(&self, session: &str, include_history: bool) -> Snapshot {
         let lease = self.store.lease();
         let state = self.store.state();
+        let providers = self.provider_info();
         let visible = |t: &Target| state.session_of(&t.conversation_id) == Some(session);
         let mut agents: Vec<_> = state
             .chats
@@ -644,6 +659,8 @@ impl Host {
                 }
                 chat.project_submission(&mut agent);
                 chat.project_assignment_actions(state, &mut agent);
+                agent.needs_session_recovery =
+                    self.needs_session_recovery(state, chat, &agent, &providers);
                 if chat.awaiting_model.is_none()
                     && agent.paused
                     && !agent.queue.is_empty()
@@ -667,6 +684,7 @@ impl Host {
             workspace_background_pending_count: None,
             application_revision: Some(state.application.revision),
             native_revision: Some(state.native.revision()),
+            usage_revision: include_history.then_some(state.usage_revision.unwrap_or_default()),
             model_requests: state.model_requests_for(session),
             inbox_counts: Some(state.session_counts(session, &questions)),
             owner_id: lease.owner_id.clone(),
@@ -683,7 +701,7 @@ impl Host {
                 .filter(|e| e.target.as_ref().is_some_and(visible))
                 .cloned()
                 .collect(),
-            providers: self.provider_info(),
+            providers,
             projects: state.projects.list(),
             groups: state.projects.groups(),
         };
@@ -821,6 +839,22 @@ impl Host {
                 "Return to this session before continuing.".into(),
             ));
         }
+        if let Command::Settings {
+            action: SettingsAction::UsageSummary { days },
+            ..
+        } = &req.command
+        {
+            if !target.is_main() {
+                return Err(Fault(
+                    "invalid_request",
+                    "Use the main conversation.".into(),
+                ));
+            }
+            // At most 30 days per provider. Never clone conversations, start
+            // a provider, or run a profile scan to refresh this projection.
+            let value = self.store.state().usage_summary(*days)?;
+            return Ok(Reply::Settings { id, value });
+        }
         if let Command::ReadWorkspaceSessions { before, .. } = &req.command {
             return self.read_sessions(id, target, before);
         }
@@ -882,6 +916,7 @@ impl Host {
                 | Command::Update { .. }
                 | Command::SetPreferences { .. }
                 | Command::SetModel { .. }
+                | Command::Compact { .. }
                 | Command::Resume { .. }
                 | Command::ReplaceSession { .. }
         ) {
@@ -908,6 +943,7 @@ impl Host {
         if matches!(
             req.command,
             Command::Send { .. }
+                | Command::Compact { .. }
                 | Command::Resume { .. }
                 | Command::Batch { .. }
                 | Command::ChooseModels { cancel: false, .. }
@@ -931,12 +967,19 @@ impl Host {
             next.application = configuration;
         }
         self.validate_assignment_action(&next, &req.command)?;
+        let mut compact = None;
         let mut control = None;
         let mut message = "Saved".to_owned();
         let mut setup = false;
         let mut quit = false;
         let cid = &target.conversation_id;
         match &req.command {
+            Command::Compact { .. } => {
+                self.lifecycle_ready(&next, target)?;
+                next.reserve_compaction(target, &id)?;
+                compact = Some(target.clone());
+                message = "Context compaction requested.".into();
+            }
             Command::Update { action, .. } if main => {
                 let agents = next.inventory();
                 match action {
@@ -1458,6 +1501,9 @@ impl Host {
         self.quitting = quit;
         self.cancel_bridges();
         self.schedule = !quit;
+        if let Some(target) = compact {
+            self.launch_compaction(target)?;
+        }
         if let Some(control) = control {
             self.submit(target, control)?;
         }

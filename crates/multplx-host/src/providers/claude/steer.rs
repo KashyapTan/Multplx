@@ -300,6 +300,9 @@ impl Adapter {
         }
         commands.deadline = None;
         self.phase = Phase::Finished;
+        if self.compact.active() {
+            return self.compact_finished(status);
+        }
         Ok(vec![event(Event::Ended {
             turn: self.turn.clone(),
             status,

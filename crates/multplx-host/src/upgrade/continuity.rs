@@ -9,10 +9,10 @@ use crate::{
 pub(super) fn unsupported(provider: &str) -> &'static str {
     match provider {
         "claude" => {
-            "Claude needs the original profile and a compatible release. Restore the CLI or choose New session in the affected chat. Messages remain paused."
+            "Claude needs the original profile and a compatible release. Restore the CLI or choose New provider session in the affected chat. Messages remain paused."
         }
         "cursor" => {
-            "Cursor needs a verified release and saved checkpoint settings. Restore the original CLI or choose New session in the affected chat. Messages remain paused."
+            "Cursor needs a verified release and saved checkpoint settings. Restore the original CLI or choose New provider session in the affected chat. Messages remain paused."
         }
         _ => CONTINUITY,
     }
@@ -124,6 +124,16 @@ impl Recovery {
     pub fn target(&self) -> &Target {
         &self.targets[self.verified.len()]
     }
+    fn matches_target(&self, target: &Target) -> bool {
+        let original = self.target();
+        let mut expected = target.clone();
+        if original.epoch < target.epoch {
+            expected.epoch = original.epoch;
+            expected.owner_id.clone_from(&original.owner_id);
+        }
+        original == &expected
+    }
+
     pub fn execution(&self) -> Target {
         let mut t = self.target().clone();
         t.execution_id = format!("check-{}-{}", digest(&self.request), self.verified.len());
@@ -159,6 +169,24 @@ impl Upgrades {
         self.saved_executions.remove(cid);
     }
 
+    // A failed verification is specific to one saved thread. An incompatible
+    // installation instead blocks every saved thread for the provider.
+    pub(crate) fn session_unavailable(&self, provider: &str, target: &Target) -> bool {
+        if target.session_id.is_none() || self.bundle_block().is_some() {
+            return false;
+        }
+        if let Some(r) = self.recovery.as_ref().filter(|r| r.provider == provider) {
+            return r.failure.is_some() && r.proof.is_some() && r.matches_target(target);
+        }
+        self.components.get(provider).is_some_and(|c| {
+            c.phase == Phase::Blocked
+                && c.observed.is_some()
+                && c.active != c.observed
+                && c.started.is_none()
+                && !c.resume
+        })
+    }
+
     // An explicit replacement can isolate a failed no-turn probe only
     // after proving that the exact guard, child and groups are gone.
     // The candidate might have changed the profile. Never roll it back.
@@ -166,17 +194,11 @@ impl Upgrades {
         let Some(r) = self.recovery.as_ref().filter(|r| r.provider == provider) else {
             return Ok(());
         };
-        let mut expected = t.clone();
-        let original = r.target();
-        if original.epoch < t.epoch {
-            expected.epoch = original.epoch;
-            expected.owner_id.clone_from(&original.owner_id);
-        }
         let proof = r
             .proof
             .as_ref()
             .ok_or("The previous verification has no process receipt. Keep the session on hold.")?;
-        if original != &expected
+        if !r.matches_target(t)
             || r.failure.is_none()
             || proof.executable != r.candidate.resolved
             || self

@@ -21,25 +21,30 @@ struct ModelEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var choice: ModelChoice?
     @State private var provider: NativeProviderInfo?
+    @State private var selectedOption: String?
     @State private var submission: MutationOutcome?
     private var saving: Bool { submission == .pending }
     @State private var error: String?
-    @State private var access: ChatPermissionDraft
-    private var permission: AgentPermission? { access.permission }
-    @State private var confirmEdit = false
-    @State private var confirmDiscard = false
+    enum Presentation { case sheet, popover }
+    let presentation: Presentation
+    let draft: MessageDraft?
+    @State private var remembered: [ChatHarness: [String: (choice: ModelChoice, provider: NativeProviderInfo)]] = [:]
+    private var permission: AgentPermission? { review?.permission }
     @State private var original: ModelChoice?
     private var scoped: Bool { review?.preferences != nil }
     private var reductionOnly: Bool { review?.reductionOnly == true }
 
     init(role: ModelRole, host: NativeHostStore, target: NativeTarget, defaults: ModelDefaults,
-         review: AgentSettings? = nil, onSave: @escaping (ModelDefaults) -> Void) {
+         review: AgentSettings? = nil, presentation: Presentation = .sheet, draft: MessageDraft? = nil,
+         onSave: @escaping (ModelDefaults) -> Void) {
         self.role = role
         self.host = host
         self.target = target
         self.defaults = defaults
         self.review = review
         self.onSave = onSave
+        self.presentation = presentation
+        self.draft = draft
 
         let snapshot = host.snapshot
         var initial = defaults[role]
@@ -50,23 +55,29 @@ struct ModelEditor: View {
                   let model = current.requestedModel {
             initial = ModelChoice(harness: harness, model: model)
         }
+        let account = review?.provider ?? snapshot?.providers.first { $0.id == initial?.harness.rawValue }
         _original = State(initialValue: initial)
+        // Retain the original binding for the rebind warning. Never silently
+        // enable a hidden billing option on a replacement account.
+        if let account, let saved = initial, saved.changedAccount(account) {
+            initial?.setOption("serviceTier", nil)
+            for control in account.controls[saved.model] ?? [] where control.isServiceTier {
+                initial?.setOption(control.id, nil)
+            }
+        }
         _choice = State(initialValue: initial)
-        _access = State(initialValue: ChatPermissionDraft(review))
-        _provider = State(initialValue: review?.provider ?? snapshot?.providers.first { $0.id == initial?.harness.rawValue })
+        _provider = State(initialValue: account)
     }
 
     struct ProviderOption: Identifiable {
         let id: ChatHarness
         let info: NativeProviderInfo?
         let models: [String]
-        let unavailable: String
 
-        init(_ harness: ChatHarness, info: NativeProviderInfo?, unavailable: String = "Unavailable") {
+        init(_ harness: ChatHarness, info: NativeProviderInfo?) {
             id = harness
             self.info = info
             models = ProviderAccount(info).models
-            self.unavailable = unavailable
         }
 
         var firstChoice: ModelChoice? {
@@ -80,237 +91,224 @@ struct ModelEditor: View {
         let snapshot = host.snapshot
         let current = scoped ? snapshot?.settingsAgent(target) : snapshot?.main
         let ready = host.hasLiveSnapshot && current?.target == target
-        return ChatHarness.allCases.map { harness in
-            guard ready, let info = snapshot?.providers.first(where: { $0.id == harness.rawValue }) else {
-                return ProviderOption(harness, info: nil)
-            }
-            let supported: Bool
+        guard ready, let snapshot else { return [] }
+        return ChatHarness.allCases.compactMap { harness in
+            guard let info = snapshot.providers.first(where: { $0.id == harness.rawValue }) else { return nil }
             if scoped {
-                supported = current?.preferences == review?.preferences && review?.eligible.contains(info) == true
+                guard current?.preferences == review?.preferences, review?.eligible.contains(where: info.matchesModelReview) == true else { return nil }
             } else {
-                supported = !info.models(for: role.assignmentRole).isEmpty &&
-                    (role != .current || snapshot?.main?.provider == harness.rawValue)
+                guard !info.models(for: role.assignmentRole).isEmpty,
+                      role != .current || current?.provider == harness.rawValue else { return nil }
             }
-            if supported { return ProviderOption(harness, info: info) }
-            let unavailable: String
-            if info.executionHold?.installationHold == true {
-                unavailable = info.recoveryExpected?.isEmpty == false ? "Recover installation" : "Recheck installation"
-            } else if info.executionBlocked {
-                unavailable = "Review connection in Models & accounts"
-            } else {
-                switch ProviderAccount(info).status {
-                case .connected: unavailable = role == .current ? "Unavailable for this chat" : "Unavailable for this role"
-                case .verificationRequired: unavailable = "Verify account"
-                case .planReview: unavailable = "Review plan access"
-                case .signedOut: unavailable = "Sign in"
-                default: unavailable = ProviderAccount(info).status.label
-                }
-            }
-            return ProviderOption(harness, info: nil, unavailable: unavailable)
+            return ProviderOption(harness, info: info)
         }
     }
 
-    private var changed: Bool {
-        original != choice || permission != review?.permission || access.pinReadOnly
-    }
+    struct Bounds {
+        let width, height: CGFloat
 
-    private func close() {
-        guard !saving else { return }
-        if changed { confirmDiscard = true } else { dismiss() }
+        init(count: Int, available: CGSize) {
+            let preferred: CGFloat = switch count {
+            case ...4: 484
+            case ...10: 620
+            case ...18: 732
+            default: 824
+            }
+            width = min(preferred, max(320, available.width - 56))
+            height = min(770, max(280, available.height - 100))
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text(role.title + " model").font(SettingsLayout.sectionFont).accessibilityAddTraits(.isHeader)
-                Spacer()
-                AstraIconButton("Close", icon: "x") { close() }.disabled(saving)
-            }
-            .padding(.horizontal, 24).frame(minHeight: 62)
+        let options = providerOptions.filter { !$0.models.isEmpty }
+        let count = options.reduce(0) { $0 + $1.models.count }
+        let bounds = Bounds(count: count, available: NSScreen.main?.visibleFrame.size ?? CGSize(width: 900, height: 720))
+        let panel = VStack(alignment: .leading, spacing: 0) {
+            header
             Divider()
-            AstraScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: role == .current ? (review?.name ?? "Current chat") + " · " + role.detail : role.detail)
-                        .foregroundStyle(AstraStyle.muted)
-                    ModelChoiceGroups(role: role, options: providerOptions, choice: choice) { selected, reviewed in
-                        choice = selected
-                        provider = reviewed
-                    }
-                    .disabled(reductionOnly || saving)
-                    if !scoped, let provider, original?.harness == choice?.harness, original?.changedAccount(provider) == true {
-                        Text("The saved account changed. Saving uses this account for future assignments.")
-                        Text(verbatim: ProviderAccount(provider).display).textSelection(.enabled)
-                    }
-                    editorControls
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 24).padding(.vertical, 14)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: scoped ? 432 : 362)
+            catalog(options, bounds: bounds)
+                .disabled(saving || reductionOnly)
+                .layoutPriority(-1)
             Divider()
-            if let error {
-                Text(verbatim: error).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 24).padding(.top, 12)
-                    .accessibilityIdentifier("models-save-error")
-            } else if !saving && !validChoice && !(reductionOnly && permission == .fullAccess) {
-                Text("Choose a model from a connected account. If the chat changed, reopen this editor.")
-                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 24).padding(.top, 12)
-            }
-            HStack {
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("models-cancel")
-                Spacer()
-                Button(saving ? "Saving…" : "Save") {
-                    if permission?.expands(review?.permission) == true { confirmEdit = true }
-                    else { Task { await save() } }
-                }
-                    .buttonStyle(AstraButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
-                    .disabled(!host.hasLiveSnapshot || !validChoice || submission == .uncertain)
-                    .accessibilityLabel(saving ? "Saving…" : "Save")
-                    .accessibilityIdentifier("models-save")
-            }
-            .padding(.horizontal, 24).padding(.vertical, 16).disabled(saving)
+            feedback
+            footer
         }
-        .frame(width: 480)
+        .frame(minWidth: min(340, bounds.width), idealWidth: bounds.width, maxWidth: bounds.width)
+        .frame(maxHeight: bounds.height)
         .font(.astra(.body))
         .astraPanel()
         .buttonStyle(AstraButtonStyle())
-        .interactiveDismissDisabled(saving || changed)
-        .astraModalClose(disabled: saving) { close() }
-        .astraAlert("Discard changes?", isPresented: $confirmDiscard) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard changes", role: .destructive) { dismiss() }
-        }
-        .astraAlert(permission == .fullAccess ? "Allow full access?" : "Allow workspace edits?", isPresented: $confirmEdit) {
-            Button("Cancel", role: .cancel) {}
-            Button(permission == .fullAccess ? "Allow full access and save" : "Allow edits and save") {
-                Task { await save(allowEditing: true) }
-            }
-        } message: {
-            Text("\(review?.name ?? "This agent") · Future turns\n\n\(permission?.detail ?? "")")
+        .interactiveDismissDisabled(saving)
+        if presentation == .sheet {
+            panel.astraModalClose(disabled: saving)
+        } else {
+            panel
         }
     }
 
-    private var editorControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-                if let choice {
-                    if role != .current || scoped, let provider, !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
-                        GridRow {
-                            AstraLabel("Reasoning effort", icon: "sliders-horizontal")
-                            selector("Effort", value: ModelChoice.effortName(choice.effort)) {
-                                ForEach(["default"] + choice.efforts(in: provider), id: \.self) { value in
-                                    Button(ModelChoice.effortName(value)) { self.choice?.effort = value }
-                                }
-                            }.disabled(reductionOnly)
-                        }
-                    }
+    private var title: String {
+        switch role {
+        case .current: "Current chat model"
+        case .primary: "Orchestrator model"
+        case .worker: "Worker model"
+        case .researcher: "Researcher model"
+        }
+    }
+
+    private var resetHelp: String {
+        switch role {
+        case .current: ""
+        case .primary: "Let the workspace choose the model for new conversations."
+        case .worker: "Use the workspace’s default model for new workers."
+        case .researcher: "Use the worker model for new research tasks."
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(SettingsLayout.sectionFont.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if role != .current, choice != nil {
+                Button { choose(nil, nil) } label: {
+                    Text(role == .primary ? "Use automatic" : role.automatic)
+                        .font(SettingsLayout.secondaryFont)
+                        .padding(.horizontal, 8).frame(minHeight: 28)
+                        .contentShape(Rectangle())
                 }
-                if scoped, let review, let permission {
-                    GridRow {
-                        AstraLabel("Permissions", icon: "shield-check")
-                        if review.availablePermissions.count > 1 {
-                            selector("Permissions", value: permission.title) {
-                                ForEach(review.availablePermissions) { value in
-                                    Button(value.title) { access.select(value) }
-                                        .disabled(reductionOnly && value == .fullAccess)
-                                }
-                            }
-                        } else { Text(permission.title).foregroundStyle(AstraStyle.muted) }
-                    }
-                }
-            }.disabled(saving)
+                .buttonStyle(.plain).astraSelection(false)
+                .help(Text(resetHelp))
+                .accessibilityIdentifier("models-automatic")
+            }
+            AstraIconButton("Close", icon: "x") { dismiss() }
+        }
+        .padding(.horizontal, 20).frame(minHeight: 56)
+        .disabled(saving)
+    }
+
+    private func choose(_ value: ModelChoice?, _ reviewed: NativeProviderInfo?) {
+        selectedOption = nil
+        if let choice, let provider {
+            remembered[choice.harness, default: [:]][choice.model] = (choice, provider)
+        }
+        defer { provider = reviewed }
+        guard var next = value, let reviewed else {
+            choice = nil
+            return
+        }
+        if let previous = remembered[next.harness]?[next.model], previous.provider.matchesModelReview(reviewed) {
+            choice = previous.choice
+            return
+        }
+        // A harness can acquire a different account while this editor is
+        // open. Only carry options from the exact provider we inspected.
+        if let choice, choice.harness == next.harness, provider?.matchesModelReview(reviewed) == true,
+           !choice.changedAccount(reviewed) {
+            next = choice.selecting(next.model, in: reviewed)
+        }
+        // An intermediate model may lack a tier the destination supports.
+        if let original, original.harness == next.harness, let source = remembered[next.harness]?[original.model],
+           source.provider.matchesModelReview(reviewed), !source.choice.changedAccount(reviewed) {
+            let compatible = source.choice.selecting(next.model, in: reviewed)
+            for control in reviewed.controls[next.model] ?? [] where control.isServiceTier {
+                if let tier = compatible.options?[control.id] { next.setOption(control.id, tier) }
+            }
+        }
+        choice = next
+    }
+
+    private func catalog(_ options: [ProviderOption], bounds: Bounds) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ModelChoiceGroups(role: role, options: options, choice: choice,
+                              preferred: CGSize(width: bounds.width - 40, height: bounds.height - 152),
+                              select: choose)
+                .layoutPriority(-1)
+            if !scoped, let provider, original?.harness == choice?.harness, original?.changedAccount(provider) == true {
+                Text("The saved account changed. Saving uses this account for future assignments.")
+                Text(verbatim: ProviderAccount(provider).display).textSelection(.enabled)
+            }
             if role != .current || scoped, let choice, let provider {
-                if let controls = provider.controls[choice.model], !controls.isEmpty {
-                    optionRows(controls, selection: choice)
-                        .disabled(reductionOnly || saving)
-                    Text("Model options can affect usage and cost.")
-                        .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
-                }
+                modelOptions(choice, provider: provider)
                 if !choice.supportsOptions(in: provider) {
                     Button("Reset unavailable options to provider defaults") {
-                        self.choice?.options = choice.options?.filter { id, value in
-                            ModelControl.supports([id: value], controls: provider.controls[choice.model])
-                        }
-                        if self.choice?.options?.isEmpty == true { self.choice?.options = nil }
-                    }.disabled(reductionOnly || saving)
-                }
-            }
-            if scoped, let permission {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(permission == .readOnly ? "This chat can read files but can’t edit them." : permission.detail)
-                    if let summary = access.workerSummary {
-                        Text(verbatim: summary).accessibilityIdentifier("models-worker-access")
-                    }
-                    if access.canLimitWorkers {
-                        Button("Limit new workers to Read only") { access.select(.readOnly) }
-                            .buttonStyle(.link).disabled(saving)
-                            .accessibilityIdentifier("models-limit-workers")
-                    }
-                    if let notice = review?.permissionNotice { Text(notice).foregroundStyle(AstraStyle.muted) }
-                }.font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
-                Text(saveDetail).foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            if choice?.harness == .cursor || choice?.harness == .claude {
-                Text(choice?.harness == .cursor ? ProviderAccount.cursorTerms : ProviderAccount.claudeTerms)
-                    .font(.astra(.callout)).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func optionRows(_ controls: [ModelControl], selection: ModelChoice) -> some View {
-        VStack(spacing: 8) {
-            ForEach(controls) { control in
-                HStack {
-                    Text(verbatim: control.name).fixedSize(horizontal: false, vertical: true)
-                        .frame(width: 148, alignment: .leading)
-                    if control.values.isEmpty {
-                        Text("Provider default · editing unavailable")
-                            .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        let value = selection.options?[control.id]
-                        selector(control.name, value: value.map(control.title) ?? control.defaultLabel,
-                                 identifier: "models-option-" + control.id) {
-                            ModelOptionItems(control: control, selection: value) { updated in
-                                self.choice?.setOption(control.id, updated)
-                            }
-                        }
+                        self.choice = choice.selecting(choice.model, in: provider)
                     }
                 }
             }
         }
+        .padding(.horizontal, 20).padding(.vertical, 16)
     }
 
-    private func selector<Content: View>(_ title: String, value: String, identifier: String? = nil,
-                                        @ViewBuilder content: () -> Content) -> some View {
-        Menu(content: content) {
-            HStack(spacing: 8) {
-                Text(verbatim: value).lineLimit(1).truncationMode(.middle)
+    // A provider can advertise dozens of extra controls. Reserve a single
+    // row for them so the model catalog and confirmation always fit together.
+    @ViewBuilder private func modelOptions(_ choice: ModelChoice, provider: NativeProviderInfo) -> some View {
+        let options = (provider.controls[choice.model] ?? []).filter { !$0.isServiceTier && !$0.values.isEmpty }
+        if let control = options.first(where: { $0.id == selectedOption }) ?? options.first {
+            HStack {
+                if options.count == 1 {
+                    Text(verbatim: control.name).lineLimit(1).help(Text(verbatim: control.name))
+                } else {
+                    AstraMenu("Model option", value: control.name, items: options.map { option in
+                        AstraMenuItem(option.name, selected: option.id == control.id) { selectedOption = option.id }
+                    })
+                    .accessibilityIdentifier("models-option")
+                }
                 Spacer(minLength: 0)
-                AstraIcon("chevron-down", size: 12)
+                let value = choice.options?[control.id]
+                AstraMenu(control.name, value: value.map(control.title) ?? control.defaultLabel,
+                          items: control.menuItems(selection: value) { updated in
+                    guard self.choice == choice, self.provider == provider else { return }
+                    self.choice?.setOption(control.id, updated)
+                })
+                .id(control.id)
+                .accessibilityIdentifier("models-option-" + control.id)
             }
-            .padding(.horizontal, 10).frame(minHeight: 34)
-            .astraCard(radius: 9)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .ignore)
         }
-        .font(.astra(.body))
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-        .accessibilityLabel(title).accessibilityValue(value).help(value)
-        .accessibilityIdentifier(identifier ?? "models-" + title.lowercased())
     }
 
-    private var saveDetail: String {
-        if reductionOnly {
-            return "Choose a lower permission level. Saving leaves messages paused until you select Resume queue."
+    @ViewBuilder private var feedback: some View {
+        if let error {
+            Text(verbatim: error).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20).padding(.top, 12)
+                .accessibilityIdentifier("models-save-error")
+        } else if !saving, !validChoice, choice != nil {
+            Text("Review the available model and effort. If the chat changed, reopen this editor.")
+                .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20).padding(.top, 12)
         }
-        if let choice, choice.harness.rawValue != review?.agent.provider {
-            return "Saving links this chat to the selected account. Model and effort can affect cost."
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if role != .current || scoped, let choice, let provider,
+               !choice.efforts(in: provider).isEmpty || choice.effort != "default" {
+                ViewThatFits(in: .horizontal) {
+                    AstraLabel("Reasoning effort", icon: "sliders-horizontal").fixedSize()
+                    Text("Effort").fixedSize()
+                    AstraIcon("sliders-horizontal", size: 14).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                ModelEffortPicker(efforts: choice.efforts(in: provider),
+                                  selection: choice.effort == "default" ? nil : choice.effort) { selected in
+                    guard self.choice == choice, self.provider == provider else { return }
+                    self.choice?.effort = selected ?? "default"
+                }
+                .disabled(reductionOnly)
+            }
+            Spacer(minLength: 0)
+            Button("Cancel") { dismiss() }
+                .fixedSize()
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("models-cancel")
+            Button(saving ? "Saving…" : "Save", action: save)
+                .buttonStyle(AstraButtonStyle(primary: true)).fixedSize().keyboardShortcut(.defaultAction)
+                .disabled(!host.hasLiveSnapshot || !validChoice || submission == .uncertain)
+                .accessibilityIdentifier("models-save")
         }
-        return "Model and effort can affect usage and cost."
+        .padding(.horizontal, 20).padding(.vertical, 14)
+        .disabled(saving)
     }
 
     private var validChoice: Bool {
@@ -318,59 +316,55 @@ struct ModelEditor: View {
             guard let choice, let permission, let review, review.id == target else { return false }
             return review.matchesSelection(choice, permission: permission, host: host)
         }
-        guard host.hasLiveSnapshot, host.snapshot?.main?.target == target else { return false }
-        guard let choice else { return role != .current }
-        guard let provider, host.snapshot?.providers.contains(provider) == true else { return false }
+        guard host.hasLiveSnapshot, let snapshot = host.snapshot, let main = snapshot.main, main.target == target else { return false }
+        if role == .current, let review {
+            guard review.id == target, main.provider == review.agent.provider,
+                  main.requestedModel == review.agent.requestedModel, main.preferences == nil,
+                  AgentSettings(agent: main, snapshot: snapshot).restriction == nil else { return false }
+        }
+        guard let choice else { return role != .current && original != nil }
+        guard let provider, host.snapshot?.providers.contains(where: provider.matchesModelReview) == true else { return false }
         return choice.allowed(in: provider, role: role)
     }
 
-    private func save(allowEditing: Bool = false) async {
+    private func save() {
         guard !saving, submission != .uncertain, host.hasLiveSnapshot, validChoice else { return }
-        guard !Task.isCancelled else { submission = .cancelled; error = "Save cancelled."; return }
+        guard draft?.busy != true, draft?.changingSettings != true else {
+            error = "Wait for the current request to finish."
+            return
+        }
+        draft?.changingSettings = true
         submission = .pending
         error = nil
+        Task { await commit() }
+    }
+
+    private func commit() async {
         guard await host.readySnapshot(for: target) != nil, validChoice else {
+            draft?.changingSettings = false
             submission = .cancelled
             error = "The workspace changed. Review your selection before trying again."
             return
         }
         do {
             if scoped, let choice, let permission, let review {
-                try await review.save(choice, permission: permission, allowEditing: allowEditing,
-                                      pinReadOnly: access.pinReadOnly, host: host)
+                try await review.save(choice, permission: permission, allowEditing: false, host: host)
                 onSave(defaults)
             } else {
                 onSave(try await defaults.saving(choice, for: role, host: host, target: target, provider: provider))
             }
+            draft?.changingSettings = false
             submission = .confirmed
             dismiss()
         } catch {
+            draft?.changingSettings = false
             submission = MutationOutcome.afterDispatch(error)
             if submission == .uncertain {
-                self.error = "Save unconfirmed. Close this editor and refresh Settings to check your choices."
+                self.error = "Save unconfirmed. Check your selection in Settings before trying again."
+                draft?.error = self.error
             } else if scoped {
                 self.error = "Settings couldn’t be confirmed. Reopen this conversation to check the account and current choices."
             } else { self.error = error.localizedDescription }
-        }
-    }
-}
-
-/// Group paths are display labels only. Keep opaque provider values intact.
-struct ModelOptionItems: View {
-    let control: ModelControl
-    let selection: String?
-    let update: @MainActor @Sendable (String?) -> Void
-
-    var body: some View {
-        if control.values.isEmpty {
-            Text("Provider default · editing unavailable")
-        } else {
-            Picker(control.name, selection: Binding<String?>(get: { selection }, set: update)) {
-                Text(verbatim: control.defaultLabel).tag(String?.none)
-                ForEach(control.values, id: \.self) { value in
-                    Text(verbatim: control.title(value)).tag(Optional(value))
-                }
-            }.font(.astra(.body)).pickerStyle(.inline)
         }
     }
 }

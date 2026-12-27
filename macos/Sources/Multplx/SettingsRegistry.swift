@@ -206,7 +206,7 @@ struct SettingsRegistry {
     /// A selector's visible name and advertised choices are metadata. Never
     /// read the active value, preference overrides, provider account or model ID.
     private static func optionEntry(_ control: ModelControl) -> SettingsEntry? {
-        guard publicLabel(control.id), publicLabel(control.name),
+        guard !control.isServiceTier, publicLabel(control.id), publicLabel(control.name),
               control.category.map(publicLabel) ?? true else { return nil }
         var aliases = ["model options", "provider default"]
         for choice in control.values where publicLabel(choice) {
@@ -260,9 +260,9 @@ struct SettingsRegistry {
     private static let general: [SettingsEntry] = [
         .init(.chat, "chat.model", "Model", "Current conversation", "chat provider switch"),
         .init(.chat, "chat.effort", "Reasoning effort", "Current conversation", "thinking low medium high extra high default"),
-        .init(.chat, "chat.permissions", "Permissions", "Current conversation", "access read only workspace edit full access sandbox approvals"),
         .init(.chat, "chat.busy", "When busy", "Current conversation", "queue steer follow up guidance interrupt"),
-        .init(.chat, "chat.defaults", "Permissions for new sessions", "Workspace defaults", "access read only workspace edit full access sandbox approvals"),
+        .init(.chat, "chat.permissions", "Permissions for current conversation", "Permissions", "access read only workspace edit full access sandbox approvals chat limit"),
+        .init(.chat, "chat.defaults", "Permissions for new sessions", "Permissions", "access read only workspace edit full access sandbox approvals global workspace defaults all providers"),
         .init(.appearance, "appearance.size", "Text size", "Text & colors", "reset font typography smaller larger"),
         .init(.appearance, "appearance.text", "Text color", "Text & colors", "colour font contrast"),
         .init(.appearance, "appearance.background", "Background", "Text & colors", "color colour contrast"),

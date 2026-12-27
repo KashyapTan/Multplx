@@ -58,6 +58,7 @@ pub enum Control {
     Open,
     Login,
     CancelLogin,
+    Compact,
     Start {
         id: String,
         text: String,
@@ -118,6 +119,12 @@ impl Control {
 
     fn input(self, target: &Target) -> Result<(Action, Input), Error> {
         Ok(match self {
+            Self::Compact => (
+                Action::Send,
+                Input::Compact {
+                    session: target.session_id.clone().ok_or(Error::Stale)?,
+                },
+            ),
             Self::Start { id, text } => (Action::Send, Input::Start { id, text }),
             Self::StartAttached {
                 id,
@@ -190,7 +197,7 @@ impl From<&Control> for Permit {
             Control::Open => Self::Open,
             Control::Login => Self::Login,
             Control::CancelLogin => Self::CancelLogin,
-            Control::Start { .. } | Control::StartAttached { .. } => Self::Start,
+            Control::Compact | Control::Start { .. } | Control::StartAttached { .. } => Self::Start,
             Control::Interrupt => Self::Interrupt,
             Control::Steer { .. } => Self::Steer,
             Control::Decide { id, .. } | Control::AnswerPrompt { id, .. } => {
@@ -515,7 +522,11 @@ impl Worker {
                 }
                 Observation::LoginCancelled
                 | Observation::Event(
-                    Event::Probed | Event::LoggedOut | Event::Ended { .. } | Event::Blocked(_),
+                    Event::Probed
+                    | Event::LoggedOut
+                    | Event::Compacted { .. }
+                    | Event::Ended { .. }
+                    | Event::Blocked(_),
                 ) => {
                     route.permits.clear();
                     None
@@ -672,6 +683,9 @@ impl Worker {
             let (action, input) = match self.receive(&binding.target)? {
                 Some(Control::Shutdown) => return Ok(()),
                 Some(control) => {
+                    if matches!(control, Control::Compact) {
+                        deadline = Some(Instant::now() + Duration::from_secs(300));
+                    }
                     let (action, input) = control.input(&binding.target)?;
                     if action == Action::Interrupt {
                         deadline = Some(Instant::now() + INTERRUPT);
@@ -687,7 +701,10 @@ impl Worker {
                 })
                 .map_err(|_| Error::Stale)??;
             for event in events {
-                let done = matches!(event, Event::Ended { .. } | Event::Blocked(_));
+                let done = matches!(
+                    event,
+                    Event::Compacted { .. } | Event::Ended { .. } | Event::Blocked(_)
+                );
                 if let Event::Started { turn } = &event {
                     ticket = custody
                         .observe_turn(&ticket, &binding, Some(turn.clone()))

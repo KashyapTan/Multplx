@@ -2,6 +2,15 @@
 //! source records, paths, model identifiers or parse errors.
 mod ingest;
 mod rates;
+
+#[doc(hidden)]
+pub fn history_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    ingest::directory(path)
+}
+
+pub use rates::{estimate_usd, estimate_usd_at};
+#[cfg(test)]
+mod aggregate_tests;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -25,6 +34,7 @@ struct Provider {
     id: &'static str,
     source: &'static str,
     status: &'static str,
+    scope: &'static str,
     // Independent of whether any usable rows survived the scan.
     read_incomplete: bool,
     note: String,
@@ -34,6 +44,12 @@ struct Provider {
     has_tokens: bool,
     limits: Vec<Limit>,
     daily: Vec<Day>,
+    /// The part of each device day already accounted for when applying
+    /// later in-memory deltas. Never add these rows to the daily totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_daily: Option<Vec<Day>>,
+    #[serde(skip)]
+    external: BTreeMap<Date, Day>,
 }
 
 #[derive(Serialize)]
@@ -44,7 +60,7 @@ struct Limit {
     observed_at: i64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct Day {
     date: String,
     has_tokens: bool,
@@ -57,12 +73,101 @@ struct Day {
     reported_usd: Option<f64>,
     unpriced_tokens: u64,
     tools: u64,
+    #[serde(skip)]
+    ambiguous: bool,
+}
+
+impl Day {
+    fn add(&mut self, e: &Event) {
+        let t = e.tokens;
+        self.has_tokens |= e.has_tokens;
+        self.input_tokens += t.input;
+        self.output_tokens += t.output;
+        self.cache_read_tokens += t.read;
+        self.cache_write_tokens += t.write;
+        self.total_tokens += t.total();
+        self.tools += e.tools;
+        if let Some(cost) = e.reported {
+            *self.reported_usd.get_or_insert(0.) += cost;
+        } else if let Some(cost) = e.estimated {
+            *self.estimated_usd.get_or_insert(0.) += cost;
+        } else {
+            self.unpriced_tokens += t.total();
+        }
+    }
+
+    fn add_external(&mut self, other: &Self) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        self.total_tokens += other.total_tokens;
+        self.unpriced_tokens += other.unpriced_tokens;
+        if let Some(cost) = other.reported_usd {
+            *self.reported_usd.get_or_insert(0.) += cost;
+        }
+        if let Some(cost) = other.estimated_usd {
+            *self.estimated_usd.get_or_insert(0.) += cost;
+        }
+    }
+}
+
+fn day_mut<'a>(rows: &'a mut Vec<Day>, date: &str) -> &'a mut Day {
+    let index = rows.partition_point(|row| row.date.as_str() < date);
+    if rows.get(index).is_none_or(|d| d.date != date) {
+        rows.insert(
+            index,
+            Day {
+                date: date.into(),
+                ..Day::default()
+            },
+        );
+    }
+    &mut rows[index]
+}
+
+fn dated(rows: BTreeMap<Date, Day>) -> Vec<Day> {
+    rows.into_iter()
+        .map(|(date, mut d)| {
+            d.date = date.to_string();
+            d
+        })
+        .collect()
+}
+
+/// One private workspace observation. Input includes all cache tokens.
+#[derive(Default)]
+pub struct Activity {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub estimated_usd: Option<f64>,
+    pub reported_usd: Option<f64>,
+    pub unpriced: u64,
 }
 
 impl Report {
-    /// Fill gaps from guarded host observations without combining possibly
-    /// overlapping logs and counters, or fabricating prices or tool counts.
-    pub fn include_activity(&mut self, id: &str, day: i64, input: u64, output: u64) {
+    /// A bounded in-memory summary for frequently refreshed views. No logs,
+    /// provider profiles or account credentials are opened here.
+    pub fn workspace(days: u16, now: OffsetDateTime) -> Self {
+        let providers = ["codex", "claude", "cursor"]
+            .into_iter()
+            .map(|id| {
+                let mut p = Scan::new(id, days, now).finish("Multplx workspace");
+                p.note = "No recorded workspace usage in this period.".into();
+                p
+            })
+            .collect();
+        Self {
+            days,
+            generated_at: now.unix_timestamp(),
+            providers,
+        }
+    }
+
+    /// Never add counters to a log covering the same activity.
+    pub fn include_activity(&mut self, id: &str, day: i64, activity: Activity) {
         let today = self.generated_at.div_euclid(86_400);
         if day > today || day <= today - i64::from(self.days) {
             return;
@@ -73,34 +178,91 @@ impl Report {
         let Ok(at) = OffsetDateTime::from_unix_timestamp(day * 86_400) else {
             return;
         };
-        let date = at.date().to_string();
-        let index = provider.daily.partition_point(|row| row.date < date);
-        if provider
-            .daily
-            .get(index)
-            .is_some_and(|d| d.date == date && d.has_tokens)
-        {
-            return;
-        }
-        let Some(total) = input.checked_add(output) else {
+        let Some(input) = activity
+            .input
+            .checked_sub(activity.cache_read)
+            .and_then(|n| n.checked_sub(activity.cache_write))
+        else {
             return;
         };
-        if provider.daily.get(index).is_none_or(|d| d.date != date) {
-            provider.daily.insert(
-                index,
-                Day {
-                    date,
-                    ..Day::default()
-                },
-            );
+        let Some(total) = activity
+            .input
+            .checked_add(activity.output)
+            .filter(|n| *n <= i64::MAX as u64 / 10_000 && activity.unpriced <= *n)
+        else {
+            return;
+        };
+        let date = at.date().to_string();
+        let row = day_mut(&mut provider.daily, &date);
+        let mut incoming = Day {
+            date: date.clone(),
+            has_tokens: true,
+            input_tokens: input,
+            output_tokens: activity.output,
+            cache_read_tokens: activity.cache_read,
+            cache_write_tokens: activity.cache_write,
+            total_tokens: total,
+            estimated_usd: activity.estimated_usd,
+            reported_usd: activity.reported_usd,
+            unpriced_tokens: activity.unpriced,
+            ..Day::default()
+        };
+        if let Some(workspace) = &mut provider.workspace_daily {
+            // The same provider thread can appear in private and CLI profiles
+            // and in live counters. Keep the fuller workspace observation.
+            // Unknown session identities may overlap. Never sum both sources.
+            let logged = day_mut(workspace, &date);
+            if logged.has_tokens {
+                let same = logged.total_tokens == total && logged.output_tokens == activity.output;
+                if !same || logged.ambiguous {
+                    provider.read_incomplete = true;
+                    provider.status = "partial";
+                }
+                if logged.total_tokens > total {
+                    return;
+                }
+                if logged.total_tokens == total && logged.unpriced_tokens <= activity.unpriced {
+                    // The aggregate keeps richer log prices. Subsequent deltas
+                    // must still subtract the host's own cache and price basis.
+                    if same {
+                        *logged = incoming;
+                    }
+                    return;
+                }
+                if !logged.ambiguous
+                    && logged.total_tokens < total
+                    && logged.output_tokens <= activity.output
+                    && logged.total_tokens - logged.output_tokens <= activity.input
+                    && incoming.unpriced_tokens == total
+                    && logged.unpriced_tokens < logged.total_tokens
+                {
+                    // Old stores lack prices. Keep the verified subset from
+                    // recognized threads, leaving the remaining volume unpriced.
+                    incoming.unpriced_tokens -= logged.total_tokens - logged.unpriced_tokens;
+                    incoming.estimated_usd = logged.estimated_usd;
+                    incoming.reported_usd = logged.reported_usd;
+                }
+            }
+            *logged = Day {
+                unpriced_tokens: activity.unpriced,
+                estimated_usd: activity.estimated_usd,
+                reported_usd: activity.reported_usd,
+                ..incoming.clone()
+            };
+            if let Some(external) = provider.external.get(&at.date()) {
+                incoming.add_external(external);
+            }
+        } else if row.has_tokens {
+            // Legacy Settings usage: fill gaps only. Log rows are richer
+            // and there is no session attribution on this older read path.
+            return;
         }
-        let row = &mut provider.daily[index];
-        row.has_tokens = true;
-        row.input_tokens = input;
-        row.output_tokens = output;
-        row.total_tokens = total;
-        row.unpriced_tokens = total;
+        incoming.tools = row.tools;
+        *row = incoming;
         provider.has_tokens = true;
+        if provider.scope != "device" {
+            provider.scope = "local";
+        }
         provider.status = "partial";
         provider.note =
             "Includes tokens observed by Multplx. Earlier activity may be missing.".into();
@@ -216,7 +378,41 @@ pub fn report_for(
     }
 }
 
+type ThreadMatch = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// Local logs share one event index per provider, including the private profile.
+/// An explicit path and pinned device/inode are required for every root.
+pub fn device_report(
+    days: u16,
+    now: OffsetDateTime,
+    roots: impl Fn(&str) -> (Vec<(PathBuf, u64, u64)>, bool),
+    workspace: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+) -> Report {
+    let workspace: ThreadMatch = std::sync::Arc::new(workspace);
+    let providers = ["codex", "claude", "cursor"]
+        .into_iter()
+        .map(|id| {
+            let (homes, incomplete) = roots(id);
+            let mut scan = Scan::new(id, days, now);
+            scan.workspace = Some(workspace.clone());
+            scan.read_homes(&homes);
+            scan.partial |= incomplete;
+            // Log snapshots are never proof of the current account's quota.
+            scan.limits.clear();
+            scan.plan = None;
+            scan.finish("Device usage")
+        })
+        .collect();
+    Report {
+        days,
+        generated_at: now.unix_timestamp(),
+        providers,
+    }
+}
+
 struct Scan {
+    records: records::RecordState,
+    workspace: Option<ThreadMatch>,
     id: &'static str,
     start: OffsetDateTime,
     now: OffsetDateTime,
@@ -245,6 +441,7 @@ impl Tokens {
 }
 
 struct Event {
+    workspace: Option<bool>,
     at: OffsetDateTime,
     has_tokens: bool,
     tokens: Tokens,
@@ -254,9 +451,15 @@ struct Event {
 }
 
 impl Scan {
+    fn workspace(&self, session: Option<&str>) -> Option<bool> {
+        Some(self.workspace.as_ref()?(self.id, session?))
+    }
+
     fn new(id: &'static str, days: u16, now: OffsetDateTime) -> Self {
         Self {
             id,
+            records: records::RecordState::default(),
+            workspace: None,
             start: (now.date() - time::Duration::days(i64::from(days) - 1))
                 .midnight()
                 .assume_utc(),
@@ -278,26 +481,23 @@ impl Scan {
 
     fn finish(mut self, source: &'static str) -> Provider {
         let mut daily = BTreeMap::<Date, Day>::new();
+        let mut workspace = BTreeMap::<Date, Day>::new();
+        let mut external = BTreeMap::<Date, Day>::new();
         for e in std::mem::take(&mut self.events).into_values() {
-            let t = e.tokens;
             if !e.has_tokens && e.tools == 0 && e.reported.is_none() {
                 continue;
             }
             self.observe(e.at);
-            let d = daily.entry(e.at.date()).or_default();
-            d.has_tokens |= e.has_tokens;
-            d.input_tokens += t.input;
-            d.output_tokens += t.output;
-            d.cache_read_tokens += t.read;
-            d.cache_write_tokens += t.write;
-            d.total_tokens += t.total();
-            d.tools += e.tools;
-            if let Some(cost) = e.reported {
-                *d.reported_usd.get_or_insert(0.) += cost;
-            } else if let Some(cost) = e.estimated {
-                *d.estimated_usd.get_or_insert(0.) += cost;
-            } else {
-                d.unpriced_tokens += t.total();
+            let date = e.at.date();
+            daily.entry(date).or_default().add(&e);
+            if self.workspace.is_some() && e.has_tokens {
+                if e.workspace == Some(false) {
+                    external.entry(date).or_default().add(&e);
+                } else {
+                    let d = workspace.entry(date).or_default();
+                    d.ambiguous |= e.workspace.is_none();
+                    d.add(&e);
+                }
             }
         }
         let has_tokens = daily.values().any(|d| d.has_tokens);
@@ -328,6 +528,13 @@ impl Scan {
         };
         Provider {
             id: self.id,
+            scope: if !has_tokens {
+                "unavailable"
+            } else if self.workspace.is_some() {
+                "device"
+            } else {
+                "local"
+            },
             source,
             status,
             read_incomplete: self.partial,
@@ -337,13 +544,9 @@ impl Scan {
             has_tools,
             has_tokens,
             limits: self.limits,
-            daily: daily
-                .into_iter()
-                .map(|(date, mut d)| {
-                    d.date = date.to_string();
-                    d
-                })
-                .collect(),
+            daily: dated(daily),
+            workspace_daily: self.workspace.is_some().then(|| dated(workspace)),
+            external,
         }
     }
 }

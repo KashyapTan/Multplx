@@ -605,6 +605,28 @@ mod assignment;
 mod retirement;
 
 #[test]
+fn session_recovery_needs_exact_saved_session_failure_and_exit_proof() {
+    let (_tmp, host, child, _) = fixture();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&child).unwrap();
+    let mut agent = chat.agent.clone();
+    agent.state = "failed".into();
+    agent.paused = true;
+    agent.reason = Some(crate::providers::Error::Resume.to_string());
+    let available = |state: &State, agent: &Agent| {
+        host.needs_session_recovery(state, &state.chats[&child.conversation_id], agent, &[])
+    };
+    assert!(!available(&state, &agent));
+    agent.needs_session_recovery = true;
+    assert!(available(&state, &agent));
+    let mut other = agent.clone();
+    other.target.session_id = Some("other".into());
+    assert!(!available(&state, &other));
+    state.chat(&child).unwrap().exits.clear();
+    assert!(!available(&state, &agent));
+}
+
+#[test]
 fn replace_session_keeps_assignment_account_queue_and_history_without_replay() {
     let (tmp, mut host, child, _) = fixture();
     let mut state = host.store.state().clone();

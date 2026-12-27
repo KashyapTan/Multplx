@@ -397,6 +397,8 @@ fn current_native_reimport_is_idempotent_but_does_not_authorize_replacement() {
                 Some(continuity::unsupported(id))
             );
             assert!(pending.components[id].can_rollback(id));
+            assert!(pending.session_unavailable(id, &work[0].target));
+            assert!(!state.session_unavailable(id, &work[0].target));
             assert!(
                 pending
                     .reserve(id, &pending.expected(id), &work, "check")
@@ -878,6 +880,7 @@ fn replacing_after_failed_check_needs_the_same_session_and_absent_process() {
         .unwrap();
     let target = work[0].target.clone();
     state.fail_recovery("Cannot open saved thread".into());
+    assert!(!state.session_unavailable("claude", &target));
     assert!(state.isolate_check("claude", &target).is_err());
     let mut proof = probe_exit(&next, 0).process;
     let mut guard = Command::new("/usr/bin/true")
@@ -897,6 +900,8 @@ fn replacing_after_failed_check_needs_the_same_session_and_absent_process() {
     state.recovery.as_mut().unwrap().proof = Some(proof);
     let mut changed = target.clone();
     changed.session_id = Some("other".into());
+    assert!(state.session_unavailable("claude", &target));
+    assert!(!state.session_unavailable("claude", &changed));
     assert!(state.isolate_check("claude", &changed).is_err());
     let mut live = restart(&state);
     let proof = live.recovery.as_mut().unwrap().proof.as_mut().unwrap();

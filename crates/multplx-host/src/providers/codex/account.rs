@@ -253,12 +253,27 @@ impl Identity {
         format!("{email} · {workspace} · {}", self.plan.replace('_', " "))
     }
 
-    pub(super) fn usage(&self, v: &Value) -> Result<(Event, Option<bool>)> {
-        if let Some(account) = id(&v["accountId"])?
-            && self.workspace.as_ref() != Some(&account)
-        {
-            return Err(Error::Auth);
+    pub(super) fn supports_usage(&self) -> bool {
+        self.provider == "openai"
+            && matches!(
+                self.method.as_str(),
+                "chatgpt" | "chatgptAuthTokens" | "agentIdentity" | "personalAccessToken"
+            )
+    }
+
+    pub(super) fn check_usage_scope(&self, v: &Value) -> Result<()> {
+        for (key, selected) in [("accountId", &self.workspace), ("userId", &self.user)] {
+            if let Some(id) = id(&v[key])?
+                && selected.as_ref() != Some(&id)
+            {
+                return Err(Error::Auth);
+            }
         }
+        Ok(())
+    }
+
+    pub(super) fn usage(&self, v: &Value) -> Result<(Event, Option<bool>)> {
+        self.check_usage_scope(v)?;
         // Only the backend can grant ordinary included usage. An unknown
         // allowance is distinct from quota exhaustion. A plan name or a
         // rolling percentage cannot establish billing permission.
@@ -268,8 +283,19 @@ impl Identity {
             _ => None,
         };
         let limits = &v["rateLimits"];
-        let primary = &limits["primary"];
-        let secondary = &limits["secondary"];
+        // Only the named Codex bucket is comparable to the legacy default.
+        // Never combine usage from separate metered models.
+        let codex = &v["rateLimitsByLimitId"]["codex"];
+        let windows = if limits["primary"].is_null()
+            && limits["secondary"].is_null()
+            && (codex["limitId"].is_null() || codex["limitId"] == "codex")
+        {
+            codex
+        } else {
+            limits
+        };
+        let primary = &windows["primary"];
+        let secondary = &windows["secondary"];
         let percent = |window: &Value| {
             window["usedPercent"]
                 .as_f64()

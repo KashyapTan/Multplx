@@ -23,6 +23,7 @@ impl Adapter {
         }
         match kind {
             "control_response" => return self.control_response(&v["response"]),
+            "control_request" if self.compact.active() => return Err(Error::Policy),
             "control_request" | "control_cancel_request" => return self.control(&v),
             "keep_alive" => return Ok(vec![]),
             "auth_status" => return Err(Error::Auth),
@@ -43,6 +44,9 @@ impl Adapter {
         {
             return Ok(vec![]);
         }
+        if self.compact.active() {
+            return self.compact_frame(kind, &v);
+        }
         match kind {
             "system" => self.system(&v),
             "command_lifecycle" => self.lifecycle(&v),
@@ -59,7 +63,7 @@ impl Adapter {
         }
     }
 
-    fn system(&mut self, v: &Value) -> Reply {
+    pub(super) fn system(&mut self, v: &Value) -> Reply {
         let progress = match token(&v["subtype"])? {
             "init" if self.phase == Phase::Running && !self.initialized => {
                 if v["model"] != self.model {
@@ -249,28 +253,9 @@ impl Adapter {
         };
         self.result = Some(status);
         self.commands.await_settlement();
-        let usage = &v["usage"];
-        // The result reports uncached input separately from cache read and
-        // creation tokens. Nested cache duration buckets are subdivisions.
-        let raw = usage["input_tokens"].as_u64().ok_or(Error::Protocol)?;
-        let input = raw
-            .checked_add(
-                usage["cache_read_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default(),
-            )
-            .and_then(|n| {
-                n.checked_add(
-                    usage["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or_default(),
-                )
-            })
-            .unwrap_or(raw);
-        let mut out = vec![event(Event::Usage {
-            input,
-            output: usage["output_tokens"].as_u64().ok_or(Error::Protocol)?,
-        })];
+        let first = !self.usage_reported && self.config.resume.is_none();
+        let mut out = vec![event(UsageDetail::claude(v, &self.model, first)?)];
+        self.usage_reported = true;
         out.extend(self.finish()?);
         Ok(out)
     }

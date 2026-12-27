@@ -2,12 +2,14 @@
 //! dispatch, never a writer lease or the provider execution capability.
 use super::*;
 
+mod device;
 #[cfg(test)]
 mod library_tests;
 
 pub(super) struct Settings {
     native: native::Inventory,
     usage: usage::History,
+    device: Option<device::Device>,
     home: PathBuf,
     main: String,
     projects: Vec<multplx_domain::project_registry::ProjectBinding>,
@@ -21,6 +23,7 @@ impl Settings {
             main: host.store.state().selected_session().to_owned(),
             native: native::Inventory::display(host),
             usage: Default::default(),
+            device: None,
             projects,
         }
     }
@@ -43,18 +46,24 @@ impl Settings {
                 home: host.home.clone(),
                 main: host.store.state().selected_session().to_owned(),
                 native: Default::default(),
+                device: matches!(action, DeviceUsage { .. }).then(|| device::Device::capture(host)),
                 usage: if matches!(
                     action,
-                    Usage {
-                        cursor_csv: None,
-                        ..
-                    }
+                    DeviceUsage { .. }
+                        | Usage {
+                            cursor_csv: None,
+                            ..
+                        }
                 ) {
                     host.store.state().usage_history.clone()
                 } else {
                     Default::default()
                 },
-                projects: host.store.state().projects.bindings(),
+                projects: if matches!(action, DeviceUsage { .. }) {
+                    Vec::new()
+                } else {
+                    host.store.state().projects.bindings()
+                },
             },
         }
     }
@@ -67,6 +76,11 @@ impl Settings {
         use SettingsAction::*;
         match action {
             NativeProgress {} => Ok(self.native.progress()),
+            DeviceUsage { days } => self
+                .device
+                .as_ref()
+                .ok_or("No device usage selection.")?
+                .report(&self.home, *days, &self.usage),
             Usage {
                 days,
                 cursor_csv: None,
@@ -211,6 +225,7 @@ pub(super) enum ReadClass {
     Mcp,
     Progress,
     History,
+    Device,
     Access,
 }
 
@@ -237,6 +252,7 @@ impl ReadClass {
                 | InspectLegacy { .. }
                 | LegacyStatus { .. }
                 | Usage { .. } => Self::History,
+                DeviceUsage { .. } => Self::Device,
                 LibraryEnvironment { .. } | LibraryAuth { .. } => Self::Access,
                 _ => Self::Local,
             },
@@ -248,7 +264,7 @@ impl ReadClass {
         match self {
             Self::Local => 4,
             Self::Detect => 3, // one request per supported provider at startup
-            Self::Progress => 1,
+            Self::Progress | Self::Device => 1,
             _ => 2,
         }
     }
@@ -257,6 +273,7 @@ impl ReadClass {
         Some(Duration::from_secs(match self {
             Self::Catalog | Self::Mcp | Self::History => 85,
             Self::Detect => 110,
+            Self::Device => 20, // 8s + 4s scan budgets, plus validation and aggregation
             // These can change session state. The auth owner handles
             // cancellation and deadlines. Never suggest replay on expiry.
             Self::Access => return None,
@@ -273,6 +290,7 @@ impl ReadClass {
             Self::Detect => {
                 "CLI detection timed out. Check access to the installation and try again."
             }
+            Self::Device => "Device usage timed out. Refresh to try again.",
             Self::Progress => "The tool status check timed out. Refresh the Tool Library.",
             Self::Git => "Git inspection timed out. Check access to the project and try again.",
             _ => "Local inspection timed out. Check access to the requested files and try again.",
@@ -342,7 +360,10 @@ impl Host {
                 let settings = Settings::for_read(self, &action);
                 let id = req.id.clone();
                 Box::new(move || {
-                    let value = settings.execute(&action, &id)?;
+                    let mut value = settings.execute(&action, &id)?;
+                    if let Some(device) = settings.device {
+                        value["device_usage_stamp"] = device.stamp.into();
+                    }
                     Ok(Reply::Settings { id, value })
                 })
             }
@@ -557,6 +578,17 @@ impl Host {
                         "Tool availability changed. Refresh the library.".into(),
                     ));
                 }
+                if let Reply::Settings { value, .. } = &mut reply
+                    && let Some(stamp) = value
+                        .as_object_mut()
+                        .and_then(|v| v.remove("device_usage_stamp"))
+                    && stamp != device::Device::stamp(self)
+                {
+                    return Err(Fault(
+                        "stale_target",
+                        "The connection changed. Refresh device usage.".into(),
+                    ));
+                }
                 if let Reply::Changes { changes, .. } = &reply {
                     self.check_project(&target, &changes.project_id)?;
                 }
@@ -583,6 +615,7 @@ fn detection_is_a_read_without_an_install_or_a_client_supplied_search_path() {
         home: temp.path().join("absent"),
         main: MAIN.into(),
         usage: Default::default(),
+        device: None,
         projects: vec![],
         native: Default::default(),
     };

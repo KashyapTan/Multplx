@@ -197,44 +197,27 @@ private struct LibraryReviewAccess: View {
         let common = values.dropFirst().reduce(Set(first)) { $0.intersection($1) }
         let summary = mixed ? "Mixed" : first == options ? all :
             first.isEmpty ? "Choose…" : first.count == 1 ? LibraryAudience.names(first) : "\(first.count) selected"
+        let identifier = "library-" + id
+        let items = LibraryMenus.options(options, all: all, id: identifier, selected: common,
+                                         providers: field == \.destinations) { key, checked in
+            for (item, _) in entries {
+                guard var audience = model.selected[item.id] else { continue }
+                if let key {
+                    if checked { audience[keyPath: field].insert(key) }
+                    else { audience[keyPath: field].remove(key) }
+                } else {
+                    audience[keyPath: field] = Set(options)
+                }
+                model.customize(audience, item: item)
+            }
+        }
         return HStack(spacing: 12) {
             Text(title)
             Spacer(minLength: 0)
-            Menu {
-                Button(all) { set(field, to: Set(options)) }
-                Divider()
-                ForEach(options, id: \.self) { key in
-                    Toggle(LibraryAudience.label(key), isOn: Binding(get: { common.contains(key) }, set: { checked in
-                        for (item, _) in entries {
-                            guard var audience = model.selected[item.id] else { continue }
-                            if checked { audience[keyPath: field].insert(key) }
-                            else { audience[keyPath: field].remove(key) }
-                            model.customize(audience, item: item)
-                        }
-                    }))
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(verbatim: summary).lineLimit(1)
-                    AstraIcon("chevron-down", size: 12).accessibilityHidden(true)
-                }
-            }
-            .menuStyle(.button).buttonStyle(AstraButtonStyle())
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .font(SettingsLayout.secondaryFont)
-            .accessibilityLabel(title)
-            .accessibilityValue(summary)
-            .accessibilityIdentifier("library-" + id)
+            AstraMenu(title, value: summary, items: items)
+                .fixedSize()
+                .accessibilityIdentifier(identifier)
         }
         .frame(minHeight: 34)
-    }
-
-    private func set(_ field: WritableKeyPath<LibraryAudience, Set<String>>, to values: Set<String>) {
-        for (item, _) in entries {
-            guard var audience = model.selected[item.id] else { continue }
-            audience[keyPath: field] = values
-            model.customize(audience, item: item)
-        }
     }
 }

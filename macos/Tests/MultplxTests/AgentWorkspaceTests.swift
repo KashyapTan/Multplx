@@ -117,10 +117,11 @@ private struct AgentWorkspaceFixture {
     let selection: GraphAgentSelection
     let scratch = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 
-    init(id: String = "leaf", state: NativeHostSnapshot = AgentFixture.snapshot()) async throws {
+    init(id: String = "leaf", state: NativeHostSnapshot = AgentFixture.snapshot(),
+         defaults: UserDefaults = .standard) async throws {
         peer = AgentEventPeer(state)
         let host = NativeHostStore(home: scratch.appending(path: "Workspace"), transport: peer)
-        workspace = Workspace(demo: false, host: host)
+        workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
         await host.refresh()
         snapshot = try #require(workspace.store.snapshot)
         model = GraphModel(snapshot)
@@ -391,6 +392,53 @@ struct AgentWorkspaceTests {
         for removed in ["Results", "Browser", "Details", "Activity"] {
             #expect(AgentWorkspaceTab(rawValue: removed) == nil)
         }
+    }
+
+    @Test(arguments: ["main", "scope", "leaf"])
+    func agentConversationFillsWindowAcrossTabsAndResize(id: String) async throws {
+        let domain = "AgentWindow.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(id: id, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let target = AgentFixture.target(id)
+        workspace.showAgent(fixture.selection.node, in: fixture.snapshot)
+        let selection = try #require(workspace.sheet?.agent)
+        #expect(selection.node.hostAgent?.target == target)
+        let buffer = workspace.chat.drafts.drafts(for: target)
+        buffer.draft.text = "Draft for " + id
+        let sheet = OrbitSheet(workspace: workspace, viewport: CGSize(width: 850, height: 540),
+                               hasDraft: true, restoreStatusItem: { "" })
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: 850, height: 540)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        for (zoom, size) in [(80, CGSize(width: 850, height: 540)), (130, CGSize(width: 1240, height: 800))] {
+            workspace.zoom.set(zoom)
+            view.window.setContentSize(size)
+            for tab in AgentWorkspaceTab.tabs {
+                let tabID = "agent-tab-" + tab.id
+                try await view.wait(for: tabID) { element(tabID)?.isEnabled == true }
+                try #require(element(tabID)).press()
+                try await view.wait(for: "full-window \(id) \(tab.rawValue) at \(zoom)%") {
+                    guard selection.workspaceTab == tab, let frame = element("agent-window")?.frame else { return false }
+                    let bounds = view.window.convertToScreen(view.window.contentLayoutRect)
+                    return abs(frame.width - bounds.width) < 2 && abs(frame.height - bounds.height) < 2
+                        && abs(frame.midX - bounds.midX) < 2 && abs(frame.midY - bounds.midY) < 2
+                }
+                #expect(view.window.attachedSheet == nil && workspace.sheet?.agent === selection)
+            }
+        }
+        try await view.pressWidget("Close conversation")
+        try await view.wait(for: "return from Timeline") { workspace.sheet == nil && element("agent-window") == nil }
+        #expect(workspace.chat.drafts.drafts(for: target) === buffer)
+        #expect(buffer.draft.text == "Draft for " + id)
+        #expect(await fixture.peer.writes.isEmpty)
     }
 
     @Test func transcriptAndAllDataTabsStayOnOneAssignmentWithoutImplicitEffects() async throws {

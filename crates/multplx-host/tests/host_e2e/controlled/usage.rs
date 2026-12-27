@@ -276,3 +276,258 @@ fn enterprise_activity_survives_missing_quota_and_restart_without_reading_cli_lo
     restarted.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn account_usage_buckets_available_without_a_thread_and_never_replayed() {
+    let lab = Lab::new();
+    let mut host = enterprise(&lab);
+    lab.mark("daily-usage");
+    let before = host.read("snapshot");
+    let req = refresh(&before, "daily-totals");
+    let receipt = host.accept(req.clone());
+    let after = host.read("snapshot");
+    let details = &codex(&after)["usage"]["details"];
+    assert_eq!(details["remaining_percent"], 68);
+    let rows = details["daily_tokens"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let today = rows[2][0].as_i64().unwrap();
+    assert_eq!(
+        details["daily_tokens"],
+        json!([[today - 17, 5000], [today - 4, 10000], [today, 12400]])
+    );
+    assert!(details["daily_tokens_observed_at_ms"].is_u64());
+    assert_eq!(codex(&after)["account"], codex(&before)["account"]);
+    assert_eq!(main_target(&after), main_target(&before));
+    assert!(main_target(&after)["session_id"].is_null());
+    assert_eq!(host.accept(req), receipt);
+    host.quit();
+    lab.no_children();
+    assert_read_only(&lab.events());
+    assert_eq!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "account/usage/read")
+            .count(),
+        1
+    );
+    assert!(lab.inputs().is_empty());
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn global_usage_survives_session_switch_replay_and_restart() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    let total = |h: &mut Host, kind: &str| {
+        let report = extensions::read(h, json!({"kind":kind,"days":30}));
+        let p = &report["providers"][0];
+        assert_eq!(p["id"], "codex");
+        assert_eq!(p["limits"], json!([]));
+        assert!(!report.to_string().contains("private task"));
+        p["daily"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["total_tokens"].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    assert_eq!(total(&mut host, "usage_summary"), 0);
+    host.queue("private task");
+    let first = host.idle();
+    assert_eq!(total(&mut host, "usage_summary"), 15);
+    // The controlled peer repeats the same cumulative counter on resume.
+    host.queue("second");
+    let replay = host.idle();
+    assert_eq!(replay["usage_revision"], first["usage_revision"]);
+    host.main(
+        json!({"op":"batch","items":[{"id":"metered","name":"Check","text":"inspect",
+        "role":"researcher","provider":"codex","model":"fixture"}]}),
+    );
+    let before = host.until(|s| {
+        agent(s, "metered")["state"] == "idle" && agent(s, "metered")["usage"]["input_tokens"] == 12
+    });
+    assert_ne!(before["usage_revision"], first["usage_revision"]);
+    let fresh = super::sessions::create(&mut host, &before);
+    assert!(agent(&fresh, "main")["usage"].is_null());
+    assert_eq!(fresh["usage_revision"], before["usage_revision"]);
+    let inputs = lab.inputs();
+    assert_eq!(total(&mut host, "usage_summary"), 30);
+    assert_eq!(total(&mut host, "device_usage"), 30);
+    assert_eq!(inputs, lab.inputs());
+    host.quit();
+    let mut restarted = lab.launch();
+    restarted.read("hello");
+    assert_eq!(total(&mut restarted, "usage_summary"), 30);
+    restarted.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn device_history_uses_only_the_connected_profile_and_never_duplicates_a_workspace_thread() {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let lab = Lab::new();
+    let mut host = lab.adopt();
+    let path = lab
+        .path
+        .join("Workspace/artifacts/providers/codex/cli-profile");
+    let logs = path.join("sessions");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&logs)
+        .unwrap();
+    let sample = |id: &str, input: u64, at: &str| {
+        let session = json!({"type":"session_meta","payload":{"id":id, "instructions":"private instructions"}});
+        let record = json!({"type":"token_usage_record","timestamp":at,"payload":{
+            "response_id":"synthetic-response","model":"gpt-6.3-astra","usage":{
+                "input_tokens":input,"output_tokens":3,"cached_input_tokens":2
+            }
+        }});
+        format!("{session}\n{record}\n")
+    };
+    let at = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let external = sample("external-session", 120, &at);
+    fs::write(logs.join("synthetic-log.jsonl"), &external).unwrap();
+    let read = |host: &mut Host| {
+        let report = extensions::read(host, json!({"kind":"device_usage","days":30}));
+        let wire = report.to_string();
+        for hidden in [
+            "synthetic-",
+            "external-session",
+            "private instructions",
+            "private prompt",
+            path.to_str().unwrap(),
+            "device_usage_stamp",
+        ] {
+            assert!(!wire.contains(hidden));
+        }
+        let provider = &report["providers"][0];
+        assert_eq!(provider["id"], "codex");
+        assert_eq!(provider["limits"], json!([]));
+        provider.clone()
+    };
+    assert_eq!(read(&mut host)["daily"], json!([]));
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    host.select_model();
+    let before = lab.events().len();
+    let first = read(&mut host);
+    assert_eq!(first["scope"], "device");
+    assert_eq!(first["daily"][0]["total_tokens"], 123);
+    assert_eq!(first["daily"][0]["cache_read_tokens"], 2);
+    assert_eq!(lab.events().len(), before);
+
+    host.queue("private prompt");
+    let snapshot = host.idle();
+    let thread = main_target(&snapshot)["session_id"].as_str().unwrap();
+    let summary = extensions::read(&mut host, json!({"kind":"usage_summary","days":30}));
+    let day = &summary["providers"][0]["daily"][0];
+    assert_eq!(day["total_tokens"], 15);
+    let stamp = format!("{}T00:00:00Z", day["date"].as_str().unwrap());
+    fs::write(logs.join("workspace.jsonl"), sample(thread, 12, &stamp)).unwrap();
+    let archive = path.join("archived_sessions");
+    fs::create_dir(&archive).unwrap();
+    fs::write(archive.join("copy.jsonl"), &external).unwrap();
+    let total = |p: &Value| {
+        p["daily"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["total_tokens"].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    let before = lab.events().len();
+    assert_eq!(total(&read(&mut host)), 138);
+    fs::rename(&path, path.with_extension("prior")).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&logs)
+        .unwrap();
+    fs::write(logs.join("replacement.jsonl"), external).unwrap();
+    let replaced = read(&mut host);
+    assert_eq!(replaced["read_incomplete"], true);
+    assert_eq!(total(&replaced), 15);
+    assert_eq!(lab.events().len(), before);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn device_history_claude_cache_activity_is_only_visible_while_connected() {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let lab = Lab::new();
+    let mut host = accounts::adopt(&lab, "claude");
+    let snapshot = accounts::connect(&mut host, &lab, "claude", "cli");
+    let account = snapshot["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "claude")
+        .unwrap()["account"]
+        .clone();
+    let logs = lab.path.join(
+        "Workspace/artifacts/providers/claude/cli-profile/.claude/projects/synthetic-project",
+    );
+    fs::create_dir_all(&logs).unwrap();
+    let at = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
+    let row = json!({"type":"assistant","timestamp":at,"sessionId":"synthetic-session",
+        "requestId":"synthetic-request","message":{"id":"synthetic-message","model":"claude-sonnet-4-5-20250929",
+            "usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":70,"cache_creation_input_tokens":20}}
+    });
+    fs::write(logs.join("session.jsonl"), format!("{row}\n{row}\n")).unwrap();
+    let read = |host: &mut Host| {
+        let report = extensions::read(host, json!({"kind":"device_usage","days":30}));
+        assert!(!report.to_string().contains("synthetic-"));
+        let claude = &report["providers"][1];
+        assert_eq!(claude["id"], "claude");
+        claude["daily"].clone()
+    };
+    let before = lab.events().len();
+    let rows = read(&mut host);
+    assert_eq!(rows[0]["total_tokens"], 200);
+    assert_eq!(rows[0]["cache_read_tokens"], 70);
+    assert_eq!(rows[0]["cache_write_tokens"], 20);
+    assert!(rows[0]["estimated_usd"].as_f64().unwrap() > 0.);
+    assert_eq!(lab.events().len(), before);
+    host.main(json!({"op":"disconnect","provider":"claude","account":account}));
+    assert_eq!(read(&mut host), json!([]));
+    assert!(logs.join("session.jsonl").is_file());
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic Claude peer"]
+fn device_history_claude_complete_turn_prices_uncached_and_cached_usage() {
+    let lab = Lab::new();
+    let mut host = accounts::adopt(&lab, "claude");
+    let ready = accounts::verified(&mut host, &lab, "claude");
+    host.accept(accounts::select(&ready, "claude"));
+    host.queue("Measure Claude usage.");
+    let settled = host.idle();
+    assert_eq!(agent(&settled, "main")["actual_model"], "claude-sonnet-4-6");
+    for kind in ["usage_summary", "device_usage"] {
+        let report = extensions::read(&mut host, json!({"kind":kind,"days":30}));
+        let provider = report["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "claude")
+            .unwrap();
+        let row = &provider["daily"][0];
+        assert_eq!(row["input_tokens"], 1000);
+        assert_eq!(row["cache_read_tokens"], 6000);
+        assert_eq!(row["cache_write_tokens"], 3000);
+        assert_eq!(row["output_tokens"], 500);
+        assert_eq!(row["total_tokens"], 10500);
+        assert_eq!(row["unpriced_tokens"], 0);
+        assert!(row["reported_usd"].is_null());
+        // Includes 2,000 five-minute and 1,000 one-hour cache writes.
+        assert!((row["estimated_usd"].as_f64().unwrap() - 0.0258).abs() < 1e-9);
+    }
+    host.quit();
+    lab.no_children();
+}

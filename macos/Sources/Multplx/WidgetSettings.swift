@@ -41,19 +41,11 @@ struct WidgetSettings: View {
                     .accessibilityHint(kind.detail)
                     .accessibilityIdentifier("widget-enable-" + kind.rawValue)
                     .help((item.visible ? "Turn off " : "Show ") + kind.title)
-                Menu {
-                    ForEach(item.actions, id: \.self) { action in
-                        Button(action.rawValue) { layout.apply(action, to: kind) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(width: 24, height: 24)
-                        .accessibilityLabel("Arrange " + kind.title)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .frame(width: 28, height: 28).contentShape(Rectangle())
+                AstraMenu("Arrange " + kind.title, icon: "more-horizontal", style: .iconOnly,
+                          items: item.actions.map { action in
+                              AstraMenuItem(action.rawValue) { layout.apply(action, to: kind) }
+                          })
                 .help("Options for " + kind.title)
-                .accessibilityLabel("Arrange " + kind.title)
                 .accessibilityIdentifier("widget-options-" + kind.rawValue)
             }
             .frame(minHeight: SettingsLayout.rowHeight)

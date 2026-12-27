@@ -96,19 +96,19 @@ import SwiftUI
     }
 
     private var checkoutMenu: some View {
-        let name = agent.map(title) ?? "Choose checkout"
-        return Menu {
-            ForEach(agents) { item in
-                Button(title(item)) { choice = item.target.taskID == "main" ? nil : item.target }
+        let current = agent
+        let available = agents
+        let checkouts = available.map { item in
+            AstraMenuItem(title(item), selected: item.target == current?.target) {
+                guard agents.contains(where: { $0.target == item.target }) else { return }
+                choice = item.target.taskID == "main" ? nil : item.target
             }
-        } label: {
-            Text(name).lineLimit(1).truncationMode(.middle)
         }
-        .menuStyle(.borderlessButton)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .help("Choose a checkout to inspect")
-        .accessibilityLabel("Checkout")
-        .accessibilityValue(name)
+        return AstraMenu("Checkout", value: current.map(title) ?? "Choose checkout", style: .compact, items: checkouts)
+            .id(available.map(\.target))
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .help("Choose a checkout to inspect")
+            .accessibilityIdentifier("widget-git-checkout")
     }
 
     private var controls: some View {

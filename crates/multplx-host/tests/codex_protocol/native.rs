@@ -132,6 +132,28 @@ fn enterprise_unknown_allowance_preserves_native_tools_and_supports_submission()
     p.result(json!({"turn":turn})).unwrap();
     p.notify("turn/started", json!({"threadId":"thread","turn":turn}))
         .unwrap();
+    let count = p.events.len();
+    p.notify(
+        "account/rateLimits/updated",
+        json!({"rateLimits":{"limitId":"other","primary":{"usedPercent":91}}}),
+    )
+    .unwrap();
+    assert_eq!(p.events.len(), count);
+    p.notify(
+        "account/rateLimits/updated",
+        json!({"ordinaryUsageAllowed":true,
+        "rateLimits":{"limitId":"codex","primary":{"usedPercent":24,"windowDurationMins":300}}}),
+    )
+    .unwrap();
+    assert!(matches!(
+        p.events.last(),
+        Some(Event::AccountUsage {
+            primary: Some(24),
+            primary_minutes: Some(300),
+            allowed: None,
+            ..
+        })
+    ));
     for (method, status) in [
         ("item/started", "inProgress"),
         ("item/completed", "completed"),
@@ -1125,4 +1147,146 @@ fn configured_labels_wait_for_identity_and_do_not_claim_connectivity() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "mcp:configured");
     assert!(!rows[0].partial && rows[0].excludable && rows[0].accessible == Some(true));
+}
+
+fn usage_probe() -> Peer {
+    let mut p = authenticated(Config {
+        probe: true,
+        usage_only: true,
+        ..native()
+    });
+    assert_eq!(p.method(), "account/rateLimits/read");
+    p.result(defaults("account/rateLimits/read", false))
+        .unwrap();
+    assert_eq!(p.method(), "account/usage/read");
+    assert_eq!(p.current()["params"], json!({}));
+    p
+}
+
+#[test]
+fn account_usage_buckets_are_private_bounded_and_rechecked() {
+    let now = time::OffsetDateTime::now_utc();
+    let today = now.unix_timestamp().div_euclid(86_400);
+    let row = |ago, count| json!({"startDate":(now - time::Duration::days(ago)).date().to_string(),"tokens":count});
+    let usage = json!({"summary":{"lifetimeTokens":999999},
+        "dailyUsageBuckets":[row(0,0),row(4,200),row(29,1000),row(31,300),row(-1,42)],
+        "threadUsage":{"threadId":"secret-thread","estimatedUsageUsdMicros":123}});
+    let mut p = usage_probe();
+    p.result(usage.clone()).unwrap();
+    assert!(matches!(p.events.as_slice(), [Event::Account(_)]));
+    assert_eq!(p.method(), "account/read");
+    assert_eq!(p.current()["params"], json!({"refreshToken":false}));
+    p.result(auth()).unwrap();
+    assert_eq!(p.method(), "accountSession/list");
+    p.result(session()).unwrap();
+    let [
+        Event::Account(pin),
+        Event::AccountUsage {
+            details,
+            account,
+            primary: Some(20),
+            ..
+        },
+        Event::Probed,
+    ] = p.events.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(pin, account);
+    assert_eq!(
+        details.daily_tokens,
+        [(today - 29, 1000), (today - 4, 200), (today, 0)]
+    );
+    assert!(
+        !serde_json::to_string(details)
+            .unwrap()
+            .contains("secret-thread")
+    );
+    assert!(!p.sent.iter().any(|r| matches!(
+        r["method"].as_str(),
+        Some(
+            "thread/start" | "thread/resume" | "turn/start" | "model/list" | "account/login/start"
+        )
+    )));
+
+    let mut p = usage_probe();
+    p.result(usage.clone()).unwrap();
+    let mut second = auth();
+    second["userId"] = json!("changed");
+    p.result(second).unwrap();
+    let mut second = session();
+    second["sessions"][0]["userId"] = json!("changed");
+    assert_eq!(p.result(second), Err(Error::AccountChanged));
+    assert!(matches!(p.events.as_slice(), [Event::Account(_)]));
+    let mut p = usage_probe();
+    let mut wrong = usage;
+    wrong["accountId"] = json!("other");
+    assert_eq!(p.result(wrong), Err(Error::Auth));
+    assert!(matches!(p.events.as_slice(), [Event::Account(_)]));
+}
+
+#[test]
+fn account_usage_buckets_missing_or_unsupported_keep_verified_quota() {
+    let row = json!({"startDate":time::OffsetDateTime::now_utc().date().to_string(),"tokens":43});
+    for input in [
+        Value::Null,
+        json!({"summary":{},"dailyUsageBuckets":null}),
+        json!({"summary":{},"dailyUsageBuckets":[row,row]}),
+        json!({"summary":{},"dailyUsageBuckets":[{"startDate":"2026-02-30","tokens":24}]}),
+    ] {
+        let mut p = usage_probe();
+        if input.is_null() {
+            fail(&mut p, -32601, "optional method unavailable").unwrap();
+        } else {
+            p.result(input).unwrap();
+        }
+        assert!(
+            matches!(p.events.as_slice(),[Event::Account(_), Event::AccountUsage{primary:Some(20),details,..},Event::Probed] if details.daily_tokens.is_empty())
+        );
+    }
+    let mut p = usage_probe();
+    let expired = p
+        .adapter
+        .discovery_tick(std::time::Instant::now() + std::time::Duration::from_secs(6));
+    assert!(matches!(
+        expired.as_slice(),
+        [
+            Output::Event(Event::AccountUsage {
+                primary: Some(20),
+                ..
+            }),
+            Output::Event(Event::Probed)
+        ]
+    ));
+    let mut p = usage_probe();
+    assert_eq!(fail(&mut p, 401, "expired"), Err(Error::InvalidAuth));
+    assert!(matches!(p.events.as_slice(), [Event::Account(_)]));
+}
+
+#[test]
+fn account_usage_buckets_never_mix_models_or_query_api_keys() {
+    let auth_api = json!({"account":{"type":"apiKey","accountId":"workspace","userId":"owner"}});
+    let mut p = open(existing());
+    p.result(auth_api.clone()).unwrap();
+    let Event::Account(pin) = &p.events[0] else {
+        panic!()
+    };
+    let mut p = open(Config {
+        account: Some(pin.clone()),
+        usage_only: true,
+        ..existing()
+    });
+    p.result(auth_api).unwrap();
+    assert_eq!(p.method(), "account/rateLimits/read");
+    p.result(json!({"rateLimitsByLimitId":{
+        "special":{"primary":{"usedPercent":75}},
+        "codex":{"limitId":"codex","primary":{"usedPercent":18},"secondary":{"usedPercent":52}}
+    }}))
+    .unwrap();
+    assert!(
+        matches!(p.events.as_slice(),[Event::Account(_),Event::AccountUsage{
+        primary:Some(18),secondary:Some(52),allowed:None,details,..
+    },Event::Probed] if details.daily_tokens.is_empty())
+    );
+    assert!(p.sent.iter().all(|r| r["method"] != "account/usage/read"));
 }

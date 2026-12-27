@@ -94,6 +94,11 @@ impl Identity {
         let limits = &response["rate_limits"];
         let window = |name: &str| {
             let w = &limits[name];
+            if response["rate_limits_available"] == false
+                || !w["resets_at"].is_null() && instant(&w["resets_at"]).is_none_or(|t| t <= now)
+            {
+                return (None, None);
+            }
             let used = w["utilization"]
                 .as_f64()
                 .filter(|p| (0.0..=100.0).contains(p))

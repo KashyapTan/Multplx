@@ -178,7 +178,7 @@ fn bounded_inputs() {
 #[test]
 fn standard_price_tables_have_positive_input_prices_and_exact_model_names() {
     let t = Tokens {
-        input: 1_000_000,
+        input: 100_000,
         ..Tokens::default()
     };
     for (models, input) in [
@@ -201,29 +201,29 @@ fn standard_price_tables_have_positive_input_prices_and_exact_model_names() {
         ("claude-opus-5-5", 4.),
         ("claude-opus-4-1", 15.),
         ("claude-sonnet-4-6", 3.),
-        ("claude-haiku-5-5", 0.5),
+        ("claude-haiku-5-5", 0.1),
     ] {
         for model in models.split_whitespace() {
-            close(t.estimate(model, 0), input);
+            close(t.estimate(model, 0, None), input / 10.);
         }
     }
     close(
         Tokens {
-            input: 100_000,
+            input: 1_000_000,
             ..t
         }
-        .estimate("claude-haiku-5-5", 0),
-        0.01,
+        .estimate("claude-haiku-5-5", 0, None),
+        0.5,
     );
-    assert_eq!(t.estimate("gpt-5.4-unlisted", 0), None);
-    assert_eq!(Tokens { write: 1, ..t }.estimate("gpt-5.4", 0), None);
+    assert_eq!(t.estimate("gpt-5.4-unlisted", 0, None), None);
+    assert_eq!(Tokens { write: 1, ..t }.estimate("gpt-5.4", 0, None), None);
     close(
         Tokens {
-            write: 1_000_000,
+            write: 100_000,
             ..t
         }
-        .estimate("gpt-6.3-astra", 0),
-        18.,
+        .estimate("gpt-6.3-astra", 0, None),
+        1.8,
     );
 }
 
@@ -385,4 +385,114 @@ fn synthetic_context_size_and_empty_token_object_are_not_zero_activity() {
     let report = fixture(tmp.path());
     assert!(!report.providers[0].has_tokens);
     assert!(report.providers[0].daily.is_empty());
+}
+
+#[test]
+fn request_tiers_include_cache_and_never_reprice_the_entire_day() {
+    let astra = |read| estimate_usd("gpt-6.3-astra", 100_000, 1000, read, 2000, 1000);
+    close(astra(170_000), 0.938);
+    close(astra(170_001), 1.8560008);
+    close(
+        estimate_usd("claude-haiku-5-5", 99_900, 1000, 90, 10, 0),
+        0.01049215,
+    );
+    close(
+        estimate_usd("claude-haiku-5-5", 99_900, 1000, 91, 10, 0),
+        0.0524608,
+    );
+    close(estimate_usd("claude-opus-5-6", 100, 20, 10, 5, 2), 0.000833);
+    close(
+        estimate_usd("gpt-5.4-2026-03-05", 0, 100, 300_000, 0, 0),
+        0.15225,
+    );
+    close(estimate_usd("gpt-5.4-mini", 300_000, 0, 0, 0, 0), 0.225);
+
+    let tmp = tempdir().unwrap();
+    write(
+        tmp.path(),
+        ".codex/sessions/mixed.jsonl",
+        r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}
+{"timestamp":"2025-01-02T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200000}}}}
+{"timestamp":"2025-01-02T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200000}}}}
+{"type":"turn_context","payload":{"model":"gpt-5.3-codex"}}
+{"timestamp":"2025-01-02T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":100000}}}}
+{"type":"turn_context","payload":{"model":"unknown"}}
+{"timestamp":"2025-01-02T00:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":50000}}}}"#,
+    );
+    let report = fixture(tmp.path());
+    let day = &report.providers[0].daily[0];
+    close(day.estimated_usd, 4.6);
+    assert_eq!((day.total_tokens, day.unpriced_tokens), (550_000, 50_000));
+}
+
+#[test]
+fn published_price_changes_apply_on_the_utc_observation_date() {
+    let at = |model, date: &str, counts| {
+        let ms = OffsetDateTime::parse(date, &Rfc3339)
+            .unwrap()
+            .unix_timestamp()
+            * 1000;
+        estimate_usd_at("codex", model, ms, counts)
+    };
+    let counts = [1000, 50, 1000, 100, 0];
+    let before = "2026-07-29T23:59:59Z";
+    let after = "2026-07-29T17:00:00-07:00";
+    close(at("gpt-5.6-terra", before, counts), 0.0038125);
+    close(at("gpt-5.6-terra", after, counts), 0.00305);
+    close(at("gpt-5.6-luna", before, counts), 0.001525);
+    close(at("gpt-5.6-luna", after, counts), 0.000305);
+    let sol = |date| at("gpt-5.6-sol", date, [1000, 100, 100, 100, 0]);
+    close(sol("2026-08-20T23:59:59Z"), 0.008675);
+    close(sol("2026-08-21T00:00:00Z"), 0.00654);
+    close(sol("2026-11-29T23:59:59Z"), 0.00654);
+    close(sol("2026-11-30T00:00:00Z"), 0.008675);
+}
+
+#[test]
+fn pricing_keeps_unresolved_routes_and_inconsistent_counters_unknown() {
+    for (provider, model) in [
+        ("codex", "gpt-6.3"),
+        ("codex", "gpt-6.3-astra-experimental"),
+        ("claude", "gpt-5.4"),
+        ("codex", "claude-opus-5-6"),
+        ("cursor", "auto"),
+        ("cursor", "composer"),
+        ("other", "gpt-5.4"),
+    ] {
+        assert_eq!(estimate_usd_at(provider, model, 0, [20, 30, 0, 0, 0]), None);
+    }
+    for parts in [
+        [0; 5],
+        [10, 1, 0, 1, 2],
+        [u64::MAX, 0, 1, 0, 0],
+        [1, u64::MAX, 0, 0, 0],
+    ] {
+        assert_eq!(estimate_usd_at("claude", "claude-opus-5-6", 0, parts), None);
+    }
+    assert_eq!(estimate_usd("composer-2.5", 5, 10, 0, 1, 0), None);
+    close(
+        estimate_usd_at("cursor", "composer-2.5-fast", 0, [100, 10, 50, 0, 0]),
+        0.000475,
+    );
+}
+
+#[test]
+fn cursor_model_estimates_fill_only_rows_without_reported_usd() {
+    let tmp = tempdir().unwrap();
+    write(
+        tmp.path(),
+        ".cursor/usage.csv",
+        r#"Date,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost (USD)
+2025-01-01T16:00:00Z,composer-2.5,0,100,50,10,Included
+2025-01-01T16:01:00Z,claude-sonnet-5-6,4,100,50,10,
+2025-01-01T16:02:00Z,claude-sonnet-5-6,4,100,50,10,0.25
+2025-01-01T16:03:00Z,composer-2.5-fast,0,100,50,10,0
+2025-01-01T16:04:00Z,auto,0,100,50,10,
+"#,
+    );
+    let report = fixture(tmp.path());
+    let day = &report.providers[2].daily[0];
+    close(day.reported_usd, 0.25);
+    close(day.estimated_usd, 0.0004);
+    assert_eq!(day.unpriced_tokens, 160);
 }

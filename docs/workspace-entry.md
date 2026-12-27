@@ -39,13 +39,20 @@ In JSON, `generated_at`, `observed_at` and `resets_at` are Unix seconds.
 Each provider has a status, a note about coverage, any recorded limits and a `daily` list.
 Input excludes cache reads and writes, which have separate counts.
 Tool counts reflect logged invocations, including calls that failed.
-Provider-reported values (`reported_usd`) may include Pi's model cost estimates or Cursor's included usage.
-For other priced events, `estimated_usd` uses public standard short-context [OpenAI](https://developers.openai.com/api/docs/pricing?latest-pricing=standard&latest-pricing-expanded=true&site_locale=en) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) prices checked on 2026-12-13.
 Each event contributes to at most one dollar column.
-These estimates use short-lived cache write rates unless Claude reports an hour-long write.
-They exclude service tier adjustments, tool fees, subscription fees and taxes.
+Provider-reported values (`reported_usd`) take priority and can include Pi's estimates or Cursor's included usage.
+Otherwise, `estimated_usd` gives the standard API equivalent for the recorded model, using [OpenAI](https://developers.openai.com/api/docs/pricing), [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) and [Composer 2.5](https://cursor.com/docs/models) prices checked on 2026-12-26.
+This lets you compare usage across subscriptions and API accounts.
+Estimates exclude service-tier and regional adjustments, tool fees, subscription fees and taxes.
 Actual bills can differ.
-Unknown rates leave `unpriced_tokens` visible and dollar values absent.
+
+Multplx prices individual observations before adding them to a UTC day.
+The estimates reflect the [GPT-5.6 launch rates](https://openai.com/index/previewing-gpt-5-6-sol/), [July 30 Terra and Luna reductions](https://developers.openai.com/api/docs/changelog/) and [Sol promotion](https://community.openai.com/t/20-price-reduction-for-gpt-5-6-sol-api-codex-credits-and-chatgpt-work/1391726) from August 21 through November 29, 2026.
+Other estimates use the published standard rates above, including for earlier activity.
+Prompt length includes cache reads and writes when choosing long-context rates.
+Combined requests can make that estimate less precise.
+Cache writes use the short-lived rate unless a longer duration is recorded.
+When a model or applicable rate is unknown, its tokens appear in `unpriced_tokens` and contribute no dollars to the estimate.
 
 The scan visits up to 32,768 entries and reads recent files first, with a 6 GiB decoded budget, 2 MiB record limit and 250,000 events per provider.
 The time budget for log scanning is eight seconds for Codex and four each for Claude Code and Pi.
