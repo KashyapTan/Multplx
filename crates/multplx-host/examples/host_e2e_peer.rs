@@ -1106,6 +1106,9 @@ impl Peer {
         let args = if let Ok(commit) = fs::read_to_string(self.controls.join("deferred-commit")) {
             json!({"summary":"[no-change] This fixture only checks the existing commit","commit":commit,
                 "checks":["passed: git rev-parse HEAD"]})
+        } else if let Ok(links) = fs::read_to_string(self.controls.join("preview-artifact")) {
+            // Use the same verified receipt path as an ordinary researcher.
+            json!({"summary":"Release documents","artifact":links})
         } else {
             json!({"summary":"Research complete","artifact":"Verified leaf report"})
         };

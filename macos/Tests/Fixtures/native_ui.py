@@ -17,7 +17,7 @@ import sys
 import time
 
 CASES = {"routing", "providers", "github", "pulls", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
-         "library", "compatibility", "startup", "bulk-skills", "preferences"}
+         "library", "compatibility", "startup", "bulk-skills", "preferences", "previews"}
 FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
          "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
@@ -158,6 +158,34 @@ def assignments(port):
     return scripts
 
 
+def preview_inputs(root, controls):
+    # Use real files outside the application home. The scripted children
+    # return their own text, so no path has to be typed into the UI.
+    reports = root / "Local reports"
+    reports.mkdir(mode=0o700)
+    page, plan, notes = reports / "Status board.html", reports / "Plan.md", reports / "Notes.txt"
+    page.write_text("<!doctype html><h1>Release dashboard</h1><p>Seven checks passed.</p>")
+    plan.write_text("# Rollout checklist\n\nRead the [Notes](Notes.txt) before shipping.\n")
+    notes.write_text("Keep the old build available.\n")
+    base = reports.as_uri().removeprefix("file:")
+    links = (f"[Dashboard]({page.as_uri()}) · [Plan]({base}/Plan.md)\n\n"
+             f"[Notes](sandbox:{base}/Notes.txt) · [Missing]({base}/Missing.txt)")
+    flow = ("Proposed rollout\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Verify]\n```\n\n"
+            f"Read the [Plan]({plan.as_uri()}) before deploying.")
+    card = ("Ordinary sample\n\n```html\n<code>Example only</code>\n```\n\n"
+            "Current status\n\n```html-preview\n<h1>Ready to ship</h1>\n```\n\nEnd of report.")
+    (controls / "preview-artifact").write_text(links)
+    (controls / "finish-leaf").touch(mode=0o600, exist_ok=False)
+    (controls / "delegations").write_text(json.dumps({
+        "Show the release files.": [dict(id="writer", name="Writer", role="researcher", text=links)],
+        "Share the file receipt.": [dict(id="reporter", name="Reporter", role="researcher", text="investigate")],
+        "Prepare the release review.": [
+            dict(id="planner", name="Planner", role="researcher", text=flow),
+            dict(id="designer", name="Designer", role="researcher", text=card),
+        ]
+    }))
+
+
 class Fixture:
     def __init__(self, base, peer):
         self.base = base
@@ -226,6 +254,10 @@ class Fixture:
                          text="Review https://github.com/Tools/Common/pull/1 and https://github.com/tools/common/pull/3")
                 ]
             }))
+        if profile == "previews":
+            preview_inputs(root, controls)
+            for marker in ("preview-artifact", "finish-leaf", "delegations"):
+                self.files[controls / marker] = (controls / marker).read_bytes()
         if profile == "conflict":
             # An unrelated file at the proposed root is never available for initialization.
             (root / "Workspace").write_text("Unrelated data.\n")

@@ -134,6 +134,24 @@ class FixturesTests(unittest.TestCase):
                 lab.request(url + "events")
             lab.verify()
 
+    def test_previews_use_local_files_and_a_peer_receipt_without_host_state(self):
+        with self.isolated() as (lab, root, url):
+            lab.request(url + "previews")
+            controls = root / ".host-e2e"
+            scripts = json.loads((controls / "delegations").read_text())
+            links = scripts["Show the release files."][0]["text"]
+            self.assertEqual((controls / "preview-artifact").read_text(), links)
+            self.assertEqual(scripts["Share the file receipt."][0]["text"], "investigate")
+            self.assertTrue((controls / "finish-leaf").is_file())
+            reports = root / "Local reports"
+            self.assertEqual({p.name for p in reports.iterdir()}, {"Status board.html", "Notes.txt", "Plan.md"})
+            self.assertIn((reports / "Status board.html").as_uri(), links)
+            self.assertIn("[Notes](Notes.txt)", (reports / "Plan.md").read_text())
+            self.assertIn("Missing.txt", links)
+            self.assertEqual(list((root / "Workspace").iterdir()), [])
+            self.assertEqual(lab.request(url + "events"), [])
+            lab.verify()
+
     def test_chat_delegates_to_named_workers_without_precreating_tasks(self):
         with self.isolated() as (lab, root, url):
             lab.port = 43210
