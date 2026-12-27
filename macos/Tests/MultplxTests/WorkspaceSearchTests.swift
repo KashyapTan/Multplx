@@ -45,7 +45,7 @@ private actor SearchPeer: NativeHostTransport {
               projectName: "Field notes", timestampMs: 1_797_271_460_000,
               prefix: "Check the ", matched: "release", suffix: " checklist.")
     ]
-    enum Condition { case current, clipped, wrongOwner, stale, duplicate, paged, repeating }
+    enum Condition { case current, delayed, clipped, wrongOwner, stale, duplicate, paged, repeating }
     private let condition: Condition
     private(set) var operations = [String]()
     private var state: NativeHostSnapshot
@@ -93,6 +93,9 @@ private actor SearchPeer: NativeHostTransport {
         if ["hello", "snapshot"].contains(input.op) {
             return try encoder.encode(Response<Int>(id: id, type: "snapshot", snapshot: state))
         }
+        if condition == .delayed && input.op == "read_events" {
+            throw NativeHostError.disconnected
+        }
         guard input.target == state.main?.target else { throw NativeHostError.stale }
         switch input.op {
         case "search_workspace":
@@ -101,6 +104,7 @@ private actor SearchPeer: NativeHostTransport {
             var hits = Self.hits
             var next: String?
             if let pin = input.selected {
+                if condition == .delayed { try await Task.sleep(for: .milliseconds(240)) }
                 let hit = try #require(hits.first { $0.id == pin.id && $0.sourceID == pin.source_id })
                 let agent = try #require(state.agents.first { $0.id == pin.conversation_id })
                 detail = WorkspaceSearchDetail(hit: condition == .stale ? Self.hits[1] : hit,
@@ -255,6 +259,36 @@ private actor SearchPeer: NativeHostTransport {
                 #expect(workspace.sheet == nil && workspace.findingAgent)
                 #expect(search.problem != nil && !search.opening && !search.loading)
             }
+        }
+    }
+
+    @Test func mountedShellKeepsFinderUntilDelayedOriginalIsResolved() async throws {
+        try await withWorkspace(.delayed) { workspace, peer in
+            let root = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+                .defaultAppStorage(workspace.widgetDefaults).environment(\.accessibilityEnabled, true)
+            let view = HostedView(root, width: 1512, height: 949)
+            defer { view.close() }
+            try await view.wait(for: "finder on Home") {
+                view.widgetElements().contains { $0.id == "orbit-search-everything" }
+            }
+            try await view.pressWidget("Everything")
+            try await view.wait(for: "active search field") {
+                view.views(NSTextField.self).contains { $0.currentEditor() != nil }
+            }
+            let field = try #require(view.views(NSTextField.self).first { $0.currentEditor() != nil })
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText("release", replacementRange: NSRange(location: 0, length: 0))
+            try await view.wait(for: "archived response") {
+                view.widgetElements().contains { $0.id == "orbit-search-hit-first" }
+            }
+            editor.insertNewline(nil)
+            try await view.wait(for: "new session behind the finder") { workspace.displayedSessionID == "main" }
+            #expect(workspace.findingAgent || workspace.sheet?.agent?.node.hostAgent?.id == "Writer")
+            try await view.wait(for: "original chat over Home") {
+                !workspace.findingAgent && workspace.sheet?.agent?.node.hostAgent?.id == "Writer"
+            }
+            #expect(workspace.sheet?.agent?.resumeVisit?.message == "answer")
+            #expect(await peer.operations.filter { $0 == "select_workspace_session" }.count == 1)
         }
     }
 

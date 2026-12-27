@@ -660,7 +660,8 @@ struct WorkspaceView: View {
         .onChange(of: workspace.displayedSessionID) {
             widgetInspector = nil
             expandedWidget = nil
-            workspace.findingAgent = false
+            // reconcileWorkspaceSession owns finder dismissal, including
+            // the interval between a search switch and its source read.
         }
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
