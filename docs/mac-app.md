@@ -275,8 +275,9 @@ Use the arrow keys and Return to open a result in its original session.
 If a message is outside the visible chat history, Multplx opens a read-only view of the match.
 Choose **Show chat** to return to that conversation.
 Drafts stay with their original conversations and hidden agents stay hidden on the graph.
-Search includes messages you’ve sent to a paused queue.
-It runs locally and skips drafts, attachment contents and private provider records.
+A message you’ve sent stays searchable while it’s queued or on hold.
+If you’re editing that message, search shows the saved text until you save the edit.
+Search runs locally and skips drafts, unsaved edits, attachment contents and private provider records.
 
 ### Hand off an assignment
 
@@ -297,6 +298,18 @@ Multplx queues a notice for the main orchestrator and, if different, the agent�
 If Handoff is unavailable, wait for any active tools to finish and resolve pending approvals in **Inbox**.
 For an unconfirmed handoff, choose **Check status** and review the conversation before trying again.
 Review any paused messages before choosing **Resume queue**.
+
+### See a diagram in Chat
+
+Try asking an agent, “Show how a change moves from draft to review as a Mermaid flowchart.”
+When the reply is complete, the diagram appears alongside the explanation.
+Choose **Expand preview** to fill the window, **Show source** to inspect the markup or **Copy source** to reuse it.
+
+For a flowchart or sequence diagram, ask for a simple `mermaid` code block.
+For a custom chart, ask for static HTML or standalone SVG in an `html-preview` or `visualization` block.
+Ordinary `html` and `svg` blocks stay as code.
+If a diagram uses unsupported syntax, you can still read its source.
+For a saved report, [open its file link](#open-a-local-file).
 
 ### Prompt suggestions
 
@@ -402,7 +415,7 @@ Choose **Load more** for older tasks.
 Select a task title to see the provider icon and reported model when available.
 **Model not reported** means the provider hasn’t confirmed which model handled the task.
 Choose **Open chat** (↗) to reach the same conversation and draft as on the graph.
-For files across tasks, choose **Browse artifacts** in the board toolbar.
+For files across tasks, choose [**Browse artifacts**](#open-a-local-file) in the board toolbar.
 
 In Chat, click the agent’s name for more options.
 
@@ -436,6 +449,17 @@ The provider receives the answer and can retain it.
 Decline requests for secrets and use the service's own login instead.
 Saving an answer, sending it and receiving acknowledgement happen separately.
 If delivery is uncertain, choose **Check delivery** before responding again.
+
+### Open a local file
+
+Click a local file link in Chat to read it in a viewer that fills the window.
+You can also select a file under **Files** in an agent’s conversation or choose **Browse artifacts** on the task board.
+The viewer opens HTML reports, formatted Markdown, text and code, images and PDFs.
+
+Choose **View source** to inspect the markup or **Preview** to return to the rendered document.
+HTML previews in files and [inline replies](#see-a-diagram-in-chat) disable scripts, downloads and external resources.
+If a file moved or is too large to preview, ask the agent for an updated link or a smaller copy.
+Choose **Close preview** or press Escape to return to your previous view.
 
 ### Choose models for new tasks
 
