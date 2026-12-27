@@ -59,10 +59,9 @@ impl State {
                 }
             }
         }
-        // Number only the image-bearing tool results in this turn. The
-        // provider can match one item of a multi-image result without seeing
-        // another tool's private IDs, name, arguments or text. A repeated
-        // capture points to its latest occurrence and remains one selection.
+        // Providers can repeat or omit media across several representations
+        // of one result. Only the retained sequence has reliable positions.
+        // Use the latest occurrence, without exporting private tool details.
         let mut local: BTreeMap<_, _> = available
             .iter_mut()
             .filter(|item| item.from.is_none())
@@ -105,11 +104,11 @@ impl State {
                     .take(PAGE)
                     .map(|(index, entry)| {
                         let mut item = summary(&entry.id, &entry.image);
-                        item["position"] = json!(index + 1);
+                        item["list_position"] = json!(index + 1);
                         item["shown"] = json!(entry.shown);
                         if let Some((result, index)) = entry.capture {
-                            item["tool_result"] = json!(result);
-                            item["image_in_result"] = json!(index);
+                            item["retained_result"] = json!(result);
+                            item["retained_image"] = json!(index);
                         }
                         if let Some(child) = entry.from {
                             item["from_task"] = json!(child.task_id);
@@ -118,6 +117,11 @@ impl State {
                     })
                     .collect();
                 let mut result = json!({"images": images});
+                if available.iter().any(|entry| entry.capture.is_some()) {
+                    result["order"] = json!(
+                        "Positions count only retained results and distinct images in each. Missing or duplicate images can shift positions. Check the ID, type and size. Do not guess if uncertain."
+                    );
+                }
                 if offset + PAGE < available.len() {
                     result["next_offset"] = json!(offset + PAGE);
                 }

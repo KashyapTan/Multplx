@@ -131,6 +131,27 @@ impl markdown_images::Pending {
 }
 
 impl Chat {
+    // Codex thread/resume retains the tools registered at thread/start.
+    // Other adapters register the current inventory on every connection.
+    // Derive this only from owner state, never from a failed call or a
+    // provider claim that a tool was unavailable.
+    pub(super) fn tool_inventory(&self) -> tools::Inventory {
+        if !self.image_tool_advertised
+            && self.agent.provider == "codex"
+            && self.agent.target.session_id.is_some()
+        {
+            tools::Inventory::BeforeImages
+        } else {
+            tools::Inventory::Current
+        }
+    }
+
+    pub(super) fn bind_ready_session(&mut self, session: String) {
+        // A new session (including Handoff) gets a new tool inventory.
+        self.image_tool_advertised = self.tool_inventory() == tools::Inventory::Current;
+        self.agent.target.session_id = Some(session);
+    }
+
     fn note_session_failure(&mut self, error: &crate::providers::Error) {
         if matches!(
             error,
@@ -942,11 +963,13 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let mut instructions = tools::launch_instructions(
+        let inventory = chat.tool_inventory();
+        let mut instructions = tools::launch_for_inventory(
             &snapshot,
             target,
             &state.tree.brief(target)?,
             checkout.as_ref(),
+            inventory,
         )?;
         instructions.push_str(&dependencies);
         if target.session_id.is_none() && chat.recovered_submission() {
@@ -1000,7 +1023,7 @@ impl Host {
             config.git_scope =
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
-        config.tools = tools::schemas(role);
+        config.tools = inventory.schemas(role);
         config.library_mcp = library_mcp;
         config.effort = effort;
         config.options = agent.model_options(&defaults, chat.assigned_effort.as_ref());
@@ -1252,7 +1275,7 @@ impl Host {
                         }
                         state.upgrades.submitted(cid);
                         let chat = state.chat(&target)?;
-                        chat.agent.target.session_id = Some(session);
+                        chat.bind_ready_session(session);
                         chat.agent.actual_model = Some(model.clone());
                         let execution = chat.record()?;
                         execution.actual_model = Some(model);

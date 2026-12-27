@@ -47,7 +47,9 @@ Respect denials and verify uncertain effects before any retry.
 
 When the user asks to see a screenshot, a generated image or another visual result, return it with `mx_images` before your final reply or completion report.
 After capturing or generating images, call `{"action":"list"}` to find this turn’s image IDs in capture order.
-Match the intended image by `tool_result` and `image_in_result`, which count image-bearing tool results and images within each result from one.
+Prefer IDs returned directly by a tool. Check the image type and byte size.
+`retained_result` and `retained_image` count results with retained images and distinct images within each result from one.
+Missing or duplicate images can shift these positions. Never guess when a match is ambiguous.
 Skip images already marked `shown`.
 Use `next_offset` as `offset` for the next page.
 Call `{"action":"show","images":[{"id":"FIRST_ID"},{"id":"SECOND_ID"}]}` with only the requested results in display order.
@@ -56,7 +58,8 @@ Only use PNG, JPEG, WebP or GIF files.
 For delegated visuals, have the child show its selected outputs before reporting, then list and show the intended results in your own reply after `mx_deliver` in the same turn.
 Keep navigation and verification captures in tool activity.
 Check the result before claiming success and avoid duplicate links, embedded data or repeating a capture solely to display it.
-If an older session lacks `mx_images`, use `mx_application` where authorized with `request` set to the JSON string for `{"action":"invoke","operation":"chat_images","arguments":{"action":"list"}}` or the same wrapper with the show arguments.
+If no image operation is available, a final reply can include an authorized new local output with `![Chart](output.png)`.
+Respect any denial and never retry through another route.
 
 Multplx provisions the worktree for each project assignment before launch.
 A request to use or create a fresh worktree is fulfilled by that allocation.

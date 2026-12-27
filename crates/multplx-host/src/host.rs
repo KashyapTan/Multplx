@@ -145,6 +145,10 @@ struct Chat {
     // Valid only alongside the same Codex thread's cumulative token count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage_cache: Option<(u64, u64)>,
+    // Thread creation pins the dynamic tool inventory. Existing Codex
+    // threads predate the image tool if this owner-only marker is absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    image_tool_advertised: bool,
     // A saved orchestrator default belongs to new sessions. Missing on
     // legacy chats until the first change to the workspace defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +316,7 @@ impl State {
             handoff: None,
             created_pulls: Default::default(),
             usage_cache: None,
+            image_tool_advertised: true,
             session_defaults: None,
             follow_up: None,
             assigned_permission: Some(FileAccess::FullAccess),

@@ -602,6 +602,24 @@ fn intent_replay_after_owner_loss_preserves_custody_and_never_starts_a_replaceme
 }
 
 #[test]
+fn image_tool_is_registered_for_a_fresh_codex_handoff_and_its_next_resume() {
+    use crate::tools::Inventory;
+    let (_tmp, host, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    state.chat(&child).unwrap().image_tool_advertised = false;
+    state
+        .switch_executor(&child, intent(&child))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let chat = state.chats.get_mut(&child.conversation_id).unwrap();
+    assert_eq!(chat.agent.provider, "codex");
+    assert!(chat.agent.target.session_id.is_none());
+    assert_eq!(chat.tool_inventory(), Inventory::Current);
+    chat.bind_ready_session("new-thread".into());
+    let restored: Chat = serde_json::from_value(serde_json::to_value(chat).unwrap()).unwrap();
+    assert_eq!(restored.tool_inventory(), Inventory::Current);
+}
+
+#[test]
 fn same_assignment_fresh_receipts_and_explicit_resume_for_saved_inputs() {
     let (tmp, mut host, _, child) = fixture();
     let mut state = host.store.state().clone();

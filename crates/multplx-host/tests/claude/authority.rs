@@ -623,5 +623,17 @@ fn image_inventory_and_selection_use_the_exact_sdk_call() {
         assert!(
             matches!(&output[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny")
         );
+        let alternate = request(
+            &mut a,
+            "alternate",
+            "mcp__multplx__mx_application",
+            &json!({"request":json!({
+                "action":"invoke","operation":"chat_images","arguments":{"action":"list"}
+            }).to_string()}),
+            json!({}),
+        );
+        assert!(
+            matches!(&alternate[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny")
+        );
     }
 }

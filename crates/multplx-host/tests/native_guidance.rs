@@ -171,10 +171,13 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             "capture order",
             "Keep navigation and verification captures in tool activity",
             "after `mx_deliver` in the same turn",
-            r#""operation":"chat_images""#,
+            "retained_image",
+            "Never guess when a match is ambiguous",
+            "never retry through another route",
         ] {
             assert!(startup.contains(phrase), "{role}: {phrase}");
         }
+        assert!(!startup.contains("chat_images"));
         check_library_guidance(&inventory);
         let names = inventory
             .iter()

@@ -932,10 +932,7 @@ fn all_roles_select_only_explicit_image_ids_or_relative_outputs() {
             call(&s, actor, "mx_images", show.clone()).unwrap(),
             expected
         );
-        assert_eq!(
-            call(&s, actor, "mx_application", legacy(&show)).unwrap(),
-            expected
-        );
+        assert!(call(&s, actor, "mx_application", legacy(&show)).is_err());
     }
 
     for invalid in [

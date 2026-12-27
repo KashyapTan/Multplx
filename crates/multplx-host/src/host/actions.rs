@@ -406,6 +406,7 @@ impl State {
                     handoff: None,
                     created_pulls: Default::default(),
                     usage_cache: None,
+                    image_tool_advertised: true,
                     session_defaults: None,
                     follow_up: None,
                     assigned_permission: Some(permission),
@@ -627,7 +628,7 @@ impl State {
                     {
                         return Ok(json!({
                             "status":"saved","image_count":images.len(),
-                            "message":"Use mx_images list in this turn, then show the selected images for your recipient."
+                            "message":"List this turn's images, then show only the selected images for your recipient."
                         }));
                     }
                 }
@@ -784,7 +785,9 @@ impl Host {
         if name == "mx_application" {
             self.authorize_application(actor, &args)?;
         }
-        let id = self.store.state().chats[&actor.conversation_id].tool_receipt(call);
+        let chat = &self.store.state().chats[&actor.conversation_id];
+        let inventory = chat.tool_inventory();
+        let id = chat.tool_receipt(call);
         let key = format!("tool:{id}");
         // A provider call ID is unique in its session. Never let an unrelated
         // mutation claim the receipt while its inspection is still running.
@@ -804,6 +807,7 @@ impl Host {
             // never return an earlier execution's image inventory or claim
             // that an old selection was displayed in a different turn.
             if let Some(origin) = saved.status.strip_prefix("images:") {
+                inventory.check_image_route(name)?;
                 self.store.state().image_run(actor)?;
                 if origin != tools::digest(actor) {
                     return Err("That image request belongs to a previous turn."
@@ -834,6 +838,7 @@ impl Host {
             call,
             name,
             args.clone(),
+            inventory,
             |binding, text| {
                 self.store
                     .state()

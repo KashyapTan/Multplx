@@ -12,8 +12,8 @@ pub(crate) use images::image_handle;
 pub use images::{ImageInput, ImageRequest};
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
-pub(crate) use scope::outcome_targets;
 pub use scope::{instructions, launch_instructions};
+pub(crate) use scope::{launch_for_inventory, outcome_targets};
 
 use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;
@@ -22,13 +22,40 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// The owner chooses a single inventory for the entire provider session.
+/// A denial never enables another entry point for the same operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Inventory {
+    Current,
+    BeforeImages,
+}
+
+impl Inventory {
+    pub(crate) fn schemas(self, role: &str) -> Vec<Value> {
+        let mut tools = schemas(role);
+        if self == Self::BeforeImages {
+            tools.retain(|spec| spec["name"] != "mx_images");
+        }
+        tools
+    }
+
+    pub(crate) fn check_image_route(self, name: &str) -> Result<(), String> {
+        match (self, name) {
+            (Self::Current, "mx_images") | (Self::BeforeImages, "mx_application") => Ok(()),
+            _ => Err("This image operation is unavailable in this session.".into()),
+        }
+    }
+}
+
 /// Called only after an adapter authenticates its private SDK connection
 /// and exact role inventory. The owner still resolves the live target.
 pub(crate) fn can_submit(role: &str, name: &str, args: &Value) -> bool {
     schema::validate(role, name, args).is_ok_and(|capability| {
         capability.can_submit()
             && match capability.operation {
-                authority::Operation::Application => application_action(role, args).is_ok(),
+                authority::Operation::Application => {
+                    matches!(application_action(role, args), Ok(Action::Application(_)))
+                }
                 authority::Operation::Images => ImageRequest::parse(args).is_ok(),
                 _ => true,
             }
@@ -340,9 +367,15 @@ pub fn dispatch(
     name: &str,
     args: Value,
 ) -> Result<Invocation, String> {
-    dispatch_with_repair(current, actor, call_id, name, args, |_, _| {
-        Err("Review repair requires current assignment evidence.".into())
-    })
+    dispatch_with_repair(
+        current,
+        actor,
+        call_id,
+        name,
+        args,
+        Inventory::Current,
+        |_, _| Err("Review repair requires current assignment evidence.".into()),
+    )
 }
 
 pub(crate) const REPAIR_PREFIX: &str = "review:";
@@ -355,6 +388,7 @@ pub(crate) fn dispatch_with_repair(
     call_id: &str,
     name: &str,
     args: Value,
+    inventory: Inventory,
     repair: impl FnOnce(&str, &str) -> Result<Action, String>,
 ) -> Result<Invocation, String> {
     let scope = Scope::resolve(current, actor)?;
@@ -375,7 +409,7 @@ pub(crate) fn dispatch_with_repair(
     let string = |key: &str| args[key].as_str().map(str::to_owned);
     let required = |key: &str| string(key).ok_or("missing required tool field");
     let action = match capability.operation {
-        Operation::Inspect => Action::Inspect(scope.inspect()?),
+        Operation::Inspect => Action::Inspect(scope.inspect(inventory)?),
         Operation::Application => application_action(&scope.actor.role, &args)?,
         Operation::Images => Action::Images(ImageRequest::parse(&args)?),
         Operation::ListCapabilities => Action::Library(LibraryAction::Inventory),
@@ -539,6 +573,9 @@ pub(crate) fn dispatch_with_repair(
             }
         }
     };
+    if matches!(action, Action::Images(_)) {
+        inventory.check_image_route(name)?;
+    }
     Ok(Invocation {
         id: request_id(actor, call_id),
         action,

@@ -15,7 +15,7 @@ fn capture(host: &mut Host, actor: &Target) -> Vec<ChatImage> {
         .capture_images(
             &host.home,
             actor,
-            [PNG, GIF]
+            [PNG, PNG, GIF]
                 .map(|payload| ImagePayload::from_base64(payload, None).unwrap())
                 .into(),
         )
@@ -70,8 +70,17 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     assert_eq!(items["images"].as_array().unwrap().len(), 2);
     assert_eq!(items["images"][0]["mime"], "image/png");
     assert_eq!(items["images"][1]["mime"], "image/gif");
-    assert_eq!(items["images"][1]["tool_result"], 1);
-    assert_eq!(items["images"][1]["image_in_result"], 2);
+    // The second PNG was a duplicate, so the third source image is
+    // second among the retained images, without a claimed source index.
+    assert_eq!(items["images"][1]["retained_result"], 1);
+    assert_eq!(items["images"][1]["retained_image"], 2);
+    assert!(items["images"][1].get("image_in_result").is_none());
+    assert!(
+        items["order"]
+            .as_str()
+            .unwrap()
+            .contains("Missing or duplicate")
+    );
     assert_eq!(items["images"][1]["shown"], false);
     let id = &items["images"][1]["id"];
     assert_eq!(id.as_str().unwrap().len(), 64);
@@ -84,22 +93,20 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     ] {
         assert!(!items.to_string().contains(private));
     }
-    assert_eq!(
-        call(
-            &mut host,
-            &actor,
-            "legacy-list",
-            "mx_application",
-            legacy(&list)
-        ),
-        items
+    assert!(
+        host.call(&actor, "legacy-list", "mx_application", legacy(&list))
+            .is_err()
     );
     assert!(displayed(&host, &actor).is_empty());
     let show = json!({"action":"show","images":[{"id":id},{"id":id}]});
     let result = replay(&mut host, &actor, "show", "mx_images", show.clone());
     assert_eq!(result["status"], "shown");
     assert_eq!(result["images"][0]["id"], *id);
-    call(&mut host, &actor, "repeat", "mx_application", legacy(&show));
+    assert!(
+        host.call(&actor, "legacy-show", "mx_application", legacy(&show))
+            .is_err()
+    );
+    call(&mut host, &actor, "repeat", "mx_images", show.clone());
     assert_eq!(displayed(&host, &actor), originals[1..]);
     let current = call(&mut host, &actor, "updated", "mx_images", list.clone());
     assert_eq!(current["images"][0]["shown"], false);
@@ -287,27 +294,6 @@ fn image_sharing_requires_current_parent_acceptance_and_a_second_deliberate_sele
     let worker = start(&mut host, child);
     let originals = capture(&mut host, &worker);
     let list = json!({"action":"list"});
-    // A new workspace allows ordinary worker application access. Legacy
-    // configuration defaults it off, including on a matching receipt.
-    let authorized = call(
-        &mut host,
-        &worker,
-        "legacy",
-        "mx_application",
-        legacy(&list),
-    );
-    assert_eq!(authorized["images"].as_array().unwrap().len(), 2);
-    let mut state = host.store.state().clone();
-    state.application = Default::default();
-    host.store.commit(state).unwrap();
-    assert!(
-        host.call(&worker, "legacy", "mx_application", legacy(&list))
-            .is_err()
-    );
-    assert!(
-        host.call(&worker, "disabled", "mx_application", legacy(&list))
-            .is_err()
-    );
     let worker_id =
         &call(&mut host, &worker, "captures", "mx_images", list.clone())["images"][1]["id"];
     let show = json!({"action":"show","images":[{"id":worker_id}]});
@@ -378,4 +364,121 @@ fn image_sharing_requires_current_parent_acceptance_and_a_second_deliberate_sele
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].sha256, originals[1].sha256);
     assert_ne!(shown[0].sha256, originals[0].sha256);
+}
+
+fn restore_old_thread(host: &mut Host, actor: &Target) {
+    let mut state = host.store.state().clone();
+    let chat = state.chat(actor).unwrap();
+    assert_eq!(chat.tool_inventory(), tools::Inventory::Current);
+    let mut saved = serde_json::to_value(&*chat).unwrap();
+    assert_eq!(
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("image_tool_advertised"),
+        Some(json!(true))
+    );
+    *chat = serde_json::from_value(saved).unwrap();
+    assert_eq!(chat.tool_inventory(), tools::Inventory::BeforeImages);
+    chat.bind_ready_session(actor.session_id.clone().unwrap());
+    assert_eq!(chat.tool_inventory(), tools::Inventory::BeforeImages);
+    host.store.commit(state).unwrap();
+}
+
+#[test]
+fn image_tool_for_saved_codex_threads_has_one_authorized_route() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[{
+            "id":"old","name":"Old","role":"researcher","text":"Show a view"
+        }]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let worker = start(&mut host, child);
+    for actor in [&main, &worker] {
+        restore_old_thread(&mut host, actor);
+        let originals = capture(&mut host, actor);
+        let inventory = host.store.state().chats[&actor.conversation_id].tool_inventory();
+        let startup = tools::launch_for_inventory(
+            &host.snapshot_for(&actor.conversation_id),
+            actor,
+            "Show a view",
+            None,
+            inventory,
+        )
+        .unwrap();
+        assert!(startup.contains(r#""operation":"chat_images""#));
+        assert!(!startup.contains("mx_images"));
+        let inspect = call(&mut host, actor, "inspect", "mx_inspect", json!({}));
+        assert!(
+            inspect["actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mx_application"))
+        );
+        assert!(
+            !inspect["actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mx_images"))
+        );
+
+        let list = json!({"action":"list"});
+        assert!(
+            host.call(actor, "direct", "mx_images", list.clone())
+                .is_err()
+        );
+        let items = replay(&mut host, actor, "legacy", "mx_application", legacy(&list));
+        assert_eq!(items["images"].as_array().unwrap().len(), 2);
+        let show = json!({"action":"show","images":[{"id":items["images"][0]["id"]}]});
+        assert!(
+            host.call(actor, "direct-show", "mx_images", show.clone())
+                .is_err()
+        );
+        assert!(
+            host.call(
+                actor,
+                "bad",
+                "mx_application",
+                legacy(&json!({
+                    "action":"show","images":[{"path":"../foreign.png"}]
+                }))
+            )
+            .is_err()
+        );
+        assert!(displayed(&host, actor).is_empty());
+        let shown = replay(&mut host, actor, "show", "mx_application", legacy(&show));
+        assert_eq!(shown["status"], "shown");
+        assert_eq!(displayed(&host, actor), originals[..1]);
+    }
+    // Revocation fences fresh actions and cached receipts. It cannot
+    // make another operation available on the same provider thread.
+    let mut state = host.store.state().clone();
+    state.application = Default::default();
+    host.store.commit(state).unwrap();
+    let list = json!({"action":"list"});
+    for key in ["legacy", "disabled"] {
+        assert!(
+            host.call(&worker, key, "mx_application", legacy(&list))
+                .is_err()
+        );
+    }
+    assert!(host.call(&worker, "other", "mx_images", list).is_err());
+}
+
+#[test]
+fn image_tool_on_new_adapters_never_retains_the_old_codex_operation() {
+    let (_tmp, mut host, actor) = fixture();
+    restore_old_thread(&mut host, &actor);
+    for adapter in ["claude", "cursor"] {
+        let mut chat = host.store.state().chats[MAIN].clone();
+        chat.agent.provider = adapter.into();
+        assert_eq!(chat.tool_inventory(), tools::Inventory::Current);
+        chat.bind_ready_session("sdk-session".into());
+        assert_eq!(chat.tool_inventory(), tools::Inventory::Current);
+    }
 }
