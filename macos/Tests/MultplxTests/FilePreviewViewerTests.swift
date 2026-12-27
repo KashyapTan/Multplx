@@ -113,9 +113,15 @@ struct FilePreviewViewerTests {
     @Test func nativeReceiptsKeepChecksAndLimitationsVisibleAlongsideFileLinks() async throws {
         let notes = try document("Notes.txt", text: "Review finished")
         defer { try? FileManager.default.removeItem(at: notes.deletingLastPathComponent()) }
+        let checkout = "/Users/alice/Work/.multplx-worktrees-123/abcdef"
         let receipt = """
         Report.html
         <style>body{display:none}</style>
+
+        \(checkout)
+        Branch topic
+        Base 1234
+        Commit 5678
 
         Reported checks
         failed
@@ -138,14 +144,21 @@ struct FilePreviewViewerTests {
             view.displayedText { value in
                 value.contains("<style>body{display:none}</style>") && value.contains("Reported checks\nfailed")
                     && value.contains("Limitations\noffline only") && value.contains("Report")
+                    && value.contains("Workspace\nBranch topic\nBase 1234\nCommit 5678") && !value.contains(checkout)
             } != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
+        try await view.clickButton("View source")
+        try await view.wait(for: "verbatim checkout path in source") { view.views(NSTextView.self).first?.string == receipt }
+        try await view.clickButton("Preview")
         for index in 0..<2 {
             let id = "file-preview-link-\(index)"
             try await view.wait(for: "receipt link") { view.widgetElements().contains { $0.id == id } }
             let elements = view.widgetElements()
-            #expect(!elements.contains { $0.role == .link || ($0.id + $0.label + $0.value + $0.help).contains(notes.path) })
+            #expect(!elements.contains {
+                let text = $0.id + $0.label + $0.value + $0.help
+                return $0.role == .link || text.contains(notes.path) || text.contains(checkout)
+            })
             try #require(elements.first { $0.id == id }).press()
             try await view.wait(for: "in-app file") { view.views(NSTextView.self).first?.string == "Review finished" }
             #expect(navigation.current?.request.path == notes.path)

@@ -165,7 +165,8 @@ private struct FilePreviewDocument: View {
                 ChatMarkdown(source: text, size: 16, preparedBlocks: blocks).equatable()
             }
         case .text(let text) where request.isReceipt && !source && !text.isEmpty:
-            readingColumn(ChatFileLinks.actions(in: text, receipt: true)) { FilePreviewReceipt(text: text) }
+            let receipt = FilePreviewReceipt(text: text)
+            readingColumn(ChatFileLinks.Reading(displayed: receipt.displayed).actions) { receipt }
         case .html(let text), .markdown(let text), .text(let text):
             if text.isEmpty {
                 Text("Empty file").foregroundStyle(AstraStyle.muted)
@@ -197,11 +198,20 @@ private struct FilePreviewDocument: View {
 
 /// Preserve every report field, including checks and limitations. Only
 /// explicit file links are styled and routed on user action.
-struct FilePreviewReceipt: View {
-    let text: String
+private struct FilePreviewReceipt: View {
+    let displayed: AttributedString
+
+    init(text: String) {
+        // The host prefixes Branch/Base/Commit with its absolute checkout.
+        // Only abbreviate that metadata line. Source retains the full receipt.
+        let preview = text.replacingOccurrences(
+            of: #"\n\n/[^\r\n]+(?=\nBranch [^\r\n]+\nBase [^\r\n]+\nCommit [^\r\n]+)"#,
+            with: "\n\nWorkspace", options: .regularExpression)
+        displayed = ChatFileLinks.display(AttributedString(preview))
+    }
 
     var body: some View {
-        ChatLinkText(ChatFileLinks.display(AttributedString(text)))
+        ChatLinkText(displayed)
             .font(.astra(size: 15))
             .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
