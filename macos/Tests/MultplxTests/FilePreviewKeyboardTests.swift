@@ -94,6 +94,29 @@ struct FilePreviewKeyboardTests {
         #expect(previews.current?.request.path == "/tmp/Private Folder/Board.html")
     }
 
+    @Test(arguments: [true, false])
+    func compactEllipsisStaysOutsideTheFileLink(home: Bool) async throws {
+        let path = "/Users/alice/Documents/Notes.txt"
+        let source = "See file://\(path)\nDone."
+        let reply = ChatMessage(id: "first-line", role: .assistant, text: source)
+        let preview = (home ? reply.homeAnswerPreview : reply.answerPreview).chatInlineText
+        let reading = ChatFileLinks.Reading(displayed: preview)
+        #expect(reading.label == "See Notes.txt…")
+        #expect(reading.actions.map(\.url.absoluteString) == ["file://\(path)"])
+        let previews = FilePreviewNavigation()
+        let group = ChatMessageGroup(first: reply)
+        let view = HostedView(ChatMessageView(group: group, assistant: "Writer",
+                                               openConversation: {}, homeStrip: home) { EmptyView() }
+            .filePreviewLinks(for: AgentFixture.target("leaf"))
+            .environment(previews)
+            .environment(\.accessibilityEnabled, true), width: 400, height: 52)
+        defer { view.close() }
+        try await view.pressWidget("Open Notes.txt")
+        #expect(previews.current?.request.path == path)
+        #expect(!view.widgetElements().contains { ($0.label + $0.value + $0.help).contains(path) })
+        #expect(group.copyText == source)
+    }
+
     @Test func homeDoesNotAnnounceLocalPathsOnFoldedLines() async throws {
         let path = "/Users/alice/Documents/Notes.txt"
         for link in ["file://\(path)", "<file://\(path)>", path, "\u{60}\(path)\u{60}",

@@ -7,7 +7,7 @@ enum ChatFileLinks {
     // Also recognize explicit local paths in prose, without turning ordinary
     // words, slash commands, web addresses or source code into file links.
     private static let candidates = try? NSRegularExpression(pattern:
-        #"(?i)\[([^\[\]\n]{1,256})\]\(((?:[^()\n]|\([^()\n]*\)){1,4096})\)|(?<![\w:/])((?:file:/|sandbox:/|(?:~|\.\.?)?/(?!/))[^\s<>"'\[\](),;]*\.[\p{L}\p{N}]{1,20}(?::\d+(?::\d+)?)?(?:#[\w-]+)?)(?=$|[\s.,;!?\]\)])"#)
+        #"(?i)\[([^\[\]\n]{1,256})\]\(((?:[^()\n]|\([^()\n]*\)){1,4096})\)|(?<![\w:/])((?:file:/|sandbox:/|(?:~|\.\.?)?/(?!/))[^\s<>"'\[\](),;]*\.[\p{L}\p{N}]{1,20}(?::\d+(?::\d+)?)?(?:#[\w-]+)?)(?=$|[\s.…,;!?\]\)])"#)
 
     struct Action: Identifiable, Hashable {
         let label: String
