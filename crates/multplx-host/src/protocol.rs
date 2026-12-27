@@ -176,6 +176,16 @@ pub enum Command {
     Cancel {
         target: Target,
     },
+    /// App-only reads resolve an existing row in the selected conversation.
+    ReadChatImage {
+        target: Target,
+        image_id: String,
+        offset: u64,
+    },
+    SaveChatImage {
+        target: Target,
+        image_id: String,
+    },
     AddAttachment {
         target: Target,
         path: String,
@@ -796,6 +806,8 @@ impl Command {
             | Self::Cleanup { target }
             | Self::Retire { target }
             | Self::Cancel { target }
+            | Self::ReadChatImage { target, .. }
+            | Self::SaveChatImage { target, .. }
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
             | Self::SyncProvider { target, .. }
@@ -921,6 +933,14 @@ pub enum Reply {
         id: String,
         changes: Box<crate::projects::changes::Changes>,
     },
+    ChatImage {
+        id: String,
+        image_id: String,
+        offset: u64,
+        data: String,
+        size: u64,
+        sha256: String,
+    },
     Artifact {
         id: String,
         evidence_id: String,
@@ -943,6 +963,7 @@ impl std::fmt::Debug for Reply {
             Self::Event { .. } => "Event",
             Self::Receipt { .. } => "Receipt",
             Self::Error { .. } => "Error",
+            Self::ChatImage { .. } => "ChatImage",
             Self::Artifact { .. } => "Artifact",
             Self::Changes { .. } => "Changes",
         })
@@ -1756,6 +1777,11 @@ impl Request {
                 identifier(provider)?;
                 if let Some(version) = expected_version {
                     identifier(version)?;
+                }
+            }
+            Command::ReadChatImage { image_id, .. } | Command::SaveChatImage { image_id, .. } => {
+                if !crate::media::valid_id(image_id) {
+                    return Err("Invalid chat image reference.".into());
                 }
             }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,

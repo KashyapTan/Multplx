@@ -32,6 +32,7 @@ mod events;
 mod handoff;
 mod inspection;
 mod lifecycle;
+mod media;
 mod model_routes;
 mod native;
 mod observations;
@@ -104,6 +105,8 @@ struct State {
     ledger: Ledger,
     projects: Projects,
     attachments: Attachments,
+    #[serde(default, skip_serializing_if = "crate::media::Index::is_empty")]
+    images: crate::media::Index,
     providers: BTreeMap<String, setup::Account>,
     // A pending private Codex adoption drops its login, but may verify
     // original checkpoints with the same personal instructions consent.
@@ -227,6 +230,7 @@ impl State {
             ledger: Ledger::default(),
             projects: Projects::default(),
             attachments: Attachments::default(),
+            images: Default::default(),
             providers: BTreeMap::new(),
             guidance_upgrade: None,
             hooks_upgrade: None,
@@ -632,6 +636,7 @@ impl Host {
                 state.history.restore(chat);
             }
             state.recover_compactions()?;
+            state.expire_images(now());
             store.commit(state).map_err(|e| e.to_string())?;
         }
         let home = home.canonicalize().map_err(|e| e.to_string())?;
@@ -668,6 +673,7 @@ impl Host {
         host.recheck().map_err(|e| e.1)?;
         host.refresh_plan().map_err(|e| e.1)?;
         let _ = host.store.state().attachments.collect(&host.home);
+        let _ = host.store.state().images.collect(&host.home);
         Ok(host)
     }
 
@@ -1023,6 +1029,8 @@ impl Host {
                     | Command::RestoreToGraph { .. }
                     | Command::ReadEvents { .. }
                     | Command::ReadEvidence { .. }
+                    | Command::ReadChatImage { .. }
+                    | Command::SaveChatImage { .. }
                     | Command::Open { .. }
             )
         {
@@ -1188,6 +1196,10 @@ impl Host {
                     text: next.ledger.read(target, evidence_id)?,
                     truncated: false,
                 });
+            }
+            Command::SaveChatImage { image_id, .. } => {
+                next.save_image(&self.home, target, image_id)?;
+                message = "Image saved to Artifacts.".into();
             }
             Command::AddAttachment { path, .. } => {
                 self.check_registration(target, &id)?;

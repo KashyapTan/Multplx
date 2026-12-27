@@ -1228,6 +1228,32 @@ impl Host {
                 Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
                 Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
                 Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
+                Event::Images { item, images } => {
+                    let selected = images
+                        .into_iter()
+                        .map(crate::media::Selection::Import)
+                        .collect();
+                    if state
+                        .present_images(&self.home, &target, Some(&item), selected)
+                        .is_err()
+                    {
+                        let chat = state.chat(&target)?;
+                        let warning = format!("{}:image-unavailable", target.execution_id);
+                        if !chat.agent.messages.iter().any(|m| m.id == warning) {
+                            chat.agent.messages.push(Message {
+                                id: warning,
+                                timestamp_ms: Some(now()),
+                                actual_model: None,
+                                role: "system".into(),
+                                status: "failed".into(),
+                                text: "An image could not be displayed. You can continue chatting."
+                                    .into(),
+                                attachments: vec![],
+                                images: vec![],
+                            });
+                        }
+                    }
+                }
                 Event::ContextWindow(window) => {
                     // The live run and full target were checked above. Only
                     // its confirmed provider turn may replace the reading.
@@ -1347,9 +1373,26 @@ impl Host {
                     activity,
                     ..
                 } => {
+                    let text = activity.text();
+                    let captured =
+                        (!active && activity.status == "completed" && !activity.images.is_empty())
+                            .then(|| state.capture_images(&self.home, &target, activity.images));
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
-                    chat.record_tool(item, active, activity.text(), activity.status);
+                    chat.record_tool(item.clone(), active, text, activity.status);
+                    if let Some(captured) = captured
+                        && let Some(row) = chat
+                            .agent
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.id == item && m.role == "system")
+                    {
+                        match captured {
+                            Ok(images) => row.images = images,
+                            Err(_) => row.text.push_str(" · Image unavailable"),
+                        }
+                    }
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
@@ -1422,7 +1465,11 @@ impl Host {
         }
         let current = state.chats[cid].agent.target.clone();
         state.tree.update_target(&current)?;
+        let collect = remove && state.expire_images(now());
         self.store.commit(state)?;
+        if collect {
+            let _ = self.store.state().images.collect(&self.home);
+        }
         if remove {
             self.runs.remove(id);
             self.finish_handoff(&target)?;

@@ -200,7 +200,9 @@ impl Settings {
 pub(super) fn background(command: &Command, main: bool) -> bool {
     use SettingsAction::*;
     match command {
-        Command::ReadWork { .. } | Command::ReadChanges { .. } => true,
+        Command::ReadWork { .. } | Command::ReadChanges { .. } | Command::ReadChatImage { .. } => {
+            true
+        }
         Command::Settings { action, .. } if main && action.is_read() => !matches!(
             action,
             PersonalInstructions { .. }
@@ -219,6 +221,7 @@ pub(super) fn background(command: &Command, main: bool) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadClass {
     Local,
+    Image,
     Git,
     Detect,
     Catalog,
@@ -234,6 +237,7 @@ impl ReadClass {
         use SettingsAction::*;
         match command {
             Command::ReadChanges { .. } => Self::Git,
+            Command::ReadChatImage { .. } => Self::Image,
             Command::Settings { action, .. } => match action {
                 DetectProvider { .. } => Self::Detect,
                 LibraryList { .. } | LibraryScan { .. } | NativePage { .. } => Self::Catalog,
@@ -385,6 +389,18 @@ impl Host {
                         changes: Box::new(changes),
                     })
                 })
+            }
+            Command::ReadChatImage {
+                target,
+                image_id,
+                offset,
+            } => {
+                let state = self.store.state();
+                let image = state.image_for_app(&target, &image_id)?;
+                let reader = state.images.reader(image, offset)?;
+                let home = self.home.clone();
+                let id = req.id.clone();
+                Box::new(move || reader.read(&home, id))
             }
             Command::ReadWork { target } => {
                 let projects = self.store.state().projects.clone();
@@ -588,6 +604,13 @@ impl Host {
                         "stale_target",
                         "The connection changed. Refresh device usage.".into(),
                     ));
+                }
+                if let Reply::ChatImage {
+                    image_id, sha256, ..
+                } = &reply
+                    && self.store.state().image_for_app(&target, image_id)?.sha256 != *sha256
+                {
+                    return Err(Fault("stale_target", "The image changed.".into()));
                 }
                 if let Reply::Changes { changes, .. } = &reply {
                     self.check_project(&target, &changes.project_id)?;

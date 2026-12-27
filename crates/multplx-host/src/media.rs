@@ -4,7 +4,16 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+mod storage;
+pub(crate) use storage::{Index, valid_id};
 
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
@@ -21,11 +30,25 @@ pub enum Selection {
     },
 }
 
+// Across all pending provider observations, independent of queue depth.
+// Sharing the last reference through the driver does not double charge it.
+const MAX_RESIDENT_BYTES: usize = 128 * 1024 * 1024;
+static RESIDENT: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(PartialEq, Eq)]
+struct Bytes(Vec<u8>);
+
+impl Drop for Bytes {
+    fn drop(&mut self) {
+        RESIDENT.fetch_sub(self.0.capacity(), Ordering::Relaxed);
+    }
+}
+
 /// Temporary, redacted and shared across in-process provider observations.
 /// No serializer, public byte accessor, or provider-controlled MIME labels.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ImagePayload {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<Bytes>,
     mime: &'static str,
 }
 
@@ -62,18 +85,34 @@ impl ImagePayload {
         }) {
             return None;
         }
+        RESIDENT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes.capacity())
+                    .filter(|&total| total <= MAX_RESIDENT_BYTES)
+            })
+            .ok()?;
         Some(Self {
-            bytes: Arc::new(bytes),
+            bytes: Arc::new(Bytes(bytes)),
             mime: actual,
         })
     }
 
+    /// Reject an authenticated integration's credential echo before storage.
+    pub(crate) fn contains(&self, needle: &[u8]) -> bool {
+        !needle.is_empty()
+            && self
+                .bytes
+                .0
+                .windows(needle.len())
+                .any(|slice| slice == needle)
+    }
+
     pub fn len(&self) -> usize {
-        self.bytes.len()
+        self.bytes.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.bytes.0.is_empty()
     }
 }
 
@@ -87,6 +126,9 @@ mod tests {
         let image = ImagePayload::from_base64(&STANDARD.encode(bytes), Some("image/png")).unwrap();
         assert_eq!(image.len(), bytes.len());
         assert!(!image.is_empty());
+        assert!(image.contains(b"private"));
+        assert!(!image.contains(b""));
+        assert!(!image.contains(b"other"));
         assert_eq!(image.mime, "image/png");
         assert_eq!(format!("{image:?}"), "ImagePayload");
         assert!(Arc::ptr_eq(&image.bytes, &image.clone().bytes));
