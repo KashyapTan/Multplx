@@ -123,7 +123,7 @@ struct MediaViewerPanel: View {
     var pasteboard: () -> NSPasteboard = { .general }
     var chooseDestination: (MediaViewerExport, Int) -> URL? = { $0.chooseDestination(number: $1) }
     @State private var gallery: MediaGallery
-    @FocusState private var focused: Bool
+    @FocusState private var closeFocused: Bool
 
     init(items: [ChatImageItem], selectedID: String, source: (any MediaViewerSource)?, close: @escaping () -> Void) {
         self.source = source
@@ -145,10 +145,7 @@ struct MediaViewerPanel: View {
         .font(.astra(.body))
         .foregroundStyle(AstraStyle.text, AstraStyle.muted)
         .background(AstraModalBackdrop(color: AstraStyle.rail, close: close))
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onAppear { focused = true }
+        .onAppear { closeFocused = true }
         .onKeyPress(keys: [.leftArrow, .rightArrow], phases: .down) { key in
             guard key.modifiers.intersection([.command, .control, .shift, .option]).isEmpty else { return .ignored }
             gallery.move(key.key == .leftArrow ? -1 : 1)
@@ -194,7 +191,8 @@ struct MediaViewerPanel: View {
                 actions(for: item, using: source)
                 Divider().frame(height: 18)
             }
-            WorkspaceToolbarButton(symbol: "x", label: "Close image", help: "Close image (Esc)", action: close)
+            AstraIconButton("Close image", icon: "x", size: 18, help: "Close image (Esc)", action: close)
+                .focused($closeFocused)
                 .accessibilityIdentifier("media-viewer-close")
         }
         .padding(.horizontal, 12)
@@ -206,20 +204,20 @@ struct MediaViewerPanel: View {
         let saved = item.image.saved || gallery.saved.contains(item.id)
         let readOnly = !saved && !source.canSaveChatImage(item)
         return HStack(spacing: 4) {
-            WorkspaceToolbarButton(symbol: "copy", label: "Copy image") {
+            AstraIconButton("Copy image", icon: "copy", size: 18) {
                 gallery.copy(using: source, to: pasteboard())
             }
             .accessibilityIdentifier("media-viewer-copy")
-            WorkspaceToolbarButton(symbol: "download", label: "Download original") {
+            AstraIconButton("Download original", icon: "download", size: 18) {
                 Task {
                     guard current?.id == item.id else { return }
                     await gallery.download(using: source, choose: chooseDestination)
                 }
             }
             .accessibilityIdentifier("media-viewer-download")
-            WorkspaceToolbarButton(symbol: saved ? "check" : "file-plus",
-                                   label: saved ? "Saved as artifact" : "Save as artifact",
-                                   help: readOnly ? MediaGallery.readOnlyHint : nil) {
+            AstraIconButton(saved ? "Saved as artifact" : "Save as artifact",
+                            icon: saved ? "check" : "file-plus", size: 18,
+                            help: readOnly ? MediaGallery.readOnlyHint : nil) {
                 Task { await gallery.saveArtifact(item, using: source) }
             }
             .disabled(saved || readOnly)
@@ -239,7 +237,7 @@ struct MediaViewerPanel: View {
                 AstraIcon("circle-alert", size: 28).foregroundStyle(AstraStyle.muted)
                 Text("Image unavailable").font(.astra(.title3, weight: .semibold))
                 Text("Try loading it again or reopen the conversation.").foregroundStyle(AstraStyle.muted)
-                Button("Retry") { gallery.reset() }
+                MediaViewerButton(action: gallery.reset) { Text("Retry") }
                     .buttonStyle(AstraButtonStyle())
                     .accessibilityIdentifier("media-viewer-retry")
             }

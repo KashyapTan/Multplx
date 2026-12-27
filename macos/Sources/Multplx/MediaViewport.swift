@@ -55,6 +55,23 @@ struct MediaLayout: Equatable {
     }
 }
 
+/// Match AstraIconButton's keyboard behavior for the two text controls.
+struct MediaViewerButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action, label: label)
+            .focusable(enabled)
+            .onKeyPress(keys: [.space, .return], phases: .down) { press in
+                guard enabled, press.modifiers.isEmpty else { return .ignored }
+                action()
+                return .handled
+            }
+    }
+}
+
 struct MediaViewport<Navigation: View>: View {
     let image: CGImage
     let name: String
@@ -81,7 +98,7 @@ struct MediaViewport<Navigation: View>: View {
                         }
                         .disabled(layout.zoom <= layout.minimum)
                         .accessibilityIdentifier("media-viewer-zoom-out")
-                        Button {
+                        MediaViewerButton {
                             transform = layout.magnify(to: 1)
                         } label: {
                             Text(verbatim: layout.percent).font(.astra(.callout, weight: .medium))

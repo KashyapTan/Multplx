@@ -191,6 +191,52 @@ struct MediaViewerTests {
         try await view.wait(for: "next image") { source.reads.last == source.items[1].id }
     }
 
+    @Test func tabsReachEachEnabledGalleryControlInBothDirections() async throws {
+        let source = try Source(.gif)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        var panel = MediaViewerPanel(items: source.items, selectedID: source.items[1].id, source: source) { }
+        panel.pasteboard = { board }
+        panel.chooseDestination = { _, _ in nil }
+        let view = HostedView(panel.environment(\.accessibilityEnabled, true), width: 850, height: 540)
+        defer { view.close() }
+        try await view.wait(for: "animated image") {
+            view.widgetElements().contains { $0.id == "media-viewer-playback" }
+        }
+        let enabled = Set(view.widgetElements().filter { $0.role == .button && $0.isEnabled }.map(\.id))
+        #expect(enabled.contains("media-viewer-copy"))
+        #expect(enabled.contains("media-viewer-actual"))
+        #expect(!enabled.contains("media-viewer-fit"))
+        func focusedID() -> String? {
+            guard let responder = view.window.firstResponder as? NSView,
+                  responder.isDescendant(of: view.host) else { return nil }
+            let frame = responder.convert(responder.bounds, to: nil)
+            let point = view.window.convertPoint(toScreen: CGPoint(x: frame.midX, y: frame.midY))
+            let hit = view.host.accessibilityHitTest(point) as AnyObject?
+            return hit?.accessibilityIdentifier?()
+        }
+        for forward in [true, false] {
+            var reached = Set<String>()
+            for _ in enabled {
+                if forward { view.window.selectNextKeyView(nil) }
+                else { view.window.selectPreviousKeyView(nil) }
+                reached.insert(try #require(focusedID()))
+            }
+            #expect(reached == enabled)
+        }
+        for _ in enabled where focusedID() != "media-viewer-actual" {
+            view.window.selectNextKeyView(nil)
+        }
+        try #require(focusedID() == "media-viewer-actual")
+        let space = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        view.window.sendEvent(space)
+        try await view.wait(for: "actual size from keyboard") {
+            view.views(MediaCanvasView.self).first?.geometry?.zoom == 1
+        }
+    }
+
     @Test func nativeViewerControlsAndPresentation() async throws {
         try await PromptTrackingLoop().run { try await checkControls() }
     }
