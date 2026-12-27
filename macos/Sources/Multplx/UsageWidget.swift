@@ -200,7 +200,7 @@ import SwiftUI
                     .foregroundStyle(AstraStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: context.size.width < 164 ? .infinity : max(76, context.size.width - 140), alignment: .leading)
-                    .layoutPriority(1)
+                    .layoutPriority(wide ? 0 : 1)
             }
             HStack(spacing: 2) {
                 ForEach(UsageWidgetPeriod.allCases) { option in
@@ -222,7 +222,7 @@ import SwiftUI
             }
             .padding(2)
             .background(AstraStyle.line, in: RoundedRectangle(cornerRadius: 8))
-            .frame(minWidth: min(84, max(0, context.size.width - 20)), maxWidth: wide ? 260 : 132)
+            .frame(minWidth: wide ? 174 : min(84, max(0, context.size.width - 20)), maxWidth: wide ? 260 : 132)
             if context.size.width >= (caption.isEmpty ? 145 : 215) {
                 AstraInfoButton("About usage") {
                     Text("Device usage covers recorded chats and local CLI activity on this Mac. It may include other accounts and omit activity from other devices.")

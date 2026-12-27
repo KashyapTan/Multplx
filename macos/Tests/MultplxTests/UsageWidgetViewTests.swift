@@ -262,6 +262,31 @@ private actor UsageWidgetPeer: NativeHostTransport {
         }
     }
 
+    @Test func periodControlsLeaveRoomForAllThreeLabelsAndProviders() async throws {
+        for size in [CGSize(width: 192, height: 204), CGSize(width: 222, height: 186),
+                     CGSize(width: 272, height: 204), CGSize(width: 410, height: 420)] {
+            let view = try await Self.window(count: 3, size: size, dark: false)
+            defer { view.close() }
+            let elements = view.widgetElements(scanVisibleContent: true)
+            var previous: CGRect?
+            for period in UsageWidgetPeriod.allCases {
+                let button = try #require(elements.first { $0.id == "widget-usage-period-\(period.id)" })
+                let frame = try #require(button.frame)
+                // The full “30 days” title needs more room than “30D”.
+                let minimum: CGFloat = size.width == 410 ? 52 : 23
+                #expect(frame.width >= minimum, "Period button at \(size.width) pt")
+                #expect(button.label == period.label)
+                #expect(button.isEnabled)
+                if let previous { #expect(previous.maxX <= frame.minX + 1) }
+                previous = frame
+            }
+            for provider in ChatHarness.allCases {
+                let row = try #require(elements.first { $0.id == "widget-usage-" + provider.rawValue })
+                #expect(row.value.contains("output tokens"))
+            }
+        }
+    }
+
     @Test func showsAllProvidersWithoutAPromptAndSwitchesPeriods() async throws {
         let view = try await Self.window(count: 3, size: CGSize(width: 380, height: 460), dark: false)
         defer { view.close() }
