@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 
-extension ChatUITests {
+extension MultplxUITests {
     @MainActor @objc
     func testFullAccessDistinguishesRoutinePluginCallsFromRequiredConsent() async throws {
         let app = try await launch(connectedChat: true, profile: "native-plugin")
@@ -62,23 +62,13 @@ extension ChatUITests {
         let sizes = try XCTUnwrap(images.first?["data"] as? [Int])
         try requireSetup(sizes.count == 3 && sizes[1] > 1_024 * 1_024,
                          "Expected one intermediate image and a pair led by a large PNG")
-        let home = element("orbit-home-chat", app)
-        XCTAssertTrue(home.buttons["chat-image-1"].existsOrWait(timeout: 10))
+        try checkFittedImages(in: element("orbit-home-chat", app))
         expect(button("orbit-inbox-button", app), NSPredicate(format: "value CONTAINS %@", "0 approvals"))
         primary(app)
         let chat = agentWindow(app)
-        try checkDeliveredImages(in: chat)
         try checkIntermediateImage(in: chat)
         reviewWindow(app, named: "One carousel for two delivered images")
-
-        let next = chat.buttons["chat-image-next"]
-        let previous = chat.buttons["chat-image-previous"]
-        XCTAssertFalse(previous.isEnabled)
-        try requireSetup(next.isHittable && next.isEnabled, "Cannot advance to the next delivered image")
-        next.click()
-        expectImageIndex("2 / 2", on: chat.staticTexts["chat-image-position"])
-        XCTAssertFalse(next.isEnabled)
-        XCTAssertTrue(previous.isEnabled)
+        try revealSecondImage(in: chat, requirePaging: false)
         try openDeliveredImage(2, in: app)
         XCTAssertFalse(button("media-viewer-next", app).isEnabled)
         button("media-viewer-previous", app).click()
@@ -89,6 +79,9 @@ extension ChatUITests {
         try requireViewerClosed(app)
         closeSheet(app)
         app.terminate()
+        // The Compact reading column forces overflow even on a wide display.
+        // Use the launch domain so this test does not change the saved preference.
+        app.launchArguments += ["-chatReadingWidth", "compact"]
         app.launch()
 
         try received(request, in: app, timeout: 20)
@@ -98,13 +91,10 @@ extension ChatUITests {
             expect(button(setting, app), NSPredicate(format: "enabled == true"), timeout: 12)
         }
         primary(app)
-        try checkDeliveredImages(in: agentWindow(app))
         try openDeliveredImage(1, in: app)
         button("media-viewer-close", app).click()
         try requireViewerClosed(app)
-        let restored = agentWindow(app)
-        restored.buttons["chat-image-next"].click()
-        expectImageIndex("2 / 2", on: restored.staticTexts["chat-image-position"])
+        try revealSecondImage(in: agentWindow(app), requirePaging: true)
         try openDeliveredImage(2, in: app)
         let viewer = element("media-viewer", app)
         let bounds = viewer.frame
@@ -128,17 +118,45 @@ extension ChatUITests {
     }
 
     @MainActor
-    private func checkDeliveredImages(in chat: XCUIElement) throws {
+    private func checkFittedImages(in chat: XCUIElement) throws {
+        let visible = chat.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "chat-image-[0-9]+"))
+        let first = try deliveredImage(1, in: chat).frame
+        let second = try deliveredImage(2, in: chat).frame
+        XCTAssertEqual(visible.count, 2)
+        XCTAssertGreaterThan(first.width, 0)
+        XCTAssertGreaterThan(second.width, 0)
+        XCTAssertGreaterThanOrEqual(first.minX, chat.frame.minX)
+        XCTAssertLessThan(first.maxX, second.minX)
+        XCTAssertLessThanOrEqual(second.maxX, chat.frame.maxX)
+        XCTAssertEqual(first.midY, second.midY, accuracy: 2)
+        XCTAssertFalse(chat.buttons["chat-image-previous"].exists)
+        XCTAssertFalse(chat.buttons["chat-image-next"].exists)
+        XCTAssertFalse(chat.staticTexts["chat-image-position"].exists)
+    }
+
+    @MainActor
+    private func revealSecondImage(in chat: XCUIElement, requirePaging: Bool) throws {
+        let next = chat.buttons["chat-image-next"]
+        if !requirePaging && !next.exists {
+            try checkFittedImages(in: chat)
+            return
+        }
+        // LazyHStack can expose just the current tile to Accessibility. Compare
+        // the two positions as each becomes visible, without requiring both at once.
+        let first = try deliveredImage(1, in: chat).frame
         let positions = chat.staticTexts.matching(identifier: "chat-image-position")
         expectImageIndex("1 / 2", on: positions.firstMatch)
-        XCTAssertEqual(positions.count, 1)
-        let visible = chat.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "chat-image-[0-9]+"))
-        let first = chat.buttons["chat-image-1"]
-        let second = chat.buttons["chat-image-2"]
-        try requireSetup(first.existsOrWait(timeout: 8) && second.existsOrWait(timeout: 8), "Missing image previews")
-        XCTAssertEqual(visible.count, 2)
-        XCTAssertLessThan(first.frame.midX, second.frame.midX)
-        XCTAssertEqual(first.frame.midY, second.frame.midY, accuracy: 2)
+        try requireSetup(positions.count == 1, "Expected one image carousel for this turn")
+        let previous = chat.buttons["chat-image-previous"]
+        try requireSetup(previous.exists && !previous.isEnabled && next.exists && next.isEnabled && next.isHittable,
+                         "Cannot advance from the first delivered image")
+        XCTAssertLessThan(previous.frame.maxX, next.frame.minX)
+        next.click()
+        expectImageIndex("2 / 2", on: positions.firstMatch)
+        let second = try deliveredImage(2, in: chat).frame
+        XCTAssertEqual(first.midY, second.midY, accuracy: 2)
+        XCTAssertFalse(next.isEnabled)
+        XCTAssertTrue(previous.isEnabled)
     }
 
     @MainActor
@@ -158,9 +176,17 @@ extension ChatUITests {
         intermediate.click()
         try requireSetup(tools.firstMatch.existsOrWait(timeout: 8), "Missing image inside the first tool call")
         XCTAssertEqual(tools.count, 1)
+        // Opening the preview can scroll the earlier disclosure above the
+        // transcript on a short display. Bring it back before collapsing it.
+        let transcript = chat.scrollViews.firstMatch
+        if work.frame.minY < transcript.frame.minY {
+            transcript.scroll(byDeltaX: 0, deltaY: transcript.frame.height)
+        }
+        try requireSetup(work.wait(for: \.isHittable, toEqual: true, timeout: 5), "Cannot close tool activity")
         work.click()
         XCTAssertTrue(tools.firstMatch.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(chat.buttons["chat-image-next"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        try requireSetup(chat.buttons["chat-image-1"].wait(for: \.isHittable, toEqual: true, timeout: 5),
+                         "Closing tool details did not restore the delivered images")
     }
 
     @MainActor
@@ -169,12 +195,18 @@ extension ChatUITests {
     }
 
     @MainActor
-    private func openDeliveredImage(_ number: Int, in app: XCUIApplication) throws {
-        let image = agentWindow(app).buttons["chat-image-\(number)"]
+    private func deliveredImage(_ number: Int, in chat: XCUIElement) throws -> XCUIElement {
+        let image = chat.buttons["chat-image-\(number)"]
         expect(image, NSPredicate(format: "label BEGINSWITH %@ AND value == %@", "Open image \(number) of 2", "Loaded"),
                timeout: 12)
-        try requireSetup(image.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
-                         "Cannot open the selected image")
+        try requireSetup(image.wait(for: \.isHittable, toEqual: true, timeout: 5), "Image preview is clipped")
+        return image
+    }
+
+    @MainActor
+    private func openDeliveredImage(_ number: Int, in app: XCUIApplication) throws {
+        let image = try deliveredImage(number, in: agentWindow(app))
+        try requireSetup(ownsForeground(app), "Lost foreground before opening the selected image")
         image.click()
         try checkViewer(number, in: app)
     }
