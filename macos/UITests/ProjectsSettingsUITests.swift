@@ -197,6 +197,8 @@ extension MultplxUITests {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
         let open = app.buttons["widget-pr-github.com/tools/common#1"]
         try requireSetup(open.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing open pull request")
+        // The first visible row must refresh in place, before a filter change recreates it.
+        expect(open, NSPredicate(format: "value CONTAINS %@", "Open, Update desktop layout"), timeout: 12)
         XCTAssertEqual(rows.count, 1)
         reviewWindow(app, named: "Pull requests from two workers")
         let enlarge = button("widget-enlarge-gitPullRequests", app)
