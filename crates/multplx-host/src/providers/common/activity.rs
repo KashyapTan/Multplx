@@ -14,15 +14,20 @@ pub struct ToolActivity {
     exit: Option<i32>,
     pub(crate) integration: Option<Box<Integration>>,
     pub(crate) images: Vec<crate::media::ImagePayload>,
+    omitted_images: bool,
     pub(crate) created_pull: Option<CreatedPull>,
 }
 
 impl ToolActivity {
     pub(crate) fn text(&self) -> String {
-        match self.exit {
+        let mut text = match self.exit {
             Some(code) => format!("{} · exit {code}", self.label),
             None => self.label.into(),
+        };
+        if self.status == "completed" && self.omitted_images && self.images.is_empty() {
+            text.push_str(" · Image unavailable");
         }
+        text
     }
 
     pub(in crate::providers) fn with_integration(mut self, use_: Option<Integration>) -> Self {
@@ -87,6 +92,7 @@ impl ToolActivity {
             exit,
             created_pull,
             images: vec![],
+            omitted_images: false,
             integration: None,
         }
     }
@@ -110,6 +116,7 @@ impl ToolActivity {
             status,
             exit: None,
             images: vec![],
+            omitted_images: false,
             integration: None,
             created_pull: None,
         }
@@ -136,6 +143,7 @@ impl ToolActivity {
             status,
             exit: None,
             images: vec![],
+            omitted_images: false,
             integration: None,
             created_pull: None,
         }

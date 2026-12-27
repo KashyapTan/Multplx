@@ -8,11 +8,14 @@ use serde_json::Value;
 #[derive(Default)]
 struct Batch {
     images: Vec<ImagePayload>,
-    bytes: usize,
     omitted: bool,
 }
 
 impl Batch {
+    fn bytes(&self) -> usize {
+        self.images.iter().map(ImagePayload::len).sum()
+    }
+
     fn add(&mut self, image: Option<ImagePayload>) {
         let Some(image) = image else {
             self.omitted = true;
@@ -21,11 +24,10 @@ impl Batch {
         if self.images.contains(&image) {
             return;
         }
-        if self.images.len() >= MAX_IMAGES || self.bytes + image.len() > MAX_BATCH_BYTES {
+        if self.images.len() >= MAX_IMAGES || self.bytes() + image.len() > MAX_BATCH_BYTES {
             self.omitted = true;
             return;
         }
-        self.bytes += image.len();
         self.images.push(image);
     }
 
@@ -34,7 +36,7 @@ impl Batch {
             if !image_block(block) {
                 continue;
             }
-            if self.images.len() >= MAX_IMAGES || self.bytes >= MAX_BATCH_BYTES {
+            if self.images.len() >= MAX_IMAGES || self.bytes() >= MAX_BATCH_BYTES {
                 self.omitted = true;
                 break;
             }
@@ -104,30 +106,33 @@ impl ToolActivity {
             return;
         }
         match kind {
-            "mcpToolCall" => self.images = Self::mcp_images(&item["result"]).0,
+            "mcpToolCall" => {
+                (self.images, self.omitted_images) = Self::mcp_images(&item["result"]);
+            }
             "dynamicToolCall" if item["success"] == true => {
                 let mut batch = Batch::default();
                 for block in item["contentItems"].as_array().into_iter().flatten() {
                     if block["type"] == "inputImage" {
                         batch.add(block["imageUrl"].as_str().and_then(data_url));
                     }
-                    if batch.images.len() == MAX_IMAGES || batch.bytes == MAX_BATCH_BYTES {
+                    if batch.images.len() == MAX_IMAGES || batch.bytes() == MAX_BATCH_BYTES {
                         break;
                     }
                 }
                 self.images = batch.images;
+                self.omitted_images = batch.omitted;
             }
             // savedPath and fileId are not authority to open anything.
             "imageGeneration" if item["failure"].is_null() => {
-                if let Some(result) = item["result"].as_str()
-                    && let Some(image) = if result.starts_with("data:") {
+                let image = item["result"].as_str().and_then(|result| {
+                    if result.starts_with("data:") {
                         data_url(result)
                     } else {
                         ImagePayload::from_base64(result, None)
                     }
-                {
-                    self.images.push(image);
-                }
+                });
+                self.omitted_images = image.is_none();
+                self.images.extend(image);
             }
             _ => {}
         }
@@ -142,7 +147,8 @@ impl ToolActivity {
         }
         let mut batch = Batch::default();
         batch.blocks(block["content"].as_array().into_iter().flatten());
-        if !batch.images.is_empty() {
+        if batch.omitted || !batch.images.is_empty() {
+            self.omitted_images = batch.omitted;
             // The Messages protocol allows a successful tool_result to omit
             // is_error. This only affects the label on this matched result.
             self.status = "completed";
@@ -159,37 +165,59 @@ pub(in crate::providers) struct AcpImages(std::collections::BTreeMap<String, Pat
 
 #[derive(Default)]
 struct Patch {
-    content: Vec<ImagePayload>,
-    output: Vec<ImagePayload>,
+    content: Batch,
+    output: Batch,
+    charge: (usize, usize),
 }
 
 impl Patch {
-    fn images(&self) -> impl Iterator<Item = &ImagePayload> {
-        self.content.iter().chain(&self.output)
-    }
-
     fn update(&mut self, update: &Value) {
         if !update["content"].is_null() {
-            let mut batch = Batch::default();
+            self.content = Batch::default();
             let blocks = update["content"].as_array().into_iter().flatten();
-            batch.blocks(
+            self.content.blocks(
                 blocks
                     .filter(|part| part["type"] == "content")
                     .map(|part| &part["content"]),
             );
-            self.content = batch.images;
         }
         let raw = &update["rawOutput"];
         if !raw.is_null() {
-            let mut batch = Batch::default();
+            self.output = Batch::default();
             let blocks = raw.as_array().or_else(|| raw["content"].as_array());
             if let Some(blocks) = blocks {
-                batch.blocks(blocks);
+                self.output.blocks(blocks);
             } else {
-                batch.blocks([raw]);
+                self.output.blocks([raw]);
             }
-            self.output = batch.images;
         }
+    }
+
+    // Cursor can repeat the same bytes in both fields. Share one payload
+    // while retaining both associations so that either field may be cleared.
+    fn limit(&mut self, available: (usize, usize)) {
+        self.charge = (0, 0);
+        let mut keep = |image: &ImagePayload| {
+            if self.charge.0 == available.0 || self.charge.1 + image.len() > available.1 {
+                return false;
+            }
+            self.charge.0 += 1;
+            self.charge.1 += image.len();
+            true
+        };
+        let before = self.content.images.len();
+        self.content.images.retain(&mut keep);
+        self.content.omitted |= self.content.images.len() < before;
+        let before = self.output.images.len();
+        self.output.images.retain_mut(|image| {
+            if let Some(shared) = self.content.images.iter().find(|other| **other == *image) {
+                *image = shared.clone();
+                true
+            } else {
+                keep(image)
+            }
+        });
+        self.output.omitted |= self.output.images.len() < before;
     }
 }
 
@@ -208,21 +236,23 @@ impl AcpImages {
         }
         patch.update(update);
         if active {
-            let (count, bytes) = self
+            let available = self
                 .0
                 .values()
-                .chain([&patch])
-                .flat_map(Patch::images)
-                .fold((0, 0), |(n, bytes), image| (n + 1, bytes + image.len()));
-            if count <= MAX_IMAGES && bytes <= MAX_BATCH_BYTES && patch.images().next().is_some() {
+                .fold((MAX_IMAGES, MAX_BATCH_BYTES), |(count, bytes), other| {
+                    (count - other.charge.0, bytes - other.charge.1)
+                });
+            patch.limit(available);
+            if patch.charge.0 > 0 || patch.content.omitted || patch.output.omitted {
                 self.0.insert(id.to_owned(), patch);
             }
         } else {
-            let mut batch = Batch::default();
-            for image in patch.content.into_iter().chain(patch.output) {
+            let mut batch = patch.content;
+            for image in patch.output.images {
                 batch.add(Some(image));
             }
             activity.images = batch.images;
+            activity.omitted_images = batch.omitted || patch.output.omitted;
         }
     }
 }
@@ -335,11 +365,67 @@ mod tests {
         for i in 0..=MAX_IMAGES {
             acp.observe(&i.to_string(), &patch, true, true, &mut activity);
         }
-        assert_eq!(acp.0.len(), MAX_IMAGES);
+        let charged = |acp: &AcpImages| acp.0.values().map(|p| p.charge.0).sum::<usize>();
+        assert_eq!(charged(&acp), MAX_IMAGES);
         assert!(activity.images.is_empty());
         acp.observe("0", &json!({"status":"failed"}), true, false, &mut activity);
-        assert_eq!(acp.0.len(), MAX_IMAGES - 1);
+        assert_eq!(charged(&acp), MAX_IMAGES - 1);
         assert!(activity.images.is_empty());
+    }
+
+    #[test]
+    fn mirrored_acp_images_are_charged_once_without_losing_sparse_results() {
+        let mut acp = AcpImages::default();
+        let mut activity = ToolActivity::cursor("read", None);
+        let images: Vec<_> = (0..MAX_IMAGES).map(|i| png(i as u8)).collect();
+        let content: Vec<_> = images
+            .iter()
+            .map(|image| json!({"type":"content","content":image}))
+            .collect();
+        let patch = json!({"content":content,"rawOutput":{"content":images}});
+        acp.observe("tool", &patch, true, true, &mut activity);
+        assert_eq!(acp.0["tool"].charge.0, MAX_IMAGES);
+        let mut completed = ToolActivity::cursor("read", Some("completed"));
+        acp.observe(
+            "tool",
+            &json!({"content":[],"status":"completed"}),
+            true,
+            false,
+            &mut completed,
+        );
+        assert_eq!(completed.images.len(), MAX_IMAGES);
+        assert!(acp.0.is_empty());
+    }
+
+    #[test]
+    fn unavailable_images_never_replace_tool_completion_or_expose_data() {
+        let result = json!({"status":"completed","result":{"content":[{"type":"image","mimeType":"image/png","data":"PRIVATE!"}]}});
+        let mut codex = ToolActivity::codex("mcpToolCall", &result);
+        codex.codex_images("mcpToolCall", &result);
+        let mut claude = ToolActivity::claude("Read", None);
+        claude.claude_images(&result["result"]);
+        let mut cursor = ToolActivity::cursor("read", Some("completed"));
+        let mut acp = AcpImages::default();
+        acp.observe(
+            "tool",
+            &json!({"rawOutput":result["result"]}),
+            true,
+            true,
+            &mut cursor,
+        );
+        acp.observe(
+            "tool",
+            &json!({"status":"completed"}),
+            true,
+            false,
+            &mut cursor,
+        );
+        for activity in [codex, claude, cursor] {
+            assert_eq!(activity.status, "completed");
+            assert!(activity.images.is_empty());
+            assert!(activity.text().ends_with(" · Image unavailable"));
+            assert!(!activity.text().contains("PRIVATE"));
+        }
     }
 
     #[test]
