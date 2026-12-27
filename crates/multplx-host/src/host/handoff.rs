@@ -248,10 +248,7 @@ impl State {
         let revision = old.preference_revision().checked_add(1).ok_or_else(stale)?;
         let input = key("continuation", &[target.lease_id(), &intent.id]);
         let previous = old.current_transfer().map(|h| h.input.clone());
-        let superseded = previous
-            .as_deref()
-            .and_then(|id| old.queue.saved_route(id))
-            .cloned();
+        let revised = self.tree.parent_revision_input(target)?.map(str::to_owned);
         let mut directions = old
             .current_transfer()
             .map(|h| h.directions.clone())
@@ -297,13 +294,14 @@ impl State {
         self.tree
             .handoff_model(target, &intent.provider, &intent.model)?;
         let chat = self.chat(target)?;
-        let hold_saved = chat.queue.prioritize_handoff(
+        let (hold_saved, superseded) = chat.queue.prioritize_handoff(
             &input,
             previous.as_deref(),
+            revised.as_deref(),
             &chat.routed,
             intent.was_paused,
         )?;
-        if let Some(message) = superseded {
+        for message in superseded {
             let row = chat.submission_row(&message, "cancelled", Some(now()));
             chat.agent.messages.push(row);
         }

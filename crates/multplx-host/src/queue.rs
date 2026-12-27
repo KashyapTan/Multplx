@@ -459,15 +459,17 @@ impl QueueState {
     }
 
     /// Move exactly the consented, host-routed continuation to the front.
-    /// It subsumes an unsent initial brief (also supplied at launch) or an
-    /// earlier unsent continuation. Keep every other entry and edit token.
+    /// It subsumes an unsent brief (also supplied at launch) or an earlier
+    /// unsent continuation. Return superseded revisions and continuations
+    /// for the transcript. Keep every other entry and edit token.
     pub(crate) fn prioritize_handoff(
         &mut self,
         input: &str,
         previous: Option<&str>,
+        revised: Option<&str>,
         routed: &BTreeSet<String>,
         was_paused: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, Vec<Message>), String> {
         let Some(last) = self.pending.back() else {
             return Err("Missing handoff message.".into());
         };
@@ -479,9 +481,17 @@ impl QueueState {
         }
         let next = self.pending.pop_back().expect("checked continuation");
         let brief = format!("brief-{}", self.conversation_id);
+        let mut history = Vec::new();
         self.pending.retain(|item| {
-            !(item.unsent_route(routed, &self.requests)
-                && (item.message.id == brief || Some(item.message.id.as_str()) == previous))
+            if !item.unsent_route(routed, &self.requests) {
+                return true;
+            }
+            let id = item.message.id.as_str();
+            if Some(id) == previous || Some(id) == revised {
+                history.push(item.message.clone());
+                return false;
+            }
+            id != brief
         });
         let hold_saved = (was_paused && !self.pending.is_empty())
             || self
@@ -490,7 +500,7 @@ impl QueueState {
                 .any(|item| !item.unsent_route(routed, &self.requests));
         self.pending.push_front(next);
         self.pause = None;
-        Ok(hold_saved)
+        Ok((hold_saved, history))
     }
 
     pub(crate) fn hold_after_handoff(&mut self) {

@@ -3,6 +3,8 @@ use crate::queue::Message;
 use channel::message;
 use multplx_domain::lifecycle::subagent_model::OwnershipTransfer;
 
+const REVISED: &str = "Revised assignment ";
+
 fn decline_id(target: &Target) -> String {
     key(
         "decline",
@@ -463,6 +465,19 @@ impl Tree {
         self.change(child, id, text, false)
     }
 
+    /// change() records the exact parent action in the accepted revision,
+    /// including in existing homes. Never infer it from matching prose.
+    pub(crate) fn parent_revision_input(&self, target: &Target) -> Result<Option<&str>> {
+        let Some(a) = &self.node(target)?.assignment else {
+            return Ok(None);
+        };
+        Ok(a.task
+            .briefs
+            .last()
+            .filter(|b| b.revision == target.revision && b.scope == a.item.text)
+            .and_then(|b| b.reason.strip_prefix(REVISED)))
+    }
+
     fn change(&mut self, target: &Target, id: &str, text: &str, follow_up: bool) -> Result<Target> {
         check_text(text)?;
         check_id(id)?;
@@ -474,9 +489,9 @@ impl Tree {
         let node = self.edit(target);
         let a = node.assignment.as_mut().ok_or("cannot revise main")?;
         let reason = if follow_up {
-            "User follow-up"
+            "User follow-up "
         } else {
-            "Revised assignment"
+            REVISED
         };
         a.task.revise_assignment(
             target.revision,
@@ -484,7 +499,7 @@ impl Tree {
             text.into(),
             vec![],
             vec![],
-            format!("{reason} {id}"),
+            format!("{reason}{id}"),
         )?;
         node.target.revision += 1;
         if let Some(domain) = &mut a.task.domain {

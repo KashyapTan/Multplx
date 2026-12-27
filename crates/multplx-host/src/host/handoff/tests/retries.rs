@@ -264,13 +264,15 @@ fn rejected_interrupt_never_authorizes_a_successor_or_poisons_a_verified_exit() 
 
 #[test]
 fn reopening_message_cannot_escape_a_hold_edit_or_deletion_through_the_brief() {
-    let (_tmp, host, _, child) = fixture();
+    let (_tmp, mut host, main, child) = fixture();
+    let parent = delegate(&mut host, &main, "coordinator");
     let mut state = host.store.state().clone();
+    let child = settle(&mut state, &child);
     state
         .tree
         .report(&child, "unable", "failed", "No current result", None)
         .unwrap();
-    let mut opened = state
+    let opened = state
         .tree
         .follow_up(&child, "reopen", "Keep this draft private")
         .unwrap();
@@ -327,14 +329,112 @@ fn reopening_message_cannot_escape_a_hold_edit_or_deletion_through_the_brief() {
             .unwrap();
         assert!(host.handoff_source(&state, &opened).is_err());
     }
+    // Moving the same brief to another attempt cannot erase its draft origin.
+    let moved = state.tree.replace(&opened, &parent, "move", true).unwrap();
+    state.projects.transfer(&opened, &moved).unwrap();
+    let chat = state.chat(&opened).unwrap();
+    chat.agent.target = moved.clone();
+    chat.agent.parent_id = Some(parent.conversation_id.clone());
+    assert!(!same_assignment(&opened, &moved));
+    assert_eq!(chat.reopening_input(), Some("follow"));
+    host.store.commit(state).unwrap();
+    let mut state = host.store.state().clone();
+    assert!(matches!(
+        host.handoff_source(&state, &moved),
+        Err(Fault("blocked", why)) if why.contains("follow-up")
+    ));
     // A fresh parent revision no longer derives authority from that draft.
-    let parent = state.tree.parent(&opened).unwrap().unwrap().clone();
     let revised = state
         .tree
-        .revise(&parent, &opened, "new-revision", "Safe replacement")
+        .revise(&parent, &moved, "new-revision", "Safe replacement")
         .unwrap();
-    state.chat(&opened).unwrap().agent.target = revised.clone();
-    opened = revised;
-    assert!(host.handoff_source(&state, &opened).is_ok());
-    assert!(!state.tree.brief(&opened).unwrap().contains("private"));
+    state.chat(&moved).unwrap().agent.target = revised.clone();
+    assert!(host.handoff_source(&state, &revised).is_ok());
+    assert!(!state.tree.brief(&revised).unwrap().contains("private"));
+}
+
+#[test]
+fn an_unsent_revised_brief_is_subsumed_once_and_bounds_later_progress() {
+    let (_tmp, host, main, child) = fixture();
+    let mut state = host.store.state().clone();
+    let idle = settle(&mut state, &child);
+    let parent_action = "tool-parent-change";
+    let brief = "Check the assignment";
+    let revised = state
+        .tree
+        .revise(&main, &idle, parent_action, brief)
+        .unwrap();
+    let chat = state.chat(&idle).unwrap();
+    chat.agent.target = revised.clone();
+    // The same task text in a previous revision cannot authorize its progress.
+    let mut old = chat.agent.messages[0].clone();
+    old.id = "old-result".into();
+    old.role = "assistant".into();
+    old.text = "Old progress".into();
+    chat.agent.messages.push(old);
+    for id in [parent_action, "tool-another-parent-message"] {
+        state
+            .route(
+                &revised,
+                queue::Message {
+                    id: id.into(),
+                    text: brief.into(),
+                    attachments: vec![],
+                },
+            )
+            .unwrap();
+    }
+    state
+        .switch_executor(&revised, intent(&revised))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let first = next(&state, &child);
+    let chat = state.chat(&first).unwrap();
+    assert_eq!(chat.queue.pending_count(), 2);
+    assert!(!chat.queue.outstanding(parent_action));
+    assert!(chat.queue.outstanding("tool-another-parent-message"));
+    let packet = chat.current_transfer().unwrap().context.as_ref().unwrap();
+    assert!(!packet.contains("Old progress"));
+    let row = chat.agent.messages.last().unwrap();
+    assert!(row.text.contains("Continuation queued"));
+    assert!(
+        chat.agent
+            .messages
+            .iter()
+            .any(|r| r.id == parent_action && r.status == "cancelled")
+    );
+    let active = started(&mut state, &first);
+    let chat = state.chat(&active).unwrap();
+    let submitted = chat.agent.messages.pop().unwrap();
+    chat.take_handoff_context(&submitted.id).unwrap();
+    state.fixture_exit(&active, Outcome::Completed, true, true);
+    // The later unrelated route echoes exactly the same text. It is its
+    // own turn and cannot become the start of the accepted revision.
+    let current = next(&state, &active);
+    let active = started(&mut state, &current);
+    let chat = state.chat(&active).unwrap();
+    let message = chat.agent.messages.pop().unwrap();
+    assert_eq!(message.id, "tool-another-parent-message");
+    state.fixture_exit(&active, Outcome::Completed, false, true);
+    let current = next(&state, &active);
+    state
+        .chat(&current)
+        .unwrap()
+        .agent
+        .messages
+        .last_mut()
+        .unwrap()
+        .role = message.role;
+    let mut request = intent(&current);
+    request.id = "again".into();
+    state
+        .switch_executor(&current, request)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let packet = state.chats[&child.conversation_id]
+        .current_transfer()
+        .unwrap()
+        .context
+        .as_ref()
+        .unwrap();
+    assert!(packet.contains("Fixture reply"));
+    assert!(!packet.contains("Old progress"));
 }

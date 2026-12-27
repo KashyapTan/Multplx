@@ -83,16 +83,23 @@ impl State {
         }
         let chat = &self.chats[&target.conversation_id];
         let messages = &chat.agent.messages;
-        // Older rows have no revision tag. Never infer the new revision from
-        // timestamps or from another agent's transcript.
+        // Older rows have no revision tag. An exact route bounds this
+        // revision even if unrelated messages contain the same brief.
         let start = if target.revision == 1 {
             0
         } else {
+            let direct = chat.reopening_input();
+            let parent = self.tree.parent_revision_input(target)?;
             messages
                 .iter()
-                .rposition(|row| {
-                    row.text == item.text
-                        && (chat.routed.contains(&row.id) || chat.queue.accepted_send(&row.id))
+                .position(|row| {
+                    (row.role == "user"
+                        && direct == Some(&row.id)
+                        && chat.queue.accepted_send(&row.id))
+                        || (row.role == "system"
+                            && parent == Some(&row.id)
+                            && chat.routed.contains(&row.id)
+                            && chat.queue.routed(&row.id) == Some(true))
                 })
                 .unwrap_or(messages.len())
         };

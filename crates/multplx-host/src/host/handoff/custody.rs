@@ -13,6 +13,18 @@ fn complete_exit(exit: &ExitProof) -> bool {
 }
 
 impl Chat {
+    /// The brief survives a change of parent, owner, or execution attempt.
+    /// Only a new accepted revision can replace the reopening instruction.
+    pub(super) fn reopening_input(&self) -> Option<&str> {
+        let target = &self.agent.target;
+        let (opened, id) = self.follow_up.as_ref()?;
+        (opened.home_id == target.home_id
+            && opened.conversation_id == target.conversation_id
+            && opened.task_id == target.task_id
+            && opened.revision == target.revision)
+            .then_some(id)
+    }
+
     pub(super) fn turn_source(&self) -> Result<Source, Fault> {
         let target = &self.agent.target;
         let Some(dispatch) = &self.execution else {
@@ -120,11 +132,10 @@ impl Host {
         // A direct message reopening a closed assignment also became the
         // stored brief. Never expose its old copy while the original is an
         // unsent, changed or deleted draft.
-        if let Some((opened, id)) = &chat.follow_up
-            && same_assignment(opened, target)
+        if let Some(id) = chat.reopening_input()
             && !chat.agent.messages.iter().any(|row| {
                 row.role == "user"
-                    && &row.id == id
+                    && row.id == id
                     && row.text == item.text
                     && chat.queue.accepted_send(id)
                     && matches!(
