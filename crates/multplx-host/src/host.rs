@@ -685,7 +685,7 @@ impl Host {
         let history = include_history.then(|| state.session_page(None));
         self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
-            prompt_suggestions_enabled: include_history && state.prompt_suggestions_enabled,
+            prompt_suggestions_enabled: include_history.then_some(state.prompt_suggestions_enabled),
             workspace_session_id: Some(session.to_owned()),
             workspace_sessions: vec![],
             workspace_sessions_before: None,

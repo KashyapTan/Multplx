@@ -958,8 +958,9 @@ pub struct WorkspaceSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
-    #[serde(default)]
-    pub prompt_suggestions_enabled: bool,
+    /// Absent on legacy frames. App snapshots advertise even an explicit opt-out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

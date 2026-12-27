@@ -247,6 +247,7 @@ mod tests {
     fn offers_are_foreground_only_and_fenced_by_live_identity_and_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+        assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(false));
         let mut state = host.store.state().clone();
         // Old images without a setting require a fresh explicit opt-in.
         let old = serde_json::to_value(&state).unwrap();
@@ -342,10 +343,10 @@ mod tests {
         host.store.commit(state).unwrap();
         host.suggestions.entries.insert(MAIN.into(), offer);
         let client = host.snapshot();
-        assert!(client.prompt_suggestions_enabled);
+        assert_eq!(client.prompt_suggestions_enabled, Some(true));
         assert!(client.agents[0].prompt_suggestion.is_some());
         let provider = host.snapshot_for(MAIN);
-        assert!(!provider.prompt_suggestions_enabled);
+        assert_eq!(provider.prompt_suggestions_enabled, None);
         assert!(provider.agents[0].prompt_suggestion.is_none());
         assert!(
             !serde_json::to_string(host.store.state())
