@@ -1495,6 +1495,8 @@ impl Host {
                 }
                 Event::Progress(note)
                     if note == crate::providers::codex::INTERACTIVE_REFUSAL
+                        || run.provider == "claude"
+                            && note == crate::providers::claude::INTERACTIVE_REFUSAL
                         || note
                             == "Declined file approval because the proposed changes were missing, stale or outside this checkout." =>
                 {

@@ -569,11 +569,15 @@ mod native {
                     }
                     Output::Event(Event::Started { turn: id }) => turn = id,
                     Output::Event(Event::Permission { id, .. }) => {
+                        assert!(
+                            !config.full_access,
+                            "Unexpected review of a verified host callback"
+                        );
                         approved = true;
                         next = Some(Input::Decide { id, allow: true });
                     }
                     Output::Event(Event::Call { id, name, .. }) => {
-                        assert!(approved);
+                        assert_eq!(approved, !config.full_access);
                         assert_eq!(name, "mx_list_capabilities");
                         assert_eq!(id, if first { "toolu_0" } else { "toolu_3" });
                         called = true;
@@ -743,6 +747,16 @@ mod native {
     #[test]
     #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
     fn real_cli_synthetic_identity_inference_mcp_resume_and_interrupt() {
+        synthetic_session(false);
+    }
+
+    #[test]
+    #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
+    fn real_cli_synthetic_full_access_on_fresh_and_resumed_host_checks() {
+        synthetic_session(true);
+    }
+
+    fn synthetic_session(full_access: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -758,6 +772,7 @@ mod native {
         let mut c = config();
         c.executable = std::env::var("MULTPLX_TEST_CLAUDE").unwrap().into();
         c.version = version();
+        c.full_access = full_access;
         assert!(c.executable.is_absolute());
         c.home = home.canonicalize().unwrap();
         c.cwd = cwd.canonicalize().unwrap();

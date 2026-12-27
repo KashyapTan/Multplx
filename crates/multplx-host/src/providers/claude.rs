@@ -15,6 +15,7 @@ mod control;
 mod native;
 mod profile;
 mod usage;
+pub(crate) use control::INTERACTIVE_REFUSAL;
 pub(crate) use profile::{check_cli_launch, profile_pin, supports_cli_login, use_cli_profile};
 mod steer;
 mod stream;

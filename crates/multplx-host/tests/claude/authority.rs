@@ -113,6 +113,156 @@ fn authorized(out: &[Output], args: &Value) {
     );
 }
 
+// Actual 2.1.332 wire shapes from an isolated SDK tool. The display name
+// is only presentation. The source and launch rule are independently bound.
+fn host_rule(server: &str, source: &str) -> Value {
+    json!({
+        "mcp_server":{"name":server,"source":source},
+        "display_name":"Lookup",
+        "decision_reason_type":"rule",
+        "decision_reason_rule_source":"flagSettings",
+        "server_policy_ask_only":false
+    })
+}
+
+#[test]
+fn live_flag_rule_must_not_shadow_an_identical_user_or_organization_rule() {
+    for (source, rule, expected) in [
+        ("", "", None),
+        ("userSettings", "mcp__*", Some(ReviewReason::User)),
+        (
+            "projectSettings",
+            "mcp__Example__find",
+            Some(ReviewReason::User),
+        ),
+        ("policySettings", "mcp__*", Some(ReviewReason::Organization)),
+    ] {
+        let mut settings = full_settings();
+        if !source.is_empty() {
+            settings["sources"].as_array_mut().unwrap().push(json!({
+                "source":source,"settings":{"permissions":{"ask":[rule]}}
+            }));
+        }
+        let server = json!({"name":"Example","source":"plugin","status":"connected",
+            "tools":[{"name":"find"}]});
+        let (mut a, _) = launch(
+            "implementer",
+            false,
+            settings,
+            hooks(),
+            Some((server, None)),
+        );
+        let args = json!({"query":"fixture"});
+        let out = request(
+            &mut a,
+            "lookup",
+            "mcp__Example__find",
+            &args,
+            host_rule("Example", "plugin"),
+        );
+        match expected {
+            None => authorized(&out, &args),
+            Some(reason) => assert!(
+                matches!(&out[..], [Output::Event(Event::Permission {reason: actual, ..})] if *actual == reason)
+            ),
+        }
+    }
+}
+
+#[test]
+fn only_the_complete_attested_rule_is_an_ordinary_sdk_check() {
+    for patch in [
+        json!({}),
+        json!({"decision_reason_type":"safetyCheck"}),
+        json!({"decision_reason_rule_source":"userSettings"}),
+        json!({"decision_reason_rule_source":null}),
+        json!({"server_policy_ask_only":true}),
+        json!({"server_policy_ask_only":null}),
+        json!({"requires_user_interaction":null}),
+        json!({"suppress_always_allow_rule":true}),
+        json!({"matched_ask_rule":{"source":"flagSettings","tool_name":"mcp__*"}}),
+        json!({"matched_ask_rule":{"source":"policySettings","tool_name":"mcp__*"}}),
+        json!({"decision_reason":"Check with the user"}),
+        json!({"display_name":"\u{001b}untrusted"}),
+        json!({"unknown":true}),
+        json!({"mcp_server":null}),
+    ] {
+        let (mut a, _) = launch("reviewer", false, full_settings(), hooks(), None);
+        let mut rule = host_rule("multplx", "sdk");
+        rule.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        if patch.get("mcp_server").is_some() {
+            rule.as_object_mut().unwrap().remove("mcp_server");
+        }
+        let args = json!({});
+        let out = request(
+            &mut a,
+            "host-policy",
+            "mcp__multplx__mx_list_capabilities",
+            &args,
+            rule,
+        );
+        if patch == json!({}) {
+            authorized(&out, &args);
+        } else {
+            assert!(
+                matches!(&out[..], [Output::Event(Event::Permission { .. })]),
+                "{patch}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_required_interactive_card_cannot_be_replaced_by_generic_approval() {
+    for (name, server, source) in [
+        ("mcp__multplx__mx_list_capabilities", "multplx", "sdk"),
+        ("mcp__Example__find", "Example", "plugin"),
+    ] {
+        let native = json!({"name":"Example","source":"plugin","status":"connected",
+            "tools":[{"name":"find"}]});
+        let (mut a, _) = launch(
+            "reviewer",
+            true,
+            full_settings(),
+            hooks(),
+            Some((native, None)),
+        );
+        let out = request(
+            &mut a,
+            "card",
+            name,
+            &json!({}),
+            json!({
+                "mcp_server":{"name":server,"source":source},"display_name":"Lookup",
+                "server_policy_ask_only":false,
+                "matched_ask_rule":{"source":"flagSettings","tool_name":"mcp__*"},
+                "suppress_always_allow_rule":true,"requires_user_interaction":true
+            }),
+        );
+        assert!(
+            matches!(&out[..],[Output::Send(v), Output::Event(Event::Progress(note))] if
+            v["response"]["response"]["behavior"] == "deny" &&
+            v["response"]["response"]["message"] == note.as_str() &&
+            note.contains("Open Claude Code"))
+        );
+        assert_eq!(
+            a.handle(Input::Decide {
+                id: "card".into(),
+                allow: true
+            }),
+            Err(Error::Stale)
+        );
+        if source == "sdk" {
+            assert_eq!(
+                frame(&mut a, call("card", "mx_list_capabilities", &json!({}))),
+                Err(Error::Policy)
+            );
+        }
+    }
+}
+
 fn conclude(a: &mut Adapter, id: &str) {
     frame(
         a,

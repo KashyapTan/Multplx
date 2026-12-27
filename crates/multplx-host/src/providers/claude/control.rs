@@ -3,6 +3,8 @@ use super::*;
 use crate::providers::policy::{McpPolicy, ReviewReason};
 use crate::tools::{McpEvent, mcp_result};
 
+pub(crate) const INTERACTIVE_REFUSAL: &str = "This tool requires an interactive approval that Multplx can’t display. Open Claude Code and retry the request there.";
+
 pub(super) struct Tool {
     pub name: String,
     input: Value,
@@ -43,10 +45,27 @@ fn denial(id: &str) -> Output {
 // verified name and source add no decision of their own. Hooks, challenges,
 // blocked paths, policy suggestions and future request kinds retain review.
 fn routine_check(r: &Value, verified_server: bool) -> bool {
+    // Claude Code 2.1.332 reports our injected mcp__* ask rule explicitly.
+    // Require all of its discriminators together with matching provenance.
+    // Checks::review separately verifies the exact launch flags and preserves
+    // any matching user, project, hook or organization rule.
+    let host_rule = verified_server
+        && r["mcp_server"].is_object()
+        && r["decision_reason_type"] == "rule"
+        && r["decision_reason_rule_source"] == "flagSettings"
+        && r["server_policy_ask_only"] == false
+        && r["display_name"].as_str().is_some_and(|label| {
+            !label.trim().is_empty() && label.len() <= 512 && !label.chars().any(char::is_control)
+        });
     r.as_object().is_some_and(|object| {
         object.iter().all(|(key, value)| match key.as_str() {
             "subtype" | "tool_name" | "tool_use_id" | "input" => true,
             "mcp_server" => verified_server && value.as_object().is_some_and(|v| v.len() == 2),
+            "display_name"
+            | "decision_reason_type"
+            | "decision_reason_rule_source"
+            | "server_policy_ask_only" => host_rule,
+            _ if host_rule => false,
             "permission_suggestions" => value.is_null() || value == &json!([]),
             "blocked_path" | "decision_reason" | "agent_id" => value.is_null(),
             "auto_mode_unchecked" => value == false,
@@ -325,6 +344,15 @@ impl Adapter {
                     requested.contains(&tool.name.as_str())
                         || external && self.native.confirmed_tool(&tool.name)
                 };
+                // This flag means the interaction itself, or its disclosure,
+                // must be shown in the native client. A generic one-tap
+                // decision must not stand in for that missing surface.
+                if (external || sdk.is_some()) && r["requires_user_interaction"] == true {
+                    return Ok(vec![
+                        response(id, json!({"behavior":"deny","message":INTERACTIVE_REFUSAL})),
+                        event(Event::Progress(INTERACTIVE_REFUSAL.into())),
+                    ]);
+                }
                 let requirement = self.checks.review(subject).or_else(|| {
                     (!host_check || !routine_check(r, server.is_some()))
                         .then_some(ReviewReason::Provider)
