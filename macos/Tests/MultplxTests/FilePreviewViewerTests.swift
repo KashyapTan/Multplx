@@ -160,21 +160,40 @@ struct FilePreviewViewerTests {
         }
         #expect(view.views(WKWebView.self).isEmpty)
         #expect(view.widgetElements().contains { $0.help == label })
+        func receiptActions() async throws -> [HostedWidgetElement] {
+            // The new buttons can mount while the previous AppKit text
+            // view is still attached. Inspect the settled receipt itself.
+            var elements: [HostedWidgetElement] = []
+            try await view.wait(for: "receipt links after the source or file has detached") {
+                guard !view.views(NSTextView.self).contains(where: {
+                    $0.accessibilityIdentifier() == "file-preview-text"
+                }) else { return false }
+                elements = view.widgetElements()
+                return !elements.contains { $0.id == "file-preview-text" }
+                    && elements.contains { $0.id == "file-preview-link-0" }
+                    && elements.contains { $0.id == "file-preview-link-1" }
+            }
+            #expect(!elements.contains { $0.role == .link })
+            #expect(!elements.contains { ($0.id + $0.label + $0.value + $0.help).contains(notes.path) })
+            #expect(!elements.contains { ($0.id + $0.label + $0.value + $0.help).contains(checkout) })
+            let buttons = elements.filter { $0.id.hasPrefix("file-preview-link-") }.sorted { $0.id < $1.id }
+            #expect(buttons.map(\.label) == ["Open Dashboard · Notes.txt", "Open Second · Notes.txt"])
+            #expect(buttons.allSatisfy { $0.role == .button && $0.isEnabled })
+            return buttons
+        }
+
+        _ = try await receiptActions()
         try await view.clickButton("View source")
         try await view.wait(for: "verbatim checkout path in source") { view.views(NSTextView.self).first?.string == receipt }
         try await view.clickButton("Preview")
+        var buttons = try await receiptActions()
         for index in 0..<2 {
             let id = "file-preview-link-\(index)"
-            try await view.wait(for: "receipt link") { view.widgetElements().contains { $0.id == id } }
-            let elements = view.widgetElements()
-            #expect(!elements.contains {
-                let text = $0.id + $0.label + $0.value + $0.help
-                return $0.role == .link || text.contains(notes.path) || text.contains(checkout)
-            })
-            try #require(elements.first { $0.id == id }).press()
+            try #require(buttons.first { $0.id == id }).press()
             try await view.wait(for: "in-app file") { view.views(NSTextView.self).first?.string == "Review finished" }
             #expect(navigation.current?.request.path == notes.path)
             try await view.clickButton("Go back")
+            buttons = try await receiptActions()
         }
     }
 

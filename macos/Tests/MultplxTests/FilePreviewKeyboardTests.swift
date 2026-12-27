@@ -185,17 +185,17 @@ struct FilePreviewKeyboardTests {
         defer { window.contentView = nil; window.close() }
         try await Task.sleep(for: .milliseconds(100))
         try #require(window.makeFirstResponder(window.contentView))
-        window.selectNextKeyView(nil)
-        try await Task.sleep(for: .milliseconds(80))
-        var visited: [String] = []
-        for _ in 0..<8 {
-            visited.append(window.focusedID ?? "-")
-            if window.focusedID == "chat-file-link-1" { break }
-            try await window.tab()
-        }
-        try #require(visited.contains("chat-file-link-0") && visited.last == "chat-file-link-1", "\(visited)")
+        // AppKit may enter this cyclic key loop on either button. Require
+        // both, in order, even if the second link had focus at entry.
+        try await window.tab()
+        try await window.focus("chat-file-link-0")
+        try await window.focus("chat-file-link-1")
         window.sendEvent(try window.key("\r", code: 36))
-        try await Task.sleep(for: .milliseconds(80))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while previews.current == nil {
+            try #require(ContinuousClock.now < deadline, "Return did not open the focused link")
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(previews.current?.request.path == "/tmp/Private Folder/Board.html")
     }
 
