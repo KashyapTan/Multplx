@@ -1,6 +1,9 @@
 //! Controlled Codex app-server v2 requests, using synthetic profile data.
 use super::*;
 
+#[path = "elicitation/registrations.rs"]
+mod registrations;
+
 fn tool_turn() -> Peer {
     let mut c = existing();
     c.account = Some(binding(c.clone()));
@@ -553,6 +556,25 @@ fn pending_forms_leave_room_to_retire_the_call_without_blocking_another_server()
 }
 
 fn full_session(extra: Value, requirements: Value, resume: bool, role: &str) -> Peer {
+    full_session_with_disabled(extra, requirements, resume, role, json!([]))
+}
+
+fn full_thread_settings(disabled: Value) -> Value {
+    let mut opened = defaults("thread/start", true);
+    opened["activePermissionProfile"] = Value::Null;
+    opened["approvalPolicy"] = json!({"granular":{"mcp_elicitations":true,"request_permissions":false,"rules":false,"sandbox_approval":false,"skill_approval":false}});
+    opened["sandbox"] = json!({"type":"dangerFullAccess"});
+    opened["disabledPluginIds"] = disabled;
+    opened
+}
+
+fn full_session_with_disabled(
+    extra: Value,
+    requirements: Value,
+    resume: bool,
+    role: &str,
+    disabled: Value,
+) -> Peer {
     let c = Config {
         account: Some(binding(existing())),
         probe: false,
@@ -594,11 +616,7 @@ fn full_session(extra: Value, requirements: Value, resume: bool, role: &str) -> 
     } else {
         p.until("thread/start");
     }
-    let mut opened = defaults("thread/start", true);
-    opened["activePermissionProfile"] = Value::Null;
-    opened["approvalPolicy"] = json!({"granular":{"mcp_elicitations":true,"request_permissions":false,"rules":false,"sandbox_approval":false,"skill_approval":false}});
-    opened["sandbox"] = json!({"type":"dangerFullAccess"});
-    p.result(opened).unwrap();
+    p.result(full_thread_settings(disabled)).unwrap();
     if resume {
         p.until("account/read");
     }

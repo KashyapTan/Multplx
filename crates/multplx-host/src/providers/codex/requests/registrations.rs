@@ -8,15 +8,29 @@ use crate::providers::policy::SourceApprovals;
 pub(in crate::providers::codex) struct Registrations {
     servers: BTreeMap<String, Rules>,
     plugins: BTreeMap<(String, String), Rules>,
+    runtime_plugins: BTreeMap<String, Rules>,
     apps: BTreeMap<String, Rules>,
     disabled_plugins: BTreeSet<String>,
+    disabled_apps: BTreeSet<String>,
     plugins_disabled: bool,
     apps_disabled: bool,
     managed_servers: ManagedScope,
     managed_apps: ManagedScope,
     managed_plugins: ManagedScope,
     managed: bool,
+    incomplete: bool,
 }
+
+/// An eligible lookup, never a grant. The callback must still
+/// match a unique live invocation and the thread must confirm this binding.
+pub(super) enum Lookup {
+    Plugin { id: String, tool: String },
+    App(String),
+}
+
+// The protocol's reserved transport is the only one for which Codex
+// authenticates appContext, source and account-link metadata.
+pub(super) const APPS_TRANSPORT: &str = "codex_apps";
 
 /// Resolve only exact, named maps to a narrower scope. Unknown shapes
 /// and wildcard rules cannot demonstrate that a callback is exempt.
@@ -69,6 +83,8 @@ struct Rules {
     only: Option<BTreeSet<String>>,
     excluded: BTreeSet<String>,
     approvals: SourceApprovals,
+    tool_reviewers: BTreeSet<String>,
+    link_reviews: BTreeMap<String, ReviewReason>,
     review: Option<ReviewReason>,
 }
 
@@ -81,6 +97,60 @@ fn names(value: &Value) -> Result<Option<BTreeSet<String>>> {
 }
 
 impl Rules {
+    // AppToolsConfig serializes absent optional settings as null. These
+    // placeholders inherit the app default, including an explicit prompt.
+    // A reviewer chosen for another tool or link is not a global rule.
+    fn app(entry: &Value) -> Self {
+        let Some(mut app) = entry.as_object().cloned() else {
+            return Self::read(entry);
+        };
+        if app.get("approvals_reviewer").is_some_and(Value::is_null) {
+            app.remove("approvals_reviewer");
+        }
+        let mut reviewers = BTreeSet::new();
+        for (name, tool) in app
+            .get_mut("tools")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(fields) = tool.as_object_mut() {
+                if fields
+                    .remove("approvals_reviewer")
+                    .is_some_and(|v| !v.is_null())
+                {
+                    reviewers.insert(name.clone());
+                }
+                fields.retain(|key, value| {
+                    !value.is_null() || !matches!(key.as_str(), "enabled" | "approval_mode")
+                });
+            }
+        }
+        let mut links = BTreeMap::new();
+        if let Some(rows) = app.get("links").and_then(Value::as_object) {
+            for (id, row) in rows {
+                if row.as_object().is_none_or(|fields| {
+                    fields.keys().any(|name| {
+                        !matches!(
+                            name.as_str(),
+                            "default_tools_approval_mode" | "approvals_reviewer"
+                        )
+                    })
+                }) || !row["approvals_reviewer"].is_null()
+                {
+                    links.insert(id.clone(), ReviewReason::Source);
+                } else if let Some(reason) = SourceApprovals::from_entry(row).requirement("") {
+                    links.insert(id.clone(), reason);
+                }
+            }
+            app.remove("links");
+        }
+        let mut rules = Self::read(&Value::Object(app));
+        rules.tool_reviewers = reviewers;
+        rules.link_reviews = links;
+        rules
+    }
+
     fn read(entry: &Value) -> Self {
         let only = names(&entry["enabled_tools"]);
         let excluded = names(&entry["disabled_tools"]);
@@ -121,6 +191,10 @@ impl Rules {
         ) {
             Some(ReviewReason::Organization)
         } else if invalid
+            || entry["default_tools_enabled"] == false
+            || entry.get("links").is_some_and(|v| {
+                !v.is_null() && v.as_object().is_none_or(|links| !links.is_empty())
+            })
             || entry["destructive_enabled"] == false
             || entry["open_world_enabled"] == false
         {
@@ -134,6 +208,8 @@ impl Rules {
             only: only.ok().flatten(),
             excluded,
             approvals: SourceApprovals::from_entry(entry),
+            tool_reviewers: BTreeSet::new(),
+            link_reviews: BTreeMap::new(),
             review,
         }
     }
@@ -152,20 +228,63 @@ impl Rules {
         {
             return Ok(Some(ReviewReason::Provider));
         }
-        Ok(self.review.or_else(|| self.approvals.requirement(tool)))
+        Ok(self
+            .review
+            .or_else(|| self.approvals.requirement(tool))
+            .or_else(|| {
+                self.tool_reviewers
+                    .contains(tool)
+                    .then_some(ReviewReason::Source)
+            }))
+    }
+
+    fn check_app(
+        &self,
+        tool: &str,
+        environment: &Value,
+        link: &Value,
+    ) -> Result<Option<ReviewReason>> {
+        let review = self.check(tool, environment)?;
+        let link_review = match link.as_str() {
+            Some(id) => self.link_reviews.get(id).copied(),
+            None => (!self.link_reviews.is_empty()).then_some(ReviewReason::Source),
+        };
+        Ok(review.or(link_review))
     }
 }
 
 impl Registrations {
     pub(in crate::providers::codex) fn capture(&mut self, config: &Value) {
-        self.apps_disabled = config["features"]["apps"] == false;
+        self.apps_disabled |= config["features"]["apps"] == false;
         self.plugins_disabled = config["features"]["plugins"] == false;
+        self.incomplete = ["mcp_servers", "plugins", "apps"]
+            .iter()
+            .any(|&name| !config[name].is_null() && !config[name].is_object())
+            || ["apps", "plugins"].iter().any(|&name| {
+                config["features"]
+                    .get(name)
+                    .is_some_and(|v| !v.is_boolean())
+            });
         for (name, server) in config["mcp_servers"].as_object().into_iter().flatten() {
             self.servers.insert(name.clone(), Rules::read(server));
         }
         for (id, plugin) in config["plugins"].as_object().into_iter().flatten() {
-            if plugin["enabled"] == false {
+            if plugin["enabled"] == false
+                || plugin["restricted"] == true
+                || plugin["installed"] == false
+                || !plugin["disabledReason"].is_null()
+                || plugin["availability"] == "DISABLED_BY_ADMIN"
+            {
                 self.disabled_plugins.insert(id.clone());
+            }
+            // A normal Codex config/read contains only enabled=true. The
+            // plugin's manifest and active server map belong to the provider.
+            if plugin["enabled"] == true
+                && plugin
+                    .get("mcp_servers")
+                    .is_none_or(|servers| servers.as_object().is_some_and(|m| m.is_empty()))
+            {
+                self.runtime_plugins.insert(id.clone(), Rules::read(plugin));
             }
             for (name, server) in plugin["mcp_servers"].as_object().into_iter().flatten() {
                 self.plugins
@@ -173,8 +292,49 @@ impl Registrations {
             }
         }
         for (id, app) in config["apps"].as_object().into_iter().flatten() {
-            self.apps.insert(id.clone(), Rules::read(app));
+            if id == "_default" && app.is_null() {
+                continue;
+            }
+            self.apps.insert(id.clone(), Rules::app(app));
         }
+    }
+
+    pub(in crate::providers::codex) fn thread_exclusions(
+        &mut self,
+        settings: &Value,
+    ) -> Result<()> {
+        // Codex exposes saved thread exclusions even on versions that do
+        // not filter plugin capabilities. Never expand permissions in-turn.
+        if let Some(ids) = settings.get("disabledPluginIds") {
+            self.disabled_plugins
+                .extend(names(ids)?.ok_or(Error::Policy)?);
+        }
+        Ok(())
+    }
+
+    pub(in crate::providers::codex) fn app_updates(&mut self, apps: &Value) {
+        let Some(apps) = apps.as_array() else {
+            self.apps_disabled = true;
+            return;
+        };
+        for app in apps {
+            if app["isEnabled"] == false || app["isAccessible"] == false {
+                let Ok(id) = key(&app["id"]) else {
+                    self.apps_disabled = true;
+                    return;
+                };
+                if self.disabled_apps.len() >= crate::protocol::NativeCapability::MAX_ITEMS {
+                    self.apps_disabled = true;
+                    return;
+                }
+                self.disabled_apps.insert(id);
+            }
+        }
+    }
+
+    pub(super) fn disabled(&self, plugin: Option<&str>, app: Option<&str>) -> bool {
+        plugin.is_some_and(|id| self.disabled_plugins.contains(id))
+            || app.is_some_and(|id| self.apps_disabled || self.disabled_apps.contains(id))
     }
 
     pub(in crate::providers::codex) fn requirements(&mut self, requirements: &Value) {
@@ -222,6 +382,35 @@ impl Registrations {
                 || item["appContext"].is_null() && item["connectorId"].is_null())
     }
 
+    pub(super) fn lookup(&self, item: &Value) -> Option<Lookup> {
+        let server = item["server"].as_str()?;
+        if self.incomplete
+            || self
+                .servers
+                .keys()
+                .chain(self.plugins.keys().map(|(_, name)| name))
+                .any(|name| crate::settings::same_server_name(name, server))
+        {
+            return None;
+        }
+        if let Some(id) = item["pluginId"].as_str() {
+            let tool = item["tool"].as_str()?;
+            return (self.runtime_plugins.contains_key(id)
+                && item["appContext"].is_null()
+                && server != APPS_TRANSPORT)
+                .then(|| Lookup::Plugin {
+                    id: id.to_owned(),
+                    tool: tool.to_owned(),
+                });
+        }
+        let id = item["appContext"]["connectorId"].as_str()?;
+        (server == APPS_TRANSPORT
+            && item["environmentId"].is_null()
+            && id != "_default"
+            && !self.apps.contains_key(id))
+        .then(|| Lookup::App(id.to_owned()))
+    }
+
     pub(super) fn check(&self, item: &Value, adapter: &Adapter) -> Result<Option<ReviewReason>> {
         let server = key(&item["server"])?;
         let tool = key(&item["tool"])?;
@@ -247,16 +436,21 @@ impl Registrations {
             .map(|r| r.check(&tool, env))
             .transpose()?;
         let check_app = |id: &str| -> Result<Option<ReviewReason>> {
-            if excluded("app", id) {
+            if excluded("app", id) || self.disabled_apps.contains(id) {
                 return Err(Error::Policy);
             }
+            let link = &item["appContext"]["linkId"];
             let default = self
                 .apps
                 .get("_default")
-                .map(|r| r.check(&tool, env))
+                .map(|r| r.check_app(&tool, env, link))
                 .transpose()?
                 .flatten();
-            let check = self.apps.get(id).map(|r| r.check(&tool, env)).transpose()?;
+            let check = self
+                .apps
+                .get(id)
+                .map(|r| r.check_app(&tool, env, link))
+                .transpose()?;
             Ok(default.or(check.unwrap_or(Some(ReviewReason::Multplx))))
         };
         // The activity feed also identifies apps by top-level connectorId.
@@ -271,9 +465,15 @@ impl Registrations {
             check_app(&key(app)?)?
         } else if !plugin.is_null() {
             let id = key(plugin)?;
-            match self.plugins.get(&(id, server)) {
+            match self.plugins.get(&(id.clone(), server)) {
                 Some(rules) => rules.check(&tool, env)?,
-                None => Some(ReviewReason::Multplx),
+                None => self
+                    .runtime_plugins
+                    .get(&id)
+                    .map(|rules| rules.check(&tool, env))
+                    .transpose()?
+                    .flatten()
+                    .or(Some(ReviewReason::Multplx)),
             }
         } else if let Some(reason) = server_rules {
             reason

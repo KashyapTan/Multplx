@@ -96,6 +96,8 @@ enum Rpc {
     NativeSkills,
     Skills,
     Mcp,
+    NativeServer,
+    NativeApps,
     NewThread,
     Inventory,
     Read,
@@ -124,13 +126,13 @@ impl Rpc {
             Self::Quota => "account/rateLimits/read",
             Self::TokenUsage => "account/usage/read",
             Self::Apps => "app/list",
-            Self::Installed => "app/installed",
+            Self::Installed | Self::NativeApps => "app/installed",
             Self::Plugins => "plugin/list",
             Self::InstalledPlugins => "plugin/installed",
             Self::Servers => "mcpServerStatus/list",
             Self::NativeSkills => "skills/list",
             Self::Skills => "skills/list",
-            Self::Mcp => "mcpServerStatus/list",
+            Self::Mcp | Self::NativeServer => "mcpServerStatus/list",
             Self::NewThread => "thread/start",
             Self::Inventory => "thread/loaded/list",
             Self::Read => "thread/read",
@@ -257,7 +259,9 @@ impl AdapterProtocol for Adapter {
     }
 
     fn active_tick(&mut self, now: std::time::Instant) -> Outputs {
-        Ok(self.expire_sample(now).into_iter().collect())
+        let mut out = self.expire_verifications(now);
+        out.extend(self.expire_sample(now));
+        Ok(out)
     }
 
     fn can_steer(&self) -> bool {
@@ -520,7 +524,7 @@ impl Adapter {
         if rpc == Rpc::Compact {
             return self.compact_reply(&frame);
         }
-        if rpc == Rpc::Mcp {
+        if matches!(rpc, Rpc::Mcp | Rpc::NativeServer | Rpc::NativeApps) {
             if frame.get("params").is_some()
                 || frame.get("error").is_some() == frame.get("result").is_some()
             {
@@ -544,7 +548,13 @@ impl Adapter {
                     } else {
                         "unavailable"
                     };
+                if rpc != Rpc::Mcp {
+                    return self.verification_reply(id, Err(reason));
+                }
                 return self.mcp_status(id, Err(reason));
+            }
+            if rpc != Rpc::Mcp {
+                return self.verification_reply(id, Ok(&frame["result"]));
             }
             return self.mcp_status(id, Ok(&frame["result"]));
         }

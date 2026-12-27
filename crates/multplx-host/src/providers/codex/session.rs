@@ -279,9 +279,10 @@ impl Adapter {
         Ok(())
     }
 
-    fn verify(&self, v: &Value) -> Result<()> {
+    fn verify(&mut self, v: &Value) -> Result<()> {
         self.context(&v["thread"], "idle")?;
         self.settings(v, "sandbox")?;
+        self.registrations.thread_exclusions(v)?;
         if v["runtimeWorkspaceRoots"] != json!([self.config.cwd]) {
             return Err(Error::Policy);
         }

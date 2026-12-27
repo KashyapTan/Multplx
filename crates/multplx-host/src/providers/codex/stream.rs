@@ -286,7 +286,11 @@ impl Adapter {
             }
             "model/rerouted" => return Err(Error::Model),
             "thread/started" => self.context(&p["thread"], "idle")?,
-            "thread/settings/updated" => self.settings(&p["threadSettings"], "sandboxPolicy")?,
+            "thread/settings/updated" => {
+                self.settings(&p["threadSettings"], "sandboxPolicy")?;
+                self.registrations.thread_exclusions(&p["threadSettings"])?;
+                return self.revoke_mcp(method, p);
+            }
             "thread/status/changed" => match text(&p["status"]["type"])? {
                 "idle" => {}
                 "active" if running || self.phase == Phase::Starting => {}
@@ -299,6 +303,13 @@ impl Adapter {
             | "thread/deleted"
             | "thread/reverted" => return Err(Error::Uncertain),
             "serverRequest/resolved" => return self.resolved(p),
+            "mcpServer/startupStatus/updated" | "thread/environment/disconnected" if running => {
+                return self.revoke_mcp(method, p);
+            }
+            "app/list/updated" if !self.config.discovery => {
+                self.registrations.app_updates(&p["data"]);
+                return self.revoke_mcp(method, p);
+            }
             "turn/started" | "turn/completed" => {
                 if p["threadId"] != self.session {
                     return Err(Error::Stale);
@@ -361,6 +372,21 @@ impl Adapter {
             }
             "item/started" | "item/completed" => {
                 return self.item(&p["item"], method == "item/started");
+            }
+            "item/mcpToolCall/progress" => {
+                if let Some(call) = p["itemId"]
+                    .as_str()
+                    .and_then(|id| self.mcp_sources.get_mut(id))
+                {
+                    call.progress();
+                } else {
+                    // Older peers can report unscoped progress. Keep the
+                    // update but no longer assume any call is pre-execution.
+                    for call in self.mcp_sources.values_mut() {
+                        call.progress();
+                    }
+                }
+                Event::Progress("Running a tool".into())
             }
             "item/fileChange/patchUpdated" => {
                 let item = key(&p["itemId"])?;
