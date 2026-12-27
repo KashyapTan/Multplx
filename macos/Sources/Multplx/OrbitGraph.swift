@@ -225,14 +225,29 @@ struct OrbitFinder: View {
     let model: GraphModel
     @Binding var presented: Bool
     let open: (GraphNode) -> Void
+    @Environment(Workspace.self) private var workspace: Workspace?
+    @State private var search = WorkspaceSearch()
+    @State private var everything = false
     @State private var query = ""
+
+    private struct Lookup: Equatable {
+        let phrase: String
+        let target: NativeTarget?
+    }
+
+    private var phrase: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var lookup: Lookup? {
+        guard everything else { return nil }
+        return Lookup(phrase: phrase, target: workspace?.host.snapshot?.main?.target)
+    }
+
     @State private var showPrevious = false
     @FocusState private var focused: Bool
     @State private var selectedID: String?
     @State private var hoveredID: String?
 
     var body: some View {
-        let matches = OrbitFilters.matches(model, query: query)
+        let matches = everything ? [] : OrbitFilters.matches(model, query: query)
         let browsing = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let current = browsing ? matches.filter { !$0.isHistorical && !$0.graphHidden } : matches
         let hidden = browsing ? matches.filter(\.graphHidden) : []
@@ -240,8 +255,22 @@ struct OrbitFinder: View {
         let visible = current + hidden + (showPrevious ? previous : [])
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Search agents").font(.astra(.title3, weight: .medium)).accessibilityAddTraits(.isHeader)
+                Text("Search").font(.astra(.title3, weight: .medium)).accessibilityAddTraits(.isHeader)
                 Spacer()
+                HStack(spacing: 1) {
+                    AstraSegment(title: "Agents", selected: !everything) { switchScope(false) }
+                        .accessibilityIdentifier("orbit-search-agents")
+                        .keyboardShortcut("1", modifiers: [.command, .option])
+                        .help("Search agents (⌥⌘1)")
+                    AstraSegment(title: "Everything", selected: everything) { switchScope(true) }
+                        .accessibilityIdentifier("orbit-search-everything")
+                        .keyboardShortcut("2", modifiers: [.command, .option])
+                        .help("Search all sessions (⌥⌘2)")
+                }
+                .padding(3).astraCard(radius: 11)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Search scope")
+                .disabled(search.opening)
                 WorkspaceToolbarButton(symbol: "x", label: "Close search") { presented = false }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("orbit-agent-search-close")
@@ -251,40 +280,51 @@ struct OrbitFinder: View {
             searchField(visible)
             ScrollViewReader { proxy in
                 AstraScrollView {
-                    resultRows(count: visible.count) {
-                        if matches.isEmpty {
-                            Text("No matching agents").foregroundStyle(AstraStyle.muted)
-                                .frame(maxWidth: .infinity).padding(.top, 30)
-                        }
-                        ForEach(current) { node in row(node) }
-                        if !hidden.isEmpty {
-                            AstraLabel("Hidden from graph · \(hidden.count)", icon: "eye-off")
-                                .font(.astra(.subheadline, weight: .medium)).foregroundStyle(AstraStyle.muted)
-                                .accessibilityAddTraits(.isHeader).padding(8)
-                            ForEach(hidden) { node in row(node) }
-                        }
-                        if !previous.isEmpty {
-                            Button {
+                    if everything {
+                        WorkspaceSearchResults(search: search, selectedID: selectedID, choose: choose,
+                            retry: {
                                 selectedID = nil
-                                showPrevious.toggle()
-                            } label: {
-                                AstraLabel("Previous agents · \(previous.count)", icon: showPrevious ? "chevron-down" : "chevron-right")
+                                Task { await search.find(phrase, host: workspace?.host, debounce: false) }
+                            }, loadMore: { more() })
+                    } else {
+                        WorkspaceFinderRows(count: visible.count) {
+                            if matches.isEmpty {
+                                Text("No matching agents").foregroundStyle(AstraStyle.muted)
+                                    .frame(maxWidth: .infinity).padding(.top, 30)
+                            }
+                            ForEach(current) { node in row(node) }
+                            if !hidden.isEmpty {
+                                AstraLabel("Hidden from graph · \(hidden.count)", icon: "eye-off")
                                     .font(.astra(.subheadline, weight: .medium)).foregroundStyle(AstraStyle.muted)
-                                    .padding(.horizontal, 8)
-                                    .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
-                                    .contentShape(Rectangle())
+                                    .accessibilityAddTraits(.isHeader).padding(8)
+                                ForEach(hidden) { node in row(node) }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("orbit-previous-agents")
-                            .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
-                            if showPrevious {
-                                ForEach(previous) { node in row(node) }
+                            if !previous.isEmpty {
+                                Button {
+                                    selectedID = nil
+                                    showPrevious.toggle()
+                                } label: {
+                                    AstraLabel("Previous agents · \(previous.count)", icon: showPrevious ? "chevron-down" : "chevron-right")
+                                        .font(.astra(.subheadline, weight: .medium)).foregroundStyle(AstraStyle.muted)
+                                        .padding(.horizontal, 8)
+                                        .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("orbit-previous-agents")
+                                .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
+                                if showPrevious {
+                                    ForEach(previous) { node in row(node) }
+                                }
                             }
-                        }
-                    }.padding(.horizontal, 12).padding(.bottom, 10)
+                        }.padding(.horizontal, 12).padding(.bottom, 10)
+                    }
                 }
                 .onChange(of: selectedID) {
                     if let selectedID { proxy.scrollTo(selectedID) }
+                }
+                .onChange(of: search.rows.first?.id) { _, id in
+                    if everything, let id { proxy.scrollTo(id, anchor: .top) }
                 }
                 .onChange(of: query) {
                     selectedID = nil
@@ -292,18 +332,32 @@ struct OrbitFinder: View {
                 }
             }
         }
-        .frame(maxHeight: panelHeight)
+        .frame(maxHeight: everything ? 486 : panelHeight)
+        .task(id: lookup) {
+            guard !search.opening else { return }
+            await search.find(everything ? phrase : "", host: workspace?.host)
+        }
     }
 
-    // SwiftUI can leave a reused lazy row out of the Mac accessibility
-    // tree when a search reduces the list to one result. Keep the field
-    // outside this switch so crossing the threshold never resets its focus.
-    @ViewBuilder private func resultRows<Content: View>(count: Int,
-                                                        @ViewBuilder content: () -> Content) -> some View {
-        if count > 100 {
-            LazyVStack(alignment: .leading, spacing: 4, content: content)
-        } else {
-            VStack(alignment: .leading, spacing: 4, content: content)
+    private func switchScope(_ all: Bool) {
+        selectedID = nil
+        everything = all
+        focused = true
+    }
+
+    private func choose(_ hit: WorkspaceSearchHit) {
+        guard let workspace, everything, search.query == phrase else { return }
+        Task { await search.open(hit, in: workspace) }
+    }
+
+    private func more(movingFrom id: String? = nil) {
+        guard let workspace, everything, search.query == phrase else { return }
+        Task {
+            await search.next(workspace.host)
+            if let id, selectedID == id, everything, let index = search.rows.firstIndex(where: { $0.id == id }),
+               index + 1 < search.rows.count {
+                selectedID = search.rows[index + 1].id
+            }
         }
     }
 
@@ -320,13 +374,17 @@ struct OrbitFinder: View {
     private func searchField(_ visible: [GraphNode]) -> some View {
         HStack(spacing: 8) {
             AstraIcon("search").foregroundStyle(AstraStyle.muted)
-            TextField("Search by agent or task", text: $query)
+            TextField(everything ? "Search all sessions" : "Search by agent or task", text: $query)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .accessibilityIdentifier("orbit-agent-search")
-                .background(WorkspaceSearchFocus().allowsHitTesting(false))
+                // AppKit can resign the field when a segment is activated.
+                // Reacquire only on an explicit scope change, never on typing.
+                .background(WorkspaceSearchFocus().id(everything).allowsHitTesting(false))
                 .onSubmit {
-                    if let node = Self.result(in: visible, selected: selectedID) { choose(node) }
+                    if everything {
+                        if let hit = Self.result(in: search.rows, selected: selectedID) { choose(hit) }
+                    } else if let node = Self.result(in: visible, selected: selectedID) { choose(node) }
                 }
                 .onKeyPress(.downArrow) { step(1, in: visible); return .handled }
                 .onKeyPress(.upArrow) { step(-1, in: visible); return .handled }
@@ -334,6 +392,7 @@ struct OrbitFinder: View {
                 AstraIconButton("Clear search", icon: "x") { query = ""; focused = true }
             }
         }
+        .disabled(search.opening)
         .padding(.horizontal, 10).frame(minHeight: 36)
         .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 7))
         .overlay {
@@ -345,15 +404,20 @@ struct OrbitFinder: View {
 
     // A refresh may retire the selected result while Return is in flight.
     // Only an unselected search may fall back to the first match.
-    static func result(in visible: [GraphNode], selected: String?) -> GraphNode? {
+    static func result<Row: Identifiable>(in visible: [Row], selected: String?) -> Row? where Row.ID == String {
         guard let selected else { return visible.first }
         return visible.first { $0.id == selected }
     }
 
     private func step(_ delta: Int, in visible: [GraphNode]) {
-        guard !visible.isEmpty else { return }
-        let index = visible.firstIndex { $0.id == selectedID } ?? (delta > 0 ? -1 : visible.count)
-        selectedID = visible[min(max(0, index + delta), visible.count - 1)].id
+        let ids = everything ? search.rows.map(\.id) : visible.map(\.id)
+        guard !ids.isEmpty else { return }
+        if everything, delta > 0, let selectedID, selectedID == ids.last, search.more != nil {
+            more(movingFrom: selectedID)
+            return
+        }
+        let index = selectedID.flatMap(ids.firstIndex(of:)) ?? (delta > 0 ? -1 : ids.count)
+        selectedID = ids[min(max(0, index + delta), ids.count - 1)]
     }
 
     private func choose(_ node: GraphNode) {

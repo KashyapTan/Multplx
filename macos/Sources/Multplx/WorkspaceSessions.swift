@@ -166,7 +166,9 @@ extension Workspace {
         selected = nil
         filter = TaskFilter()
         history = false
-        findingAgent = false
+        // A search selection owns the transition through the receipt and
+        // a second, scoped read of the exact source in the arriving graph.
+        if current == nil || current != searchDestination { findingAgent = false }
         navigationProblem = nil
         recenter()
         switch sheet {

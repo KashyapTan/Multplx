@@ -11,6 +11,8 @@ struct AgentWorkspace: View {
     let close: () -> Void
     @Binding var tab: AgentWorkspaceTab
     let resumeVisit: ResumePointsVisit?
+    var searchDetail: WorkspaceSearchDetail? = nil
+    @State private var dismissedSearchDetail = false
 
     @Environment(NativeHostStore.self) private var host
     @EnvironmentObject private var controller: ChatController
@@ -65,7 +67,10 @@ struct AgentWorkspace: View {
             } else if !writable {
                 notice("Read only. Check the assignment and workspace connection to make changes.")
             }
-            if tab == .transcript {
+            if let searchDetail, !dismissedSearchDetail, tab == searchDetail.tab, current,
+               searchDetail.target.belongsToAssignment(scope.target) {
+                WorkspaceSearchSource(detail: searchDetail) { dismissedSearchDetail = true }
+            } else if tab == .transcript {
                 transcript
             } else {
                 AstraScrollView(gutter: .reserved) {

@@ -7,6 +7,7 @@ import Observation
     let id = UUID()
     let node: GraphNode
     @ObservationIgnored var resumeVisit: ResumePointsVisit?
+    var searchDetail: WorkspaceSearchDetail?
     var workspaceTab = AgentWorkspaceTab.transcript
     var answers: [GraphQuestionIdentity: String] = [:]
     var hasDraft: Bool { answers.values.contains { !$0.isEmpty } }
@@ -62,11 +63,6 @@ extension NativeAgent {
         guard candidates.count == 1, let answer = candidates.first,
               answer.id.utf8.elementsEqual(messageID.utf8), answer.role == "assistant", answer.status == "completed",
               !answer.text.isEmpty || !answer.attachments.isEmpty else { return false }
-        let rows = transcript.filter { $0.id == messageID }
-        guard rows.count == 1, let row = rows.first, row.role == .assistant else { return false }
-        // An activity group can own a different scroll ID than its answer.
-        // Ambiguous anchors must not send the user to a different message.
-        let anchor = ChatMessageGroup(first: row).id
-        return transcript.lazy.filter { ChatMessageGroup(first: $0).id == anchor }.prefix(2).count == 1
+        return transcript.hasUniqueAnchor(messageID, role: .assistant)
     }
 }

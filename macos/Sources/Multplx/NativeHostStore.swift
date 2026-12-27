@@ -533,7 +533,7 @@ import HostBridge
         case "read_session_pull_requests": "settings"
         case "read_dependencies": "dependencies"
         case "read_decisions": "decisions"
-        case "read_workspace_sessions": "settings"
+        case "read_workspace_sessions", "search_workspace": "settings"
         default: nil
         }
         let reading = readType != nil

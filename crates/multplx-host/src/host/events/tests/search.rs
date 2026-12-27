@@ -112,6 +112,13 @@ fn public_sources_include_archived_children_and_original_decisions_without_expos
     let detail = lookup(&mut host, &search(&main, "laUNch", select(decision)));
     assert_eq!(detail["selected"]["text"], "Launch the blue one");
     assert_eq!(detail["selected"]["target"], json!(child));
+    assert_eq!(detail["selected"]["related_text"], "Which launch?");
+    let question = rows.iter().find(|r| r["kind"] == "question").unwrap();
+    let original_question = lookup(&mut host, &search(&main, "laUNch", select(question)));
+    assert_eq!(
+        original_question["selected"]["related_text"],
+        "Launch the blue one"
+    );
     for (query, kind) in [
         ("researcher", "agent"),
         ("Check researcher", "task"),
@@ -249,4 +256,89 @@ fn no_empty_search_or_unscoped_invocation_and_bounded_discovery_even_on_a_miss()
     );
     host.store.commit(state).unwrap();
     assert!(host.handle(&next).is_err());
+}
+
+#[test]
+fn frozen_approvals_and_results_do_not_read_forms_or_mark_history() {
+    let (_tmp, mut host, main, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    let request = crate::application::Request::untrusted(json!({
+        "action":"invoke", "operation":"hide_from_graph",
+        "arguments":{"conversation_id":child.conversation_id}
+    }))
+    .unwrap();
+    host.agent_application(&mut state, &main, "hide", &request)
+        .unwrap();
+    for (id, choice) in [
+        ("one", Some(PermissionChoice::Once)),
+        ("all", Some(PermissionChoice::Session)),
+        ("none", Some(PermissionChoice::Denied)),
+        ("pending", None),
+    ] {
+        state
+            .history
+            .permission(&child, id, "Unsearchable protected form", None)
+            .unwrap();
+        if let Some(choice) = choice {
+            state.history.record_choice(&child, id, choice).unwrap();
+        }
+    }
+    complete(&mut state, &child);
+    host.store.commit(state).unwrap();
+    let original = all(&mut host, &main);
+    let result = lookup(&mut host, &search(&main, "Ready for review", json!({})));
+    let row = &result["rows"][0];
+    assert_eq!(row["kind"], "result");
+    assert_eq!(row["source_id"], find(&original, "result").id);
+    let opened = lookup(&mut host, &search(&main, "Ready for review", select(row)));
+    assert!(opened["selected"]["related_text"].is_null());
+    let application = lookup(&mut host, &search(&main, "pending", json!({})));
+    assert_eq!(application["rows"][0]["kind"], "application");
+    for phrase in [
+        "approved tool once",
+        "approved tool for this session",
+        "denied request",
+        "permission requested",
+    ] {
+        let approval = lookup(&mut host, &search(&main, phrase, json!({})));
+        assert_eq!(approval["rows"][0]["kind"], "permission");
+        assert!(!approval.to_string().contains("Unsearchable"));
+    }
+    assert_eq!(
+        lookup(&mut host, &search(&main, "Unsearchable", json!({})))["rows"],
+        json!([])
+    );
+    assert_eq!(all(&mut host, &main), original);
+}
+
+#[test]
+fn unsafe_metadata_stays_private_and_an_ambiguous_message_never_becomes_a_destination() {
+    let (_tmp, mut host, main, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    state.chat(&main).unwrap().agent.messages = vec![message(
+        "title",
+        "user",
+        &format!("Internal {} token=concealed", "x".repeat(90)),
+    )];
+    let agent = &mut state.chat(&child).unwrap().agent;
+    agent.name = "Authorization: concealed".into();
+    agent.messages = vec![
+        message("repeat", "assistant", "Public snippet"),
+        message("repeat", "user", "Another row"),
+        message("bad id", "user", "Public but unaddressable"),
+    ];
+    host.store.commit(state).unwrap();
+    let page = lookup(&mut host, &search(&main, "Public", json!({})));
+    assert_eq!(page["partial"], true);
+    assert_eq!(page["rows"][0]["agent_name"], "Agent");
+    assert_eq!(page["rows"][0]["session_title"], "Session");
+    assert!(!page.to_string().contains("concealed"));
+    assert!(
+        host.handle(&search(&main, "Public", select(&page["rows"][0])))
+            .is_err()
+    );
+    assert_eq!(
+        lookup(&mut host, &search(&main, "Internal", json!({})))["rows"],
+        json!([])
+    );
 }

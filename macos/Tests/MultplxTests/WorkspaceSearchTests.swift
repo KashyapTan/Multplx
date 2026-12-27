@@ -1,0 +1,298 @@
+import AppKit
+import SwiftUI
+import Testing
+import HostBridge
+@testable import Multplx
+
+/// Only the transport is synthetic. Real projection, paging, session selection,
+/// draft storage, transcript grouping and search views must agree on the source.
+private actor SearchPeer: NativeHostTransport {
+    private struct Request: Decodable {
+        struct Pin: Decodable { let id, conversation_id, source_id: String }
+        let op: String
+        let query, before, expected_workspace_session_id, workspace_session_id: String?
+        let target: NativeTarget?
+        let selected: Pin?
+    }
+    private struct Response<Value: Encodable>: Encodable {
+        let v = 1
+        let id, type: String
+        var snapshot: NativeHostSnapshot?
+        var value: Value?
+        var cursor: UInt64?
+        var status, message: String?
+    }
+
+    static let recent = NativeWorkspaceSession(id: "recent", title: "Dashboard refresh", updatedAtMs: 7,
+                                               activeCount: 0, pendingCount: 0)
+    static let old = NativeWorkspaceSession(id: "main", title: "Prepare the autumn release", updatedAtMs: 6,
+                                            activeCount: 0, pendingCount: 0)
+    static let hits: [WorkspaceSearchHit] = [
+        .init(id: "first", sessionID: "main", conversationID: "Writer", sourceID: "answer",
+              kind: "message", speaker: "Writer", agentName: "Writer", sessionTitle: old.title,
+              projectName: "Field notes", timestampMs: 1_797_278_460_000,
+              prefix: "I updated the ", matched: "release", suffix: " notes and checked all the links."),
+        .init(id: "second", sessionID: "main", conversationID: "Writer", sourceID: "decided",
+              kind: "decision", speaker: "You", agentName: "Writer", sessionTitle: old.title,
+              projectName: "Field notes", timestampMs: 1_797_276_460_000,
+              prefix: "Keep the first ", matched: "release", suffix: " private until Monday."),
+        .init(id: "third", sessionID: "main", conversationID: "main", sourceID: "original",
+              kind: "message", speaker: "You", agentName: "Orchestrator", sessionTitle: old.title,
+              projectName: nil, timestampMs: 1_797_274_460_000,
+              prefix: "Prepare the autumn ", matched: "release", suffix: ""),
+        .init(id: "fourth", sessionID: "main", conversationID: "Writer", sourceID: "task",
+              kind: "task", speaker: "Writer", agentName: "Writer", sessionTitle: old.title,
+              projectName: "Field notes", timestampMs: 1_797_271_460_000,
+              prefix: "Check the ", matched: "release", suffix: " checklist.")
+    ]
+    enum Condition { case current, clipped, wrongOwner, stale, duplicate, paged, repeating }
+    private let condition: Condition
+    private(set) var operations = [String]()
+    private var state: NativeHostSnapshot
+
+    init(_ condition: Condition) {
+        self.condition = condition
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "recent",
+                                  taskID: "main", attemptID: "new", generation: 1, revision: 1,
+                                  executionID: "exec", sessionID: nil, turnID: nil)
+        let main = NativeAgent(target: target, name: "Orchestrator", role: "orchestrator",
+                               provider: "codex", state: "idle")
+        var snapshot = ChatFixture.projection([main])
+        snapshot.workspaceSessionID = Self.recent.id
+        snapshot.workspaceSessions = [Self.recent]
+        snapshot.workspaceSessionsBefore = "older"
+        snapshot.workspaceBackgroundActiveCount = 0
+        snapshot.workspaceBackgroundPendingCount = 0
+        state = snapshot
+    }
+
+    private func original() -> NativeHostSnapshot {
+        var root = ChatFixture.agent(state: "idle", turn: nil)
+        root.messages = [.init(id: "original", role: "user", text: Self.old.title, status: "completed")]
+        var agent = ChatFixture.agent("Writer", state: "completed", turn: nil)
+        agent.parentID = root.id
+        agent.archived = true
+        agent.graphHidden = true
+        agent.historyTruncated = condition == .clipped
+        let answer = NativeMessage(id: "answer", role: "assistant", text: Self.hits[0].snippet, status: "completed")
+        if !agent.historyTruncated {
+            agent.messages = [.init(id: "work", role: "system", text: "Activity", status: "completed"), answer]
+        }
+        if condition == .duplicate { agent.messages.append(answer) }
+        agent.messages.append(.init(id: "latest", role: "assistant", text: "Later message", status: "completed"))
+        var snapshot = ChatFixture.projection([root, agent], cursor: 3)
+        snapshot.workspaceSessionID = Self.old.id
+        snapshot.workspaceSessions = [Self.old, Self.recent]
+        return snapshot
+    }
+
+    func exchange(_ data: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        let input = try JSONDecoder().decode(Request.self, from: data)
+        let encoder = JSONEncoder()
+        operations.append(input.op)
+        if ["hello", "snapshot"].contains(input.op) {
+            return try encoder.encode(Response<Int>(id: id, type: "snapshot", snapshot: state))
+        }
+        guard input.target == state.main?.target else { throw NativeHostError.stale }
+        switch input.op {
+        case "search_workspace":
+            guard input.query == "release" else { throw NativeHostError.invalidFrame }
+            var detail: WorkspaceSearchDetail?
+            var hits = Self.hits
+            var next: String?
+            if let pin = input.selected {
+                let hit = try #require(hits.first { $0.id == pin.id && $0.sourceID == pin.source_id })
+                let agent = try #require(state.agents.first { $0.id == pin.conversation_id })
+                detail = WorkspaceSearchDetail(hit: condition == .stale ? Self.hits[1] : hit,
+                                               target: agent.target, text: hit.snippet, truncated: false)
+                hits = []
+            } else if condition == .paged || condition == .repeating {
+                if input.before == nil || condition == .repeating { hits = []; next = "scan" }
+            }
+            let page = WorkspaceSearchPage(ownerID: condition == .wrongOwner ? "other" : state.ownerID,
+                                           homeID: state.homeID, workspaceSessionID: state.workspaceSessionID ?? "",
+                                           cursor: state.cursor, rows: hits, nextBefore: next,
+                                           partial: condition == .paged, selected: detail)
+            return try encoder.encode(Response(id: id, type: "settings", value: page))
+        case "read_workspace_sessions":
+            try #require(input.before == "older")
+            let page = WorkspaceSessionPages.Page(ownerID: state.ownerID, workspaceSessionID: Self.recent.id,
+                                                  cursor: state.cursor, workspaceSessions: [Self.old], workspaceSessionsBefore: nil)
+            return try encoder.encode(Response(id: id, type: "settings", value: page))
+        case "select_workspace_session":
+            try #require(input.workspace_session_id == Self.old.id)
+            try #require(input.expected_workspace_session_id == Self.recent.id)
+            state = original()
+            return try encoder.encode(Response<Int>(id: id, type: "receipt", cursor: state.cursor,
+                                                     status: "saved", message: Self.old.id))
+        default:
+            Issue.record("Unexpected operation \(input.op)")
+            throw NativeHostError.invalidFrame
+        }
+    }
+}
+
+@MainActor @Suite(.serialized) struct WorkspaceSearchTests {
+    private func withWorkspace(_ condition: SearchPeer.Condition = .current,
+                               run: (Workspace, SearchPeer) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = SearchPeer(condition)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let suite = "Search." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        await workspace.store.refresh()
+        try #require(workspace.displayedSessionID == "recent")
+        workspace.findingAgent = true
+        try await run(workspace, peer)
+    }
+
+    @Test func lookupIsLocalReadOnlyAndNeverSearchesAnEmptyString() async throws {
+        let operation = HostOperation("search_workspace", ordinary: 12)
+        #expect(operation.readOnly)
+        #expect(HostDiagnostic.operationName(operation) == operation.name)
+        try await withWorkspace(.paged) { workspace, peer in
+            let search = WorkspaceSearch()
+            await search.find(" \n", host: workspace.host)
+            #expect(search.rows.isEmpty && search.problem == nil)
+            await search.find(String(repeating: "é", count: 129), host: workspace.host)
+            #expect(search.problem != nil)
+            let cancelled = Task { await search.find("discard", host: workspace.host) }
+            for _ in 0..<100 where search.query != "discard" { await Task.yield() }
+            try #require(search.query == "discard")
+            await search.find(" release ", host: workspace.host, debounce: false)
+            await cancelled.value
+            #expect(search.query == "release")
+            #expect(!search.loading && search.partial && search.more == nil)
+            #expect(search.rows == SearchPeer.hits)
+            #expect(await peer.operations == ["hello", "search_workspace", "search_workspace"])
+            #expect(OrbitFinder.result(in: search.rows, selected: nil) == SearchPeer.hits.first)
+            #expect(OrbitFinder.result(in: search.rows, selected: "removed") == nil)
+            #expect(OrbitFinder.result(in: search.rows, selected: "second") == SearchPeer.hits[1])
+        }
+    }
+
+    @Test func switchesThroughPagedHistoryWithoutReplayingOrLosingDrafts() async throws {
+        try await withWorkspace { workspace, peer in
+            let source = try #require(workspace.chat.main?.target)
+            workspace.chat.drafts.drafts(for: source).draft.text = "Still editing"
+            let search = WorkspaceSearch()
+            await search.find("release", host: workspace.host, debounce: false)
+            await search.open(SearchPeer.hits[0], in: workspace)
+            let selection = try #require(workspace.sheet?.agent)
+            let writer = try #require(selection.node.hostAgent)
+            #expect(writer.id == "Writer" && writer.archived && writer.graphHidden)
+            #expect(!workspace.findingAgent && workspace.displayedSessionID == "main")
+            #expect(selection.workspaceTab == .transcript && selection.searchDetail == nil)
+            let visit = try #require(selection.visit(in: workspace, agent: writer))
+            #expect(visit.message == "answer")
+            let rows = workspace.chat.transcript(for: writer)
+            let target = try #require(rows.first { $0.id == "answer" })
+            #expect(visit.scrollID(for: rows) == ChatMessageGroup(first: target).id)
+            #expect(visit.scrollID(for: rows) == nil)
+            #expect(await peer.operations == ["hello", "search_workspace", "read_workspace_sessions",
+                                             "select_workspace_session", "snapshot", "search_workspace"])
+            #expect(workspace.chat.drafts.drafts(for: source).draft.text == "Still editing")
+        }
+    }
+
+    @Test func failedDraftSaveBlocksSelectionBeforeAnySessionWrite() async throws {
+        try await withWorkspace { workspace, peer in
+            let source = try #require(workspace.chat.main?.target)
+            let draft = workspace.chat.drafts.drafts(for: source).draft
+            draft.text = "Unsent note"
+            ChatDrafts.flushPendingWrites()
+            let root = workspace.host.home.deletingLastPathComponent()
+            let file = try ChatDraftKey(source).file(in: root.appending(path: "Drafts"))
+            try FileManager.default.moveItem(at: file, to: root.appending(path: "previous"))
+            let search = WorkspaceSearch()
+            await search.find("release", host: workspace.host, debounce: false)
+            await search.open(SearchPeer.hits[0], in: workspace)
+            #expect(search.problem?.contains("unsaved draft") == true)
+            #expect(draft.text == "Unsent note" && workspace.displayedSessionID == "recent")
+            #expect(workspace.sheet == nil && workspace.findingAgent)
+            #expect(await peer.operations == ["hello", "search_workspace", "read_workspace_sessions"])
+        }
+    }
+
+    @Test func resolvesMainMessagesDecisionsTasksAndClippedHistoryToDistinctDestinations() async throws {
+        try await withWorkspace(.clipped) { workspace, peer in
+            for (index, tab) in [(0, AgentWorkspaceTab.transcript), (1, .timeline), (2, .transcript), (3, .task)] {
+                workspace.sheet = nil
+                workspace.findingAgent = true
+                let search = WorkspaceSearch()
+                await search.find("release", host: workspace.host, debounce: false)
+                let hit = SearchPeer.hits[index]
+                await search.open(hit, in: workspace)
+                let selection = try #require(workspace.sheet?.agent)
+                #expect(selection.node.hostAgent?.id == hit.conversationID)
+                #expect(selection.workspaceTab == tab)
+                if index == 2 {
+                    #expect(selection.resumeVisit?.message == "original")
+                } else {
+                    let detail = try #require(selection.searchDetail)
+                    #expect(detail.hit == hit && detail.text == hit.snippet)
+                    var closed = false
+                    let view = HostedView(WorkspaceSearchSource(detail: detail, close: { closed = true })
+                        .environment(\.accessibilityEnabled, true))
+                    defer { view.close() }
+                    try await view.pressWidget("Show " + tab.rawValue.lowercased())
+                    #expect(closed)
+                }
+            }
+            #expect(await peer.operations.filter { $0 == "select_workspace_session" }.count == 1)
+        }
+    }
+
+    @Test func mismatchedOwnerRepeatPageReplacedSourceAndCollidingRowsNeverFallBack() async throws {
+        for condition in [SearchPeer.Condition.wrongOwner, .repeating, .stale, .duplicate] {
+            try await withWorkspace(condition) { workspace, _ in
+                let search = WorkspaceSearch()
+                await search.find("release", host: workspace.host, debounce: false)
+                await search.open(SearchPeer.hits[0], in: workspace)
+                #expect(workspace.sheet == nil && workspace.findingAgent)
+                #expect(search.problem != nil && !search.opening && !search.loading)
+            }
+        }
+    }
+
+    @Test func savedSearchPhraseSurvivesScopeSwitchAndReturnOpensTheOriginal() async throws {
+        try await withWorkspace { workspace, _ in
+            let snapshot = try #require(workspace.store.snapshot)
+            let finder = OrbitFinder(model: GraphModel(snapshot),
+                                     presented: Binding(get: { workspace.findingAgent }, set: { workspace.findingAgent = $0 }),
+                                     open: { _ in Issue.record("Selected an agent instead of a search result.") })
+            let view = HostedView(finder.environment(workspace).environment(\.accessibilityEnabled, true)
+                .font(.astra(.body)).background(AstraStyle.base), width: 530, height: 486)
+            defer { view.close() }
+            try await view.wait(for: "agent directory") {
+                view.widgetElements().contains { $0.id.hasPrefix("orbit-open-") }
+            }
+            let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
+            try #require(view.window.makeFirstResponder(field))
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText("release", replacementRange: NSRange(location: 0, length: 0))
+            try await view.pressWidget("Everything")
+            try await view.wait(for: "matched text") {
+                view.widgetElements().contains { $0.id == "orbit-search-hit-first" }
+            }
+            let result = try #require(view.widgetElements().first { $0.id == "orbit-search-hit-first" })
+            #expect(result.label == SearchPeer.hits[0].snippet)
+            #expect(result.value.contains("Field notes") && result.value.contains("Writer"))
+            let currentField = try #require(view.views(NSTextField.self).first { $0.isEditable })
+            let currentEditor = try #require(currentField.currentEditor() as? NSTextView)
+            #expect(currentEditor.string == "release")
+            if let file = ProcessInfo.processInfo.environment["MX_SEARCH_PREVIEW_PATH"] {
+                view.host.layoutSubtreeIfNeeded()
+                let image = try #require(view.host.bitmapImageRepForCachingDisplay(in: view.host.bounds))
+                view.host.cacheDisplay(in: view.host.bounds, to: image)
+                let png = try #require(image.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: file))
+            }
+            currentEditor.insertNewline(nil)
+            try await view.wait(for: "original reply") { workspace.sheet?.agent?.resumeVisit?.message == "answer" }
+        }
+    }
+}

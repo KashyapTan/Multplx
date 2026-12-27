@@ -69,6 +69,31 @@ fn excerpt(text: &str, hit: regex::Match<'_>, radius: usize) -> (String, String,
 }
 
 impl State {
+    // Only join the ordinary saved answer with its exact immutable question.
+    // Neither provider forms nor other facts sharing a display label qualify.
+    fn related_text(&self, row: &Record<'_>) -> Option<String> {
+        if !matches!(row.kind, "question" | "decision") {
+            return None;
+        }
+        let fact = self
+            .tree
+            .facts()
+            .find(|f| f.envelope.message_id == row.source && f.origin == *row.origin)?;
+        let text = if row.kind == "question" {
+            self.tree.saved_answer(fact)?
+        } else {
+            &self.tree.decision_links(fact)?.asked.envelope.summary
+        };
+        if !public(text) {
+            return None;
+        }
+        let mut clipped: String = text.chars().take(1_024).collect();
+        if clipped.len() < text.len() {
+            clipped.push('…');
+        }
+        Some(clipped)
+    }
+
     fn search_records(&self) -> impl Iterator<Item = Record<'_>> {
         let sessions = self.tree.session_roots().filter_map(|id| {
             let chat = self.chats.get(id)?;
@@ -322,6 +347,10 @@ impl State {
             }
             // Hash an immutable address and the reviewed content. Rebind only
             // to the same assignment. A new execution alone is not a new chat.
+            let event_origin = match row.kind {
+                "agent" | "session" | "task" | "task_id" | "message" => String::new(),
+                _ => crate::tools::digest(&row.origin),
+            };
             let id = key(
                 "hit",
                 &[
@@ -333,8 +362,7 @@ impl State {
                     &subject.attempt_id,
                     &subject.generation.to_string(),
                     &subject.revision.to_string(),
-                    &row.origin.attempt_id,
-                    &row.origin.revision.to_string(),
+                    &event_origin,
                     row.kind,
                     &row.source,
                     &row.text,
@@ -363,13 +391,23 @@ impl State {
                 "prefix": prefix, "matched": matched, "suffix": suffix,
             });
             if selected.is_some() {
-                if detail.is_some() {
+                if detail.is_some()
+                    || (row.kind == "message"
+                        && chat
+                            .agent
+                            .messages
+                            .iter()
+                            .filter(|m| m.id == row.source)
+                            .nth(1)
+                            .is_some())
+                {
                     return Err(stale());
                 }
                 let (before, exact, after) = excerpt(&row.text, found, 8_192);
                 let text = before + &exact + &after;
                 detail = Some(json!({
                     "hit": hit, "target": subject, "text": text, "truncated": text != row.text,
+                    "related_text": self.related_text(&row),
                 }));
             } else {
                 rows.push(hit);

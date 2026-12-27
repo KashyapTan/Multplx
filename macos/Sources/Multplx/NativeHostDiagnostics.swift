@@ -59,7 +59,7 @@ struct HostDiagnostic: Identifiable, Sendable {
              "create_group", "rename_group", "delete_group", "set_group_member", "rename_project", "review_project",
              "locate_project", "add_project", "select_project", "connect", "approve_plan", "disconnect",
              "verify_account", "refresh_usage", "sign_out", "reconcile", "cancel_login", "set_preferences",
-             "read_workspace_sessions", "create_workspace_session", "select_workspace_session",
+             "read_workspace_sessions", "search_workspace", "create_workspace_session", "select_workspace_session",
              "read_session_pull_requests",
              "set_model", "read_dependencies", "read_decisions", "read_events", "mark_event", "quit_confirmed",
              "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work",

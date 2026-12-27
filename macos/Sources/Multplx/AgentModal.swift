@@ -62,7 +62,8 @@ struct AgentModal: View {
                                             changed: changed, readOnly: !sameWorkspace || stale || changed)
             @Bindable var active = selection
             AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, close: close,
-                           tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent))
+                           tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent),
+                           searchDetail: selection.searchDetail)
             .id(selection.id)
         } else {
             standaloneInspector

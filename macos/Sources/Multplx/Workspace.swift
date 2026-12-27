@@ -94,6 +94,7 @@ extension PortfolioSnapshot {
     var filter = TaskFilter()
     var history = false
     @ObservationIgnored let overlayFocus = WorkspaceOverlayFocus()
+    @ObservationIgnored var searchDestination: String?
     var findingAgent = false {
         willSet {
             if newValue && !findingAgent && sheet == nil { overlayFocus.remember() }
@@ -467,6 +468,7 @@ extension PortfolioSnapshot {
         if let saved = answers.first(where: { $0.matches(node) }) {
             saved.workspaceTab = .transcript
             saved.resumeVisit = nil
+            saved.searchDetail = nil
             sheet = .agent(saved)
         } else {
             let selection = GraphAgentSelection(node: node)
