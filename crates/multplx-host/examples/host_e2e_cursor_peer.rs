@@ -329,6 +329,14 @@ fn main() {
                 );
                 trace.record("full_access", json!(full_access));
                 trace.record("input", json!(text));
+                if text == "controlled lost tool" {
+                    let mut start = native_call("lost-call");
+                    start["sessionUpdate"] = json!("tool_call");
+                    update(&trace, start);
+                    // Reap our private MCP child before dropping ACP mid-tool.
+                    drop(bridge.take());
+                    trace.lose_tool("lost-call");
+                }
                 for (id, blocks) in
                     library::images::results(text, |name, data| trace.record(name, data))
                 {

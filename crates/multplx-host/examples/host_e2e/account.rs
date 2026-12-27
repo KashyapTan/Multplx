@@ -60,6 +60,12 @@ impl Trace {
             "fixture@example.invalid"
         }
     }
+
+    pub fn lose_tool(&self, id: &str) -> ! {
+        self.record("tool-pending", json!(id));
+        self.record("peer-loss", Value::Null);
+        process::exit(1)
+    }
 }
 
 /// A one-shot probe must receive EOF and no prompt. The guard only closes

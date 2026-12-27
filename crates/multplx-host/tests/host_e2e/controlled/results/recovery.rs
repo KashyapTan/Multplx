@@ -33,17 +33,27 @@ fn lost_rows(snapshot: &Value, execution: &str) {
     assert_eq!(snapshot["questions"], json!([]));
 }
 
-fn deliveries(lab: &Lab, prompts: [&str; 2], tools: &[&str]) {
+fn deliveries(lab: &Lab, provider: &str, prompts: [&str; 2], tools: &[&str]) {
     assert_eq!(lab.inputs(), prompts);
     assert_eq!(events(lab, "peer-loss"), [Value::Null]);
     assert_eq!(events(lab, "tool-pending"), tools);
-    assert_eq!(events(lab, "terminal"), ["completed"]);
+    if provider == "codex" {
+        assert_eq!(events(lab, "terminal"), ["completed"]);
+    } else {
+        assert_eq!(events(lab, "terminal"), [false]);
+        assert!(events(lab, "resume").is_empty());
+    }
     let threads: Vec<_> = lab
         .events()
         .into_iter()
         .filter(|e| e["event"] == "input")
         .map(|e| e["session"].clone())
         .collect();
+    assert!(
+        threads
+            .iter()
+            .all(|s| s.as_str().is_some_and(|s| !s.is_empty()))
+    );
     assert_ne!(threads[0], threads[1]);
     assert!(events(lab, "thread/resume").is_empty());
 }
@@ -51,8 +61,28 @@ fn deliveries(lab: &Lab, prompts: [&str; 2], tools: &[&str]) {
 #[test]
 #[ignore = "run host_e2e.sh to pin the controlled providers"]
 fn verified_exit_unlocks_the_chat_without_resubmission() {
+    lost_tool("codex");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled providers"]
+fn verified_exit_claude_starts_fresh_without_resubmission() {
+    lost_tool("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled providers"]
+fn verified_exit_cursor_starts_fresh_without_resubmission() {
+    lost_tool("cursor");
+}
+
+fn lost_tool(provider: &str) {
     let lab = Lab::new();
-    let mut host = lab.connected();
+    let mut host = if provider == "codex" {
+        lab.connected()
+    } else {
+        session(&lab, provider, "full_access")
+    };
     let start = host.read("snapshot");
     let request = json!({"op":"send","target":main_target(&start),"id":"original",
         "mode":"queue","text":"controlled lost tool"});
@@ -88,6 +118,7 @@ fn verified_exit_unlocks_the_chat_without_resubmission() {
     lab.no_children();
     deliveries(
         &lab,
+        provider,
         ["controlled lost tool", "after recovery"],
         &["lost-call"],
     );
@@ -149,6 +180,7 @@ fn verified_exit_with_a_held_edit_requires_review() {
     lab.no_children();
     deliveries(
         &lab,
+        "codex",
         ["controlled held tool", "confirmed edit"],
         &["lost-call"],
     );
@@ -186,5 +218,5 @@ fn verified_exit_before_turn_acknowledgement_never_replays_the_input() {
     reply(&mut host, "new message");
     host.quit();
     lab.no_children();
-    deliveries(&lab, ["controlled lost ack", "new message"], &[]);
+    deliveries(&lab, "codex", ["controlled lost ack", "new message"], &[]);
 }

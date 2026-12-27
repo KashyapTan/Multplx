@@ -197,10 +197,13 @@ fn main() {
             for (id, blocks) in
                 library::images::results(text, |name, data| trace.record(name, data))
             {
-                native_result(&trace, id, blocks, false);
+                native_result(&trace, id, Some(blocks), false);
             }
             if text == "controlled native consent" {
-                native_result(&trace, "consent", vec![], true);
+                native_result(&trace, "consent", Some(vec![]), true);
+            }
+            if text == "controlled lost tool" {
+                native_result(&trace, "lost-call", None, false);
             }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
@@ -469,7 +472,7 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         .clone()
 }
 
-fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>, mandatory: bool) {
+fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>, mandatory: bool) {
     let name = "mcp__fixture-connector__lookup";
     let args = json!({"query":id});
     assistant(
@@ -491,6 +494,9 @@ fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>, mandatory: bool) {
         assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
     }
     trace.record("native-decision", approved["behavior"].clone());
+    let Some(blocks) = blocks else {
+        trace.lose_tool(id);
+    };
     let content = blocks
         .into_iter()
         .map(|block| {

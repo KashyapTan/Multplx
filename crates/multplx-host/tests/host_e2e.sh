@@ -117,7 +117,7 @@ else
       /^test controlled::results::read_only_denies_an_ordinary_native_operation .* ok$/ { restrictive = 1 }
       /^test controlled::results::recovery::verified_exit_.* ok$/ { interrupted++ }
       END {
-        if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 3)) exit 1
+        if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 5)) exit 1
         if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
