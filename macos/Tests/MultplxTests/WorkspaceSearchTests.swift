@@ -10,6 +10,7 @@ private actor SearchPeer: NativeHostTransport {
     private struct Request: Decodable {
         struct Pin: Decodable { let id, conversation_id, source_id: String }
         let op: String
+        let limit: Int?
         let query, before, expected_workspace_session_id, workspace_session_id: String?
         let target: NativeTarget?
         let selected: Pin?
@@ -45,7 +46,20 @@ private actor SearchPeer: NativeHostTransport {
               projectName: "Field notes", timestampMs: 1_797_271_460_000,
               prefix: "Check the ", matched: "release", suffix: " checklist.")
     ]
-    enum Condition { case current, delayed, delayedHistory, held, clipped, wrongOwner, stale, duplicate, paged, repeating }
+    enum Condition {
+        case current, delayed, delayedHistory, held, clipped, wrongOwner, stale, duplicate, paged, repeating
+        case sentBetweenPages, conflictingSource, repeatedRow
+    }
+
+    private static func historyRow(_ index: Int, conflicting: Bool = false) -> WorkspaceSearchHit {
+        let source = hits[2]
+        return WorkspaceSearchHit(id: index == 0 ? source.id : "history-\(index)", sessionID: source.sessionID,
+                                  conversationID: source.conversationID,
+                                  sourceID: index == 0 && !conflicting ? source.sourceID : "source-\(index)",
+                                  kind: source.kind, speaker: source.speaker, agentName: source.agentName,
+                                  sessionTitle: source.sessionTitle, projectName: nil, timestampMs: nil,
+                                  prefix: source.prefix, matched: source.matched, suffix: source.suffix)
+    }
     private let condition: Condition
     private(set) var operations = [String]()
     private var state: NativeHostSnapshot
@@ -114,6 +128,22 @@ private actor SearchPeer: NativeHostTransport {
                 detail = WorkspaceSearchDetail(hit: condition == .stale ? Self.hits[1] : hit,
                                                target: agent.target, text: hit.snippet, truncated: false)
                 hits = []
+            } else if condition == .repeatedRow {
+                hits = [Self.hits[2], Self.hits[2]]
+            } else if condition == .sentBetweenPages || condition == .conflictingSource {
+                switch input.before {
+                case nil:
+                    hits = (0..<24).map { Self.historyRow($0) }
+                    next = "updates"
+                case "updates":
+                    let moved = condition == .conflictingSource ? Self.historyRow(0, conflicting: true) : Self.hits[2]
+                    hits = [moved] + (24..<47).map { Self.historyRow($0) }
+                    next = "remaining"
+                case "remaining":
+                    try #require(input.limit == 1)
+                    hits = [Self.historyRow(47)]
+                default: throw NativeHostError.invalidFrame
+                }
             } else if condition == .paged || condition == .repeating {
                 if input.before == nil || condition == .repeating { hits = []; next = "scan" }
             }
@@ -256,7 +286,7 @@ private actor SearchPeer: NativeHostTransport {
     }
 
     @Test func mismatchedOwnerRepeatPageReplacedSourceAndCollidingRowsNeverFallBack() async throws {
-        for condition in [SearchPeer.Condition.wrongOwner, .repeating, .stale, .duplicate] {
+        for condition in [SearchPeer.Condition.wrongOwner, .repeating, .repeatedRow, .stale, .duplicate] {
             try await withWorkspace(condition) { workspace, _ in
                 let search = WorkspaceSearch()
                 await search.find("release", host: workspace.host, debounce: false)
@@ -271,6 +301,29 @@ private actor SearchPeer: NativeHostTransport {
                 } else {
                     #expect(search.problem != nil)
                 }
+            }
+        }
+    }
+
+    @Test func submittedQueueOverlapRefreshesTimestampAndFillsThePageWithUniqueSources() async throws {
+        for condition in [SearchPeer.Condition.sentBetweenPages, .conflictingSource] {
+            try await withWorkspace(condition) { workspace, peer in
+                let search = WorkspaceSearch()
+                await search.find("release", host: workspace.host, debounce: false)
+                let prior = search.rows
+                try #require(prior.count == 24 && prior.first?.timestampMs == nil)
+                await search.next(workspace.host)
+                if condition == .conflictingSource {
+                    #expect(search.problem != nil && search.rows == prior)
+                    return
+                }
+                #expect(search.problem == nil && search.more == nil)
+                #expect(search.rows.count == 48 && Set(search.rows.map(\.id)).count == 48)
+                let submitted = try #require(search.rows.first)
+                #expect(submitted == SearchPeer.hits[2] && submitted.timestampMs != nil)
+                #expect(await peer.operations.filter { $0 == "search_workspace" }.count == 3)
+                await search.open(submitted, in: workspace)
+                #expect(workspace.sheet?.agent?.resumeVisit?.message == "original")
             }
         }
     }

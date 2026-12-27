@@ -16,6 +16,15 @@ struct WorkspaceSearchHit: Codable, Equatable, Identifiable, Sendable {
         case timestampMs = "timestamp_ms", prefix, matched, suffix
     }
 
+    // A confirmed send can leave the queue and enter its transcript
+    // between two reads. The host binds the hit ID to the exact source and
+    // content. A timestamp or session label can change during that move.
+    fileprivate func sameSource(as prior: Self) -> Bool {
+        id == prior.id && sourceID == prior.sourceID && conversationID == prior.conversationID
+            && sessionID == prior.sessionID && kind == prior.kind && speaker == prior.speaker
+            && prefix == prior.prefix && matched == prior.matched && suffix == prior.suffix
+    }
+
     var valid: Bool {
         !id.isEmpty && !sessionID.isEmpty && !conversationID.isEmpty && !sourceID.isEmpty && !matched.isEmpty
             && !speaker.isEmpty && !agentName.isEmpty && !sessionTitle.isEmpty
@@ -143,13 +152,23 @@ struct WorkspaceSearchPage: Codable, Sendable {
                 let page = try await WorkspaceSearchPage.read(host: host, target: source,
                                                                query: query, limit: remaining, before: more)
                 guard request == ticket else { return }
-                let ids = Set(page.rows.map(\.id))
-                guard ids.count == page.rows.count, ids.isDisjoint(with: rows.map(\.id)),
+                let existing = Dictionary(uniqueKeysWithValues: rows.indices.map { (rows[$0].id, $0) })
+                let validSources = page.rows.allSatisfy { hit in
+                    guard let index = existing[hit.id] else { return true }
+                    return hit.sameSource(as: rows[index])
+                }
+                guard validSources, Set(page.rows.map(\.id)).count == page.rows.count,
                       page.nextBefore.map({ visited.insert($0).inserted }) ?? true else {
                     throw NativeHostError.invalidFrame
                 }
-                rows += page.rows
-                remaining -= page.rows.count
+                for hit in page.rows {
+                    if let index = existing[hit.id] {
+                        rows[index] = hit
+                    } else {
+                        rows.append(hit)
+                        remaining -= 1
+                    }
+                }
                 partial = partial || page.partial
                 more = page.nextBefore
                 // A miss can span several bounded host reads. Never turn a
