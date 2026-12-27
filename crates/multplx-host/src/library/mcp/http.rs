@@ -4,8 +4,8 @@ mod legacy;
 mod network;
 
 use super::{
-    Budget, EXPIRED, FRAME, INVALID, LIMIT, TICK, TOO_LARGE, Transport, UNAVAILABLE, catalog,
-    checked_limit, response,
+    Budget, EXPIRED, FRAME, INVALID, LIMIT, Output, TICK, TOO_LARGE, Transport, UNAVAILABLE,
+    catalog, output::CALL_FRAME,
 };
 use crate::protocol::SessionCredentials;
 use serde_json::Value;
@@ -303,7 +303,7 @@ impl<'a> Session<'a> {
         Err(LOGIN.into())
     }
 
-    fn post(&mut self, msg: Value) -> Result<Value, String> {
+    fn post(&mut self, msg: Value) -> Result<Output, String> {
         let frame = catalog::frame(&msg);
         let target = self
             .stream
@@ -333,7 +333,7 @@ impl<'a> Session<'a> {
             return stream.receive(msg["id"].as_u64(), frame);
         }
         match reply.status().as_u16() {
-            202 | 204 if msg.get("id").is_none() => return Ok(Value::Null),
+            202 | 204 if msg.get("id").is_none() => return Ok(Value::Null.into()),
             200 => {}
             _ => return Err(UNAVAILABLE.into()),
         }
@@ -348,7 +348,7 @@ impl<'a> Session<'a> {
             self.session = Some(id.into());
         }
         let Some(id) = msg["id"].as_u64() else {
-            return Ok(Value::Null);
+            return Ok(Value::Null.into());
         };
         let mime = reply
             .headers()
@@ -366,19 +366,18 @@ impl<'a> Session<'a> {
                 if bytes.len() > frame {
                     return Err(TOO_LARGE.into());
                 }
-                response(catalog::decode(&bytes)?, id)?.ok_or(INVALID)?
+                Output::decode(&bytes, id, frame)?
+                    .response(id)?
+                    .ok_or(INVALID)?
             }
             "text/event-stream" => sse(BufReader::new(body), id, frame)?,
             _ => return Err(INVALID.into()),
         };
         if let Some(session) = &self.session
             && msg["method"] != "initialize"
+            && frame != CALL_FRAME
         {
-            return checked_limit(
-                result,
-                &[session],
-                if frame == FRAME { LIMIT } else { frame },
-            );
+            return result.checked(&[session], if frame == FRAME { LIMIT } else { frame });
         }
         Ok(result)
     }
@@ -391,7 +390,13 @@ impl Transport for Session<'_> {
         }
     }
 
-    fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String> {
+    fn private_values(&self) -> &[String] {
+        self.stream
+            .as_ref()
+            .map_or(self.session.as_slice(), |s| &s.secrets)
+    }
+
+    fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Output, String> {
         if self.legacy_sse && self.stream.is_none() {
             self.interruptible(budget, Self::open_stream)?;
         }
@@ -456,11 +461,15 @@ impl Session<'_> {
     }
 }
 
-fn sse(mut reader: impl BufRead, id: u64, mut left: usize) -> Result<Value, String> {
+fn sse(mut reader: impl BufRead, id: u64, frame: usize) -> Result<Output, String> {
+    let mut left = frame;
     loop {
         let (_, data) = event(&mut reader, &mut left)?;
-        if let Some(result) = response(catalog::decode(data.as_bytes())?, id)? {
+        if let Some(result) = Output::decode(data.as_bytes(), id, frame)?.response(id)? {
             return Ok(result);
+        }
+        if frame == CALL_FRAME && frame - left > FRAME {
+            return Err(TOO_LARGE.into());
         }
     }
 }

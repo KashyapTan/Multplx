@@ -82,7 +82,7 @@ pub(super) struct Preparation {
 pub(super) enum Update {
     Observed(String, Observation),
     Prepared(Box<Preparation>),
-    Library(String, Result<serde_json::Value, String>),
+    Library(String, Result<crate::library::mcp::Output, String>),
     Setup(setup::Finished),
     Inspection(String, bool, Result<Reply, String>),
 }

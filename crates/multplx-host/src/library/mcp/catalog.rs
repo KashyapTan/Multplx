@@ -20,6 +20,8 @@ const PAGE_BYTES: usize = LIMIT - 512; // Leave room for counts and both digests
 pub(super) fn frame(request: &Value) -> usize {
     if request["method"] == "tools/list" {
         WIRE_PAGE
+    } else if request["method"] == "tools/call" && request["id"].is_u64() {
+        super::output::CALL_FRAME
     } else {
         FRAME
     }
@@ -147,10 +149,12 @@ pub(super) fn read(
     let mut view = Page::default();
     for id in 2..2 + SCAN_PAGES {
         budget.check()?;
-        let mut page = session.exchange(
-            json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}),
-            budget,
-        )?;
+        let mut page = session
+            .exchange(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}),
+                budget,
+            )?
+            .value;
         bytes = bytes.checked_sub(page.to_string().len()).ok_or(TOO_LARGE)?;
         for mut tool in page["tools"].as_array_mut().ok_or(INVALID)?.drain(..) {
             if names.len() >= SCAN_TOOLS {

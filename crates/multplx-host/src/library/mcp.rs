@@ -4,6 +4,10 @@
 mod catalog;
 mod http;
 mod options;
+mod output;
+pub(crate) use output::Output;
+#[cfg(test)]
+use output::tool_result;
 mod pin;
 pub(crate) use options::Options;
 mod schema;
@@ -28,6 +32,7 @@ const INVALID: &str = "The MCP server returned an incompatible response.";
 const UNAVAILABLE: &str = "The MCP connection failed. Check this server’s configuration.";
 const EXPIRED: &str = "The MCP operation timed out.";
 const TOO_LARGE: &str = "The MCP response exceeds the supported size.";
+const WITHHELD: &str = "The MCP response contains private service information and was withheld.";
 const CHANGED: &str = "MCP tools changed. List the tools and review the request again.";
 const LIMIT: usize = 128 * 1024;
 const FRAME: usize = LIMIT * 2;
@@ -51,7 +56,10 @@ impl Budget<'_> {
 }
 
 trait Transport {
-    fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String>;
+    fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Output, String>;
+    fn private_values(&self) -> &[String] {
+        &[]
+    }
     fn initialized(&mut self, _version: &str) {}
     fn ready(&self) -> bool {
         false
@@ -305,9 +313,7 @@ fn checked_limit(value: Value, secrets: &[&String], limit: usize) -> Result<Valu
     for secret in secrets.iter().flat_map(|value| secret_parts(value)) {
         let quoted = serde_json::to_string(secret).map_err(|_| INVALID)?;
         if encoded.contains(&quoted[1..quoted.len() - 1]) {
-            return Err(
-                "The MCP response contains private service information and was withheld.".into(),
-            );
+            return Err(WITHHELD.into());
         }
     }
     Ok(value)
@@ -329,7 +335,7 @@ pub(crate) fn invoke(
     call: Request<'_>,
     cancelled: &dyn Fn() -> bool,
     revalidate: &dyn Fn() -> Result<(), String>,
-) -> Result<Value, String> {
+) -> Result<Output, String> {
     let budget = Budget {
         until: Instant::now() + Duration::from_secs(30),
         cancelled,
@@ -479,6 +485,7 @@ fn initialize(session: &mut dyn Transport, budget: &Budget, server: &Server) -> 
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}),
         budget,
     )?;
+    let init = init.value;
     let version = init["protocolVersion"].as_str().ok_or(INVALID)?;
     if !matches!(
         version,
@@ -502,7 +509,7 @@ fn run(
     budget: &Budget,
     secrets: &[&String],
     revalidate: &dyn Fn() -> Result<(), String>,
-) -> Result<Value, String> {
+) -> Result<Output, String> {
     if !session.ready() {
         initialize(session, budget, server)?;
     }
@@ -510,7 +517,7 @@ fn run(
     let Request::Call(name, args, digest) = call else {
         revalidate()?;
         budget.check()?;
-        return Ok(inventory);
+        return Ok(inventory.into());
     };
     let tool = &inventory["tools"][0];
     if tool["name"] != name || tool["schema_digest"] != digest {
@@ -519,39 +526,12 @@ fn run(
     if !schema::accepts(&tool["inputSchema"], args) {
         return Err("The arguments do not match the MCP tool’s input schema.".into());
     }
-    // The source may have changed during initialize or paginated listing.
-    // Check the grant at the last boundary before disclosing arguments.
-    revalidate()?;
-    budget.check()?;
     let msg = json!({"jsonrpc":"2.0","id":next_id,"method":"tools/call","params":{"name":name,"arguments":args}});
-    let budget = &budget.phase(server.options().tool);
-    session
-        .exchange(msg, budget)
-        .and_then(|result| {
-            budget.check()?;
-            tool_result(result, secrets)
-        })
-        .map_err(|e| format!("{e} The call may have run. Check the service before retrying."))
-}
-
-fn tool_result(result: Value, secrets: &[&String]) -> Result<Value, String> {
-    let content = result["content"].as_array().ok_or(INVALID)?;
-    if !content
-        .iter()
-        .all(|c| c["type"] == "text" && c["text"].is_string())
-    {
-        return Err("This tool returned unsupported non-text MCP content.".into());
-    }
-    let text: Vec<_> = content
-        .iter()
-        .map(|c| json!({"type":"text","text":c["text"]}))
-        .collect();
-    let mut output = json!({"content":text,"isError":result.get("isError").unwrap_or(&Value::Bool(false)).as_bool().ok_or(INVALID)?});
-    if let Some(structured) = result.get("structuredContent") {
-        if !structured.is_object() {
-            return Err(INVALID.into());
-        }
-        output["structuredContent"] = structured.clone();
-    }
-    checked(output, secrets)
+    output::invoke(
+        session,
+        msg,
+        &budget.phase(server.options().tool),
+        secrets,
+        revalidate,
+    )
 }

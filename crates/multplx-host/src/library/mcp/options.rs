@@ -133,7 +133,11 @@ mod tests {
 
         struct Mock;
         impl super::super::Transport for Mock {
-            fn exchange(&mut self, msg: Value, budget: &Budget) -> Result<Value, String> {
+            fn exchange(
+                &mut self,
+                msg: Value,
+                budget: &Budget,
+            ) -> Result<super::super::Output, String> {
                 assert!(budget.until <= Instant::now() + Duration::from_millis(1500));
                 if msg["method"] == "initialize" {
                     assert_eq!(msg["params"]["capabilities"], json!({}));
@@ -142,11 +146,11 @@ mod tests {
                         "fixture-only"
                     );
                     return Ok(
-                        json!({"protocolVersion":super::super::VERSION,"capabilities":{"tools":{}}}),
+                        json!({"protocolVersion":super::super::VERSION,"capabilities":{"tools":{}}}).into(),
                     );
                 }
                 assert_eq!(msg["method"], "notifications/initialized");
-                Ok(Value::Null)
+                Ok(Value::Null.into())
             }
         }
         let budget = Budget {

@@ -293,7 +293,7 @@ fn source_options_are_only_sent_to_the_reviewed_stream() {
         cancelled: &|| false,
     };
     let msg = json!({"jsonrpc":"2.0","method":"initialize","id":1});
-    assert_eq!(session.exchange(msg, &budget).unwrap(), json!({}));
+    assert_eq!(session.exchange(msg, &budget).unwrap().value, json!({}));
     session.close();
     no_request(&worker.join().unwrap());
 }

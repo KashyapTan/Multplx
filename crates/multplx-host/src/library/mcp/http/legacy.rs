@@ -2,7 +2,7 @@
 //! a server-selected destination for outbound POSTs. Both live for one
 //! authorized operation, without redirects, retries or resumption.
 use super::{
-    FRAME, INVALID, LIMIT, Session, UNAVAILABLE, catalog, checked_limit, event, response,
+    CALL_FRAME, FRAME, INVALID, LIMIT, Output, Session, TOO_LARGE, UNAVAILABLE, event,
     transport_error, validate_url,
 };
 use serde_json::Value;
@@ -12,7 +12,7 @@ use url::Url;
 pub(super) struct Stream {
     reader: BufReader<ureq::BodyReader<'static>>,
     pub(super) endpoint: Url,
-    secrets: Vec<String>,
+    pub(super) secrets: Vec<String>,
 }
 
 impl Session<'_> {
@@ -109,9 +109,9 @@ impl Stream {
         self.secrets.iter().any(|s| text.contains(s))
     }
 
-    pub(super) fn receive(&mut self, id: Option<u64>, frame: usize) -> Result<Value, String> {
+    pub(super) fn receive(&mut self, id: Option<u64>, frame: usize) -> Result<Output, String> {
         let Some(id) = id else {
-            return Ok(Value::Null);
+            return Ok(Value::Null.into());
         };
         let mut left = frame;
         loop {
@@ -119,12 +119,19 @@ impl Stream {
             if !matches!(kind.as_str(), "" | "message") {
                 return Err(INVALID.into());
             }
-            if let Some(result) = response(catalog::decode(data.as_bytes())?, id)? {
-                return checked_limit(
-                    result,
+            if let Some(result) = Output::decode(data.as_bytes(), id, frame)?.response(id)? {
+                if frame == CALL_FRAME {
+                    // The call projection checks the session values against
+                    // both the response and the decoded image originals.
+                    return Ok(result);
+                }
+                return result.checked(
                     &self.secrets.iter().collect::<Vec<_>>(),
                     if frame == FRAME { LIMIT } else { frame },
                 );
+            }
+            if frame == CALL_FRAME && frame - left > FRAME {
+                return Err(TOO_LARGE.into());
             }
         }
     }

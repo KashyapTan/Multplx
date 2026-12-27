@@ -97,7 +97,7 @@ fn consent_is_exact_and_file_replacement_requires_fresh_review() {
             &|| Ok(()),
         )
     };
-    let listed = launch(None).unwrap();
+    let listed = launch(None).unwrap().value;
     let digest = listed["tools"][0]["schema_digest"].as_str().unwrap();
     let args = json!({});
     let withheld = launch(Some(("lookup", &args, digest))).unwrap_err();

@@ -14,6 +14,7 @@ fn page(
         &|| false,
         &|| Ok(()),
     )
+    .map(|output| output.value)
 }
 
 #[test]
@@ -109,20 +110,24 @@ fn single_large_frame_and_stale_continuations_keep_the_grant_boundary() {
 }
 
 #[test]
-fn only_listing_gets_extra_wire_space_and_large_structures_stay_bounded() {
+fn only_list_and_correlated_calls_get_extra_wire_space_and_large_structures_stay_bounded() {
     use super::super::catalog::{decode, frame};
     assert_eq!(frame(&json!({"method":"tools/call"})), FRAME);
     assert_eq!(frame(&json!({"method":"initialize"})), FRAME);
+    assert_eq!(
+        frame(&json!({"method":"tools/call","id":5})),
+        output::CALL_FRAME
+    );
     assert!(frame(&json!({"method":"tools/list"})) > FRAME);
     assert_eq!(decode(&vec![b','; FRAME + 1]).unwrap_err(), TOO_LARGE);
     let text = json!({"text":"\",,,".repeat(FRAME/3)});
     assert_eq!(decode(text.to_string().as_bytes()).unwrap(), text);
-    assert_eq!(
-        tool_result(
-            json!({"content":[{"type":"text","text":"x".repeat(LIMIT)}]}),
-            &[]
-        )
-        .unwrap_err(),
-        TOO_LARGE
-    );
+    let large = tool_result(
+        json!({"content":[{"type":"text","text":"x".repeat(LIMIT)}]}).into(),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(large.value["isError"], false);
+    assert!(large.value["warning"].is_string());
+    assert!(large.value.to_string().len() < LIMIT);
 }

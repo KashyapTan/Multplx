@@ -3,6 +3,7 @@
 //! one-time authorization and hand off work. I/O threads cannot mutate chat
 //! state. Neither tool outputs nor raw arguments belong in durable receipts.
 use super::*;
+use crate::library::mcp::Output;
 use crate::tools::{self, LibraryAction};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,8 +114,8 @@ impl Job {
         &self,
         home: &Path,
         live: bool,
-        result: Result<Value, String>,
-    ) -> Result<Value, Fault> {
+        result: Result<Output, String>,
+    ) -> Result<Output, Fault> {
         // A rejected OAuth token also invalidates its generation. Explain
         // sign-in without returning data from the previous service account.
         if self.grant.as_ref().is_some_and(|g| !g.current(home)) {
@@ -162,6 +163,62 @@ fn skill_activity(response: &Result<Value, Fault>, selected: bool) -> (String, &
     });
     let text = name.map_or_else(|| label.to_owned(), |name| format!("{label} · {name}"));
     (text, "completed")
+}
+
+impl State {
+    // Only the current, authorized job reaches this point. Keep originals on
+    // collapsed system activity, separate from receipt text and public replies.
+    fn record_library_output(
+        &mut self,
+        home: &Path,
+        target: &Target,
+        id: &str,
+        output: &mut Output,
+    ) -> Result<(), String> {
+        let success = output.value["isError"] == false;
+        let mut images = vec![];
+        if success && !output.images.is_empty() {
+            let originals = std::mem::take(&mut output.images);
+            let count = originals.len();
+            images = self
+                .capture_images(home, target, originals)
+                .unwrap_or_default();
+            if images.len() < count {
+                output.warn();
+            }
+        }
+        if !images.is_empty() {
+            output.value["images"] = Value::Array(images.iter().map(|image| {
+                json!({"id":tools::image_handle(target, image),"mime":image.mime,"size":image.size})
+            }).collect());
+            output.value["image_hint"] = json!(
+                "Use mx_images with action show and the requested image IDs only for user-facing results. Leave intermediate images in tool activity."
+            );
+        }
+        // Still enforce the inline limit if the descriptor schema grows.
+        if output.value.to_string().len() > tools::MAX_INSPECT_BYTES {
+            output.value["content"] = json!([]);
+            if let Some(fields) = output.value.as_object_mut() {
+                fields.remove("structuredContent");
+            }
+            output.warn();
+        }
+        self.chat(target)?.agent.messages.push(Message {
+            id: format!("{}:tool:library:{id}", target.execution_id),
+            timestamp_ms: Some(now()),
+            images,
+            actual_model: None,
+            role: "system".into(),
+            text: if output.omitted {
+                "Integration tool · Some result content could not be displayed".into()
+            } else {
+                "Integration tool".into()
+            },
+            status: if success { "completed" } else { "failed" }.into(),
+            attachments: vec![],
+        });
+        Ok(())
+    }
 }
 
 impl Host {
@@ -401,7 +458,7 @@ impl Host {
                             || binding.as_ref().is_some_and(|g| !g.current(&home))
                     })
                     .and_then(|v| {
-                        if v.to_string().len() <= tools::MAX_INSPECT_BYTES {
+                        if v.value.to_string().len() <= tools::MAX_INSPECT_BYTES {
                             Ok(v)
                         } else {
                             Err("Library response is too large.".into())
@@ -448,7 +505,7 @@ impl Host {
     pub(super) fn finish_library(
         &mut self,
         id: &str,
-        result: Result<Value, String>,
+        result: Result<Output, String>,
     ) -> Result<(), Fault> {
         let Some(job) = self.bridge.running.remove(id) else {
             return Ok(());
@@ -459,31 +516,45 @@ impl Host {
         {
             return Ok(());
         }
-        let response = job.result(&self.home, self.access(&job.target).is_ok(), result);
-        if let (Some(source), Some(grant), Ok(value)) = (&job.integration, &job.grant, &response)
-            && value["isError"] == false
+        let mut response = job.result(&self.home, self.access(&job.target).is_ok(), result);
+        if let (Some(grant), Ok(output)) = (&job.grant, &mut response)
+            && job.listing.is_none()
         {
             let mut state = self.store.state().clone();
-            if let Some(pull) = crate::pull_requests::CreatedPull::integration(&source.tool, value)
+            let mut changed = false;
+            if let Some(source) = &job.integration
+                && output.value["isError"] == false
             {
-                state
-                    .chat(&job.target)?
-                    .created_pulls
-                    .insert(pull.url(), now());
+                if let Some(pull) =
+                    crate::pull_requests::CreatedPull::integration(&source.tool, &output.value)
+                {
+                    state
+                        .chat(&job.target)?
+                        .created_pulls
+                        .insert(pull.url(), now());
+                }
+                let account = self.runs[&job.target.execution_id].seen_account.as_deref();
+                state.observe_integration(
+                    &job.target,
+                    account,
+                    source,
+                    Some(observations::LibraryUse {
+                        id: grant.id.clone(),
+                        revision: grant.revision.clone(),
+                        credentials: (grant.oauth, grant.environment),
+                    }),
+                );
+                changed = true;
             }
-            let account = self.runs[&job.target.execution_id].seen_account.as_deref();
-            state.observe_integration(
-                &job.target,
-                account,
-                source,
-                Some(observations::LibraryUse {
-                    id: grant.id.clone(),
-                    revision: grant.revision.clone(),
-                    credentials: (grant.oauth, grant.environment),
-                }),
-            );
-            self.store.commit(state)?;
+            if output.omitted || !output.images.is_empty() {
+                state.record_library_output(&self.home, &job.target, id, output)?;
+                changed = true;
+            }
+            if changed {
+                self.store.commit(state)?;
+            }
         }
+        let response = response.map(|output| output.value);
         if job.reads_skill {
             let mut state = self.store.state().clone();
             let chat = state.chat(&job.target)?;

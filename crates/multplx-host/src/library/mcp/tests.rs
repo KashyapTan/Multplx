@@ -1,5 +1,6 @@
 mod catalog;
 mod legacy;
+mod results;
 mod validation;
 
 use super::*;
@@ -88,6 +89,9 @@ for line in sys.stdin:
         if '--lost' in sys.argv:
             sys.exit(0)
         word = req['params']['arguments']['word']
+        if (folder / 'output.json').exists():
+            reply(json.loads((folder / 'output.json').read_text()))
+            continue
         if word == 'echo-credential':
             word = os.environ['API_KEY']
         reply(dict(content=[dict(type='text',text=word)],
@@ -138,6 +142,7 @@ fn run_test(
         &|| false,
         &|| Ok(()),
     )
+    .map(|output| output.value)
 }
 
 #[test]
