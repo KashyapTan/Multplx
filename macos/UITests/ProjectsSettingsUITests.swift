@@ -178,18 +178,37 @@ extension MultplxUITests {
         revealSettingsControl(connect, in: settings)
         try requireSetup(ownsForeground(app) && connect.isEnabled, "Missing fixture account")
         connect.click()
-        expect(settings.buttons["github-account"], NSPredicate(format: "value == %@", "@personal · github.com"))
+        let account = settings.buttons["github-account"]
+        expect(account, NSPredicate(format: "value == %@", "@personal · github.com"))
+        try requireSetup(account.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Repository discovery did not finish")
+        revealSettingsControl(account, in: settings)
+
+        // Repositories are lazy. On shorter screens even a connected account
+        // can be the last visible row. Scroll its pane until the target exists
+        // without assuming which other repositories come first.
+        let pane = settings.scrollViews.containing(.button, identifier: "github-account").firstMatch
+        try requireSetup(pane.exists && !pane.frame.isEmpty && ownsForeground(app), "Missing GitHub settings pane")
         let common = element("github-repository-tools/common", app)
-        revealSettingsControl(common, in: settings)
-        XCTAssertFalse(try XCTUnwrap(common.value as? NSNumber).boolValue)
+        for _ in 0..<6 {
+            if common.exists { break }
+            pane.scroll(byDeltaX: 0, deltaY: -pane.frame.height / 3)
+        }
+        revealSettingsControl(common, in: settings, paneAnchor: "github-account")
+        try requireSetup(common.isEnabled && ownsForeground(app), "Cannot select tools/common")
+        let allowed = try XCTUnwrap(common.value as? NSNumber)
+        try requireSetup(!allowed.boolValue, "Expected tools/common to require explicit access")
         common.click()
-        XCTAssertTrue(try XCTUnwrap(common.value as? NSNumber).boolValue)
+        let enabled = try XCTUnwrap(common.value as? NSNumber)
+        try requireSetup(enabled.boolValue, "Repository selection did not take effect")
         selectSettings("settings-widgets", in: app)
         let enable = element("widget-enable-gitPullRequests", app)
         revealSettingsControl(enable, in: settings)
+        try requireSetup(enable.isEnabled && ownsForeground(app), "Cannot enable the Git widget")
         XCTAssertEqual(enable.label.isEmpty ? enable.title : enable.label, "Git")
-        XCTAssertFalse(try XCTUnwrap(enable.value as? NSNumber).boolValue)
+        let visible = try XCTUnwrap(enable.value as? NSNumber)
+        try requireSetup(!visible.boolValue, "Git widget was already enabled")
         enable.click()
+        XCTAssertTrue(try XCTUnwrap(enable.value as? NSNumber).boolValue)
         closeSheet(app, "Done")
 
         let filters = ["open", "merged", "closed"].map { button("widget-pr-filter-" + $0, app) }
@@ -236,7 +255,7 @@ extension MultplxUITests {
         try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
         let heading = inspector.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR title == %@ OR value == %@", title, title, title)).firstMatch
-        XCTAssertTrue(heading.existsOrWait(timeout: 8))
+        try requireSetup(heading.existsOrWait(timeout: 8), "Missing pull request title: " + title)
         let close = button("pr-viewer-close", app)
         try requireSetup(close.isHittable, "Missing pull request dismissal")
         let window = app.windows["Multplx"].frame
