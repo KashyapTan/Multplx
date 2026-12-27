@@ -23,11 +23,7 @@ pub(crate) fn open(path: &Path, directory: bool) -> io::Result<File> {
 
 /// Bundle reads begin at the reviewed directory, including the empty path
 /// for enumerating the root. Never resolve a descendant link or parent step.
-pub(in crate::library) fn open_relative(
-    base: &File,
-    path: &Path,
-    directory: bool,
-) -> io::Result<File> {
+pub(crate) fn open_relative(base: &File, path: &Path, directory: bool) -> io::Result<File> {
     let mut file = base.try_clone()?;
     let mut parts = path.components().peekable();
     while let Some(part) = parts.next() {

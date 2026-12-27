@@ -593,3 +593,35 @@ fn managed_override_still_requires_review_when_personal_hooks_are_disabled() {
         Err(Error::Policy)
     );
 }
+
+#[test]
+fn image_inventory_and_selection_use_the_exact_sdk_call() {
+    for resume in [false, true] {
+        let (mut a, _) = launch("researcher", resume, full_settings(), hooks(), None);
+        let id = "a".repeat(64);
+        submit(
+            &mut a,
+            "images",
+            "mx_images",
+            json!({"action":"list"}),
+            json!({"images":[{"id":id,"mime":"image/png","size":68}]}),
+        );
+        submit(
+            &mut a,
+            "display",
+            "mx_images",
+            json!({"action":"show","images":[{"id":id}]}),
+            json!({"status":"shown"}),
+        );
+        let output = request(
+            &mut a,
+            "foreign",
+            "mcp__multplx__mx_images",
+            &json!({"action":"show","images":[{"id":id,"target":"another"}]}),
+            json!({}),
+        );
+        assert!(
+            matches!(&output[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny")
+        );
+    }
+}

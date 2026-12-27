@@ -40,6 +40,7 @@ fn responses(listener: TcpListener, changed: bool, shared: bool) {
         let wire = String::from_utf8(body).unwrap();
         assert!(wire.contains("mx_inspect"));
         for tool in [
+            "mx_images",
             "mx_list_capabilities",
             "mx_read_skill",
             "mx_list_mcp_tools",

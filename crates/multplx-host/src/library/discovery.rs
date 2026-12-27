@@ -9,8 +9,7 @@ mod servers;
 mod tests;
 
 use super::{Candidate, Scan, local, skills};
-pub(crate) use files::open;
-pub(super) use files::open_relative;
+pub(crate) use files::{open, open_relative};
 use multplx_core::mcp::visible;
 use policy::Policy;
 use serde_json::Value;

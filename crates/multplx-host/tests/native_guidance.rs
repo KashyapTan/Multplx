@@ -158,6 +158,23 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             guidance.push_str(body);
         }
         let inventory = tools::schemas(role);
+        let images = inventory
+            .iter()
+            .find(|spec| spec["name"] == "mx_images")
+            .unwrap();
+        let fields = &images["inputSchema"]["properties"];
+        assert_eq!(fields["action"]["enum"], json!(["list", "show"]));
+        assert_eq!(fields["images"]["items"]["additionalProperties"], false);
+        assert_eq!(fields["images"]["maxItems"], 16);
+        for phrase in [
+            "return it with `mx_images`",
+            "capture order",
+            "Keep navigation and verification captures in tool activity",
+            "after `mx_deliver` in the same turn",
+            r#""operation":"chat_images""#,
+        ] {
+            assert!(startup.contains(phrase), "{role}: {phrase}");
+        }
         check_library_guidance(&inventory);
         let names = inventory
             .iter()

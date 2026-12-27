@@ -1,6 +1,8 @@
 //! Provider-issued actions run under the assignment that owns the private
 //! execution. The model can choose an action, never its own authority.
+mod images;
 mod review;
+pub(super) use images::OutputDirectory;
 
 use super::*;
 use crate::{
@@ -542,6 +544,7 @@ impl State {
                 evidence_id,
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
+            Action::Images(request) => return self.image_action(home, actor, request),
             Action::Application(_) => {
                 return Err("Application operations require a live host.".into());
             }
@@ -614,12 +617,19 @@ impl State {
                 self.ledger
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
-                if actor.is_main()
-                    && let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
+                if let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
                     && !self.ledger.service_authored(&evidence)
                     && let Some(run) = &mut self.chat(actor)?.execution
                 {
-                    run.accepted.insert(evidence, target);
+                    run.accepted.insert(evidence, target.clone());
+                    if let Ok(images) = self.accepted_images(actor, &target)
+                        && !images.is_empty()
+                    {
+                        return Ok(json!({
+                            "status":"saved","image_count":images.len(),
+                            "message":"Use mx_images list in this turn, then show the selected images for your recipient."
+                        }));
+                    }
                 }
             }
             Action::Ask { text, choices } => {
@@ -790,6 +800,16 @@ impl Host {
         }
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
+            // Generic receipt IDs span a whole provider session. A retry must
+            // never return an earlier execution's image inventory or claim
+            // that an old selection was displayed in a different turn.
+            if let Some(origin) = saved.status.strip_prefix("images:")
+                && origin != tools::digest(actor)
+            {
+                return Err("That image request belongs to a previous turn."
+                    .to_owned()
+                    .into());
+            }
             if saved.status == "library" {
                 return Err(Fault(
                     "duplicate",
@@ -871,14 +891,21 @@ impl Host {
             self.request_library(state, actor, call, &intent, action)?;
             return Ok(None);
         }
+        let image_status = matches!(&invocation.action, Action::Images(_))
+            .then(|| format!("images:{}", tools::digest(actor)));
         let value = if let Action::Application(request) = invocation.action {
             self.agent_application(&mut state, actor, &invocation.id, &request)?
         } else {
             state.perform(&self.home, actor, &invocation.id, invocation.action)?
         };
         state.check_space_for(&actor.conversation_id)?;
-        self.store
-            .accept(&key, &intent, state, "saved", &value.to_string())?;
+        self.store.accept(
+            &key,
+            &intent,
+            state,
+            image_status.as_deref().unwrap_or("saved"),
+            &value.to_string(),
+        )?;
         self.schedule = true;
         if let Some(child) = cancel {
             self.submit(&child, Control::Interrupt)?;

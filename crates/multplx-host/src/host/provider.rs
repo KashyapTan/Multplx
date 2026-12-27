@@ -21,6 +21,9 @@ pub(super) struct Dispatch {
     // Only a freshly prepared execution can use this launch inventory.
     #[serde(skip)]
     pub(super) library: Option<Arc<bridge::Access>>,
+    // Pin the prepared starting directory for this execution only.
+    #[serde(skip)]
+    pub(super) image_output: Option<Arc<actions::OutputDirectory>>,
     #[serde(skip)]
     pub(super) library_revoked: bool,
     #[serde(skip)]
@@ -46,8 +49,9 @@ pub(super) struct Dispatch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) quota_failure: bool,
     pub(super) failure: Option<String>,
-    // Only an uninterrupted main execution may retire its own pending
-    // result notices. Restart keeps the full queue and drops this hint.
+    // Direct results accepted in this execution can supply explicit images.
+    // Only an uninterrupted main execution may retire its result notices.
+    // Restart drops both capabilities and keeps the full queue.
     #[serde(skip)]
     pub(super) accepted: BTreeMap<String, Target>,
     #[serde(skip)]
@@ -812,7 +816,14 @@ impl Host {
         }
         let checkout = next.projects.checkout(target)?;
         next.chat(target)?.check_project(checkout.as_ref())?;
+        let cwd = match checkout.as_ref() {
+            Some(c) => c.path.clone(),
+            None => self.scratch(target)?,
+        };
+        let image_output =
+            actions::OutputDirectory::pin(&cwd, &next.chats[&target.conversation_id]);
         let dispatch = next.chat(target)?.record()?;
+        dispatch.image_output = image_output;
         dispatch.prelaunch = false;
         let access = access.filter(|_| !dispatch.library_revoked);
         let library_mcp = access.as_ref().is_some_and(bridge::Access::has_mcp);
@@ -868,10 +879,6 @@ impl Host {
         if let Some(routes) = state.task_routes(target) {
             instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
         }
-        let cwd = match project {
-            Some(path) => path.to_owned(),
-            None => self.scratch(target)?,
-        };
         let mut config = self
             .registry
             .prepare(

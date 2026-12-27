@@ -3,10 +3,13 @@
 //! There is no public transport, independent state writer or command runner.
 
 mod authority;
+mod images;
 mod mcp;
 mod schema;
 mod scope;
 
+pub(crate) use images::image_handle;
+pub use images::{ImageInput, ImageRequest};
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
 pub(crate) use scope::outcome_targets;
@@ -24,18 +27,34 @@ use std::collections::BTreeMap;
 pub(crate) fn can_submit(role: &str, name: &str, args: &Value) -> bool {
     schema::validate(role, name, args).is_ok_and(|capability| {
         capability.can_submit()
-            && (capability.operation != authority::Operation::Application
-                || application_request(args).is_ok())
+            && match capability.operation {
+                authority::Operation::Application => application_action(role, args).is_ok(),
+                authority::Operation::Images => ImageRequest::parse(args).is_ok(),
+                _ => true,
+            }
     })
 }
 
-fn application_request(args: &Value) -> Result<crate::application::Request, String> {
+fn application_action(role: &str, args: &Value) -> Result<Action, String> {
     let request = args["request"]
         .as_str()
         .ok_or("missing application request")?;
-    crate::application::Request::untrusted(
+    let request = crate::application::Request::untrusted(
         serde_json::from_str(request).map_err(|_| "Expected a JSON object string.")?,
-    )
+    )?;
+    // A resumed thread may retain its original tool inventory. Preserve the
+    // existing application authorization and validate the exact same schema.
+    if let crate::application::Request::Invoke {
+        operation,
+        arguments,
+    } = &request
+        && operation == "chat_images"
+    {
+        let args = serde_json::json!(arguments);
+        schema::validate(role, "mx_images", &args)?;
+        return ImageRequest::parse(&args).map(Action::Images);
+    }
+    Ok(Action::Application(Box::new(request)))
 }
 
 pub(crate) const MAX_INSPECT_BYTES: usize = 128 * 1024;
@@ -88,6 +107,7 @@ pub enum LibraryAction {
 pub enum Action {
     Application(Box<crate::application::Request>),
     Inspect(Value),
+    Images(ImageRequest),
     Library(LibraryAction),
     Batch(Vec<BatchItem>),
     ScheduleBatch {
@@ -356,7 +376,8 @@ pub(crate) fn dispatch_with_repair(
     let required = |key: &str| string(key).ok_or("missing required tool field");
     let action = match capability.operation {
         Operation::Inspect => Action::Inspect(scope.inspect()?),
-        Operation::Application => Action::Application(Box::new(application_request(&args)?)),
+        Operation::Application => application_action(&scope.actor.role, &args)?,
+        Operation::Images => Action::Images(ImageRequest::parse(&args)?),
         Operation::ListCapabilities => Action::Library(LibraryAction::Inventory),
         Operation::ReadSkill => Action::Library(LibraryAction::Read {
             id: required("id")?,

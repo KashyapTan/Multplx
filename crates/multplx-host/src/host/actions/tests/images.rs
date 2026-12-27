@@ -1,0 +1,358 @@
+//! Controlled actor and tool observations against a disposable real owner.
+//! No account, user image or provider process.
+use super::*;
+use crate::media::{ImagePayload, MAX_IMAGE_BYTES};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::{fs, os::unix::fs::symlink};
+
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+fn capture(host: &mut Host, actor: &Target) -> Vec<ChatImage> {
+    let mut state = host.store.state().clone();
+    let images = state
+        .capture_images(
+            &host.home,
+            actor,
+            [PNG, GIF]
+                .map(|payload| ImagePayload::from_base64(payload, None).unwrap())
+                .into(),
+        )
+        .unwrap();
+    state.chat(actor).unwrap().agent.messages.push(Message {
+        id: format!("{}:tool:private-call", actor.execution_id),
+        timestamp_ms: Some(now()),
+        actual_model: None,
+        role: "system".into(),
+        status: "completed".into(),
+        text: "Tool finished".into(),
+        attachments: vec![],
+        images: images.clone(),
+    });
+    host.store.commit(state).unwrap();
+    images
+}
+
+fn pin(host: &mut Host, actor: &Target) -> PathBuf {
+    let mut state = host.store.state().clone();
+    let cwd = match state.projects.prepare(actor).unwrap() {
+        Some(c) => c.path,
+        None => host.scratch(actor).unwrap(),
+    };
+    let chat = state.chat(actor).unwrap();
+    let output = OutputDirectory::pin(&cwd, chat).unwrap();
+    chat.execution.as_mut().unwrap().image_output = Some(output);
+    host.store.commit(state).unwrap();
+    cwd
+}
+
+fn displayed(host: &Host, actor: &Target) -> Vec<ChatImage> {
+    host.store.state().chats[&actor.conversation_id]
+        .agent
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .flat_map(|m| m.images.clone())
+        .collect()
+}
+
+fn legacy(arguments: &Value) -> Value {
+    json!({"request":json!({"action":"invoke","operation":"chat_images","arguments":arguments}).to_string()})
+}
+
+#[test]
+fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
+    let (_tmp, mut host, actor) = fixture();
+    let originals = capture(&mut host, &actor);
+    let list = json!({"action":"list"});
+    let items = replay(&mut host, &actor, "list", "mx_images", list.clone());
+    assert_eq!(items["images"].as_array().unwrap().len(), 2);
+    assert_eq!(items["images"][0]["mime"], "image/png");
+    assert_eq!(items["images"][1]["mime"], "image/gif");
+    let id = &items["images"][1]["id"];
+    assert_eq!(id.as_str().unwrap().len(), 64);
+    for private in [
+        "private-call",
+        PNG,
+        GIF,
+        &originals[0].sha256,
+        &originals[1].id,
+    ] {
+        assert!(!items.to_string().contains(private));
+    }
+    assert_eq!(
+        call(
+            &mut host,
+            &actor,
+            "legacy-list",
+            "mx_application",
+            legacy(&list)
+        ),
+        items
+    );
+    assert!(displayed(&host, &actor).is_empty());
+    let show = json!({"action":"show","images":[{"id":id},{"id":id}]});
+    let result = replay(&mut host, &actor, "show", "mx_images", show.clone());
+    assert_eq!(result["status"], "shown");
+    assert_eq!(result["images"][0]["id"], *id);
+    call(&mut host, &actor, "repeat", "mx_application", legacy(&show));
+    assert_eq!(displayed(&host, &actor), originals[1..]);
+    assert!(
+        host.call(&actor, "show", "mx_images", list.clone())
+            .is_err()
+    );
+
+    // Same session, new execution. Old receipts and references are inert.
+    let idle = settle(&mut host, &actor);
+    let mut state = host.store.state().clone();
+    state
+        .route(
+            &idle,
+            queue::Message {
+                id: "next-message".into(),
+                text: "Follow up".into(),
+                attachments: vec![],
+            },
+        )
+        .unwrap();
+    host.store.commit(state).unwrap();
+    let next = start(&mut host, idle);
+    for (key, args) in [
+        ("list", list.clone()),
+        ("show", show.clone()),
+        ("later", show),
+    ] {
+        assert!(host.call(&next, key, "mx_images", args).is_err(), "{key}");
+    }
+    assert_eq!(
+        call(&mut host, &next, "new-list", "mx_images", list)["images"],
+        json!([])
+    );
+    assert_eq!(displayed(&host, &next), originals[1..]);
+}
+
+#[test]
+fn image_paths_stay_inside_the_current_writable_starting_directory() {
+    let (tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    let png = STANDARD.decode(PNG).unwrap();
+    fs::create_dir(cwd.join("charts")).unwrap();
+    fs::write(cwd.join("charts/output.PNG"), &png).unwrap();
+    fs::write(cwd.join("current.gif"), STANDARD.decode(GIF).unwrap()).unwrap();
+    let outside = tmp.path().join("outside.png");
+    fs::write(&outside, &png).unwrap();
+    symlink(&outside, cwd.join("link.png")).unwrap();
+    symlink(tmp.path(), cwd.join("redirect")).unwrap();
+    fs::hard_link(&outside, cwd.join("linked.png")).unwrap();
+    for name in [".hidden.png", "credentials.png", "incorrect.jpg", "old.png"] {
+        fs::write(cwd.join(name), &png).unwrap();
+    }
+    fs::File::open(cwd.join("old.png"))
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    fs::write(cwd.join("text.png"), b"not an image").unwrap();
+    fs::File::create(cwd.join("large.png"))
+        .unwrap()
+        .set_len(MAX_IMAGE_BYTES as u64 + 1)
+        .unwrap();
+    let cursor = host.store.cursor();
+    for bad in [
+        "link.png",
+        "redirect/outside.png",
+        "linked.png",
+        ".hidden.png",
+        "credentials.png",
+        "incorrect.jpg",
+        "old.png",
+        "text.png",
+        "large.png",
+        "../outside.png",
+        "absent.png",
+        outside.to_str().unwrap(),
+    ] {
+        let args = json!({"action":"show","images":[{"path":"charts/output.PNG"},{"path":bad}]});
+        assert!(
+            host.call(&actor, "bad", "mx_images", args).is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(displayed(&host, &actor).is_empty());
+
+    let args =
+        json!({"action":"show","images":[{"path":"current.gif"},{"path":"./charts/output.PNG"}]});
+    let saved = call(&mut host, &actor, "return", "mx_images", args.clone());
+    assert_eq!(saved["images"][0]["mime"], "image/gif");
+    assert_eq!(saved["images"][1]["mime"], "image/png");
+    assert!(!saved.to_string().contains("output.PNG"));
+    fs::remove_file(cwd.join("current.gif")).unwrap();
+    assert_eq!(call(&mut host, &actor, "return", "mx_images", args), saved);
+
+    let mut state = host.store.state().clone();
+    let rows = host
+        .show_output_files(
+            &mut state,
+            &actor,
+            &[
+                outside,
+                cwd.join("redirect/outside.png"),
+                cwd.join("charts/output.PNG"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0], displayed(&host, &actor)[1]);
+    state.chat(&actor).unwrap().assigned_permission = Some(FileAccess::ReadOnly);
+    assert!(
+        host.show_output_files(&mut state, &actor, &["charts/output.PNG".into()])
+            .is_err()
+    );
+    assert!(OutputDirectory::pin(&cwd, &state.chats[MAIN]).is_none());
+    fs::rename(&cwd, cwd.with_extension("moved")).unwrap();
+    host.scratch(&actor).unwrap();
+    fs::write(cwd.join("new.png"), &png).unwrap();
+    assert!(
+        host.call(
+            &actor,
+            "replaced",
+            "mx_images",
+            json!({"action":"show","images":[{"path":"new.png"}]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn image_paths_use_the_allocated_worktree_without_reading_the_source() {
+    let (tmp, mut host, main) = fixture();
+    let project = reports::project(&tmp, &mut host, "source");
+    call(
+        &mut host,
+        &main,
+        "assign",
+        "mx_delegate",
+        json!({"items":[{
+            "id":"charts","name":"Charts","role":"implementer","project_id":project,"text":"Produce a plot"
+        }]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let worker = start(&mut host, child);
+    let mut state = host.store.state().clone();
+    state.chat(&worker).unwrap().assigned_permission = Some(FileAccess::WorkspaceEdit);
+    host.store.commit(state).unwrap();
+    let cwd = pin(&mut host, &worker);
+    let source = tmp.path().join("source");
+    assert_ne!(source, cwd);
+    fs::write(source.join("source.png"), STANDARD.decode(PNG).unwrap()).unwrap();
+    fs::write(cwd.join("plot.png"), STANDARD.decode(PNG).unwrap()).unwrap();
+    assert!(
+        host.call(
+            &worker,
+            "source",
+            "mx_images",
+            json!({"action":"show","images":[{"path":"source.png"}]})
+        )
+        .is_err()
+    );
+    let show = json!({"action":"show","images":[{"path":"plot.png"}]});
+    assert_eq!(
+        call(&mut host, &worker, "plot", "mx_images", show)["status"],
+        "shown"
+    );
+    assert_eq!(displayed(&host, &worker).len(), 1);
+    assert!(displayed(&host, &main).is_empty());
+}
+
+#[test]
+fn image_sharing_requires_current_parent_acceptance_and_a_second_deliberate_selection() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[{
+            "id":"results","name":"Results","role":"researcher","text":"Capture two views"
+        }]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let worker = start(&mut host, child);
+    let originals = capture(&mut host, &worker);
+    let list = json!({"action":"list"});
+    assert!(
+        host.call(&worker, "legacy", "mx_application", legacy(&list))
+            .is_err()
+    );
+    let worker_id =
+        &call(&mut host, &worker, "captures", "mx_images", list.clone())["images"][1]["id"];
+    let show = json!({"action":"show","images":[{"id":worker_id}]});
+    call(&mut host, &worker, "selected", "mx_images", show.clone());
+    assert!(
+        host.call(&main, "foreign", "mx_images", show.clone())
+            .is_err()
+    );
+    assert_eq!(
+        call(&mut host, &main, "before", "mx_images", list.clone())["images"],
+        json!([])
+    );
+
+    // The child's result arrives after the parent has ended its launch turn.
+    let idle = settle(&mut host, &main);
+    let evidence = call(
+        &mut host,
+        &worker,
+        "proof",
+        "mx_record_evidence",
+        json!({"summary":"One requested view","artifact":"Selected the final view."}),
+    );
+    call(
+        &mut host,
+        &worker,
+        "done",
+        "mx_report_status",
+        json!({"status":"done","text":"Captured","evidence_id":evidence["evidence_id"]}),
+    );
+    let mut state = host.store.state().clone();
+    // The synthetic exit helper appends the submission marker at exit.
+    for row in &mut state.chat(&worker).unwrap().agent.messages {
+        if row.role == "assistant" {
+            row.status = "completed".into();
+        }
+    }
+    state.fixture_exit(&worker, Outcome::Completed, true, true);
+    host.store.commit(state).unwrap();
+    let parent = start(&mut host, idle);
+    assert_eq!(
+        call(&mut host, &parent, "settled", "mx_images", list.clone())["images"],
+        json!([])
+    );
+    let token = binding(&mut host, &parent, "inspect", "results");
+    let receipt = call(
+        &mut host,
+        &parent,
+        "accept",
+        "mx_deliver",
+        json!({"binding":token,"text":"Verified"}),
+    );
+    assert_eq!(receipt["image_count"], 1);
+    let images = call(&mut host, &parent, "available", "mx_images", list.clone());
+    assert_eq!(images["images"].as_array().unwrap().len(), 1);
+    assert_eq!(images["images"][0]["from_task"], "results");
+    let id = &images["images"][0]["id"];
+    assert_ne!(id, worker_id);
+    assert!(host.call(&parent, "worker-id", "mx_images", show).is_err());
+    assert!(displayed(&host, &parent).is_empty());
+    call(
+        &mut host,
+        &parent,
+        "publish",
+        "mx_images",
+        json!({"action":"show","images":[{"id":id}]}),
+    );
+    let shown = displayed(&host, &parent);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].sha256, originals[1].sha256);
+    assert_ne!(shown[0].sha256, originals[0].sha256);
+}
