@@ -143,9 +143,12 @@ class FixturesTests(unittest.TestCase):
             self.assertEqual((controls / "preview-artifact").read_text(), links)
             self.assertEqual(scripts["Share the file receipt."][0]["text"], "investigate")
             self.assertTrue((controls / "finish-leaf").is_file())
-            reports = root / "Local reports"
+            reports = root / "user" / "Local reports"
+            self.assertEqual(reports.stat().st_mode & 0o777, 0o700)
             self.assertEqual({p.name for p in reports.iterdir()}, {"Status board.html", "Notes.txt", "Plan.md"})
             self.assertIn((reports / "Status board.html").as_uri(), links)
+            planner = scripts["Prepare the release review."][0]["text"]
+            self.assertIn((reports / "Plan.md").as_uri(), planner)
             encoded = (reports / "Plan.md").as_uri().removeprefix("file://")
             self.assertIn(f"[Plan]({encoded})", links)
             self.assertIn(f"[Notes](sandbox:{encoded.removesuffix('Plan.md')}Notes.txt)", links)

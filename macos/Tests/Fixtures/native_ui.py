@@ -160,9 +160,9 @@ def assignments(port):
 
 
 def preview_inputs(root, controls):
-    # Use real files outside the application home. The scripted children
-    # return their own text, so no path has to be typed into the UI.
-    reports = root / "Local reports"
+    # XCTest can give the app its own service temporary directory. Use
+    # the synthetic user's home, outside the private Workspace directory.
+    reports = root / "user" / "Local reports"
     reports.mkdir(mode=0o700)
     page, plan, notes = reports / "Status board.html", reports / "Plan.md", reports / "Notes.txt"
     page.write_text("<!doctype html><h1>Release dashboard</h1><p>Seven checks passed.</p>")

@@ -11,7 +11,7 @@ final class ChatUITests: WorkspaceUITestCase {
         try await waitForEvent("terminal", count: 2)
         selectWorker("Writer", in: app)
         draft("Keep this comment", in: app, worker: true)
-        try checkLocalDocuments(in: app, fromReceipt: false)
+        try await checkLocalDocuments(in: app, fromReceipt: false)
         try openDocument("Missing.txt", in: app)
         let failure = element("file-preview-error", app).staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@ OR label CONTAINS %@", "File not found", "File not found")).firstMatch
@@ -45,7 +45,7 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(entry.existsOrWait(timeout: 8) && entry.isHittable, "Missing verified release report")
         entry.click()
         let reader = try filePreview(in: app)
-        try checkLocalDocuments(in: app, fromReceipt: true)
+        try await checkLocalDocuments(in: app, fromReceipt: true)
         reader.buttons["file-preview-close"].click()
         XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
         expect(search, NSPredicate(format: "value == %@", "Release documents"))
@@ -79,16 +79,15 @@ final class ChatUITests: WorkspaceUITestCase {
     }
 
     @MainActor
-    private func checkLocalDocuments(in app: XCUIApplication, fromReceipt: Bool) throws {
+    private func checkLocalDocuments(in app: XCUIApplication, fromReceipt: Bool) async throws {
         for name in ["Status board.html", "Plan.md", "Notes.txt"] {
             try openDocument(name, in: app, click: name == "Notes.txt")
             let source = element("file-preview-text", app)
             let back = app.buttons["file-preview-back"]
             if name == "Status board.html" {
-                let web = element("file-preview-html", app)
-                let heading = web.descendants(matching: .any).matching(NSPredicate(
-                    format: "label == %@ OR value == %@", "Release dashboard", "Release dashboard")).firstMatch
-                XCTAssertTrue(heading.existsOrWait(timeout: 8))
+                // Match only rendered content, never the file title or its source.
+                let web = element("file-preview", app).webViews.firstMatch
+                try await requirePreviewText("Release dashboard", in: web, exact: true)
                 let toggle = button("file-preview-source", app)
                 XCTAssertEqual(toggle.label, "View source")
                 reviewWindow(app, named: "HTML report in the document viewer")
@@ -129,23 +128,26 @@ final class ChatUITests: WorkspaceUITestCase {
             ("Designer", "<h1>Ready for release</h1>", "Current status", "End of report.")
         ] {
             selectWorker(name, in: app)
-            let toggle = button("inline-visualization-toggle", app)
-            let conversation = agentWindow(app).scrollViews
-                .containing(.button, identifier: "inline-visualization-toggle").firstMatch
+            let window = agentWindow(app)
+            let reply = window.groups["chat-message-assistant"]
+            let toggle = reply.buttons["inline-visualization-toggle"]
+            try requireSetup(toggle.existsOrWait(timeout: 8), "Missing inline preview in " + name + " reply")
             // A paragraph with an app-owned link exposes its visible words as a
             // single accessible label. Ordinary prose is still a static text value.
             for phrase in [before, after] {
-                let text = conversation.descendants(matching: .any).matching(NSPredicate(
-                    format: "label CONTAINS %@ OR value CONTAINS %@", phrase, phrase)).firstMatch
-                XCTAssertTrue(text.existsOrWait(timeout: 5))
+                try await requirePreviewText(phrase, in: reply, timeout: .seconds(5))
             }
             // Designer also sent a regular HTML code example. Only the explicit preview gets a card.
             if name == "Designer" {
-                if !toggle.isHittable { conversation.scroll(byDeltaX: 0, deltaY: 1600) }
-                XCTAssertTrue(conversation.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "<code>Example only</code>"))
-                    .firstMatch.existsOrWait(timeout: 5))
+                if !toggle.isHittable { window.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: 1600) }
+                let sample = reply.staticTexts.matching(NSPredicate(
+                    format: "value CONTAINS %@", "<code>Example only</code>")).firstMatch
+                try requireSetup(sample.existsOrWait(timeout: 5), "The ordinary HTML sample should stay text")
             }
-            XCTAssertEqual(app.buttons.matching(identifier: "inline-visualization-toggle").count, 1)
+            try requireSetup(app.buttons.matching(identifier: "inline-visualization-toggle").count == 1,
+                             "Expected exactly one inline preview")
+            try requireSetup(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
+                             "Cannot interact with the inline preview")
             let expand = button("inline-visualization-expand", app)
             expect(expand, NSPredicate(format: "enabled == true"))
             reviewWindow(app, named: name + " inline preview with surrounding prose")

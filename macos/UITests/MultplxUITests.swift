@@ -1146,6 +1146,26 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     @MainActor
+    func requirePreviewText(_ text: String, in container: XCUIElement, exact: Bool = false,
+                            timeout: Duration = .seconds(8),
+                            file: StaticString = #filePath, line: UInt = #line) async throws {
+        // A mixed accessibility tree includes numeric scroll indicators.
+        // Asking XCTest to evaluate 'value CONTAINS' on them can time out
+        // inside the automation service, even when the text is on screen.
+        func containsText(_ node: any XCUIElementSnapshot) -> Bool {
+            let fields = [node.label, node.title, node.value as? String].compactMap { $0 }
+            return fields.contains { exact ? $0 == text : $0.contains(text) }
+                || node.children.contains(where: containsText)
+        }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        repeat {
+            if container.exists, containsText(try container.snapshot()) { return }
+            try await Task.sleep(for: .milliseconds(150))
+        } while ContinuousClock.now < deadline
+        try requireSetup(false, "Missing preview text: " + text, file: file, line: line)
+    }
+
+    @MainActor
     func assertDetailsHidden(_ fragments: [String], in container: XCUIElement,
                              file: StaticString = #filePath, line: UInt = #line) {
         // Match the unique directory component even if the system resolves /tmp
