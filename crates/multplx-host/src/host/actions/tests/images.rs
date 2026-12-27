@@ -70,6 +70,9 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     assert_eq!(items["images"].as_array().unwrap().len(), 2);
     assert_eq!(items["images"][0]["mime"], "image/png");
     assert_eq!(items["images"][1]["mime"], "image/gif");
+    assert_eq!(items["images"][1]["tool_result"], 1);
+    assert_eq!(items["images"][1]["image_in_result"], 2);
+    assert_eq!(items["images"][1]["shown"], false);
     let id = &items["images"][1]["id"];
     assert_eq!(id.as_str().unwrap().len(), 64);
     for private in [
@@ -98,6 +101,9 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     assert_eq!(result["images"][0]["id"], *id);
     call(&mut host, &actor, "repeat", "mx_application", legacy(&show));
     assert_eq!(displayed(&host, &actor), originals[1..]);
+    let current = call(&mut host, &actor, "updated", "mx_images", list.clone());
+    assert_eq!(current["images"][0]["shown"], false);
+    assert_eq!(current["images"][1]["shown"], true);
     assert!(
         host.call(&actor, "show", "mx_images", list.clone())
             .is_err()
@@ -281,8 +287,25 @@ fn image_sharing_requires_current_parent_acceptance_and_a_second_deliberate_sele
     let worker = start(&mut host, child);
     let originals = capture(&mut host, &worker);
     let list = json!({"action":"list"});
+    // A new workspace allows ordinary worker application access. Legacy
+    // configuration defaults it off, including on a matching receipt.
+    let authorized = call(
+        &mut host,
+        &worker,
+        "legacy",
+        "mx_application",
+        legacy(&list),
+    );
+    assert_eq!(authorized["images"].as_array().unwrap().len(), 2);
+    let mut state = host.store.state().clone();
+    state.application = Default::default();
+    host.store.commit(state).unwrap();
     assert!(
         host.call(&worker, "legacy", "mx_application", legacy(&list))
+            .is_err()
+    );
+    assert!(
+        host.call(&worker, "disabled", "mx_application", legacy(&list))
             .is_err()
     );
     let worker_id =

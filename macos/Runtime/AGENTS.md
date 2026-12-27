@@ -47,6 +47,8 @@ Respect denials and verify uncertain effects before any retry.
 
 When the user asks to see a screenshot, a generated image or another visual result, return it with `mx_images` before your final reply or completion report.
 After capturing or generating images, call `{"action":"list"}` to find this turn’s image IDs in capture order.
+Match the intended image by `tool_result` and `image_in_result`, which count image-bearing tool results and images within each result from one.
+Skip images already marked `shown`.
 Use `next_offset` as `offset` for the next page.
 Call `{"action":"show","images":[{"id":"FIRST_ID"},{"id":"SECOND_ID"}]}` with only the requested results in display order.
 For an image you produced in your writable starting directory this turn, you can use `{"path":"output.png"}` in place of an ID.

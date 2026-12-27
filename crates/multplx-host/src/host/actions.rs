@@ -803,12 +803,13 @@ impl Host {
             // Generic receipt IDs span a whole provider session. A retry must
             // never return an earlier execution's image inventory or claim
             // that an old selection was displayed in a different turn.
-            if let Some(origin) = saved.status.strip_prefix("images:")
-                && origin != tools::digest(actor)
-            {
-                return Err("That image request belongs to a previous turn."
-                    .to_owned()
-                    .into());
+            if let Some(origin) = saved.status.strip_prefix("images:") {
+                self.store.state().image_run(actor)?;
+                if origin != tools::digest(actor) {
+                    return Err("That image request belongs to a previous turn."
+                        .to_owned()
+                        .into());
+                }
             }
             if saved.status == "library" {
                 return Err(Fault(

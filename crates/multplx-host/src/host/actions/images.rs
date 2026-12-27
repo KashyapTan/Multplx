@@ -20,6 +20,8 @@ struct Available<'a> {
     id: String,
     image: ChatImage,
     from: Option<&'a Target>,
+    capture: Option<(usize, usize)>,
+    shown: bool,
 }
 
 fn summary(id: &str, image: &ChatImage) -> Value {
@@ -27,30 +29,14 @@ fn summary(id: &str, image: &ChatImage) -> Value {
 }
 
 impl State {
-    fn image_run(&self, actor: &Target) -> Result<&provider::Dispatch, String> {
-        self.chats
-            .get(&actor.conversation_id)
-            .filter(|chat| {
-                chat.agent.target == *actor
-                    && actor.session_id.is_some()
-                    && actor.turn_id.is_some()
-                    && !chat.agent.archived
-                    && chat.queue.state() == "busy"
-                    && chat
-                        .queue
-                        .active()
-                        .is_some_and(|active| active.provider_turn_id == actor.turn_id)
-            })
-            .and_then(|chat| chat.execution.as_ref())
-            .filter(|run| {
-                run.submitted
-                    && !run.compact
-                    && !run.prelaunch
-                    && run.lost.is_none()
-                    && run.terminal.is_none()
-                    && run.failure.is_none()
-                    && run.completion.is_none()
-            })
+    pub(super) fn image_run(&self, actor: &Target) -> Result<&provider::Dispatch, String> {
+        let chat = self.image_turn(actor)?;
+        if chat.agent.archived || chat.queue.state() != "busy" {
+            return Err(INACTIVE.into());
+        }
+        chat.execution
+            .as_ref()
+            .filter(|run| !run.prelaunch && run.completion.is_none())
             .ok_or_else(|| INACTIVE.into())
     }
 
@@ -61,7 +47,13 @@ impl State {
         let mut add = |image: ChatImage, from: Option<&'a Target>| {
             let id = image_handle(actor, &image);
             if seen.insert(id.clone()) {
-                available.push(Available { id, image, from });
+                available.push(Available {
+                    id,
+                    image,
+                    from,
+                    capture: None,
+                    shown: false,
+                });
             }
         };
         for image in self.turn_images(actor)? {
@@ -75,6 +67,33 @@ impl State {
             if let Ok(images) = self.accepted_images(actor, child) {
                 for image in images {
                     add(image, Some(child));
+                }
+            }
+        }
+        // Number only the image-bearing tool results in this turn. The
+        // provider can match one item of a multi-image result without seeing
+        // another tool's private IDs, name, arguments or text. A repeated
+        // capture points to its latest occurrence and remains one selection.
+        let mut local: BTreeMap<_, _> = available
+            .iter_mut()
+            .filter(|item| item.from.is_none())
+            .map(|item| (item.image.id.clone(), item))
+            .collect();
+        let mut result = 0;
+        for row in &self.chats[&actor.conversation_id].agent.messages {
+            if row.images.is_empty() || !row.images.iter().any(|i| local.contains_key(&i.id)) {
+                continue;
+            }
+            if row.role == "system" {
+                result += 1;
+            }
+            for (index, image) in row.images.iter().enumerate() {
+                if let Some(entry) = local.get_mut(&image.id) {
+                    if row.role == "system" {
+                        entry.capture = Some((result, index + 1));
+                    } else if row.role == "assistant" {
+                        entry.shown = true;
+                    }
                 }
             }
         }
@@ -98,6 +117,11 @@ impl State {
                     .map(|(index, entry)| {
                         let mut item = summary(&entry.id, &entry.image);
                         item["position"] = json!(index + 1);
+                        item["shown"] = json!(entry.shown);
+                        if let Some((result, index)) = entry.capture {
+                            item["tool_result"] = json!(result);
+                            item["image_in_result"] = json!(index);
+                        }
                         if let Some(child) = entry.from {
                             item["from_task"] = json!(child.task_id);
                         }
@@ -116,13 +140,16 @@ impl State {
         // Resolve all handles before reading files. Failure leaves the staged
         // transcript untouched, including in a mixed id and path request.
         let mut resolved = BTreeMap::new();
+        let mut verified = BTreeSet::new();
         for input in &inputs {
             if let ImageInput::Id(id) = input {
                 let entry = available
                     .iter()
                     .find(|item| &item.id == id)
                     .ok_or(MISSING)?;
-                if let Some(child) = entry.from {
+                if let Some(child) = entry.from
+                    && verified.insert(&child.conversation_id)
+                {
                     self.ledger
                         .verify_completion(&self.tree, &self.projects, child)?;
                 }
