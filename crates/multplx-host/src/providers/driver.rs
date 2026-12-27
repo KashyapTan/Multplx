@@ -591,7 +591,8 @@ impl Session {
                     self.tools.remove(key);
                 }
             }
-            Event::Delta { item, .. } | Event::Final { item, .. } if running && id(item) => {}
+            Event::Delta { item, .. } | Event::Final { item, .. } | Event::Images { item, .. }
+                if running && id(item) => {}
             Event::FinalAnswer { item, .. }
                 if running && id(item) && self.config.provider == "codex" => {}
             Event::Steer {

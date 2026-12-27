@@ -253,6 +253,11 @@ pub enum Event {
         item: String,
         text: String,
     },
+    /// Explicit assistant output, distinct from internal tool observations.
+    Images {
+        item: String,
+        images: Vec<crate::media::ImagePayload>,
+    },
     Progress(String),
     /// Host policy response on the matched command RPC. Provider text, tool
     /// outcomes and a human's decision cannot create this observation.

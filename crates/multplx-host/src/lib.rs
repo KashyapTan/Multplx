@@ -6,6 +6,7 @@ pub mod coordinator;
 pub mod host;
 pub mod identity;
 pub(crate) mod library;
+pub mod media;
 pub mod migration;
 pub mod owner;
 pub mod projects;

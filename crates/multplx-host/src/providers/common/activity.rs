@@ -11,6 +11,7 @@ pub struct ToolActivity {
     pub(crate) status: &'static str,
     exit: Option<i32>,
     pub(crate) integration: Option<Box<Integration>>,
+    pub(crate) images: Vec<crate::media::ImagePayload>,
     pub(crate) created_pull: Option<CreatedPull>,
 }
 
@@ -83,6 +84,7 @@ impl ToolActivity {
             status,
             exit,
             created_pull,
+            images: vec![],
             integration: None,
         }
     }
@@ -105,6 +107,7 @@ impl ToolActivity {
             label,
             status,
             exit: None,
+            images: vec![],
             integration: None,
             created_pull: None,
         }
@@ -130,6 +133,7 @@ impl ToolActivity {
             label,
             status,
             exit: None,
+            images: vec![],
             integration: None,
             created_pull: None,
         }

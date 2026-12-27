@@ -198,7 +198,7 @@ fn read(dir: &File, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn mime(data: &[u8]) -> &'static str {
+pub(crate) fn mime(data: &[u8]) -> &'static str {
     match data {
         [137, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
         [255, 216, 255, ..] => "image/jpeg",
