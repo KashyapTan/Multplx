@@ -16,10 +16,11 @@ import subprocess
 import sys
 import time
 
-CASES = {"routing", "providers", "github", "pulls", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
+CASES = {"native-plugin", "routing", "providers", "github", "pulls", "enterprise", "start", "projects",
+         "signed-out", "conflict", "settings",
          "library", "compatibility", "startup", "bulk-skills", "preferences", "previews"}
 FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
-         "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
+         "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog", "drop-active"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
@@ -217,7 +218,7 @@ class Fixture:
             script.chmod(0o700)
         for name in (".zshrc", ".zprofile", ".bash_profile"):
             (root / "user" / name).write_text('echo startup >> "$HOME/forbidden"\n')
-        if profile in ("signed-out", "enterprise", "preferences"):
+        if profile in ("signed-out", "enterprise", "preferences", "native-plugin"):
             (controls / profile).touch()
         if profile in ("start", "projects", "preferences"):
             (controls / "delegations").write_text(json.dumps(assignments(self.port)))
