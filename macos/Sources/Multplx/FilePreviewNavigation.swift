@@ -117,7 +117,6 @@ import SwiftUI
         guard isPresented else { return }
         history.removeAll()
         expanded = nil
-        focus.restore()
     }
 
     /// Native sheets float above all SwiftUI overlays. Suspend their
@@ -165,6 +164,11 @@ private struct FilePreviewLayer: ViewModifier {
             // accessibility modifier to the entire window. An extra AX
             // group here obscures controls in nested SwiftUI scroll views.
             .opacity(previews.isPresented ? 0 : 1)
+            .onChange(of: previews.isPresented) { _, presented in
+                // Native editors become eligible again only after the
+                // disabled environment has been removed.
+                if !presented { previews.focus.restore() }
+            }
             .overlay {
                 if previews.isPresented {
                     Group {
@@ -188,10 +192,14 @@ private struct FilePreviewLayer: ViewModifier {
             VStack {
                 HStack {
                     if previews.canGoBack {
-                        WorkspaceToolbarButton(symbol: "chevron-left", label: "Go back", action: previews.back)
+                        AstraIconButton("Go back", icon: "chevron-left", size: 18, action: previews.back)
+                            .frame(width: 36, height: 32)
+                            .accessibilityIdentifier("file-preview-back")
                     }
                     Spacer()
-                    WorkspaceToolbarButton(symbol: "x", label: "Close preview", action: previews.close)
+                    AstraIconButton("Close preview", icon: "x", size: 18, action: previews.close)
+                        .frame(width: 36, height: 32)
+                        .accessibilityIdentifier("file-preview-close")
                 }.padding()
                 Group {
                     if page.failed {

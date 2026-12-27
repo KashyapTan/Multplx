@@ -9,6 +9,51 @@ enum ChatFileLinks {
     private static let candidates = try? NSRegularExpression(pattern:
         #"(?i)\[([^\[\]\n]{1,256})\]\(((?:[^()\n]|\([^()\n]*\)){1,4096})\)|(?<![\w:/])((?:file:/|sandbox:/|(?:~|\.\.?)?/(?!/))[^\s<>"'\[\](),;]*\.[\p{L}\p{N}]{1,20}(?::\d+(?::\d+)?)?(?:#[\w-]+)?)(?=$|[\s.,;!?\]\)])"#)
 
+    struct Action: Identifiable, Hashable {
+        let label: String
+        let url: URL
+        var id: URL { url }
+    }
+
+    /// Match the actual rendered runs, including table cells. Never turn a
+    /// code example or an inline diagram's source into a keyboard action.
+    struct Reading {
+        private(set) var actions: [Action] = []
+        private(set) var label = ""
+        private var visited: Set<URL> = []
+
+        init(displayed: AttributedString) { append(displayed) }
+
+        init(blocks: [ChatMarkdownBlock]) {
+            for block in blocks {
+                switch block.kind {
+                case .prose, .heading: append(display(block.text))
+                case .table:
+                    for row in block.rows {
+                        for cell in row { append(display(cell)) }
+                    }
+                case .code, .divider, .visualization: continue
+                }
+            }
+        }
+
+        private mutating func append(_ text: AttributedString) {
+            if !label.isEmpty { label.append("\n") }
+            label.append(contentsOf: text.characters)
+            for (url, range) in text.runs[AttributeScopes.FoundationAttributes.LinkAttribute.self] {
+                guard let url, visited.insert(url).inserted else { continue }
+                let title = String(text.characters[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                actions.append(Action(label: title, url: url))
+            }
+        }
+    }
+
+    static func actions(in source: String, receipt: Bool = false) -> [Action] {
+        if receipt { return Reading(displayed: display(AttributedString(source))).actions }
+        return Reading(blocks: ChatMarkdownBlock.parse(source)).actions
+    }
+
     static func display(_ source: AttributedString) -> AttributedString {
         let linkKey = AttributeScopes.FoundationAttributes.LinkAttribute.self
         let imageKey = AttributeScopes.FoundationAttributes.ImageURLAttribute.self
@@ -121,5 +166,27 @@ enum ChatFileLinks {
         item[AttributeScopes.AppKitAttributes.ToolTipAttribute.self] = "Preview \(name)"
         item.swiftUI.underlineStyle = .single
         return item
+    }
+}
+
+/// SwiftUI can synthesize native AX links which expose the destination
+/// and bypass the app's action. Keep selection on the styled text
+/// and let FilePreviewLinkActions own accessible local navigation.
+struct ChatLinkText: View {
+    let displayed: AttributedString
+
+    init(_ displayed: AttributedString) { self.displayed = displayed }
+
+    var body: some View {
+        if displayed.runs.contains(where: { run in
+            guard let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self] else { return false }
+            return !ChatFileLinks.isWeb(url)
+        }) {
+            Text(displayed)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: String(displayed.characters)))
+        } else {
+            Text(displayed)
+        }
     }
 }

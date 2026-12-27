@@ -848,6 +848,12 @@ private struct ComposerTextInput: NSViewRepresentable {
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
             if parent.onCompletion(command) { return true }
+            // Plain Tab remains available for completions and indentation.
+            // Shift-Tab returns to the response without changing the draft.
+            if command == #selector(NSResponder.insertBacktab(_:)), let window = textView.window {
+                window.selectPreviousKeyView(nil)
+                return true
+            }
             if command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.cancelOperation(_:)),
                let editor = textView as? Editor, editor.handlePrompt(insert: command == #selector(NSResponder.insertTab(_:))) {
                 return true
@@ -869,6 +875,12 @@ private struct ComposerTextInput: NSViewRepresentable {
     }
 
     private final class Editor: NSTextView, AstraInlineDismissal {
+        // A read-only NSTextView remains selectable and is normally a Tab
+        // stop. A covered composer must preserve selection without accepting
+        // keyboard focus from the foreground presentation.
+        override var acceptsFirstResponder: Bool { isEditable && super.acceptsFirstResponder }
+        override var canBecomeKeyView: Bool { isEditable && super.canBecomeKeyView }
+
         func dismissInlineSuggestion() -> Bool { handlePrompt(insert: false) }
 
         func handlePrompt(insert: Bool) -> Bool {

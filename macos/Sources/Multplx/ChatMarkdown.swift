@@ -144,7 +144,7 @@ struct ChatMarkdown: View, Equatable {
     @ViewBuilder private func body(of block: ChatMarkdownBlock) -> some View {
         switch block.kind {
         case .heading(let level):
-            Text(block.text.chatInlineText)
+            ChatLinkText(block.text.chatInlineText)
                 .font(.astra(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
                 .padding(.top, block.id == 0 ? 0 : size * 0.48)
                 .accessibilityAddTraits(.isHeader)
@@ -177,7 +177,7 @@ struct ChatMarkdown: View, Equatable {
             }
             .padding(.vertical, 5)
         case .prose:
-            Text(block.text.chatInlineText)
+            ChatLinkText(block.text.chatInlineText)
         }
     }
 
@@ -186,7 +186,7 @@ struct ChatMarkdown: View, Equatable {
             ForEach(block.rows.indices, id: \.self) { row in
                 GridRow(alignment: .top) {
                     ForEach(block.rows[row].indices, id: \.self) { column in
-                        Text(block.rows[row][column].chatInlineText)
+                        ChatLinkText(block.rows[row][column].chatInlineText)
                             .font(.astra(size: size, weight: row == 0 ? .semibold : .regular))
                     }
                 }

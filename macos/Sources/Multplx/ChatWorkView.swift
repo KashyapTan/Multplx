@@ -243,13 +243,13 @@ private struct WorkStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if entry.kind == .commentary, let detail = entry.detail {
-                ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
+                markdown(detail)
                     .padding(.vertical, 4)
             } else if entry.detail != nil || entry.output != nil || !entry.images.isEmpty {
                 WorkDisclosure(expanded: $expanded, identifier: "chat-work-\(entry.kind)") { title }
                 if expanded {
                     if entry.kind == .reasoning, let detail = entry.detail {
-                        ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
+                        markdown(detail)
                             .padding(.leading, 24)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
@@ -280,6 +280,17 @@ private struct WorkStep: View {
                 title.foregroundStyle(palette?.text.color ?? Color.secondary)
             }
         }
+    }
+
+    private func markdown(_ detail: String) -> some View {
+        let blocks = ChatMarkdownBlock.parse(detail)
+        let links = ChatFileLinks.Reading(blocks: blocks).actions
+        return ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette, preparedBlocks: blocks)
+            .overlay(alignment: .bottomLeading) {
+                if !links.isEmpty {
+                    FilePreviewLinkActions(actions: links, identifier: "chat-work-file-link")
+                }
+            }
     }
 
     private var stepLabel: String {
