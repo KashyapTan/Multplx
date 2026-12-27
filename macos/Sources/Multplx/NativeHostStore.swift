@@ -557,7 +557,7 @@ import HostBridge
               let agent = current.agents.first(where: { $0.target == target }),
               reading || (operation == "open" && agent.archived)
                   || (target.taskID != "main" && ["hide_from_graph", "restore_to_graph"].contains(operation))
-                  || (!agent.archived && Self.allowedStates.contains(agent.state)) else {
+                  || Self.allowsWrite(to: agent) else {
             throw problem ?? NativeHostError.stale
         }
         if let stopping {
@@ -647,6 +647,18 @@ import HostBridge
             await refresh(through: receiptCursor)
         }
         return value
+    }
+
+    // The viewer may read archived files. Offer a save only when the same
+    // current recipient also permits an ordinary write through dispatch.
+    func canSaveChatImage(_ item: ChatImageItem) -> Bool {
+        guard let current = currentChatImage(item), current.target == item.target, !current.image.saved,
+              let agent = snapshot?.agents.first(where: { $0.target == current.target }) else { return false }
+        return Self.allowsWrite(to: agent)
+    }
+
+    private static func allowsWrite(to agent: NativeAgent) -> Bool {
+        !agent.archived && allowedStates.contains(agent.state)
     }
 
     private static let allowedStates: Set<String> = [

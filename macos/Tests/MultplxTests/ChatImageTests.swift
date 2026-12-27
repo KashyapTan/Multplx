@@ -219,7 +219,9 @@ actor ChatImagePeer: NativeHostTransport {
         let original = try await host.chatImageOriginal(item)
         #expect(original.pixels.width == 960 && original.pixels.height == 480 && original.data == bytes)
         #expect(await peer.reads == offsets + offsets)
+        #expect(host.canSaveChatImage(item))
         try await host.saveChatImage(item)
+        #expect(!host.canSaveChatImage(item))
         try await host.saveChatImage(item)
         #expect(await peer.writes == 1)
         #expect(host.currentChatImage(item)?.image.saved == true)
@@ -274,6 +276,8 @@ actor ChatImagePeer: NativeHostTransport {
         await peer.publish(next)
         await host.refresh()
         #expect(host.currentChatImage(item)?.target == next.target)
+        #expect(!host.canSaveChatImage(item))
+        #expect(host.canSaveChatImage(ChatImageItem(target: next.target, image: image)))
         await #expect(throws: NativeHostError.self) { try await host.saveChatImage(item) }
         for target in [ChatFixture.agent("another").target, ChatFixture.agent(revision: 3).target] {
             let other = ChatImageItem(target: target, image: image)
@@ -285,6 +289,27 @@ actor ChatImagePeer: NativeHostTransport {
         await #expect(throws: NativeHostError.self) { try await host.chatImageThumbnail(item) }
         #expect(await peer.reads == [0])
         #expect(await peer.writes == 0)
+    }
+
+    @Test func archivedAndRetiredImagesStillReadWithoutOfferingArtifactWrites() async throws {
+        let bytes = try ChatImageFixture.raster()
+        let image = ChatImageFixture.image(bytes)
+        for state in ["completed", "retired"] {
+            var agent = ChatFixture.agent(state: state, turn: nil)
+            agent.archived = state == "completed"
+            agent.messages = ChatImageFixture.agent(image).messages
+            let item = ChatImageItem(target: agent.target, image: image)
+            let peer = ChatImagePeer(agent, bytes)
+            let host = NativeHostStore(home: home, transport: peer)
+            await host.refresh()
+            #expect(host.currentChatImage(item) == item)
+            #expect(!host.canSaveChatImage(item))
+            let original = try await host.chatImageOriginal(item)
+            #expect(original.data == bytes)
+            await #expect(throws: NativeHostError.self) { try await host.saveChatImage(item) }
+            #expect(await peer.writes == 0)
+            #expect(host.isReady)
+        }
     }
 
     @Test func cancelledPreviewDoesNotBlockOrPopulateTheCache() async throws {
