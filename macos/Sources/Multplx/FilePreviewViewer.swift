@@ -223,6 +223,7 @@ struct FilePreviewError: View {
     let title: String
     let detail: String
     var retry: (() -> Void)?
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         VStack(spacing: 10) {
@@ -231,6 +232,12 @@ struct FilePreviewError: View {
             Text(verbatim: detail).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
             if let retry {
                 Button("Try again", action: retry).buttonStyle(AstraButtonStyle())
+                    .focusable(enabled)
+                    .onKeyPress(keys: [.space, .return], phases: .down) { key in
+                        guard enabled, key.modifiers.isEmpty else { return .ignored }
+                        retry()
+                        return .handled
+                    }
                     .accessibilityIdentifier("file-preview-retry").padding(.top, 4)
             }
         }
