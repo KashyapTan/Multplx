@@ -231,8 +231,8 @@ struct MediaViewerPanel: View {
 
     @ViewBuilder private func content(_ current: ChatImageItem?) -> some View {
         if let item = current, let original = gallery.original {
-            MediaViewport(image: original.pixels, name: "Image \(gallery.index + 1)",
-                          identifier: "media-viewer-image", close: close) { EmptyView() }
+            MediaViewerImage(original: original, type: item.image.type,
+                             name: "Image \(gallery.index + 1)", close: close)
                 .id(item.id)
         } else if gallery.failed || current == nil {
             VStack(spacing: 10) {
