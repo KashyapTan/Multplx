@@ -377,6 +377,15 @@ impl QueueState {
         self.pending.iter().map(|item| &item.message)
     }
 
+    /// Retained direct sends visible in the projected chat. Do not expose
+    /// routed assignments, pending edits or the queue's request receipts.
+    pub(crate) fn direct_pending(&self) -> impl Iterator<Item = &Message> {
+        self.pending
+            .iter()
+            .map(|p| &p.message)
+            .filter(|m| self.accepted_send(&m.id))
+    }
+
     pub fn items(&self) -> Vec<QueueItem> {
         self.pending
             .iter()

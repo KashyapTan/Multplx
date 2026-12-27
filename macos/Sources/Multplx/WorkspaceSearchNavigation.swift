@@ -43,7 +43,11 @@ extension Workspace {
 
         var anchor: ResumePointsVisit?
         if hit.kind == "message" {
-            let originals = agent.messages.filter { $0.id == hit.sourceID }
+            var originals = agent.messages.filter { $0.id == hit.sourceID }
+            for item in agent.queue where item.clientMessageID == hit.sourceID {
+                guard item.routed == false, let id = item.clientMessageID else { throw NativeHostError.stale }
+                originals.append(NativeMessage(id: id, role: "user", text: item.text, status: item.held ? "held" : "queued"))
+            }
             // A row absent only because of clipping opens as read-only detail.
             if !originals.isEmpty || !agent.historyTruncated {
                 let transcript = chat.transcript(for: agent)

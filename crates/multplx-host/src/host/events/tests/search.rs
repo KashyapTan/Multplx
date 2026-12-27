@@ -342,3 +342,110 @@ fn unsafe_metadata_stays_private_and_an_ambiguous_message_never_becomes_a_destin
         json!([])
     );
 }
+
+#[test]
+fn previous_assignment_scopes_stay_readable_at_their_own_revision() {
+    let (_tmp, mut host, main, parent, child) = fixture();
+    let mut state = host.store.state().clone();
+    let mut latest = child.clone();
+    for (index, text) in ["Research alternative", "Compile proposal"]
+        .iter()
+        .enumerate()
+    {
+        let revised = state
+            .tree
+            .revise(&parent, &latest, &format!("change-{index}"), text)
+            .unwrap();
+        state.chat(&latest).unwrap().agent.target = revised.clone();
+        latest = revised;
+    }
+    host.store.commit(state).unwrap();
+    let mut sources = std::collections::BTreeSet::new();
+    for phrase in [
+        "Check researcher",
+        "Research alternative",
+        "Compile proposal",
+    ] {
+        let page = lookup(&mut host, &search(&main, phrase, json!({})));
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["kind"], "task");
+        assert!(sources.insert(row["source_id"].as_str().unwrap().to_owned()));
+        let selected = lookup(&mut host, &search(&main, phrase, select(row)));
+        assert_eq!(selected["selected"]["text"], phrase);
+        assert_eq!(selected["selected"]["target"], json!(latest));
+    }
+}
+
+#[test]
+fn declined_and_accepted_reports_keep_their_exact_human_dispositions() {
+    for accepted in [false, true] {
+        let (_tmp, mut host, main, parent, child) = fixture();
+        let mut state = host.store.state().clone();
+        let evidence = complete(&mut state, &child);
+        state
+            .tree
+            .report(&parent, "failed", "failed", "Closed", None)
+            .unwrap();
+        let (kind, phrase) = if accepted {
+            state.tree.accept_user_result(&child, "accept").unwrap();
+            state.ledger.record_user_acceptance(evidence, false);
+            ("delivery", "User reviewed and accepted this result.")
+        } else {
+            state.tree.decline(&child).unwrap();
+            (
+                "cancellation",
+                "User cancelled without accepting the report.",
+            )
+        };
+        host.store.commit(state).unwrap();
+        let events = all(&mut host, &main);
+        let page = lookup(&mut host, &search(&main, phrase, json!({})));
+        let row = &page["rows"][0];
+        assert_eq!(row["kind"], kind);
+        assert_eq!(row["speaker"], "You");
+        assert_eq!(row["source_id"], find(&events, kind).id);
+        let selected = lookup(&mut host, &search(&main, phrase, select(row)));
+        assert_eq!(selected["selected"]["text"], phrase);
+        assert_eq!(all(&mut host, &main), events);
+    }
+}
+
+#[test]
+fn paused_queue_exposes_only_confirmed_composer_sends_and_never_releases_them() {
+    let (_tmp, mut host, main, _, _) = fixture();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&main).unwrap();
+    for (id, key, phrase) in [
+        ("first", "command:first", "Earlier conversation"),
+        ("second", "command:second", "Held direct followup"),
+        ("route", "routed:route", "Held private route"),
+        ("unknown", "opaque", "Held unknown provenance"),
+    ] {
+        chat.queue
+            .apply(
+                key,
+                QueueCommand::Send {
+                    message: crate::queue::Message {
+                        id: id.into(),
+                        text: phrase.into(),
+                        attachments: vec![],
+                    },
+                    mode: crate::queue::Mode::Queue,
+                    expected_turn: None,
+                },
+            )
+            .unwrap();
+    }
+    chat.queue.hold_for_account();
+    let queue = chat.queue.clone();
+    host.store.commit(state).unwrap();
+    let page = lookup(&mut host, &search(&main, "Held", json!({})));
+    let rows = page["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["source_id"], "second");
+    let selected = lookup(&mut host, &search(&main, "Held", select(&rows[0])));
+    assert_eq!(selected["selected"]["text"], "Held direct followup");
+    assert_eq!(host.store.state().chats[MAIN].queue, queue);
+}

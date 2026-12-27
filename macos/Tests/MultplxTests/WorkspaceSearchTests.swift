@@ -45,7 +45,7 @@ private actor SearchPeer: NativeHostTransport {
               projectName: "Field notes", timestampMs: 1_797_271_460_000,
               prefix: "Check the ", matched: "release", suffix: " checklist.")
     ]
-    enum Condition { case current, delayed, delayedHistory, clipped, wrongOwner, stale, duplicate, paged, repeating }
+    enum Condition { case current, delayed, delayedHistory, held, clipped, wrongOwner, stale, duplicate, paged, repeating }
     private let condition: Condition
     private(set) var operations = [String]()
     private var state: NativeHostSnapshot
@@ -68,7 +68,11 @@ private actor SearchPeer: NativeHostTransport {
 
     private func original() -> NativeHostSnapshot {
         var root = ChatFixture.agent(state: "idle", turn: nil)
-        root.messages = [.init(id: "original", role: "user", text: Self.old.title, status: "completed")]
+        if condition == .held {
+            root.queue = [.init(id: "token", text: Self.old.title, held: true, routed: false, clientMessageID: "original")]
+        } else {
+            root.messages = [.init(id: "original", role: "user", text: Self.old.title, status: "completed")]
+        }
         var agent = ChatFixture.agent("Writer", state: "completed", turn: nil)
         agent.parentID = root.id
         agent.archived = true
@@ -268,6 +272,23 @@ private actor SearchPeer: NativeHostTransport {
                     #expect(search.problem != nil)
                 }
             }
+        }
+    }
+
+    @Test func heldComposerSendOpensAtItsExactTranscriptRowWithoutResuming() async throws {
+        try await withWorkspace(.held) { workspace, peer in
+            let search = WorkspaceSearch()
+            await search.find("release", host: workspace.host, debounce: false)
+            await search.open(SearchPeer.hits[2], in: workspace)
+            let selection = try #require(workspace.sheet?.agent)
+            let main = try #require(selection.node.hostAgent)
+            let visit = try #require(selection.visit(in: workspace, agent: main))
+            let rows = workspace.chat.transcript(for: main)
+            let held = try #require(rows.first { $0.id == "original" })
+            #expect(held.role == .user && held.status == "held")
+            #expect(visit.scrollID(for: rows) == ChatMessageGroup(first: held).id)
+            #expect(await peer.operations == ["hello", "search_workspace", "read_workspace_sessions",
+                                             "select_workspace_session", "snapshot", "search_workspace"])
         }
     }
 

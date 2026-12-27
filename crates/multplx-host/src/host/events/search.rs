@@ -68,6 +68,22 @@ fn excerpt(text: &str, hit: regex::Match<'_>, radius: usize) -> (String, String,
     (prefix, hit.as_str().to_owned(), suffix)
 }
 
+fn message_record<'a>(chat: &'a Chat, m: &'a Message) -> Option<Record<'a>> {
+    let speaker = match m.role.as_str() {
+        "user" if !chat.routed.contains(&m.id) => Some("You"),
+        "assistant" => None,
+        _ => return None,
+    };
+    Some(Record {
+        origin: &chat.agent.target,
+        source: m.id.as_str().into(),
+        kind: "message",
+        speaker,
+        text: m.text.as_str().into(),
+        time: m.timestamp_ms,
+    })
+}
+
 impl State {
     // Only join the ordinary saved answer with its exact immutable question.
     // Neither provider forms nor other facts sharing a display label qualify.
@@ -77,8 +93,8 @@ impl State {
         }
         let fact = self
             .tree
-            .facts()
-            .find(|f| f.envelope.message_id == row.source && f.origin == *row.origin)?;
+            .fact(&row.source)
+            .filter(|f| f.origin == *row.origin)?;
         let text = if row.kind == "question" {
             self.tree.saved_answer(fact)?
         } else {
@@ -94,152 +110,224 @@ impl State {
         Some(clipped)
     }
 
-    fn search_records(&self) -> impl Iterator<Item = Record<'_>> {
-        let sessions = self.tree.session_roots().filter_map(|id| {
-            let chat = self.chats.get(id)?;
-            let title = chat.session_title();
-            Some(Record {
-                origin: &chat.agent.target,
-                source: id.into(),
-                kind: "session",
-                speaker: None,
-                time: self.tree.last_admission(id),
-                text: if title.is_empty() {
-                    "New session".into()
-                } else {
-                    title.into()
-                },
-            })
-        });
-        let agents = self.chats.values().flat_map(|chat| {
-            let agent = &chat.agent;
-            let origin = &agent.target;
-            let record = |kind, text| Record {
-                origin,
-                source: origin.task_id.as_str().into(),
-                kind,
-                text,
-                speaker: None,
-                time: self.tree.accepted_at(origin).ok().flatten(),
-            };
-            let assignment = self.tree.item(origin).ok().flatten();
-            std::iter::once(record("agent", agent.name.as_str().into()))
-                .chain(assignment.map(|item| record("task", item.text.as_str().into())))
-                .chain(assignment.map(|_| record("task_id", origin.task_id.as_str().into())))
-        });
+    fn metadata_records<'a>(
+        &'a self,
+        pin: Option<&'a SearchSelection>,
+    ) -> impl Iterator<Item = Record<'a>> + 'a {
+        // Pinned reads start at the addressed chat and immutable fact. No
+        // title, assignment or transcript in another session is visited.
+        let subject = pin.and_then(|p| self.chats.get(&p.conversation_id));
+        let sessions = pin
+            .is_none()
+            .then(|| self.tree.session_roots())
+            .into_iter()
+            .flatten()
+            .chain(
+                subject
+                    .filter(|c| c.agent.target.is_main())
+                    .map(|c| c.agent.target.conversation_id.as_str()),
+            )
+            .filter_map(|id| {
+                let chat = self.chats.get(id)?;
+                let title = chat.session_title();
+                Some(Record {
+                    origin: &chat.agent.target,
+                    source: id.into(),
+                    kind: "session",
+                    speaker: None,
+                    time: self.tree.last_admission(id),
+                    text: if title.is_empty() {
+                        "New session".into()
+                    } else {
+                        title.into()
+                    },
+                })
+            });
+        let agents = pin
+            .is_none()
+            .then(|| self.chats.values())
+            .into_iter()
+            .flatten()
+            .chain(subject)
+            .flat_map(|chat| {
+                let agent = &chat.agent;
+                let origin = &agent.target;
+                let record = |kind, text| Record {
+                    origin,
+                    source: origin.task_id.as_str().into(),
+                    kind,
+                    text,
+                    speaker: None,
+                    time: self.tree.accepted_at(origin).ok().flatten(),
+                };
+                let assignment = self.tree.item(origin).ok().flatten();
+                // The latest scope lives on the assignment. Preserve prior
+                // public revisions, including the original assignment event.
+                let earlier = self
+                    .tree
+                    .task(origin)
+                    .ok()
+                    .flatten()
+                    .into_iter()
+                    .flat_map(|task| task.briefs.iter().rev())
+                    .filter(move |brief| brief.revision != origin.revision)
+                    .map(move |brief| Record {
+                        origin,
+                        kind: "task",
+                        speaker: None,
+                        source: key("brief", &[&origin.task_id, &brief.revision.to_string()])
+                            .into(),
+                        text: brief.scope.as_str().into(),
+                        time: None,
+                    });
+                let pending = chat
+                    .queue
+                    .direct_pending()
+                    .filter(move |m| !chat.routed.contains(&m.id))
+                    .map(move |m| Record {
+                        origin,
+                        kind: "message",
+                        speaker: Some("You"),
+                        source: m.id.as_str().into(),
+                        text: m.text.as_str().into(),
+                        time: None,
+                    });
+                std::iter::once(record("agent", agent.name.as_str().into()))
+                    .chain(assignment.map(|item| record("task", item.text.as_str().into())))
+                    .chain(assignment.map(|_| record("task_id", origin.task_id.as_str().into())))
+                    .chain(earlier)
+                    .chain(pending)
+            });
         // These are the original public Inbox facts, not relay copies or
         // provider prompts. An ordinary saved answer is a human decision.
-        let facts = self.tree.facts().filter_map(|fact| {
-            let e = &fact.envelope;
-            let entry = Entry::fact(fact);
-            let speaker = match entry.kind {
-                "decision" => Some("You"),
-                "question" | "progress" | "reply" => None,
-                "result"
-                    if e.artifact
-                        .as_ref()
-                        .is_some_and(|id| self.ledger.user_reply(id)) =>
-                {
-                    Some("You")
-                }
-                "result"
-                    if e.artifact
-                        .as_ref()
-                        .is_some_and(|id| self.ledger.service_authored(id)) =>
-                {
-                    Some("Multplx")
-                }
-                "result" => None,
-                "failed" | "blocked"
-                    if matches!(self.history.reporter(fact), Some(Reporter::Agent)) =>
-                {
-                    None
-                }
-                "failed" | "blocked" | "delivery" | "note" => Some("Multplx"),
-                _ => return None,
-            };
-            Some(Record {
-                origin: &fact.origin,
-                source: e.message_id.as_str().into(),
-                kind: entry.kind,
-                speaker,
-                time: entry.stamp_ns.and_then(timestamp_ms),
-                text: e.summary.as_str().into(),
-            })
-        });
-        // A provider prompt may include command arguments or a form. Only
-        // search the public decision, without copying any of the input.
-        let permissions = self.history.permissions.iter().map(|(id, prompt)| {
-            let (source, speaker, text, time) = match prompt.choice {
-                Some((choice, ns)) => {
-                    let text = match choice {
-                        PermissionChoice::Approved => "Approved request",
-                        PermissionChoice::Denied => "Denied request",
-                        PermissionChoice::Once => "Approved tool once",
-                        PermissionChoice::Session => "Approved tool for this session",
-                    };
-                    (
-                        Cow::Owned(key("choice", &[id])),
-                        "You",
-                        text,
-                        Some(ns / 1_000_000),
-                    )
-                }
-                None => (
-                    Cow::Borrowed(id.as_str()),
-                    "Provider",
-                    "Permission requested",
-                    prompt.requested_ns.map(|n| n / 1_000_000),
-                ),
-            };
-            Record {
-                origin: &prompt.origin,
-                source,
-                kind: "permission",
-                speaker: Some(speaker),
-                time,
-                text: text.into(),
-            }
-        });
-        let reviews = self.application_reviews().map(|review| Record {
-            origin: review.origin,
-            source: key("application", &[review.id]).into(),
-            kind: "application",
-            speaker: Some("Multplx"),
-            time: review.time_ms,
-            text: review.search_label().into(),
-        });
-        let mut chats: Vec<_> = self.chats.values().collect();
-        chats.sort_by_cached_key(|chat| {
-            let latest = chat.agent.messages.last().and_then(|m| m.timestamp_ms);
-            (
-                !self.in_selected_session(&chat.agent.target.conversation_id),
-                std::cmp::Reverse(latest),
-            )
-        });
-        let messages = chats.into_iter().flat_map(|chat| {
-            chat.agent.messages.iter().rev().filter_map(move |m| {
-                let speaker = match m.role.as_str() {
-                    "user" if !chat.routed.contains(&m.id) => Some("You"),
-                    "assistant" => None,
+        let source = pin.and_then(|p| p.source_id.as_deref());
+        let facts = source
+            .is_none()
+            .then(|| self.tree.facts())
+            .into_iter()
+            .flatten()
+            .chain(source.and_then(|id| self.tree.fact(id)))
+            .filter_map(|fact| {
+                let e = &fact.envelope;
+                let entry = Entry::fact(fact);
+                let speaker = match entry.kind {
+                    "decision" => Some("You"),
+                    "cancellation" if fact.declined_by_user() => Some("You"),
+                    "delivery"
+                        if e.artifact
+                            .as_deref()
+                            .is_some_and(|id| self.accepted_by_user(id)) =>
+                    {
+                        Some("You")
+                    }
+                    "question" | "progress" | "reply" => None,
+                    "result"
+                        if e.artifact
+                            .as_ref()
+                            .is_some_and(|id| self.ledger.user_reply(id)) =>
+                    {
+                        Some("You")
+                    }
+                    "result"
+                        if e.artifact
+                            .as_ref()
+                            .is_some_and(|id| self.ledger.service_authored(id)) =>
+                    {
+                        Some("Multplx")
+                    }
+                    "result" => None,
+                    "failed" | "blocked"
+                        if matches!(self.history.reporter(fact), Some(Reporter::Agent)) =>
+                    {
+                        None
+                    }
+                    "failed" | "blocked" | "delivery" | "cancellation" | "retirement" | "note" => {
+                        Some("Multplx")
+                    }
                     _ => return None,
                 };
                 Some(Record {
-                    origin: &chat.agent.target,
-                    source: m.id.as_str().into(),
-                    kind: "message",
+                    origin: &fact.origin,
+                    source: e.message_id.as_str().into(),
+                    kind: entry.kind,
                     speaker,
-                    text: m.text.as_str().into(),
-                    time: m.timestamp_ms,
+                    time: entry.stamp_ns.and_then(timestamp_ms),
+                    text: e.summary.as_str().into(),
                 })
-            })
-        });
+            });
+        // A provider prompt may include command arguments or a form. Only
+        // search the public decision, without copying any of the input.
+        let permissions = self
+            .history
+            .permissions
+            .iter()
+            .filter(move |(_, p)| pin.is_none_or(|s| p.origin.conversation_id == s.conversation_id))
+            .map(|(id, prompt)| {
+                let (source, speaker, text, time) = match prompt.choice {
+                    Some((choice, ns)) => {
+                        let text = match choice {
+                            PermissionChoice::Approved => "Approved request",
+                            PermissionChoice::Denied => "Denied request",
+                            PermissionChoice::Once => "Approved tool once",
+                            PermissionChoice::Session => "Approved tool for this session",
+                        };
+                        (
+                            Cow::Owned(key("choice", &[id])),
+                            "You",
+                            text,
+                            Some(ns / 1_000_000),
+                        )
+                    }
+                    None => (
+                        Cow::Borrowed(id.as_str()),
+                        "Provider",
+                        "Permission requested",
+                        prompt.requested_ns.map(|n| n / 1_000_000),
+                    ),
+                };
+                Record {
+                    origin: &prompt.origin,
+                    source,
+                    kind: "permission",
+                    speaker: Some(speaker),
+                    time,
+                    text: text.into(),
+                }
+            });
+        let reviews = self
+            .application_reviews()
+            .filter(move |r| pin.is_none_or(|s| r.origin.conversation_id == s.conversation_id))
+            .map(|review| Record {
+                origin: review.origin,
+                source: key("application", &[review.id]).into(),
+                kind: "application",
+                speaker: Some("Multplx"),
+                time: review.time_ms,
+                text: review.search_label().into(),
+            });
         sessions
             .chain(agents)
             .chain(facts)
             .chain(permissions)
             .chain(reviews)
-            .chain(messages)
+    }
+
+    fn search_records<'a>(
+        &'a self,
+        pin: Option<&'a SearchSelection>,
+    ) -> impl Iterator<Item = Record<'a>> + 'a {
+        let chats: Vec<_> = match pin {
+            Some(p) => self.chats.get(&p.conversation_id).into_iter().collect(),
+            None => self.chats.values().collect(),
+        };
+        let messages = chats.into_iter().flat_map(|chat| {
+            chat.agent
+                .messages
+                .iter()
+                .rev()
+                .filter_map(move |m| message_record(chat, m))
+        });
+        self.metadata_records(pin).chain(messages)
     }
 
     pub(super) fn search_workspace(
@@ -286,7 +374,11 @@ impl State {
                 .filter(|n| *n > 0)
                 .ok_or_else(stale)?,
         };
-        let mut records = self.search_records().enumerate().skip(start).peekable();
+        let mut records = self
+            .search_records(selected)
+            .enumerate()
+            .skip(start)
+            .peekable();
         if start != 0 && records.peek().is_none() {
             return Err(stale());
         }
@@ -397,7 +489,9 @@ impl State {
                             .agent
                             .messages
                             .iter()
-                            .filter(|m| m.id == row.source)
+                            .map(|m| &m.id)
+                            .chain(chat.queue.direct_pending().map(|m| &m.id))
+                            .filter(|id| id.as_str() == row.source)
                             .nth(1)
                             .is_some())
                 {

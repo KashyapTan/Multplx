@@ -258,6 +258,10 @@ impl Tree {
         self.events.values()
     }
 
+    pub(crate) fn fact(&self, id: &str) -> Option<&Wake> {
+        self.events.get(id)
+    }
+
     pub(crate) fn assignments(&self) -> impl Iterator<Item = (&Target, u64)> {
         self.batches
             .values()
