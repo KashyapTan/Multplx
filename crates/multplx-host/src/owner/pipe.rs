@@ -171,7 +171,11 @@ impl<F: AsFd> Lines<F> {
                 self.spool
                     .get_or_insert_with(Spool::new)
                     .append(&self.pending)?;
-                self.pending.clear();
+                if self.pending.capacity() > MAX {
+                    self.pending = Vec::with_capacity(64 * 1024);
+                } else {
+                    self.pending.clear();
+                }
                 scanned = 0;
                 // Keep interrupts and other controls responsive even if a
                 // producer can fill the pipe faster than we can drain it.
@@ -251,5 +255,30 @@ mod tests {
             assert_eq!(lines.next_bounded(end, cap).unwrap_err().kind(), expected);
             writer.join().unwrap();
         }
+    }
+    #[test]
+    fn overflow_shutdown_drains_the_unread_suffix_instead_of_charging_the_spill_twice() {
+        let (input, mut output) = io::pipe().unwrap();
+        let mut lines = Lines::new(input, MAX).unwrap();
+        let writer = std::thread::spawn(move || {
+            output.write_all(&vec![b'x'; MAX + 256 * 1024]).unwrap();
+            output.write_all(b"\ntrailer\n").unwrap();
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            lines
+                .next_bounded(end, MAX + 128 * 1024)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::FileTooLarge
+        );
+        let mut remaining = 256 * 1024;
+        lines.discard_until(end, &mut remaining).unwrap();
+        assert!(lines.spool.is_none());
+        assert_eq!(
+            lines.next(end).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+        writer.join().unwrap();
     }
 }

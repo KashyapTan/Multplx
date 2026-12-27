@@ -20,16 +20,37 @@ assert sys.argv[1:4] == ["app-server", "--listen", "stdio://"]
 scenario = open("scenario").read().strip()
 account = scenario != "login"
 session = "saved"
-loaded = scenario not in ("resume","queued")
-turn = "turn-1" if loaded else "turn-2"
+loaded = scenario not in ("resume","queued","large-history","large-next","large-drift","long-history","oversized-history")
+turn = "turn-1" if loaded else ("turn-3" if scenario=="large-next" else "turn-2")
 ctx = dict(threadId=session,turnId=turn)
 def emit(**fields):
     line=json.dumps(fields,ensure_ascii=False).encode()+b"\n"
+    if len(line) > 1048576:
+        for i in range(0,len(line),8191):
+            os.write(1,line[i:i+8191])
+        return
     # Split even a multi-byte codepoint. The guard must return the whole line.
     os.write(1,line[:-5])
     os.write(1,line[-5:])
 def notify(method, **params):
     emit(method=method,params=params)
+def results():
+    # A valid synthetic PNG plus text and a large secondary dataset.
+    import base64,struct,zlib
+    def chunk(kind,body):
+        return struct.pack(">I",len(body))+kind+body+struct.pack(">I",zlib.crc32(kind+body))
+    png=b"\x89PNG\r\n\x1a\n"
+    png+=chunk(b"IHDR",struct.pack(">IIBBBBB",640,480,8,2,0,0,0))
+    png+=chunk(b"IDAT",zlib.compress((b"\0"+bytes(range(256))*7+b"x"*128)*480,0))
+    png+=chunk(b"IEND",b"")
+    image=base64.b64encode(png).decode()
+    assert len(image)>1048576
+    suffix="b" if loaded and scenario=="large-drift" else "a"
+    content=[
+        dict(content=[dict(type="image",data=image,mimeType="image/png")]),
+        dict(content=[dict(type="text",text="x"*1048576+suffix)],structuredContent=[12]*12000)]
+    return [dict(type="mcpToolCall",id=name,server="example",tool=name,
+                arguments={},status="completed",result=value) for name,value in zip(("screenshot","dataset"),content)]
 def thread():
     return dict(id=session,status=dict(type="idle" if loaded else "notLoaded"),modelProvider="openai",cwd=cwd,turns=[])
 for line in sys.stdin:
@@ -50,10 +71,18 @@ for line in sys.stdin:
     elif method=="initialized": pass
     elif method=="config/read":
         cwd=p["cwd"]
-        reply(config=dict(agents=dict(enabled=False),features=dict(hooks=False,apps=False,plugins=False,goals=False,multi_agent=False,multi_agent_v2=False,skill_mcp_dependency_install=False),skills=dict(include_instructions=False),
+        config=dict(agents=dict(enabled=False),features=dict(hooks=False,apps=False,plugins=False,goals=False,multi_agent=False,multi_agent_v2=False,skill_mcp_dependency_install=False),skills=dict(include_instructions=False),
             model_provider="openai",forced_login_method="chatgpt",cli_auth_credentials_store="file",approval_policy="on-request",
             approvals_reviewer="user",sandbox_mode=None,default_permissions="multplx-read-only",
-            permissions={"multplx-read-only":dict(network={"enabled":False},filesystem={":minimal":"read",cwd:"read"})},mcp_servers={},projects={cwd:dict(trust_level="untrusted")}))
+            permissions={"multplx-read-only":dict(network={"enabled":False},filesystem={":minimal":"read",cwd:"read"})},mcp_servers={},projects={cwd:dict(trust_level="untrusted")})
+        if scenario=="large":
+            config["mcp_oauth_credentials_store"]="file"
+            config["features"].update(mcp_connection_sharing=False,mcp_lazy_stdio_startup=False)
+            config["mcp_servers"]["example"]=dict(url="https://example.invalid/mcp",enabled=True,environment_id="local",tool_timeout_sec=None)
+        reply(config=config)
+    elif method=="mcpServerStatus/list" and scenario=="large":
+        reply(data=[dict(name="example",runtimeStatus="connected",httpOrigin="https://example.invalid",
+            authStatus="unsupported",toolsError=None,tools={name:dict(name=name) for name in ("screenshot","dataset")})],nextCursor=None)
     elif method=="configRequirements/read": reply(requirements=None)
     elif method=="skills/list": reply(data=[dict(cwd=cwd,errors=[],skills=[])])
     elif method=="account/read":
@@ -72,6 +101,26 @@ for line in sys.stdin:
         reply(data=[dict(model="fixture",hidden=False,isDefault=True,supportedReasoningEfforts=[dict(reasoningEffort="medium")])],nextCursor=None)
     elif method=="account/rateLimits/read": reply(ordinaryUsageAllowed=True,rateLimits=dict(primary=dict(usedPercent=10)))
     elif method=="thread/loaded/list": reply(data=[],nextCursor=None)
+    elif method=="thread/turns/list" and scenario in ("large-history","large-next","large-drift","long-history","oversized-history"):
+        assert p["limit"]==1 and p["itemsView"]=="full" and p["threadId"]==session
+        index=int(p["cursor"] or 0)
+        count=3 if scenario=="large-next" else 2
+        previous=["turn-1","adjacent","turn-2"][min(index,2)]
+        if scenario=="long-history":
+            count=4096
+            previous="ordinary-"+str(index)
+            items=[dict(type="agentMessage",id="reply",text="A normal message")]
+        elif scenario=="oversized-history":
+            items=[dict(type="agentMessage",id="reply",text="x"*1048576)]
+        elif index < 2:
+            # Two adjacent turns each contain an attachment that fit when
+            # submitted, plus a capture and a dataset kept by the provider.
+            image=dict(type="image",url="data:image/png;base64,"+"A"*(600*1024))
+            items=[dict(type="userMessage",id="user",content=[image])]+results()
+        else:
+            items=[dict(type="agentMessage",id="reply",text="Confirmed")]
+        cursor=str(index+1) if index+1<count else None
+        reply(data=[dict(id=previous,status="completed",itemsView="full",items=items)],nextCursor=cursor)
     elif method=="thread/turns/list":
         reply(data=[dict(id="turn-1",status="interrupted",itemsView="full",items=[dict(type="agentMessage",id="i",text="Hello 🌱")])],nextCursor=None)
     elif method in ("thread/start","thread/resume"):
@@ -87,6 +136,14 @@ for line in sys.stdin:
         running=dict(id=turn,status="inProgress")
         reply(turn=running)
         notify("turn/started",threadId=session,turn=running)
+        if scenario=="large":
+            items=results()
+            for item in items:
+                notify("item/started",**ctx,item=dict(item,status="inProgress",result=None))
+                notify("item/completed",**ctx,item=item)
+            notify("item/completed",**ctx,item=dict(type="agentMessage",id="done",text="Ready",phase="final_answer"))
+            notify("turn/completed",threadId=session,turn=dict(id=turn,status="completed",items=items))
+            continue
         notify("item/started",**ctx,item=dict(type="agentMessage",id="i",text=""))
         notify("item/agentMessage/delta",**ctx,itemId="i",delta="Hello 🌱")
         notify("item/completed",**ctx,item=dict(type="agentMessage",id="i",text="Hello 🌱"))
@@ -94,7 +151,7 @@ for line in sys.stdin:
     elif method=="reply":
         assert req["id"]==81 and req["result"]["success"]
         if scenario=="resume": notify("item/completed",**ctx,item=dict(type="agentMessage",id="reply",text="Confirmed",phase="final_answer"))
-        if scenario in ("complete","resume"): notify("turn/completed",threadId=session,turn=dict(id=turn,status="completed"))
+        if scenario in ("complete","resume","large-history","large-next","long-history"): notify("turn/completed",threadId=session,turn=dict(id=turn,status="completed"))
     elif method=="turn/interrupt":
         assert p==ctx
         reply()
@@ -487,4 +544,143 @@ fn explicit_logout_rechecks_bound_account_and_exits_without_login_or_turn() {
     assert_eq!(log.matches("account/read").count(), 3);
     assert!(!log.contains("account/login/start"));
     assert!(!log.contains("turn/start"));
+}
+
+#[test]
+fn large_tool_results_settle_once_then_resume_with_full_history_checks() {
+    let mut fixture = Fixture::new("verified");
+    fixture.config.probe = true;
+    let mut probe = fixture.launch("probe");
+    while probe.event() != Event::Probed {}
+    probe.exited();
+
+    fixture.config.probe = false;
+    fixture.config.account = probe.account;
+    fixture.config.mcp_servers = vec![ApprovedServer {
+        name: "example".into(),
+        revision: "f".repeat(32),
+        entry: json!({"url":"https://example.invalid/mcp"}),
+        executable_sha256: None,
+    }];
+    let scenario = fixture.config.home.join("scenario");
+    fs::write(&scenario, "large").unwrap();
+    let mut original = fixture.launch("original");
+    assert!(matches!(original.event(), Event::Account(_)));
+    assert!(matches!(original.event(), Event::Models(_)));
+    assert!(matches!(original.event(), Event::Efforts { .. }));
+    assert!(matches!(original.event(), Event::AccountUsage { .. }));
+    assert!(matches!(original.event(), Event::McpStatus(rows) if rows[0].status == "active"));
+    assert!(matches!(original.event(), Event::Ready { .. }));
+    original.send(start());
+    assert!(matches!(original.event(), Event::Started { .. }));
+    for tool in ["screenshot", "dataset"] {
+        for expected in [true, false] {
+            assert!(matches!(
+                original.event(),
+                Event::Tool { id, name, active, .. }
+                if id == tool && name == format!("example/{tool}") && active == expected
+            ));
+        }
+    }
+    assert!(matches!(original.event(), Event::FinalAnswer { text, .. } if text == "Ready"));
+    assert!(matches!(
+        original.event(),
+        Event::Ended {
+            status: End::Completed,
+            ..
+        }
+    ));
+    original.exited();
+
+    fixture.config.mcp_servers.clear();
+    fixture.config.resume = original.target.session_id;
+    fs::write(&scenario, "large-history").unwrap();
+    let mut fresh = fixture.launch("fresh");
+    fresh.active();
+    assert_eq!(fresh.target.turn_id.as_deref(), Some("turn-2"));
+    assert!(matches!(
+        fresh.event(),
+        Event::Ended {
+            status: End::Completed,
+            ..
+        }
+    ));
+    fresh.exited();
+
+    fs::write(&scenario, "large-next").unwrap();
+    let mut next = fixture.launch("next");
+    next.active();
+    assert_eq!(next.target.session_id, fixture.config.resume);
+    assert_eq!(next.target.turn_id.as_deref(), Some("turn-3"));
+    assert!(matches!(
+        next.event(),
+        Event::Ended {
+            status: End::Completed,
+            ..
+        }
+    ));
+    next.exited();
+
+    // The second read differs only in a projected-away result byte.
+    fs::write(&scenario, "large-drift").unwrap();
+    let mut changed = fixture.launch("changed");
+    assert!(matches!(changed.event(), Event::Account(_)));
+    assert!(matches!(changed.event(), Event::Models(_)));
+    assert!(matches!(changed.event(), Event::Efforts { .. }));
+    assert!(matches!(changed.event(), Event::AccountUsage { .. }));
+    assert!(matches!(
+        changed.next(),
+        Observation::Failure(Error::Resume)
+    ));
+    changed.exited();
+    let log = fixture.log();
+    assert_eq!(log.matches("thread/start").count(), 1);
+    assert_eq!(log.matches("turn/start").count(), 3);
+    assert_eq!(log.matches("thread/resume").count(), 3);
+    assert_eq!(log.matches("thread/turns/list").count(), 14);
+}
+
+#[test]
+fn long_history_reaches_the_last_cursor_and_unreadable_history_is_recoverable() {
+    let mut fixture = Fixture::new("verified");
+    fixture.config.probe = true;
+    let mut probe = fixture.launch("probe");
+    while probe.event() != Event::Probed {}
+    probe.exited();
+
+    fixture.config.probe = false;
+    fixture.config.account = probe.account;
+    fixture.config.resume = Some("saved".into());
+    let scenario = fixture.config.home.join("scenario");
+    fs::write(&scenario, "long-history").unwrap();
+    let started = std::time::Instant::now();
+    let mut long = fixture.launch("long");
+    long.active();
+    eprintln!(
+        "Two verified history passes over 4,096 turns in {:?}",
+        started.elapsed()
+    );
+    assert!(matches!(
+        long.event(),
+        Event::Ended {
+            status: End::Completed,
+            ..
+        }
+    ));
+    long.exited();
+    assert_eq!(fixture.log().matches("thread/turns/list").count(), 8192);
+
+    fs::write(&scenario, "oversized-history").unwrap();
+    let mut blocked = fixture.launch("blocked");
+    assert!(matches!(blocked.event(), Event::Account(_)));
+    assert!(matches!(blocked.event(), Event::Models(_)));
+    assert!(matches!(blocked.event(), Event::Efforts { .. }));
+    assert!(matches!(blocked.event(), Event::AccountUsage { .. }));
+    assert!(matches!(
+        blocked.next(),
+        Observation::Failure(Error::ResumeOversize)
+    ));
+    blocked.exited();
+    assert_eq!(fixture.log().matches("turn/start").count(), 1);
+    assert_eq!(fixture.log().matches("thread/resume").count(), 1);
 }

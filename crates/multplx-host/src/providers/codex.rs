@@ -275,9 +275,52 @@ impl AdapterProtocol for Adapter {
     }
 
     fn frame_limit(&self) -> usize {
-        self.catalog_limit()
+        if matches!(self.phase, Phase::Active | Phase::Stopping)
+            || self.waiting.values().any(|rpc| *rpc == Rpc::History)
+        {
+            large::LIMIT
+        } else {
+            self.catalog_limit()
+        }
     }
+    fn frame_overflow(&self) -> Error {
+        if self.phase == Phase::Resuming
+            && self.waiting.len() == 1
+            && self.waiting.values().next() == Some(&Rpc::History)
+        {
+            Error::ResumeOversize
+        } else {
+            Error::Oversize
+        }
+    }
+
     fn large_frame(&mut self, bytes: &[u8]) -> Result<Value> {
+        // Existing catalog requests and pushes can overlap tool output. They
+        // keep their original RPC allowlist and individual byte ceilings.
+        if matches!(self.phase, Phase::Active | Phase::Stopping)
+            && let Ok(frame) = large::codex(bytes)
+        {
+            let params = &frame["params"];
+            let turn = if frame["method"] == "turn/completed" {
+                &params["turn"]["id"]
+            } else {
+                &params["turnId"]
+            };
+            if params["threadId"] != self.session || turn != &self.turn {
+                return Err(Error::Stale);
+            }
+            return Ok(frame);
+        }
+        if let Some((&id, _)) = self.waiting.iter().find(|(_, rpc)| **rpc == Rpc::History) {
+            match large::history(bytes, id) {
+                Ok((frame, original)) => {
+                    self.history.bind_payload(original);
+                    return Ok(frame);
+                }
+                Err(Error::ResumeOversize) => return Err(Error::ResumeOversize),
+                Err(_) => {}
+            }
+        }
         self.catalog_frame(bytes)
     }
     fn args(&self) -> Vec<String> {

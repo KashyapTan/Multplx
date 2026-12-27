@@ -132,8 +132,10 @@ impl markdown_images::Pending {
 
 impl Chat {
     fn note_session_failure(&mut self, error: &crate::providers::Error) {
-        if *error == crate::providers::Error::Resume
-            && self.queue.active().is_some()
+        if matches!(
+            error,
+            crate::providers::Error::Resume | crate::providers::Error::ResumeOversize
+        ) && self.queue.active().is_some()
             && self.agent.target.session_id.is_some()
             && self
                 .execution
@@ -1851,7 +1853,11 @@ fn session_recovery_only_records_a_failed_saved_thread_open() {
     assert!(!chat.agent.needs_session_recovery);
     chat.execution = Some(Dispatch::default());
     chat.note_session_failure(&Error::Protocol);
+    chat.note_session_failure(&Error::Oversize);
     assert!(!chat.agent.needs_session_recovery);
+    chat.note_session_failure(&Error::ResumeOversize);
+    assert!(chat.agent.needs_session_recovery);
+    chat.agent.needs_session_recovery = false;
     chat.note_session_failure(&Error::Resume);
     assert!(chat.agent.needs_session_recovery);
 }

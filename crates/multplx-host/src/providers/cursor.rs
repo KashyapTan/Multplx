@@ -201,7 +201,42 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
     })
 }
 
+impl Adapter {
+    fn replaying(&self) -> Option<&str> {
+        if self.phase == Phase::Opening
+            && !self.capabilities["sessionCapabilities"]["resume"].is_object()
+        {
+            self.config.resume.as_deref()
+        } else {
+            None
+        }
+    }
+}
+
 impl AdapterProtocol for Adapter {
+    fn frame_limit(&self) -> usize {
+        if self.phase == Phase::Prompt || self.replaying().is_some() {
+            large::LIMIT
+        } else {
+            crate::protocol::MAX_FRAME_BYTES
+        }
+    }
+
+    fn frame_overflow(&self) -> Error {
+        if self.replaying().is_some() {
+            Error::ResumeOversize
+        } else {
+            Error::Oversize
+        }
+    }
+
+    fn large_frame(&mut self, bytes: &[u8]) -> Result<Value, Error> {
+        if self.frame_limit() != large::LIMIT {
+            return Err(Error::Oversize);
+        }
+        large::cursor(bytes, self.replaying())
+    }
+
     fn can_interrupt_and_follow_up(&self) -> bool {
         // This is a new guarded execution on the same saved conversation.
         // The host releases its queued input only after cancellation and exit.

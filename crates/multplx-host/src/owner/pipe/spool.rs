@@ -18,11 +18,17 @@ struct Lease(usize);
 
 impl Lease {
     fn grow(&mut self, bytes: usize) -> io::Result<()> {
-        PENDING
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|&n| n <= MAX_PENDING)
-            })
-            .map_err(|_| ErrorKind::FileTooLarge)?;
+        let mut used = PENDING.load(Ordering::Relaxed);
+        loop {
+            let next = used
+                .checked_add(bytes)
+                .filter(|&n| n <= MAX_PENDING)
+                .ok_or(ErrorKind::FileTooLarge)?;
+            match PENDING.compare_exchange_weak(used, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(current) => used = current,
+            }
+        }
         self.0 += bytes;
         Ok(())
     }
@@ -30,12 +36,14 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        PENDING.fetch_sub(self.0, Ordering::Relaxed);
+        if self.0 != 0 {
+            PENDING.fetch_sub(self.0, Ordering::Relaxed);
+        }
     }
 }
 
 pub(crate) struct Frame {
-    pub(super) bytes: Vec<u8>,
+    bytes: Vec<u8>,
     _lease: Lease,
 }
 

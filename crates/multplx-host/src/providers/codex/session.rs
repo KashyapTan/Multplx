@@ -14,6 +14,14 @@ pub(super) struct History {
 }
 
 impl History {
+    // Hash the original large page *as well as* the verified compact turns.
+    // A change confined to a discarded binary or dataset still blocks resume.
+    // A NUL domain separator cannot be supplied by a serialized JSON turn.
+    pub(super) fn bind_payload(&mut self, original: &str) {
+        self.digest.update([0]);
+        self.digest.update(Sha256::digest(original.as_bytes()));
+    }
+
     // 0.174.0 does not implement thread/items/list. Request the full item
     // representation, never summaries, with each page of turns instead.
     fn page(&mut self, v: &Value) -> Result<Option<String>> {
@@ -303,7 +311,10 @@ impl Adapter {
     }
 
     fn turns(&mut self, cursor: Option<String>) -> Output {
-        self.request(Rpc::History,json!({"threadId":self.session,"cursor":cursor,"limit":8,"sortDirection":"asc","itemsView":"full"}))
+        // A page of otherwise valid screenshots can exceed the physical
+        // transport ceiling. Read one complete turn at a time so each has
+        // its own budget and no failed page or action ever needs replay.
+        self.request(Rpc::History,json!({"threadId":self.session,"cursor":cursor,"limit":1,"sortDirection":"asc","itemsView":"full"}))
     }
 
     pub(super) fn session_response(&mut self, rpc: Rpc, v: &Value) -> Outputs {

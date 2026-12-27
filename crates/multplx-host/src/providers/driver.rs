@@ -820,7 +820,7 @@ impl Driver {
             .recv_frame(timeout, self.adapter.frame_limit())
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::FileTooLarge {
-                    Error::Oversize
+                    self.adapter.frame_overflow()
                 } else {
                     Error::Transport
                 }

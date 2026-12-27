@@ -231,10 +231,17 @@ impl AdapterProtocol for Adapter {
     }
 
     fn frame_limit(&self) -> usize {
-        self.inventory_limit()
+        if self.phase == Phase::Running && self.initialized && !self.compact.active() {
+            large::LIMIT
+        } else {
+            self.inventory_limit()
+        }
     }
 
     fn large_frame(&mut self, bytes: &[u8]) -> Result<Value, Error> {
+        if self.phase == Phase::Running && self.initialized && !self.compact.active() {
+            return large::claude(bytes);
+        }
         self.inventory_frame(bytes)
     }
 

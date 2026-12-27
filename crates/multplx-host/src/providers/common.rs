@@ -1,6 +1,7 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 mod activity;
 mod labels;
+pub(crate) mod large;
 mod meter;
 pub(crate) use labels::{ModelLabels, spelling as model_spelling};
 pub use meter::UsageDetail;
@@ -514,6 +515,10 @@ pub enum Error {
         "The provider could not reopen this session. Check the original account and retry, or choose New provider session if available."
     )]
     Resume,
+    #[error(
+        "A saved turn exceeds the size limit for verification. Choose New provider session to continue."
+    )]
+    ResumeOversize,
     #[error("Unexpected response from the provider")]
     Protocol,
     #[error("The provider message exceeded the size limit")]
@@ -609,6 +614,10 @@ pub trait AdapterProtocol: Send {
     /// validating the response kind and request ID before accepting it.
     fn frame_limit(&self) -> usize {
         crate::protocol::MAX_FRAME_BYTES
+    }
+    /// A physical line ceiling was reached before a complete frame arrived.
+    fn frame_overflow(&self) -> Error {
+        Error::Oversize
     }
     fn large_frame(&mut self, _bytes: &[u8]) -> Result<Value, Error> {
         Err(Error::Oversize)
