@@ -56,6 +56,7 @@ actor GitHubAPI {
         case organizations, accessible
         case repositories(UInt64), open(GitHubRepository)
         case profile, installations, pull(GitHubPull), checks(GitHubPull, String), statuses(GitHubPull, String), reviews(GitHubPull)
+        case files(GitHubPull), conversation(GitHubPull), inline(GitHubPull)
         func url(_ site: GitHubSite, page: Int?) throws -> URL {
             let path: String
             var query: [URLQueryItem] = []
@@ -73,9 +74,16 @@ actor GitHubAPI {
             case .organizations: path = "user/orgs"
             case .accessible: path = "user/repos"
             case .installations: path = "user/installations"
-            case .pull(let pr), .reviews(let pr):
+            case .pull(let pr), .reviews(let pr), .files(let pr), .conversation(let pr), .inline(let pr):
                 guard site == pr.site else { throw GitHubError.configuration }
-                path = "repos/\(pr.repo)/pulls/\(pr.number)" + (page == nil ? "" : "/reviews")
+                let pull = "repos/\(pr.repo)/pulls/\(pr.number)"
+                switch self {
+                case .reviews: path = pull + "/reviews"
+                case .files: path = pull + "/files"
+                case .inline: path = pull + "/comments"
+                case .conversation: path = "repos/\(pr.repo)/issues/\(pr.number)/comments"
+                default: path = pull
+                }
             case .checks(let pr, let sha), .statuses(let pr, let sha):
                 guard site == pr.site, sha.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil else {
                     throw GitHubError.invalid
