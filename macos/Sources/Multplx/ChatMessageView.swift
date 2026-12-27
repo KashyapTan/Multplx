@@ -336,9 +336,12 @@ struct ChatMessageView<Actions: View>: View {
     // Share its input so keyboard actions follow the visible destination.
     private var preparedLinkBlocks: [ChatMarkdownBlock]? {
         let source = message.text
-        guard !compact, group.hasAnswer,
-              source.contains("/") || source.contains("]") || source.contains("`") else { return nil }
+        guard !compact, group.hasAnswer, mayContainLinks else { return nil }
         return ChatMarkdownBlock.parse(source)
+    }
+
+    private var mayContainLinks: Bool {
+        message.text.contains("/") || message.text.contains("]") || message.text.contains("`")
     }
 
     private func toggle() {
@@ -377,7 +380,7 @@ struct ChatMessageView<Actions: View>: View {
         let label = reading.flatMap { reading in
             let local = reading.actions.contains { !ChatFileLinks.isWeb($0.url) }
             // A folded answer can hide a destination on a later line.
-            let foldedLink = compact && message.text.contains("\n") && message.text.contains("](")
+            let foldedLink = compact && mayContainLinks && message.text.contains(where: \.isNewline)
             return local || foldedLink ? reading.label : nil
         } ?? (message.text.isEmpty ? message.promptPreview : message.text)
         Group {
