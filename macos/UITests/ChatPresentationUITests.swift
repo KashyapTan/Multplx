@@ -3,6 +3,150 @@ import XCTest
 
 final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
+    func testChatOpensLocalDocumentsAndExplainsMissingFilesWithoutSendingTheDraft() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        let request = "Show the release files."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 2)
+        selectWorker("Writer", in: app)
+        draft("Keep this comment", in: app, worker: true)
+        try checkLocalDocuments(in: app, fromReceipt: false)
+        try openDocument("Missing.txt", in: app)
+        XCTAssertTrue(element("file-preview-error", app).existsOrWait(timeout: 5))
+        XCTAssertTrue(app.staticTexts["File not found"].exists)
+        let reader = try filePreview(in: app)
+        assertDetailsHidden(["Local reports/"], in: reader)
+        reader.buttons["file-preview-close"].click()
+        try requireSetup(reader.waitForNonExistence(timeout: 5), "Missing-file viewer stayed open")
+        transcript(app, recipient: "Writer")
+        expect(element("worker-composer", app), NSPredicate(format: "value == %@", "Keep this comment"))
+        let events = try await peer()
+        XCTAssertEqual(events.filter { $0.name == "input" }.count, 2)
+    }
+
+    @MainActor @objc
+    func testVerifiedArtifactOpensLocalDocumentsAndReturnsToTasks() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        let request = "Share the file receipt."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 2)
+        tasks(app)
+        button("Browse artifacts", app).click()
+        let entry = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "artifact-result-", "Release documents")).element
+        try requireSetup(entry.existsOrWait(timeout: 8) && entry.isHittable, "Missing verified release report")
+        entry.click()
+        let reader = try filePreview(in: app)
+        try checkLocalDocuments(in: app, fromReceipt: true)
+        reader.buttons["file-preview-close"].click()
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["task-search"].existsOrWait(timeout: 5))
+    }
+
+    @MainActor
+    private func openDocument(_ name: String, in app: XCUIApplication) throws {
+        let link = app.links.matching(NSPredicate(format: "label CONTAINS %@", name)).element
+        try requireSetup(link.wait(for: \.isHittable, toEqual: true, timeout: 8) && ownsForeground(app),
+                         "Missing visible link for " + name)
+        link.click()
+        _ = try filePreview(in: app)
+        XCTAssertFalse(element("chat-message-tray", app).exists)
+    }
+
+    @MainActor
+    private func checkLocalDocuments(in app: XCUIApplication, fromReceipt: Bool) throws {
+        for name in ["Status board.html", "Plan.md", "Notes.txt"] {
+            try openDocument(name, in: app)
+            let source = element("file-preview-text", app)
+            let back = app.buttons["file-preview-back"]
+            if name == "Status board.html" {
+                let toggle = button("file-preview-source", app)
+                XCTAssertEqual(toggle.label, "View source")
+                reviewWindow(app, named: "HTML report in the document viewer")
+                toggle.click()
+                expect(source, NSPredicate(format: "value CONTAINS %@", "<h1>Release dashboard</h1>"))
+            } else if name == "Plan.md" {
+                let markdown = element("file-preview-markdown", app)
+                XCTAssertTrue(markdown.existsOrWait(timeout: 5))
+                // The Notes link inside Plan.md is relative to the document, not the agent.
+                try openDocument("Notes.txt", in: app)
+                expect(source, NSPredicate(format: "value CONTAINS %@", "Keep the old build available."))
+                back.click()
+                XCTAssertTrue(markdown.existsOrWait(timeout: 5))
+            } else {
+                expect(source, NSPredicate(format: "value CONTAINS %@", "Keep the old build available."))
+            }
+            if fromReceipt {
+                back.click()
+                XCTAssertTrue(element("file-preview-receipt", app).existsOrWait(timeout: 5))
+            } else {
+                app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+                XCTAssertTrue(element("file-preview", app).waitForNonExistence(timeout: 5))
+                XCTAssertFalse(element("chat-message-tray", app).exists)
+            }
+        }
+    }
+
+    @MainActor @objc
+    func testInlineDiagramsAndHTMLExpandWithoutOpeningMessageActions() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        prepareClipboard()
+        let request = "Prepare the release review."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 3)
+        for (name, source, before, after) in [
+            ("Planner", "A[Build] --> B[Verify]", "Proposed rollout", "before deploying."),
+            ("Designer", "<h1>Ready to ship</h1>", "Current status", "End of report.")
+        ] {
+            selectWorker(name, in: app)
+            for phrase in [before, after] {
+                let text = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", phrase)).firstMatch
+                XCTAssertTrue(text.existsOrWait(timeout: 5))
+            }
+            // Designer also sent a regular HTML code example. Only the explicit preview gets a card.
+            let toggle = button("inline-visualization-toggle", app)
+            XCTAssertEqual(app.buttons.matching(identifier: "inline-visualization-toggle").count, 1)
+            let expand = button("inline-visualization-expand", app)
+            expect(expand, NSPredicate(format: "enabled == true"))
+            reviewWindow(app, named: name + " inline preview with surrounding prose")
+            toggle.click()
+            expect(toggle, NSPredicate(format: "value == %@", "Collapsed"))
+            toggle.click()
+            expect(toggle, NSPredicate(format: "value == %@", "Expanded"))
+            let switcher = button("inline-visualization-source", app)
+            switcher.click()
+            expect(switcher, NSPredicate(format: "label == %@", "Show preview"))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", source))
+                .firstMatch.existsOrWait(timeout: 5))
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            button("inline-visualization-copy", app).click()
+            XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.contains(source) == true)
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            switcher.click()
+            expand.click()
+            let reader = try filePreview(in: app)
+            reader.buttons["file-preview-source"].click()
+            expect(element("file-preview-text", app), NSPredicate(format: "value CONTAINS %@", source))
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+            transcript(app, recipient: name)
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            if name == "Planner" {
+                try openDocument("Plan.md", in: app)
+                XCTAssertTrue(element("file-preview-markdown", app).existsOrWait(timeout: 5))
+                button("file-preview-close", app).click()
+                XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+            }
+            closeSheet(app)
+        }
+        let events = try await peer()
+        XCTAssertEqual(events.filter { $0.name == "input" }.count, 3)
+    }
+
+    @MainActor @objc
     func testWorkspaceThemeAndMenuAttentionPersistWithDraft() async throws {
         let app = try await launch()
         draft("Keep my settings draft", in: app)

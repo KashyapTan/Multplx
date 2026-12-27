@@ -146,6 +146,9 @@ class FixturesTests(unittest.TestCase):
             reports = root / "Local reports"
             self.assertEqual({p.name for p in reports.iterdir()}, {"Status board.html", "Notes.txt", "Plan.md"})
             self.assertIn((reports / "Status board.html").as_uri(), links)
+            encoded = (reports / "Plan.md").as_uri().removeprefix("file://")
+            self.assertIn(f"[Plan]({encoded})", links)
+            self.assertIn(f"[Notes](sandbox:{encoded.removesuffix('Plan.md')}Notes.txt)", links)
             self.assertIn("[Notes](Notes.txt)", (reports / "Plan.md").read_text())
             self.assertIn("Missing.txt", links)
             self.assertEqual(list((root / "Workspace").iterdir()), [])

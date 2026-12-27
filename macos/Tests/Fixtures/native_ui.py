@@ -167,7 +167,7 @@ def preview_inputs(root, controls):
     page.write_text("<!doctype html><h1>Release dashboard</h1><p>Seven checks passed.</p>")
     plan.write_text("# Rollout checklist\n\nRead the [Notes](Notes.txt) before shipping.\n")
     notes.write_text("Keep the old build available.\n")
-    base = reports.as_uri().removeprefix("file:")
+    base = reports.as_uri().removeprefix("file://")
     links = (f"[Dashboard]({page.as_uri()}) · [Plan]({base}/Plan.md)\n\n"
              f"[Notes](sandbox:{base}/Notes.txt) · [Missing]({base}/Missing.txt)")
     flow = ("Proposed rollout\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Verify]\n```\n\n"
