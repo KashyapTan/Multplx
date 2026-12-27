@@ -337,19 +337,22 @@ impl Adapter {
         let observed = match kind {
             "agent_message_chunk" => {
                 let block = &update["content"];
-                if block["type"] != "text" {
-                    return Err(Error::Unsupported);
-                }
-                let text = block["text"].as_str().ok_or(Error::Protocol)?;
                 let item = if update["messageId"].is_null() {
                     self.turn.clone().ok_or(Error::Stale)?
                 } else {
                     field(update, "messageId")?.to_owned()
                 };
-                Some(Event::Delta {
-                    item,
-                    text: text.to_owned(),
-                })
+                match block["type"].as_str() {
+                    Some("text") => Some(Event::Delta {
+                        item,
+                        text: block["text"].as_str().ok_or(Error::Protocol)?.to_owned(),
+                    }),
+                    Some("image" | "resource" | "resource_link") if !self.cancelling => {
+                        Event::assistant_images(item, std::slice::from_ref(block))
+                    }
+                    Some("image" | "resource" | "resource_link") => None,
+                    _ => return Err(Error::Unsupported),
+                }
             }
             "tool_call" | "tool_call_update" => {
                 Some(self.activity.observe(update, kind == "tool_call")?)

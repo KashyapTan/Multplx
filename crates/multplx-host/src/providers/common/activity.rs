@@ -3,6 +3,7 @@
 use crate::pull_requests::CreatedPull;
 use serde_json::Value;
 mod images;
+pub(in crate::providers) use images::AcpImages;
 mod integration;
 pub(crate) use integration::Integration;
 

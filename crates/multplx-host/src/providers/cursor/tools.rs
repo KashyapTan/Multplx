@@ -14,6 +14,7 @@ struct Tool {
     integration: Option<Integration>,
     reports_write: bool,
     gh_create: bool,
+    images_blocked: bool,
 }
 struct Pending {
     rpc: Value,
@@ -26,6 +27,8 @@ pub(super) struct Activity {
     pub(super) cursor: bool,
     pub(super) writable: bool,
     tools: BTreeMap<String, Tool>,
+    images: AcpImages,
+    cancelled: bool,
     permissions: BTreeMap<String, Pending>,
     seen: BTreeSet<String>,
 }
@@ -71,6 +74,7 @@ impl Activity {
             integration: None,
             reports_write: false,
             gh_create: false,
+            images_blocked: false,
         });
         if !tool.active || (initial && tool.announced) {
             return Err(Error::Stale);
@@ -152,10 +156,29 @@ impl Activity {
                 .with_created_pull(created)
                 .with_integration(tool.integration.take());
         }
+        // ACP can report "completed" for a failed or denied operation.
+        // A later sparse update must not resurrect images from that call.
+        let raw = &update["rawOutput"];
+        tool.images_blocked |= !update["error"].is_null()
+            || !raw["error"].is_null()
+            || !matches!(raw.get("isError"), None | Some(Value::Bool(false)))
+            || !matches!(raw.get("rejected"), None | Some(Value::Bool(false)))
+            || !matches!(raw.get("permissionDenied"), None | Some(Value::Bool(false)))
+            || raw.get("exitCode").is_some_and(|code| code != 0);
+        let eligible = tool.announced && !tool.images_blocked && tool.kind != "think";
+        let name = tool.title.clone();
+        let active = tool.active;
+        self.images.observe(
+            id,
+            update,
+            eligible && !self.cancelled,
+            active,
+            &mut activity,
+        );
         Ok(Event::Tool {
             id: id.into(),
-            name: tool.title.clone(),
-            active: tool.active,
+            name,
+            active,
             activity,
         })
     }
@@ -270,6 +293,9 @@ impl Activity {
         let option = if allow {
             permission.allow
         } else {
+            if let Some(tool) = self.tools.get_mut(&permission.tool) {
+                tool.images_blocked = true;
+            }
             permission.reject
         };
         Ok(vec![
@@ -280,6 +306,8 @@ impl Activity {
     }
 
     pub(super) fn cancel(&mut self) -> Vec<Output> {
+        self.cancelled = true;
+        self.images = AcpImages::default();
         std::mem::take(&mut self.permissions)
             .into_iter()
             .flat_map(|(key, p)| [cancelled(&p.rpc), Output::Event(Event::Resolved(key))])
@@ -373,5 +401,112 @@ fn observations_require_a_matching_completed_cursor_mcp_call() {
         json!({"toolCallId":"test","status":"completed","_meta":{"mcpServerName":"other","mcpToolName":"lookup"}}),
     ] {
         assert!(observe(finish).is_none());
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn image(index: u8) -> Value {
+        let bytes = [b"RIFF0000WEBP".as_slice(), &[index]].concat();
+        json!({"type":"image","mimeType":"image/webp","data":crate::attachments::base64(&bytes)})
+    }
+
+    fn observe(calls: &mut Activity, event: &Value, initial: bool) -> usize {
+        let Event::Tool { activity, .. } = calls.observe(event, initial).unwrap() else {
+            panic!("expected one tool observation");
+        };
+        activity.images.len()
+    }
+
+    #[test]
+    fn images_follow_sparse_updates_only_after_success_and_do_not_survive_rejection() {
+        let start = json!({"toolCallId":"t","kind":"read","title":"chart","status":"in_progress",
+            "rawInput":{"images":[image(9)]}});
+        let patch = json!({"toolCallId":"t","content":[{"type":"content","content":image(1)}]});
+        let result = json!({"toolCallId":"t","rawOutput":{"content":[image(1),image(2)]}});
+        let completed = json!({"toolCallId":"t","status":"completed"});
+        for (replacement, count) in [
+            (json!({}), 2),
+            (json!({"content":[]}), 2),
+            (json!({"rawOutput":{}}), 1),
+            (json!({"content":[],"rawOutput":{}}), 0),
+            (json!({"status":"failed"}), 0),
+            (json!({"status":"cancelled"}), 0),
+            (json!({"rawOutput":{"isError":true}}), 0),
+            (json!({"rawOutput":{"permissionDenied":true}}), 0),
+            (json!({"rawOutput":{"exitCode":1}}), 0),
+        ] {
+            let mut calls = Activity::default();
+            assert_eq!(observe(&mut calls, &start, true), 0);
+            assert_eq!(observe(&mut calls, &patch, false), 0);
+            assert_eq!(observe(&mut calls, &result, false), 0);
+            let mut finish = completed.clone();
+            finish
+                .as_object_mut()
+                .unwrap()
+                .extend(replacement.as_object().unwrap().clone());
+            assert_eq!(observe(&mut calls, &finish, false), count);
+            assert!(calls.settled());
+            assert_eq!(calls.observe(&finish, false).err(), Some(Error::Stale));
+        }
+        let mut calls = Activity::default();
+        observe(&mut calls, &start, true);
+        calls.permissions.insert(
+            "p".into(),
+            Pending {
+                rpc: json!(1),
+                tool: "t".into(),
+                allow: "yes".into(),
+                reject: "no".into(),
+            },
+        );
+        assert_eq!(calls.observe(&patch, false).err(), Some(Error::Uncertain));
+        calls.decide("p", false).unwrap();
+        observe(&mut calls, &patch, false);
+        assert_eq!(observe(&mut calls, &completed, false), 0);
+        let mut calls = Activity::default();
+        observe(&mut calls, &start, true);
+        observe(&mut calls, &patch, false);
+        calls.cancel();
+        assert_eq!(observe(&mut calls, &completed, false), 0);
+    }
+
+    #[test]
+    fn images_in_assistant_chunks_bind_to_live_session_and_do_not_capture_thoughts() {
+        let mut adapter = new(&Config {
+            provider: "cursor".into(),
+            version: "2.0.1".into(),
+            model: Some("fixture".into()),
+            cwd: "/checkout".into(),
+            home: "/provider".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        adapter.phase = Phase::Prompt;
+        adapter.session = Some("active".into());
+        adapter.turn = Some("turn1".into());
+        let mut params = json!({"sessionId":"other","update":{
+            "sessionUpdate":"agent_message_chunk","messageId":"reply","content":image(1)
+        }});
+        assert_eq!(adapter.update(&params).err(), Some(Error::Stale));
+        params["sessionId"] = json!("active");
+        let events = adapter.update(&params).unwrap();
+        assert!(
+            matches!(&events[..],[Output::Event(Event::Started{turn}),Output::Event(Event::Images{item,images})]
+            if turn=="turn1" && item=="reply" && images.len()==1)
+        );
+        params["update"]["content"]["data"] = json!("");
+        let events = adapter.update(&params).unwrap();
+        assert!(
+            matches!(&events[..],[Output::Event(Event::Images{images,..})] if images.is_empty())
+        );
+        params["update"]["content"] =
+            json!({"type":"resource","resource":{"mimeType":"text/plain","text":"data"}});
+        assert!(adapter.update(&params).unwrap().is_empty());
+        params["update"]["sessionUpdate"] = json!("agent_thought_chunk");
+        params["update"]["content"] = image(2);
+        assert!(adapter.update(&params).unwrap().is_empty());
     }
 }

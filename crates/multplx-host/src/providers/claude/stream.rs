@@ -37,6 +37,14 @@ pub(super) struct Blocks {
 }
 
 impl Adapter {
+    pub(super) fn live_images(&self, frame: &Value) -> bool {
+        self.result.is_none()
+            && self.interrupt.is_none()
+            && ["isReplay", "is_replay", "isSynthetic", "isMeta"]
+                .iter()
+                .all(|flag| matches!(frame.get(flag), None | Some(Value::Bool(false))))
+    }
+
     pub(super) fn frame(&mut self, v: Value) -> Reply {
         let kind = token(&v["type"])?;
         if kind == "prompt_suggestion" {
@@ -237,12 +245,9 @@ impl Adapter {
         }
         let id = token(&m["id"])?;
         let mut out = vec![];
-        for (i, b) in m["content"]
-            .as_array()
-            .ok_or(Error::Protocol)?
-            .iter()
-            .enumerate()
-        {
+        let blocks = m["content"].as_array().ok_or(Error::Protocol)?;
+        let mut images_seen = false;
+        for (i, b) in blocks.iter().enumerate() {
             match token(&b["type"])? {
                 "text" => {
                     let item = if self.stream.message == id && !self.stream.finalized {
@@ -257,6 +262,13 @@ impl Adapter {
                         item,
                         text: text.into(),
                     }));
+                }
+                "image" => {
+                    if !images_seen && self.live_images(v) {
+                        let item = format!("{}-{i}", token(&v["uuid"]).unwrap_or(id));
+                        out.extend(Event::assistant_images(item, blocks).map(event));
+                        images_seen = true;
+                    }
                 }
                 "tool_use" => out.push(self.begin_tool(b)?),
                 "thinking" | "redacted_thinking" => {}
@@ -318,4 +330,65 @@ fn usage_detail_overflow_cannot_produce_a_partial_claim_or_leak_into_the_next_re
     ids.record(&json!({"isSynthetic":true}), "synthetic");
     ids.record(&Value::Null, "new");
     assert_eq!(ids.take(), ["new"]);
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn image() -> Value {
+        json!({"type":"image","source":{"type":"base64","media_type":"image/gif","data":"R0lGODlh"}})
+    }
+
+    #[test]
+    fn images_from_matched_tool_results_are_separate_from_assistant_images() {
+        let mut adapter = Adapter {
+            model: "fixture".into(),
+            ..Default::default()
+        };
+        for (index, metadata, count) in [
+            (0, json!({}), 1),
+            (1, json!({"is_error":false}), 1),
+            (2, json!({"is_error":true}), 0),
+            (3, json!({"status":"failed"}), 0),
+            (4, json!({}), 0), // declined
+            (5, json!({}), 0), // no consent in a restricted session
+        ] {
+            let id = format!("tool-{index}");
+            adapter
+                .begin_tool(&json!({"name":"Read","id":id,"input":{}}))
+                .unwrap();
+            if index != 5 {
+                adapter.pending.insert("question".into(), id.clone());
+                adapter.decision("question".into(), index != 4).unwrap();
+            }
+            let mut block = metadata;
+            block["type"] = json!("tool_result");
+            block["tool_use_id"] = json!(id);
+            block["content"] = json!([image()]);
+            let message = json!({"message":{"content":[block,image()]}});
+            let events = adapter.user(&message).unwrap();
+            assert!(
+                matches!(&events[..],[Output::Event(Event::Tool{active:false, activity,..})]
+                if activity.images.len()==count && (count == 0 || activity.status=="completed"))
+            );
+            assert_eq!(adapter.user(&message).err(), Some(Error::Stale));
+        }
+        let mut message = json!({"uuid":"reply","message":{"id":"message","model":"fixture","content":[
+            {"type":"text","text":"Result"},image(),{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}
+        ]}});
+        let events = adapter.assistant(&message).unwrap();
+        assert!(
+            matches!(&events[..],[Output::Event(Event::Final{..}),Output::Event(Event::Images{item,images})]
+            if item=="reply-1" && images.len()==2)
+        );
+        for flag in ["isSynthetic", "isReplay"] {
+            message[flag] = json!(true);
+            assert!(matches!(
+                &adapter.assistant(&message).unwrap()[..],
+                [Output::Event(Event::Final { .. })]
+            ));
+            message[flag] = json!(false);
+        }
+    }
 }

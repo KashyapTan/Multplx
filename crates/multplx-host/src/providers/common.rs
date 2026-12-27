@@ -5,6 +5,7 @@ mod meter;
 pub(crate) use labels::{ModelLabels, spelling as model_spelling};
 pub use meter::UsageDetail;
 pub(crate) mod projection;
+pub(in crate::providers) use activity::AcpImages;
 pub(crate) use activity::Integration;
 pub use activity::ToolActivity;
 use serde_json::Value;

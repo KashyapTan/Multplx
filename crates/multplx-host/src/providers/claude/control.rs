@@ -503,11 +503,20 @@ impl Adapter {
             } else {
                 CreatedPull::integration(&tool.name, &block["content"])
             };
+            let mut activity = ToolActivity::claude(&tool.name, block["is_error"].as_bool())
+                .with_created_pull(created)
+                .with_integration(self.native.integration(&tool.name));
+            // A missing check for a restricted file tool cannot produce
+            // a visible attachment. Full Access may skip that callback.
+            let approved = tool.decision.unwrap_or_else(|| {
+                tool.called || self.full_access() && self.file_tools().contains(&tool.name.as_str())
+            });
+            if approved && self.live_images(v) {
+                activity.claude_images(block);
+            }
             out.push(event(Event::Tool {
                 id: id.into(),
-                activity: ToolActivity::claude(&tool.name, block["is_error"].as_bool())
-                    .with_created_pull(created)
-                    .with_integration(self.native.integration(&tool.name)),
+                activity,
                 name: tool.name,
                 active: false,
             }));
