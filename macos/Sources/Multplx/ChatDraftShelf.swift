@@ -143,6 +143,18 @@ import Observation
         }
     }
 
+    /// An update must account for every loaded editor, including drafts
+    /// mounted in another window, an inactive chat or an answer sheet.
+    func canCloseForUpdate() -> Bool {
+        ChatDrafts.flushPendingWrites()
+        func safe(_ key: ChatDraftKey, _ editor: ChatDrafts) -> Bool {
+            !editor.current.busy && !editor.managing && editor.canLeave(key)
+        }
+        return !startup.hasSavedInput && !startup.current.busy && !startup.managing &&
+            chats.allSatisfy { safe($0.key, $0.value) } &&
+            answers.allSatisfy { safe($0.key, $0.value.storage) }
+    }
+
     func canLeaveAnswers(in snapshot: NativeHostSnapshot) -> Bool {
         guard let session = snapshot.workspaceSessionID, !answers.isEmpty else { return true }
         return snapshot.questions.allSatisfy { question in

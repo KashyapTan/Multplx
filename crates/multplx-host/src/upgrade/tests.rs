@@ -915,3 +915,85 @@ fn replacing_after_failed_check_needs_the_same_session_and_absent_process() {
     assert!(!state.components["claude"].can_rollback("claude"));
     assert!(state.hold_required("claude"));
 }
+
+#[test]
+fn automatic_stages_are_recoverable_without_replaying_or_overriding_defer() {
+    let id = "codex";
+    let mut state = Upgrades::default();
+    let mut old = identity(id);
+    old.version = "0.174.0".into();
+    let mut next = old.clone();
+    next.version = "0.180.0".into();
+    next.sha256 = digest("next");
+    let work = [agent(id)];
+    let unchanged = work.clone();
+    let step = |s: &Upgrades, installed| s.automatic_step(id, &old.sha256, false, installed);
+    observe(&mut state, id, Some(old.clone()), &work);
+    assert_eq!(step(&state, true), None);
+    assert_eq!(step(&state, false), Some("adopt"));
+    observe(&mut state, id, None, &work);
+    assert_eq!(step(&restart(&state), false), Some("adopt"));
+    observe(&mut state, id, Some(next.clone()), &work);
+    assert_eq!(step(&restart(&state), true), Some("recover"));
+    assert_eq!(state.automatic_step(id, "unrelated", false, true), None);
+    let mut held = restart(&state);
+    let expected = held.expected(id);
+    held.apply(
+        &UpdateAction::Defer {
+            component: id.into(),
+            expected,
+        },
+        &work,
+    )
+    .unwrap();
+    assert_eq!(step(&restart(&held), true), None);
+    observe(&mut held, id, None, &work);
+    assert_eq!(step(&restart(&held), false), None);
+    observe(&mut held, id, Some(next.clone()), &work);
+    assert_eq!(step(&restart(&held), true), None);
+    let expected = state.expected(id);
+    state
+        .apply(
+            &UpdateAction::Recover {
+                component: id.into(),
+                expected,
+                approve_codex_hooks: false,
+            },
+            &work,
+        )
+        .unwrap();
+    assert_eq!(step(&restart(&state), true), Some("verify"));
+    assert_eq!(
+        state.automatic_step(id, &next.sha256, true, true),
+        Some("verify")
+    );
+    assert_eq!(state.automatic_step(id, &next.sha256, false, true), None);
+    assert_eq!(work, unchanged);
+}
+
+impl Upgrades {
+    // A previously checkpointed executable disappeared before catalog sync.
+    pub(crate) fn missing_after_checkpoint(agent: &Agent) -> (Self, crate::owner::ExitProof) {
+        let mut old = identity("old");
+        old.version = "0.180.1".into();
+        old.protocol = "app-server-v2".into();
+        let mut new = identity("new");
+        new.version = "0.181.0".into();
+        new.protocol = old.protocol.clone();
+        let mut state = Self::default();
+        observe(&mut state, "codex", Some(old.clone()), &[]);
+        let work = std::slice::from_ref(agent);
+        observe(&mut state, "codex", Some(new.clone()), work);
+        state
+            .reserve("codex", &state.expected("codex"), work, "first")
+            .unwrap();
+        let exit = probe_exit(&new, 1);
+        let r = state.recovery.as_mut().unwrap();
+        r.proof = Some(exit.process.clone());
+        r.ready = true;
+        assert!(state.verified_exit(exit).unwrap());
+        state = restart(&state);
+        observe(&mut state, "codex", None, work);
+        (state, probe_exit(&old, 0))
+    }
+}

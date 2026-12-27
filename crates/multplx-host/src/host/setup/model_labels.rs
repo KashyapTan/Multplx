@@ -12,6 +12,7 @@ impl Account {
         !self.model_labels_checked
             && !self.models.is_empty()
             && !self.verification_required
+            && !self.catalog_refresh_required
             && self.source() == AuthSource::Cli
             && self.matches_source(provider)
             && !self.digest.is_empty()

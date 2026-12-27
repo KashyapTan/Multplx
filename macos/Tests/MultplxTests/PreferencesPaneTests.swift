@@ -115,18 +115,27 @@ struct HomebrewUpdateCheckTests {
         class Multplx < Formula
           url "https://github.com/KashyapTan/Multplx/archive/\(String(repeating: "b", count: 40)).tar.gz"
           version "50"
+          sha256 "\(String(repeating: "a", count: 64))"
         end
         """
-        let latest = try await check.latest(using: TapFixture(formula: formula))
+        let (release, bytes) = try await check.fetchFormula(using: TapFixture(formula: formula))
+        #expect(bytes == Data(formula.utf8))
+        let latest = release.version
+        #expect(release.revision == String(repeating: "b", count: 40))
         #expect(latest == 50)
-        #expect(check.status(latest).contains("brew upgrade multplx"))
+        #expect(check.status(latest) == "Build 50 is available.")
         #expect(check.status(49) == "Up to date with the Homebrew tap.")
         #expect(check.status(48).contains("newer"))
         for bad in [formula.replacingOccurrences(of: "50", with: "500; exit"),
+                    formula.replacingOccurrences(of: "50", with: "050"),
+                    formula.replacingOccurrences(of: "50", with: "1.2.3"),
+                    formula.replacingOccurrences(of: "50", with: "0"),
+                    formula.replacingOccurrences(of: "sha256", with: "other"),
+                    formula.replacingOccurrences(of: "  version", with: "  version \"51\"\n  version"),
                     formula.replacingOccurrences(of: "Multplx/archive", with: "Other/archive"),
                     formula + "\n  version \"51\"", String(repeating: "a", count: 65537)] {
-            await #expect(throws: (any Error).self) { try await check.latest(using: TapFixture(formula: bad)) }
+            await #expect(throws: (any Error).self) { try await check.fetch(using: TapFixture(formula: bad)) }
         }
-        await #expect(throws: (any Error).self) { try await check.latest(using: TapFixture(formula: formula, code: 302)) }
+        await #expect(throws: (any Error).self) { try await check.fetch(using: TapFixture(formula: formula, code: 302)) }
     }
 }

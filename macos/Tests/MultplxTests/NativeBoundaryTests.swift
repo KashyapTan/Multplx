@@ -44,6 +44,17 @@ struct NativeBoundaryTests {
 
     // Cover all branches, including unavailable-provider and upgrade error paths.
     private static func forbidden(in source: String, path: String) -> [String] {
+        var source = source
+        if path == "Multplx/HomebrewUpdateInstaller.swift" || path == "Multplx/HomebrewInstallation.swift" {
+            // Permit the name in status text, comments and the Intel receipt path only.
+            source = source.components(separatedBy: "\n").map { line in
+                let text = line.trimmingCharacters(in: .whitespaces)
+                if text.hasPrefix("//") || text.hasPrefix("progress(\"") || text.hasPrefix("case ") && text.contains(" = \"") {
+                    return line.replacingOccurrences(of: "Homebrew", with: "PackageManager")
+                }
+                return line.replacingOccurrences(of: #""Homebrew/bin/brew""#, with: #""PackageManager/bin/brew""#)
+            }.joined(separator: "\n")
+        }
         var patterns = [
             #"\b(?:SwiftTerm|TerminalView|LocalProcessTerminalView|openpty|forkpty|posix_openpt|posix_spawnp?|NSTask|NSAppleScript)\b"#,
             #"\b(?:exec[lv][ep]?|popen|(?<!\.)system|Darwin\.system)\s*\("#,
@@ -73,6 +84,46 @@ struct NativeBoundaryTests {
             && compact.components(separatedBy: ".arguments=").count == 2
             && compact.contains(".arguments=\(arguments)")
             && !code.contains("ProcessInfo.processInfo.environment")
+    }
+
+    // Only the app updater may invoke the linked package manager. After
+    // accounting for its fixed commands, scan the rest like any other file.
+    private static func updaterRemainder(_ code: String) -> String? {
+        var required: Set<String> = [
+            "let process = Process()",
+            "process.executableURL = installation.brew",
+            "process.environment = environment",
+            #"process.arguments = ["update", "--quiet"]"#,
+            #"process.arguments = ["upgrade", "--formula", HomebrewInstallation.formula]"#,
+            #""PATH": "/usr/bin:/bin:/usr/sbin:/sbin:" + installation.prefix.appending(path: "bin").path,"#,
+            #""LANG": "en_US.UTF-8", "SHELL": "/bin/bash", "GIT_TERMINAL_PROMPT": "0","#,
+        ]
+        let remaining = code.components(separatedBy: "\n").filter {
+            required.remove($0.trimmingCharacters(in: .whitespaces)) == nil
+        }.joined(separator: "\n")
+        guard required.isEmpty,
+              remaining.range(of: #"\.\s*(?:executableURL|arguments|environment|launchPath)\b"#,
+                              options: .regularExpression) == nil else { return nil }
+        return remaining
+    }
+
+    @Test func onlyAppUpdatesCanUseTheLinkedPackageManager() throws {
+        let installer = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Sources/Multplx/HomebrewUpdateInstaller.swift")
+        let source = try String(contentsOf: installer, encoding: .utf8)
+        #expect(Self.updaterRemainder(source) != nil)
+        #expect(HomebrewInstallation.formula == "kashyaptan/multplx/multplx")
+        for extra in ["process.arguments = other", "process.executableURL = another",
+                      "process.environment = ProcessInfo.processInfo.environment", "let other = Process()"] {
+            let changed = source + "\n" + extra
+            if let rest = Self.updaterRemainder(changed) {
+                #expect(!Self.forbidden(in: rest, path: "Multplx/HomebrewUpdateInstaller.swift").isEmpty)
+            }
+        }
+        for path in ["Multplx/ProviderUpdates.swift", "Multplx/ProviderUpdateControls.swift"] {
+            #expect(!Self.forbidden(in: "let process = Process()", path: path).isEmpty)
+            #expect(!Self.forbidden(in: "Homebrew", path: path).isEmpty)
+        }
     }
 
     @Test func providerSetupCannotStartProcessesOrInheritEnvironment() {
@@ -120,6 +171,9 @@ struct NativeBoundaryTests {
                     code = code.replacingOccurrences(of: "with Homebrew (brew install --cask", with: "")
                         .replacingOccurrences(of: #""homebrew": "Homebrew""#, with: "")
                 }
+                if path == "Multplx/HomebrewUpdateInstaller.swift" {
+                    code = try #require(Self.updaterRemainder(code))
+                }
                 let hits = Self.forbidden(in: code, path: path)
                 #expect(hits.isEmpty, "Disallowed process, provider or terminal access in \(path): \(hits)")
                 if let (executable, arguments) = Self.launches[path] {
@@ -153,6 +207,8 @@ struct NativeBoundaryTests {
             #expect(hostRequestTimeout("connect", ordinary: ordinary) == 180)
             #expect(hostRequestTimeout("connect", ordinary: ordinary, request: install) == 180)
             #expect(hostRequestTimeout("verify_account", ordinary: ordinary) == 120)
+            #expect(hostRequestTimeout("sync_provider", ordinary: ordinary) == 120)
+            #expect(hostRequestTimeout("update_provider_cli", ordinary: ordinary) == 720)
             #expect(hostRequestTimeout("refresh_usage", ordinary: ordinary) == 120)
             for kind in ["library_list", "library_scan", "mcp", "mcp_page", "native_page", "library_apply"] {
                 let request = Data(#"{"op":"settings","action":{"kind":"\#(kind)"}}"#.utf8)

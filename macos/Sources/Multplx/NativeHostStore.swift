@@ -308,6 +308,13 @@ import HostBridge
         await refresh(through: expectedCursor)
     }
 
+    /// A read already in flight can predate an external CLI change. Join
+    /// that read, then require one projection started after this signal.
+    func refreshAfterProviderChange() async {
+        needsProjection = true
+        await refresh()
+    }
+
     // A caller may join an older read, then need one that started after its
     // receipt or wake. Never extend its wait to cover subsequent worker events.
     private func refresh(through floor: UInt64) async {
@@ -320,6 +327,8 @@ import HostBridge
     }
 
     private func oneProjection() async {
+        // Secondary refreshes must respect the same startup gate as Retry.
+        guard HomebrewUpdateHandoff.startup.pending == nil else { return }
         if let refreshing { return await refreshing.value }
         catchUp?.cancel()
         catchUp = nil
@@ -582,7 +591,13 @@ import HostBridge
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
             if shutdown { draining = false; connectionState = .connected }
-            if code == "stale_target" || (shutdown && code == "invalid_state") { await refresh() }
+            if operation == "send" {
+                // The host may notice CLI drift on a rejected turn before a
+                // cursor event. Refresh authority only. Delivery stays with Chat.
+                await refreshAfterProviderChange()
+            } else if code == "stale_target" || (shutdown && code == "invalid_state") {
+                await refresh()
+            }
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
@@ -790,6 +805,21 @@ extension NativeHostStore {
             await refresh()
             if !draining, !connected, retry == nil { scheduleRecovery() }
         }
+    }
+
+    /// The foreground helper acknowledged shutdown and exited normally.
+    /// Only the same, reverified linked app may reconnect after a failed brew.
+    func reconnectAfterUpdate(_ previous: NativeTarget, through cursor: UInt64) async -> Bool {
+        guard draining, !connected, connectionState == .shuttingDown,
+              snapshot?.main?.target == previous else { return false }
+        draining = false
+        expectedCursor = cursor
+        await refresh()
+        guard isReady, let current = snapshot, let main = current.main,
+              current.service == "foreground", current.homeID == previous.homeID,
+              current.ownerID != previous.ownerID, main.target.epoch > previous.epoch,
+              current.cursor >= cursor else { return false }
+        return true
     }
 
     func finishSession() {

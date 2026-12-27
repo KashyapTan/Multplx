@@ -239,7 +239,19 @@ extension MacAppUpdateTests {
             let rows: Status = try await host.request("update", UpdateRequest(target: main.target, action: .init(kind: "status")))
             return (host, snapshot, rows.value.components)
         }
-        let (first, old, rows) = try await connected()
+        let (first, original, initial) = try await connected()
+        // An unsuccessful package update may leave this exact image linked.
+        // Prove the same transport can acquire a new lease and drain again.
+        let previous = try MacAppUpdateScope(original, rows: initial, current: image(1))
+        #expect(await !first.reconnectAfterUpdate(previous.target, through: original.cursor))
+        let stopped = try await first.stopForQuit(target: previous.target, cursor: previous.cursor, forUpdate: true)
+        #expect(first.draining && !first.isReady)
+        try #require(await first.reconnectAfterUpdate(previous.target, through: stopped.cursor))
+        let old = try #require(first.snapshot)
+        let restored = try #require(old.main?.target)
+        #expect(old.homeID == original.homeID && old.ownerID != original.ownerID)
+        #expect(restored.conversationID == previous.target.conversationID && restored.epoch > previous.target.epoch)
+        let rows = try await MacAppUpdateScope.components(first, target: restored)
         let scope = try MacAppUpdateScope(old, rows: rows, current: image(1))
         var record = MacAppUpdateTransaction(id: UUID(), app: lab.app, current: image(1), candidate: image(2),
                                               target: scope.target, cursor: scope.cursor, parent: getpid())

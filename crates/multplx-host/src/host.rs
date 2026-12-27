@@ -63,6 +63,8 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     prompt_suggestions_enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -200,6 +202,7 @@ impl State {
     fn initial(lease: &Lease) -> Self {
         let chat = Self::new_main(lease);
         Self {
+            brew_handoff: None,
             prompt_suggestions_enabled: false,
             workspace_approval: BTreeMap::new(),
             application: application::Configuration::new_workspace(),
@@ -513,6 +516,7 @@ impl Chat {
 }
 
 struct Host {
+    brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
     suggestions: suggestions::Offers,
     previews: BTreeMap<String, setup::Account>,
     signed_out: std::collections::BTreeSet<String>,
@@ -544,13 +548,24 @@ struct Host {
 impl Host {
     fn open(home: &Path) -> Result<Self, HostFailure> {
         let store = Store::open(home, State::initial)?;
-        Self::restore(home, store).map_err(|_| HostFailure::Recovery)
+        Self::restore(home, store, crate::upgrade::Runtime::current())
+            .map_err(|_| HostFailure::Recovery)
     }
 
-    fn restore(home: &Path, mut store: Store<State>) -> Result<Self, String> {
+    fn restore(
+        home: &Path,
+        mut store: Store<State>,
+        runtime: crate::upgrade::Runtime,
+    ) -> Result<Self, String> {
         let lease = store.lease();
         let mut state = store.state().clone();
         state.validate_sessions()?;
+        // A settled handoff is consumed at the first owner change. No
+        // later application launch inherits this installation exception.
+        let brew_handoff = state
+            .brew_handoff
+            .take()
+            .filter(|h| h.resumes(lease.epoch, store.cursor()));
         if state
             .chats
             .get(MAIN)
@@ -601,12 +616,13 @@ impl Host {
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            brew_handoff,
             suggestions: Default::default(),
             previews: BTreeMap::new(),
             signed_out: Default::default(),
             last_failure: BTreeMap::new(),
             local_servers: None,
-            runtime: crate::upgrade::Runtime::current(),
+            runtime,
             registry,
             home,
             updates,
@@ -940,6 +956,8 @@ impl Host {
                 | Command::VerifyAccount { .. }
                 | Command::RefreshUsage { .. }
                 | Command::AdoptProvider { .. }
+                | Command::UpdateProviderCli { .. }
+                | Command::SyncProvider { .. }
                 | Command::Update { .. }
                 | Command::SetPreferences { .. }
                 | Command::SetModel { .. }
@@ -949,6 +967,10 @@ impl Host {
         ) {
             self.recheck()?;
         }
+        // Keep the original wire request as the durable receipt identity,
+        // including when the owner chooses an existing recovery/probe path.
+        let automatic = self.automatic_command(req)?;
+        let req = automatic.as_deref().unwrap_or(req);
         if self.store.state().chats[&target.conversation_id]
             .awaiting_model
             .is_some()
@@ -1010,6 +1032,13 @@ impl Host {
             Command::Update { action, .. } if main => {
                 let agents = next.inventory();
                 match action {
+                    UpdateAction::ConfirmHomebrew { .. } => {
+                        self.require_update_drain()?;
+                        let handoff = self.brew_handoff.as_ref().ok_or(
+                            "Review the changed app and helper in Updates & recovery.".to_owned(),
+                        )?;
+                        message = next.upgrades.confirm_brew(handoff, action, &agents)?;
+                    }
                     UpdateAction::Status => {
                         return Ok(Reply::Settings {
                             id,
@@ -1253,6 +1282,8 @@ impl Host {
                     Command::QuitForUpdate { cursor, .. } => {
                         self.recheck()?;
                         self.require_drain(cursor, true)?;
+                        next.brew_handoff =
+                            next.upgrades.prepare_brew(&id, self.store.lease().epoch)?;
                     }
                     Command::QuitConfirmed { cursor, .. } => self.require_drain(cursor, false)?,
                     _ => {}
@@ -1411,6 +1442,8 @@ impl Host {
                 self.disconnect(&mut next, provider, account)?;
             }
             Command::AdoptProvider { .. }
+            | Command::SyncProvider { .. }
+            | Command::UpdateProviderCli { .. }
             | Command::Connect { .. }
             | Command::SignOut { .. }
             | Command::VerifyAccount { .. }
@@ -1560,6 +1593,8 @@ impl Host {
             if matches!(
                 req.command,
                 Command::AdoptProvider { .. }
+                    | Command::UpdateProviderCli { .. }
+                    | Command::SyncProvider { .. }
                     | Command::CancelLogin { .. }
                     | Command::SignOut { .. }
                     | Command::VerifyAccount { .. }

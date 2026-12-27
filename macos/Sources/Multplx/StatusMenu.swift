@@ -57,7 +57,11 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !workspace.demo else { return }
-        Task { await workspace.host.becameActive() }
+        Task {
+            await workspace.host.becameActive()
+            guard !workspace.widgets.quitting, !workspace.updateHandoff else { return }
+            await workspace.providerConnections.updates.becameActive()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

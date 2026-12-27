@@ -123,14 +123,30 @@ impl Tree {
     /// No action is still owned by this assignment or an unfinished child.
     /// Check the caller's current authority before disclosing readiness.
     pub fn quiescent(&self, target: &Target) -> Result<()> {
+        self.check_quiescence(target, |_, wait| !wait.resolved)
+    }
+
+    /// An update preserves the assignment and its inbox. A subscription
+    /// with no deadline needs a future event before it can schedule work.
+    /// As in due(), only open assignments can run a notification or timer.
+    pub(crate) fn update_ready(&self, target: &Target) -> Result<()> {
+        self.check_quiescence(target, |node, wait| {
+            node.phase == Phase::Open && (wait.notify || !wait.resolved && wait.deadline.is_some())
+        })
+    }
+
+    fn check_quiescence(
+        &self,
+        target: &Target,
+        blocks_wait: impl Fn(&Node, &Wait) -> bool,
+    ) -> Result<()> {
         let node = self.node(target)?;
         if node.admitted
             || node.live_inbox().is_some_and(|inbox| {
                 inbox.pending(target)
-                    || inbox
-                        .waits
-                        .values()
-                        .any(|wait| !wait.resolved && same_assignment(&wait.target, target))
+                    || inbox.waits.values().any(|wait| {
+                        same_assignment(&wait.target, target) && blocks_wait(node, wait)
+                    })
             })
         {
             return Err("An execution, answer or scheduled action remains pending.".into());

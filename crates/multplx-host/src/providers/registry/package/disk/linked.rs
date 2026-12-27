@@ -2,6 +2,8 @@
 //! target. The receipt contains no credentials or provider configuration.
 use super::super::{Layout, Release, discovery::resolve_alias, native, vendor};
 use super::*;
+mod automatic;
+use crate::upgrade::Installation;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +145,14 @@ impl Installed {
         self.pointer.current.link.is_some()
     }
 
+    pub(in crate::providers::registry) fn linked_codex_package(&self) -> bool {
+        self.pointer
+            .current
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.standalone && link.id(&self.release) == "codex")
+    }
+
     pub(in crate::providers::registry) fn alias(&self) -> PathBuf {
         self.pointer
             .current
@@ -196,6 +206,53 @@ impl Installed {
         allow_replacement: bool,
         allow_downgrade: bool,
     ) -> Result<Self, Error> {
+        Self::register_checked(
+            base,
+            id,
+            alias,
+            expected,
+            allow_replacement,
+            allow_downgrade,
+            None,
+        )
+    }
+
+    pub(in crate::providers::registry) fn successor(
+        id: &str,
+        prior: &Installation,
+        next: &Installation,
+    ) -> bool {
+        automatic::successor(id, prior, next)
+    }
+
+    pub(in crate::providers::registry) fn follow(
+        base: &Path,
+        id: &str,
+        prior: &Installation,
+    ) -> Result<Self, Error> {
+        let mut alias = prior.path.clone();
+        if resolve_alias(id, &alias).is_none() {
+            // A removed, version-specific path may move within one installer.
+            // Do not follow a broken, shadowed or unreadable launcher.
+            if alias.try_exists().map_err(io_error)? || alias.symlink_metadata().is_ok() {
+                return Err(Error::Stale);
+            }
+            alias = crate::providers::registry::detect(id)
+                .only_alias(|source| automatic::candidate(id, prior, source).is_ok())
+                .ok_or(Error::Stale)?;
+        }
+        Self::register_checked(base, id, &alias, None, true, false, Some(prior))
+    }
+
+    fn register_checked(
+        base: &Path,
+        id: &str,
+        alias: &Path,
+        expected: Option<(&Path, &str)>,
+        allow_replacement: bool,
+        allow_downgrade: bool,
+        prior: Option<&Installation>,
+    ) -> Result<Self, Error> {
         private(base)?;
         let read = || match base.join("current.json").symlink_metadata() {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -203,6 +260,15 @@ impl Installed {
         };
         let previous = read()?;
         let source = resolve_alias(id, alias).ok_or(Error::Unsupported)?;
+        if let Some(prior) = prior {
+            automatic::validate_prior(id, prior, &previous.as_ref().ok_or(Error::Stale)?.current)?;
+            let resolved = if id == "cursor" {
+                source.with_file_name("node")
+            } else {
+                source.clone()
+            };
+            automatic::candidate(id, prior, &resolved)?;
+        }
         ensure(!source.starts_with(base.ancestors().nth(2).ok_or(Error::InvalidConfig)?))?;
         let hint = Release::hint(id, &source).ok_or(Error::Unsupported)?;
         if expected.is_some_and(|(selected, v)| selected != source || v != hint) {
@@ -216,6 +282,22 @@ impl Installed {
         };
         let mut package = if standalone {
             Package::standalone_codex(&link.source)?
+        } else if id == "cursor" && prior.is_some() {
+            let old = &previous.as_ref().ok_or(Error::Stale)?.current;
+            automatic::cursor_release(&old.version, &hint)?;
+            if old.version == hint {
+                // Rehash the complete local package against its retained
+                // receipt rather than downloading the same archive again.
+                Package::restore(
+                    id,
+                    &hint,
+                    &old.sha256,
+                    old.tree.as_deref(),
+                    link.directory(id)?,
+                )?
+            } else {
+                Package::resolve(id, &link.source).map_err(|error| package_error(id, error))?
+            }
         } else {
             Package::resolve(id, &link.source).map_err(|error| package_error(id, error))?
         };
@@ -223,6 +305,9 @@ impl Installed {
         let stamp = link.authenticate(&package)?;
         package.probe(&link.source)?;
         ensure(crate::providers::version::supported(id, &package.version))?;
+        if let Some(prior) = prior {
+            automatic::version_allowed(id, prior, &package)?;
+        }
         if let Some(old) = &previous {
             if !allow_downgrade
                 && crate::providers::version::compare(id, &old.current.version, &package.version)

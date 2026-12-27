@@ -3,13 +3,31 @@
 //! this path. A missing callback never authorizes a replacement or retry.
 use super::*;
 use crate::providers::{Error, Event, Execution, Observation};
-use sha2::{Digest, Sha256};
+#[cfg(test)]
+mod update_readiness;
 use std::collections::BTreeSet;
 
 const PROFILE: &str = "Verify the original CLI profile and account before recovering. If you cannot restore the session, choose New provider session where available.";
 const UNSAFE: &str =
     "Check the saved account, workspace and prior execution exit before recovering this provider.";
 const DISCONNECTED: &str = "The saved thread or its exit could not be verified. Messages are paused. Reconcile the interrupted recovery before continuing.";
+
+impl State {
+    // A second replacement can arrive before the prior checkpoint's catalog.
+    // Reuse its exact, exited thread proof only for another no-turn check.
+    fn checkpoint_account(&self, provider: &str, target: &Target) -> Option<&setup::Account> {
+        self.verified_account(provider).or_else(|| {
+            self.sync_account(provider).filter(|a| {
+                a.catalog_refresh_required
+                    && self
+                        .upgrades
+                        .prior_installation(provider)
+                        .is_some_and(|p| p.sha256 == a.digest)
+                    && self.upgrades.inspected_on_current(provider, target)
+            })
+        })
+    }
+}
 
 impl Host {
     pub(in crate::host) fn validate_session_recovery(
@@ -55,6 +73,7 @@ impl Host {
     fn bind_upgrade_profile(
         &self,
         state: &State,
+        original: &Target,
         config: &mut crate::providers::Config,
     ) -> Result<(), Fault> {
         if !config
@@ -65,7 +84,7 @@ impl Host {
             return Err(PROFILE.to_owned().into());
         }
         let account = state
-            .verified_account(&config.provider)
+            .checkpoint_account(&config.provider, original)
             .filter(|a| {
                 Some(&a.identity) == config.account.as_ref()
                     && state.upgrades.accepts_digest(&config.provider, &a.digest)
@@ -107,7 +126,7 @@ impl Host {
             let Some(session) = &t.session_id else {
                 continue;
             };
-            state.tree.quiescent(t)?;
+            state.tree.update_ready(t)?;
             let prior = state
                 .upgrades
                 .prior_installation(provider)
@@ -120,7 +139,7 @@ impl Host {
             let execution = state.upgrades.session_execution(t);
             let native = account.starts_with("cli:");
             if native
-                && !state.verified_account(provider).is_some_and(|a| {
+                && !state.checkpoint_account(provider, t).is_some_and(|a| {
                     a.identity == *account
                         && state.upgrades.accepts_digest(provider, &a.digest)
                         && a.cli_profile.is_some()
@@ -187,7 +206,7 @@ impl Host {
                 config.full_access = chat.permission() == FileAccess::FullAccess;
                 config.account = chat.account.clone();
                 config.verify_checkpoint = true;
-                self.bind_upgrade_profile(state, &mut config)?;
+                self.bind_upgrade_profile(state, t, &mut config)?;
                 if provider == "cursor" {
                     state
                         .upgrades
@@ -208,11 +227,7 @@ impl Host {
         let path = checkout
             .as_ref()
             .map(|c| c.path.clone())
-            .unwrap_or_else(|| {
-                self.home
-                    .join("artifacts/scratch")
-                    .join(format!("{:x}", Sha256::digest(&t.home_id)))
-            });
+            .unwrap_or_else(|| self.scratch_path(t));
         // No allocation or recreation on a recovery path.
         if !path.is_dir() || path.canonicalize().ok().as_ref() != Some(&path) {
             return Err(UNSAFE.to_owned().into());
@@ -252,22 +267,38 @@ impl Host {
                 .prior_installation(provider)
                 .ok_or(UNSAFE.to_owned())?;
             let binding = (account, prior.sha256.clone());
+            let automatic = matches!(&req.command, Command::SyncProvider { .. });
+            if let Command::SyncProvider {
+                provider: selected,
+                account,
+                ..
+            } = &req.command
+            {
+                // Never turn a sync into approval. Profile setup and the
+                // provider's own hooks/list check still run on every launch.
+                if selected != provider || account != &binding.0 || approve_codex_hooks {
+                    return Err(PROFILE.to_owned().into());
+                }
+                state.require_update_idle(provider)?;
+            }
             if !approve_codex_hooks && state.upgrades.retry_pending() {
                 return Err("Review managed Codex hooks again before retrying recovery."
                     .to_owned()
                     .into());
             }
-            if !approve_codex_hooks && state.hooks_upgrade.as_ref() != Some(&binding) {
-                return Err("Review managed Codex hooks before recovering saved conversations. You can still roll back.".to_owned().into());
+            if !automatic {
+                if !approve_codex_hooks && state.hooks_upgrade.as_ref() != Some(&binding) {
+                    return Err("Review managed Codex hooks before recovering saved conversations. You can still roll back.".to_owned().into());
+                }
+                state.hooks_upgrade = Some(binding);
             }
-            state.hooks_upgrade = Some(binding);
         }
         state
             .upgrades
             .reserve(provider, expected, &state.inventory(), &req.id)?;
-        state
-            .operations
-            .insert(req.id.clone(), setup::Operation::default());
+        let mut operation = setup::Operation::default();
+        operation.automatic = matches!(req.command, Command::SyncProvider { .. });
+        state.operations.insert(req.id.clone(), operation);
         let receipt = self.store.accept(
             &format!("app:{}", req.id),
             req,
@@ -365,7 +396,7 @@ impl Host {
             config.git_scope =
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
-        self.bind_upgrade_profile(state, &mut config)?;
+        self.bind_upgrade_profile(state, original, &mut config)?;
         servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
         let cursor_profile = if r.provider == "cursor" {
             Some(
@@ -600,6 +631,8 @@ impl Host {
                             if account.digest != active.sha256 {
                                 account.model_labels.clear();
                                 account.model_labels_checked = false;
+                                account.catalog_refresh_required |=
+                                    next.operations.get(&request).is_some_and(|op| op.automatic);
                                 account.digest.clone_from(&active.sha256);
                             }
                             account.verified_at_ms = Some(now());

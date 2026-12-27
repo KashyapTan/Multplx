@@ -64,6 +64,7 @@ private struct DiagnosticsPanel: View {
     private var info: NativeProviderInfo? { connections.info(provider) }
     private var available: Bool {
         connections.host?.hasLiveSnapshot == true && connections.active == nil && !connections.changingPlan &&
+        connections.updates.working != provider &&
         !connections.signingOut && connections.pendingSignOut == nil && connections.refreshingUsage == nil
     }
 

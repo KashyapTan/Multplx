@@ -18,6 +18,7 @@ pub struct Installation {
 
 mod continuity;
 mod cursor;
+pub(crate) mod homebrew;
 mod runtime;
 use crate::{
     protocol::{Agent, UpdateAction},
@@ -76,6 +77,9 @@ struct Component {
     resume: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     native: bool,
+    // A transient busy/absent observation must not undo an explicit defer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    user_deferred: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy_retry: Option<continuity::PolicyRetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +189,7 @@ impl Component {
         }
         self.active = self.observed.clone();
         self.phase = Phase::Current;
+        self.user_deferred = false;
         self.resume = false;
         self.policy_retry = None;
         self.started = None;
@@ -199,6 +204,9 @@ impl Component {
         fault: Option<&str>,
         paired: bool,
     ) {
+        if PROVIDERS.contains(&id) && self.phase == Phase::Deferred && self.policy_retry.is_none() {
+            self.user_deferred = true;
+        }
         let changed = self.observed != seen;
         if changed {
             self.generation = self.generation.saturating_add(1);
@@ -475,6 +483,56 @@ impl Upgrades {
         })
     }
 
+    /// Projection only. The host repeats all admission checks and looks up
+    /// the live receipt again before executing the selected step.
+    pub(crate) fn automatic_step(
+        &self,
+        id: &str,
+        digest: &str,
+        refresh: bool,
+        installed: bool,
+    ) -> Option<&'static str> {
+        let c = self.components.get(id)?;
+        let active = c.active.as_ref()?;
+        if !PROVIDERS.contains(&id)
+            || self.bundle_block().is_some()
+            || self.recovery.is_some()
+            || c.phase == Phase::Deferred
+            || c.user_deferred
+            || c.started.is_some()
+            || c.policy_retry.is_some()
+        {
+            return None;
+        }
+        // A redirected alias can be detected between snapshots, before
+        // observe() has changed the persisted component from Current.
+        if !installed {
+            return (active.sha256 == digest
+                && (c.phase == Phase::Current || c.observed.is_none()))
+            .then_some("adopt");
+        }
+        let observed = c.observed.as_ref()?;
+        match c.phase {
+            Phase::Changed
+                if active.sha256 == digest && Registry::successor(id, active, observed) =>
+            {
+                Some("recover")
+            }
+            Phase::Current
+                if active == observed
+                    && (refresh && active.sha256 == digest
+                        || c.previous.as_ref().is_some_and(|p| {
+                            p.sha256 == digest
+                                && p.sha256 != active.sha256
+                                && Registry::successor(id, p, active)
+                        })) =>
+            {
+                Some("verify")
+            }
+            _ => None,
+        }
+    }
+
     fn recoverable(&self, id: &str) -> bool {
         self.components
             .get(id)
@@ -623,6 +681,7 @@ impl Upgrades {
             let c = self.components.get_mut(key).expect("checked component");
             if defer {
                 c.phase = Phase::Deferred;
+                c.user_deferred = !bundle;
                 c.reason = Some("Update deferred. Messages remain paused.".into());
             } else {
                 c.activate();

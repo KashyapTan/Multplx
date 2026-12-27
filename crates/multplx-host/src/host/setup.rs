@@ -6,6 +6,8 @@ use crate::{
 };
 use std::thread;
 
+mod automatic;
+mod cli;
 pub(super) mod model_labels;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -56,10 +58,18 @@ pub(super) struct Account {
     /// A verified catalog may legitimately provide no labels.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_labels_checked: bool,
+    /// A checkpoint handshake verifies a saved thread, not its model list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub catalog_refresh_required: bool,
     pub efforts: BTreeMap<String, Vec<String>>,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Operation {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::host) automatic: bool,
+    // A fresh launch cannot infer the previous network transition.
+    #[serde(skip)]
+    archive_offline: bool,
     provider: String,
     proof: Option<ProcessProof>,
     // Only a live, explicit selection can finish first-time setup without
@@ -274,6 +284,7 @@ impl Run {
 }
 
 pub(super) struct Finished {
+    archive_offline: bool,
     failure: Option<diagnostics::Failure>,
     id: String,
     result: Result<(), String>,
@@ -457,6 +468,7 @@ impl Host {
                 p.account_display = account.display.clone();
                 p.verified_at_ms = account.verified_at_ms;
             }
+            self.project_update(p);
             let error = self.diagnostics.get(&p.id);
             if p.state != "installed" {
                 if matches!(p.state.as_str(), "missing" | "changed")
@@ -493,6 +505,7 @@ impl Host {
             } else if let Some(account) = saved.filter(|a| {
                 a.source() == AuthSource::Private
                     || a.verification_required
+                    || a.catalog_refresh_required
                     || !a.matches_source(&p.id)
                     || digest.as_ref() != Some(&a.digest)
             }) {
@@ -589,7 +602,16 @@ impl Host {
         let id = req.id.clone();
         if let Some(operation) = self.store.state().operations.get(&id) {
             if let Some(reason) = &operation.failed {
-                return Err(Fault("invalid_state", reason.clone()));
+                let code = if operation.completed
+                    && operation.archive_offline
+                    && operation.provider == "cursor"
+                    && matches!(&req.command, Command::SyncProvider { provider, .. } if provider == "cursor")
+                {
+                    "verification_offline"
+                } else {
+                    "invalid_state"
+                };
+                return Err(Fault(code, reason.clone()));
             }
             if !operation.completed && !matches!(req.command, Command::Connect { .. }) {
                 return Ok(Reply::Receipt {
@@ -727,6 +749,12 @@ impl Host {
     pub(super) fn stage_setup(&self, state: &mut State, req: &Request) -> Result<(), Fault> {
         let mut operation = Operation::default();
         match &req.command {
+            Command::UpdateProviderCli {
+                provider, expected, ..
+            } => {
+                self.stage_cli_update(state, provider, expected)?;
+                operation.provider = provider.clone();
+            }
             Command::SignOut {
                 provider, account, ..
             } => {
@@ -858,7 +886,7 @@ impl Host {
                 }
                 operation.provider = provider.clone();
             }
-            Command::AdoptProvider { provider, .. } => {
+            Command::AdoptProvider { provider, .. } | Command::SyncProvider { provider, .. } => {
                 self.require_idle(state, provider, false)?;
                 if state.session_needs_original_login(provider) {
                     return Err(Fault("blocked", RESTORE_SESSION.into()));
@@ -942,6 +970,9 @@ impl Host {
         self.store.verify()?;
         let id = req.id.clone();
         let result = match &req.command {
+            Command::SyncProvider { provider, .. } => {
+                return self.follow_installation(provider, id);
+            }
             Command::AdoptProvider {
                 provider,
                 path,
@@ -987,11 +1018,18 @@ impl Host {
                     let result =
                         result.map_err(|e| adoption_error(&provider, expected.as_deref(), e));
                     let _ = tx.send(Update::Setup(Finished {
+                        archive_offline: false,
                         id,
                         result,
                         failure,
                     }));
                 });
+                return Ok(());
+            }
+            Command::UpdateProviderCli {
+                provider, expected, ..
+            } => {
+                self.begin_cli_update(id, provider.clone(), expected.clone());
                 return Ok(());
             }
             Command::Connect {
@@ -1058,6 +1096,7 @@ impl Host {
                         Ok(value) => value,
                         Err(error) => {
                             return self.setup_done(Finished {
+                                archive_offline: false,
                                 failure: None,
                                 id,
                                 result: Err(error),
@@ -1090,6 +1129,7 @@ impl Host {
                     thread::spawn(move || {
                         let result = prepared.execute(&action, &id).map(|_| ());
                         let _ = updates.send(Update::Setup(Finished {
+                            archive_offline: false,
                             id,
                             result,
                             failure: None,
@@ -1131,6 +1171,7 @@ impl Host {
             return Ok(());
         }
         self.setup_done(Finished {
+            archive_offline: false,
             id,
             result,
             failure: None,
@@ -1330,6 +1371,7 @@ impl Host {
             .get_mut(&done.id)
             .ok_or("Unknown setup request".to_owned())?;
         op.failed = done.result.err();
+        op.archive_offline = done.archive_offline;
         op.completed = true;
         if op.inventory_change && op.failed.is_none() {
             next.native.changed();

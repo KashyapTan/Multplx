@@ -86,6 +86,7 @@ impl Release {
         if id == "codex" {
             let mut pins = CODEX.to_vec();
             pins.push(Self::peer("0.174.0", super::tests::PIN));
+            pins.push(Self::peer("0.180.0", super::tests::SUCCESSOR_PIN));
             return pins;
         }
         // The controlled peer pin must be fixed at compile time, even on a
@@ -165,6 +166,13 @@ impl Release {
     pub fn identify(id: &str, source: &Path) -> Result<Self, Error> {
         let meta = source.symlink_metadata().map_err(io_error)?;
         ensure(meta.is_file() && meta.len() > 0 && meta.len() <= LIMIT)?;
+        #[cfg(test)]
+        if id == "codex"
+            && meta.len() == super::tests::SUCCESSOR.len() as u64
+            && digest(&mut checked_file(source)?)? == super::tests::SUCCESSOR_PIN
+        {
+            return Ok(Self::peer("0.180.0", super::tests::SUCCESSOR_PIN));
+        }
         #[cfg(all(feature = "host-fixtures", debug_assertions))]
         if id == "codex" && option_env!("MULTPLX_TEST_CODEX_NEXT_SHA256").is_some() {
             let hash = digest(&mut checked_file(source)?)?;
@@ -291,6 +299,13 @@ fn run(command: &mut Command) -> Result<(), Error> {
     run_with_output(command, Stdio::null())
 }
 
+// Only a completed curl exit, before any archive is trusted, may signal
+// loss of connectivity. Preserve hard failures for proxies/TLS, HTTP status,
+// size limits, malformed responses, local writes and uncertain process exit.
+fn archive_offline(code: Option<i32>) -> bool {
+    matches!(code, Some(6 | 7 | 28 | 56))
+}
+
 fn run_with_output(command: &mut Command, output: Stdio) -> Result<(), Error> {
     command.env_clear();
     if command.get_program() == "/usr/bin/curl" {
@@ -317,6 +332,11 @@ fn run_with_output(command: &mut Command, output: Stdio) -> Result<(), Error> {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         match child.try_wait() {
+            Ok(Some(status))
+                if command.get_program() == "/usr/bin/curl" && archive_offline(status.code()) =>
+            {
+                return Err(Error::Outage);
+            }
             Ok(Some(status)) => return ensure(status.success()),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),
             _ => {
@@ -326,4 +346,15 @@ fn run_with_output(command: &mut Command, output: Stdio) -> Result<(), Error> {
             }
         }
     }
+}
+
+#[test]
+fn automatic_archive_offline_excludes_uncertain_exits_and_integrity_failures() {
+    for code in [6, 7, 28, 56] {
+        assert!(archive_offline(Some(code)));
+    }
+    for code in [0, 1, 5, 18, 22, 23, 35, 47, 60, 63] {
+        assert!(!archive_offline(Some(code)));
+    }
+    assert!(!archive_offline(None));
 }

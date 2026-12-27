@@ -48,6 +48,23 @@ pub(crate) struct Detection {
 }
 
 impl Detection {
+    pub(in crate::providers::registry) fn only_alias(
+        &self,
+        matches: impl Fn(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        // A truncated passive inventory cannot prove uniqueness.
+        if self.alternatives.len() >= MAX_RESULTS - 1 {
+            return None;
+        }
+        let mut choices = self
+            .candidate
+            .iter()
+            .chain(&self.alternatives)
+            .filter(|c| matches(&c.path));
+        let first = choices.next()?;
+        choices.next().is_none().then(|| first.alias.clone())
+    }
+
     pub(in crate::providers::registry) fn active(&self) -> Option<(&Path, &str)> {
         self.candidate
             .as_ref()
@@ -137,6 +154,9 @@ pub(in crate::providers::registry) fn discover(
     let on_path = scan.result.alternatives.len();
     for prefix in prefixes {
         scan.commands(&prefix.join("bin"), name);
+        if provider == "claude" {
+            scan.versions(&prefix.join("Caskroom/claude-code@latest"), "claude");
+        }
         if provider == "cursor" {
             scan.versions(
                 &prefix.join("Caskroom/cursor-cli"),

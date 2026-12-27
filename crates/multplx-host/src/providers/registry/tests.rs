@@ -316,6 +316,10 @@ fn direct_registration_preserves_legacy_state_and_rechecks_moving_alias() {
     assert!(evidence.verify(&config).is_err());
     assert_eq!(direct.info()[0].state, "changed");
     assert!(Registry::load(&legacy.root).installation("codex").is_none());
+    // A package manager may remove the previous generation entirely.
+    // Reloading must still require explicit registration of the new link.
+    fs::remove_file(&first).unwrap();
+    assert!(Registry::load(&legacy.root).installation("codex").is_none());
     register().unwrap();
     let active = Registry::load(&legacy.root);
     assert_eq!(active.installation("codex").unwrap().resolved, next);
@@ -364,4 +368,54 @@ fn signed_in_place_registration() {
         verified_count > 0,
         "Specify a public fixture using MULTPLX_VERIFY_CODEX, MULTPLX_VERIFY_CLAUDE or MULTPLX_VERIFY_CURSOR"
     );
+}
+
+pub(super) const SUCCESSOR: &[u8] = b"inert successor fixture";
+pub(super) const SUCCESSOR_PIN: &str =
+    "a69cee1ef2042ef3bfad3fda5d357d7fa4336d32a6e18c3814cfe1c1fca5239b";
+
+impl Registry {
+    pub(crate) fn linked_fixture(&self, prefix: &Path) -> impl FnOnce() + use<> {
+        let base = location(&self.root, "codex");
+        private_directory(&base).unwrap();
+        let cask = prefix.join("Caskroom/codex");
+        let old = linked_package(&cask.join("0.174.0"));
+        let next = linked_package(&cask.join("0.180.0"));
+        fs::write(&next, SUCCESSOR).unwrap();
+        let manifest = cask.join("0.180.0/codex-package.json");
+        let original = fs::read_to_string(&manifest).unwrap();
+        fs::write(manifest, original.replace("0.174.0", "0.180.0")).unwrap();
+        let bin = prefix.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let alias = bin.join("codex");
+        symlink(&old, &alias).unwrap();
+        Installed::register(&base, "codex", &alias, None, true, false).unwrap();
+        move || {
+            fs::remove_file(&alias).unwrap();
+            symlink(&next, &alias).unwrap();
+            fs::remove_file(&old).unwrap();
+        }
+    }
+}
+
+#[test]
+fn automatic_cursor_backoff_allows_only_one_offline_retry() {
+    let mut attempts = CursorBackoff::default();
+    assert!(!attempts.paused());
+    attempts.record(Some(&Error::Outage));
+    assert!(!attempts.paused());
+    attempts.record(Some(&Error::Outage));
+    assert!(attempts.paused());
+    attempts.record(None);
+    assert!(!attempts.paused());
+    for hard in [
+        Error::Transport,
+        Error::Uncertain,
+        Error::Policy,
+        Error::CursorPackage,
+    ] {
+        attempts.record(Some(&hard));
+        assert!(attempts.paused());
+        attempts.record(None);
+    }
 }

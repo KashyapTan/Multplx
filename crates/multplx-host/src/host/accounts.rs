@@ -166,7 +166,10 @@ impl State {
 
     pub(super) fn verified_account(&self, provider: &str) -> Option<&Account> {
         self.providers.get(provider).filter(|a| {
-            !a.verification_required && a.matches_source(provider) && !a.digest.is_empty()
+            !a.verification_required
+                && !a.catalog_refresh_required
+                && a.matches_source(provider)
+                && !a.digest.is_empty()
         })
     }
 

@@ -129,7 +129,7 @@ Refreshing tools can start configured servers or contact services.
 - If asked to restore a saved session, restore the original CLI and login first.
   **Recheck installation** checks the installation without restoring the CLI or switching accounts.
   If the provider cannot reopen the session, review the [recovery options](#updates-and-recovery).
-- For an installation change, choose **Recheck installation** if offered.
+- If an [updated CLI](#updating-provider-clis) still needs attention, choose **Recheck installation** if offered.
   Review the component and version before confirming **Recover installation** or **Recover Multplx**.
   Recovery checks saved work with the original account and leaves messages paused for [review](#updates-and-recovery).
 - If Cursor Agent reports that runtime markers failed verification, let active work finish before closing Cursor Agent and rechecking the installation.
@@ -491,7 +491,7 @@ Closing Settings returns you to the workspace.
 - **MCPs & integrations** lets you [find and manage integrations](#find-and-manage-integrations) or [add a local server](#adding-a-local-server).
 - **Usage** shows [token activity and account limits](#costs-and-limits).
 - **Preferences** includes [concurrent agents](#concurrent-agents), [worker access](#ask-an-agent-to-change-settings), notifications, menu bar options and [background work](#closing-the-window-and-quitting).
-- **Updates & recovery** shows component status and any available recovery actions.
+- **Updates & recovery** lets you [check for app updates](#updating-the-app), review component status and recover interrupted work.
 
 Web links you open from chat use your default browser.
 Review the destination before sharing files or authorizing third-party access.
@@ -1083,11 +1083,11 @@ To start a separate graph, use [New session](#start-or-revisit-a-session) on Hom
 
 1. Review active attempts, held edits and outstanding decisions before an update.
    Preserve unpublished work and allow active operations to settle.
-2. Open **Settings → Updates & recovery** and choose **Run checks**.
+2. If a component needs attention, open **Settings → Updates & recovery** and choose **Run checks**.
    Review the affected component and version.
    Use **Later**, **Recover** or **Roll back** only when available for that component.
    A changed CLI can require [session verification](#updating-provider-clis).
-3. If another installer changed the app, host or provider, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
+3. If another installer changed the app or its private runtime, reopen the workspace and review the connection, account, assignment and pending actions before resuming.
    A missing connection does not prove that a request failed.
    Keep uncertain messages and evidence in place without sending duplicates.
 4. If recovery remains unavailable, keep the original files and export diagnostics from **Settings → Updates & recovery → Support** for review.
@@ -1096,36 +1096,68 @@ To start a separate graph, use [New session](#start-or-revisit-a-session) on Hom
 
 ### Updating the app
 
-Where **Choose Update…** is available, select a local copy of Multplx from a verified distribution.
-There is no automatic download feed.
-The updater requires a writable standalone release in Applications, the same notarized Developer ID team and product, compatible workspace and host versions, and a newer build.
-If background work is enabled, choose **Turn off** beside **Keep active work running after Quit** in **Settings → Preferences** before starting.
-Resolve queued requests, held edits, unanswered questions and unfinished operations first.
-Close other copies of the app.
+Multplx shows an update notice on Home once for each newer build it finds.
+Choose **Not now** to keep working.
+To reopen the notice, click the update icon beside **New session**.
 
-The updater switches the app and its private runtime together.
+Update checks are available when Multplx can compare your build with the public Homebrew formula on GitHub.
+**Automatic checks** are on by default.
+Multplx checks at launch, every six hours while active and when you return if a check is due.
+If a check fails, the next attempt is due in 30 minutes.
+These checks send no workspace data and install no software.
+In **Settings → Updates & recovery**, turn off **Automatic checks** or choose **Check for updates** to check manually.
+This preference controls app version checks only.
+
+Before installing, finish active work, resolve queued messages and pending decisions, save edits and close other copies of the app.
+If background work is enabled, choose **Turn off** beside **Keep active work running after Quit** in **Settings → Preferences**.
+
+#### Homebrew
+
+Open the installed Homebrew app with `multplx --app`.
+Choose **Update** in the notice to upgrade the Multplx formula and reopen the app automatically.
+Homebrew updates the app and the Multplx commands together.
+Your workspace stays in Application Support.
+
+If the update fails, follow the message before choosing **Retry** or **Reopen** where offered.
+If Homebrew is still installing, wait for it to finish before reopening with `multplx --app`.
+You can also [upgrade in Terminal](getting-started.md#update-or-remove-a-homebrew-installation).
+
+#### Standalone and development builds
+
+An update notice does not switch you to Homebrew or download a standalone release.
+For a development build, rebuild the app from source.
+
+For a standalone release, use **Choose Update…** in **Settings → Updates & recovery** or open the same chooser from the notice when offered.
+Select a downloaded copy of Multplx from a verified distribution.
+The updater requires a writable standalone release in Applications, the same notarized Developer ID team and product, compatible workspace and host versions, and a newer build.
+
+The standalone updater switches the app and its private runtime together.
 If interrupted, reopen the app, review the pending update and select how to continue.
 Leave the prior copy and transaction records in place.
 A failed launch may allow the app to restore the previous pair before the handoff completes.
 After the handoff, recover the current installation instead of opening an older copy against newer data.
-Homebrew and development builds do not use this distribution updater.
-
-In an installed Homebrew build, **Check for updates** compares the local formula version with the public Multplx tap on GitHub.
-Enable **Automatic checks** to make this comparison when you open **Updates & recovery**.
-These checks read only the formula and never install software.
-To install a Homebrew update, finish active work and quit the app before running `brew update` and `brew upgrade multplx`.
-Reopen with `multplx --app` so you use the current installation.
-The workspace stays in Application Support outside the Homebrew installation.
-If an update cannot be verified, preserve that workspace and check the selected installation.
 
 ### Updating provider CLIs
 
-Update the CLI through its usual installer after active work settles.
-Check the detected path and version in **Models & accounts** and verify the new executable if requested.
-Use **Updates & recovery → Run checks** to review changes.
-Choose **Recover** where offered to check compatible saved work with the original account.
-This can run provider hooks or connect to tools without sending a prompt.
-Review the conversation, model, permissions and paused messages before resuming.
+Let active work finish, then expand Codex, Claude Code or Cursor Agent in **Settings → Models & accounts**.
+Review the version and installer, then choose **Update CLI** where offered.
+This checks for and installs an available update for that provider alone.
+Multplx supports verified Homebrew casks under `/opt/homebrew` and eligible native installations of all three CLIs.
+For native Codex updates through Multplx, you need an unmanaged, unpinned installation of version 0.180.0 or later.
+If Multplx cannot verify a supported installer, use the original installer and choose **Check again**.
+
+If you update a connected CLI outside Multplx, the app checks for changes when it opens or returns to the foreground.
+Once the provider is idle, Multplx can automatically verify a compatible upgrade to the same installation.
+It checks saved sessions with the original profile and account and refreshes the model list.
+Cursor verification may download the matching public release and can wait for an unrestricted connection.
+These checks can run provider hooks or contact tools without sending a prompt.
+They never install a CLI, switch accounts, grant permissions or approve spending.
+Active turns, unfinished workers, pending decisions and uncertain deliveries can delay recovery.
+
+If the installation is ambiguous, sign-in has changed or new hooks need approval, review the provider in **Models & accounts**.
+For a deferred or unconfirmed change, choose **Settings → Updates & recovery → Run checks** and review **Recover** if offered.
+Paused messages stay paused.
+Review the conversation, model and permissions before choosing **Resume queue**.
 Recovery cannot recreate missing provider history or authorize another account.
 
 ### Earlier workspaces

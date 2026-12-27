@@ -26,7 +26,7 @@ enum MacPreference: String, CaseIterable {
         case .notificationSounds:
             .toggle("notifications.sounds", "Play sounds for desktop alerts.", enabled: true, sensitive: true)
         case .automaticUpdateChecks:
-            .toggle("updates.automatic", "Check the public \(HomebrewUpdateCheck.channelName) formula when opening Updates & recovery.", sensitive: true)
+            .toggle("updates.automatic", "Check the public \(HomebrewUpdateCheck.channelName) formula on launch and periodically while active.", enabled: true, sensitive: true)
         case .alertsEnabled:
             .toggle("notifications.enabled", "Send workspace notifications with macOS permission.", sensitive: true)
         case .workspaceTheme:

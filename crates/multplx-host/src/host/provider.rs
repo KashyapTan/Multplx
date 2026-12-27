@@ -523,11 +523,14 @@ impl State {
 }
 
 impl Host {
-    pub(super) fn scratch(&self, t: &Target) -> Result<PathBuf, String> {
-        let dir = self
-            .home
+    pub(super) fn scratch_path(&self, t: &Target) -> PathBuf {
+        self.home
             .join("artifacts/scratch")
-            .join(format!("{:x}", Sha256::digest(t.lease_id())));
+            .join(format!("{:x}", Sha256::digest(t.lease_id())))
+    }
+
+    pub(super) fn scratch(&self, t: &Target) -> Result<PathBuf, String> {
+        let dir = self.scratch_path(t);
         crate::store::private_directory(&dir).map_err(|e| e.to_string())?;
         Ok(dir)
     }
@@ -1495,7 +1498,11 @@ impl Host {
         if self.effects_in_flight() || state.chats.values().any(|c| c.execution.is_some()) {
             return Ok(false);
         }
-        state.pending_quits.remove(id);
+        if state.pending_quits.remove(id)
+            && let Some(handoff) = &mut state.brew_handoff
+        {
+            handoff.settle(id, self.store.cursor());
+        }
         self.store.commit(state)?;
         Ok(true)
     }

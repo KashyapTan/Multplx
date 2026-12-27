@@ -12,6 +12,13 @@ import Combine
         let problem: NativeHostError?
     }
     private var lastPresentation: Presentation?
+    private(set) lazy var updates = ProviderUpdates(self)
+    private var updatesAllowed: @MainActor () -> Bool = { true }
+
+    func canUpdateProvider(_ provider: ChatHarness) -> Bool {
+        updatesAllowed() && active == nil && !changingPlan && !signingOut && pendingSignOut == nil && refreshingUsage == nil &&
+            recovering == nil && lookup[provider] == nil && reviewedProviders.isEmpty
+    }
 
     private struct Request: Encodable, Sendable {
         let target: NativeTarget
@@ -88,9 +95,10 @@ import Combine
         self.open = open
     }
 
-    func bind(host: NativeHostStore) {
+    func bind(host: NativeHostStore, updatesAllowed: @escaping @MainActor () -> Bool = { true }) {
         guard self.host == nil else { return }
         self.host = host
+        self.updatesAllowed = updatesAllowed
         host.addObserver { [weak self] snapshot in
             guard let self, let host = self.host else { return }
             let presentation = Presentation(providers: snapshot.providers, recipient: snapshot.main?.provider,
@@ -102,6 +110,7 @@ import Combine
             }
             self.observeLogin()
             self.reconcileSignOut()
+            self.updates.observe()
             for harness in ChatHarness.allCases { self.discover(harness) }
         }
     }
@@ -110,7 +119,8 @@ import Combine
     // per host attachment. A disconnect or failed check never starts login.
     private func discover(_ harness: ChatHarness, again: Bool = false) {
         guard let host, host.isReady, let target = host.snapshot?.main?.target,
-              let original = info(harness), original.canUseCLI else { return }
+              let original = info(harness), original.canUseCLI, original.automaticUpdate == nil,
+              updates.working != harness else { return }
         if let previous = lookupTarget[harness],
            previous.homeID == target.homeID && previous.ownerID == target.ownerID && !again { return }
         guard lookup[harness] == nil else { return }
@@ -123,6 +133,7 @@ import Combine
             guard let self else { return }
             defer {
                 self.lookup[harness] = nil
+                self.updates.observe()
                 if self.discoveries[harness] == .checking { self.discoveries[harness] = .failed }
                 // A new host attachment gets its own scan. A changed chat or
                 // revision must never silently redirect this one.
@@ -138,7 +149,7 @@ import Combine
                     guard await self.discoveryIsCurrent(harness, original: original, target: target) else {
                         throw NativeHostError.stale
                     }
-                    guard let candidate = scan.candidate, candidate.requiresDownload != true else {
+                    guard original.account == nil, let candidate = scan.candidate, candidate.requiresDownload != true else {
                         self.discoveries[harness] = .complete(scan)
                         return
                     }
@@ -242,7 +253,7 @@ import Combine
 
     func connectSelected(_ reviews: [ProviderSetup]) {
         let providers = reviews.map(\.harness)
-        guard reviewedProviders.isEmpty, active == nil, !changingPlan, !signingOut, refreshingUsage == nil,
+        guard updates.working == nil, reviewedProviders.isEmpty, active == nil, !changingPlan, !signingOut, refreshingUsage == nil,
               pendingSignOut == nil, host?.isReady == true, reviews.count > 1,
               Set(providers).count == reviews.count,
               reviews.allSatisfy({ $0.canConnectTogether && setup(for: $0.harness) == $0 }) else { return }
@@ -269,13 +280,14 @@ import Combine
         guard active == nil else { return }
         remaining.removeAll()
         reviewedProviders.removeAll()
+        updates.observe()
     }
 
     // Presentation tolerates cursor lag only. The action path below requires
     // both a fresh projection and the identical reviewed setup.
     func showsAction(_ action: ProviderSetup.Action, from review: ProviderSetup) -> Bool {
         let provider = review.harness
-        guard !changingPlan, !signingOut, pendingSignOut == nil, refreshingUsage == nil else { return false }
+        guard updates.working == nil, !changingPlan, !signingOut, pendingSignOut == nil, refreshingUsage == nil else { return false }
         switch action {
         case .cancel, .open: return active == provider
         case .guide: return true
@@ -374,7 +386,7 @@ import Combine
             messages[provider] = "Review the current installation and try again."
             return
         }
-        guard recovering == nil, active == nil, !signingOut, pendingSignOut == nil,
+        guard updates.working == nil, recovering == nil, active == nil, !signingOut, pendingSignOut == nil,
               !changingPlan, refreshingUsage == nil, let host, host.isReady,
               host.snapshot?.main?.target == target else { return }
         guard setup(for: provider) == review else {
@@ -391,7 +403,7 @@ import Combine
         }
         recovering = provider
         messages[provider] = confirmed ? "Verifying the installation and saved work…" : "Rechecking the installation…"
-        defer { recovering = nil }
+        defer { recovering = nil; updates.observe() }
         do {
             let receipt: NativeReceipt = try await host.request("update", UpdateRequest(target: target, action: action))
             guard host.isReady, host.snapshot?.main?.target == target, let current = info(provider),
@@ -457,7 +469,7 @@ import Combine
     /// Keeps the account controls mounted during a routine cursor refresh.
     /// Every action rechecks readiness and the reviewed account at submission.
     func displayedAccount(_ provider: ChatHarness) -> AccountReview? {
-        guard !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil, recovering != provider,
+        guard updates.working != provider, !changingPlan, !signingOut, active == nil, pendingSignOut == nil, refreshingUsage == nil, recovering != provider,
               let host, host.hasLiveSnapshot,
               let target = host.snapshot?.main?.target, let original = info(provider),
               original.state == "connected" || status(provider) == .verificationRequired,
@@ -480,7 +492,7 @@ import Combine
               reviewAccount(.cursor) != nil, matches(review), let host,
               status(.cursor) == (approved ? .planReview : .connected) else { return }
         changingPlan = true
-        defer { changingPlan = false }
+        defer { changingPlan = false; updates.observe() }
         messages[.cursor] = nil
         do {
             let plan = Plan(target: review.target, provider: "cursor", account: review.account,
@@ -551,7 +563,7 @@ import Combine
             return false
         }
         refreshingUsage = provider
-        defer { refreshingUsage = nil }
+        defer { refreshingUsage = nil; updates.observe() }
         let previous = info(provider)?.usage?.observedAtMs
         do {
             let response = try await host.refreshUsage(target: review.target, provider: provider.rawValue,
@@ -601,7 +613,7 @@ import Combine
     @discardableResult
     func verify(_ review: AccountReview) async -> Bool {
         let provider = review.provider
-        guard let host, !changingPlan, active == nil, refreshingUsage == nil, pendingSignOut == nil, !signingOut,
+        guard updates.working != provider, let host, !changingPlan, active == nil, refreshingUsage == nil, pendingSignOut == nil, !signingOut,
               recovering != provider, info(provider)?.executionHold?.installationHold != true,
               review.source == .cli, [.connected, .verificationRequired, .planReview].contains(status(provider)), matches(review) else { return false }
         verifying = review
@@ -610,6 +622,7 @@ import Combine
         defer {
             verifying = nil
             refreshingUsage = nil
+            updates.observe()
         }
         do {
             let receipt: NativeReceipt = try await host.request("verify_account",
@@ -653,7 +666,7 @@ import Combine
     /// Only an explicit pending receipt permits checking the same request again.
     /// Never create a second operation to check an uncertain result.
     func signOut(_ review: AccountReview) async {
-        guard !changingPlan, !signingOut, active == nil, refreshingUsage == nil, let host, host.isReady else { return }
+        guard updates.working != review.provider, !changingPlan, !signingOut, active == nil, refreshingUsage == nil, let host, host.isReady else { return }
         if let pendingSignOut {
             guard review == pendingSignOut, host.snapshot?.main?.target == review.target else { return }
         } else {
@@ -665,7 +678,7 @@ import Combine
         }
         clearUsage(review.provider)
         signingOut = true
-        defer { signingOut = false }
+        defer { signingOut = false; updates.observe() }
         messages[review.provider] = "Disconnecting…"
         do {
             let response: NativeReceipt = try await host.request("disconnect",
@@ -838,5 +851,6 @@ import Combine
         if let active { messages[active] = message }
         active = nil
         if !remaining.isEmpty { connectNext() }
+        updates.observe()
     }
 }

@@ -79,6 +79,8 @@ extension PortfolioSnapshot {
     let chat: ChatController
     let notices: Notices
     let application = ApplicationPreferences()
+    let updates: HomebrewUpdateStore
+    let updatePrompt = HomeUpdatePrompt()
     var tab = SectionTab.chat
     var zoom = WorkspaceZoom() {
         didSet {
@@ -227,7 +229,9 @@ extension PortfolioSnapshot {
     init(demo: Bool = CommandLine.arguments.contains("--demo"),
          settingsEnvironment: [String: String] = [:], host: NativeHostStore? = nil,
          github: CompanionGitHubReader? = nil, welcomeDefaults: UserDefaults = .standard,
-         awake: StayAwakeSession? = nil, noticeDelivery: Notices.Delivery? = nil) {
+         awake: StayAwakeSession? = nil, noticeDelivery: Notices.Delivery? = nil,
+         updates: HomebrewUpdateStore? = nil) {
+        self.updates = updates ?? HomebrewUpdateStore()
         self.welcomeDefaults = welcomeDefaults
         notices = Notices(defaults: welcomeDefaults, delivery: noticeDelivery ?? .system)
         widgets = WorkspaceWidgets(defaults: welcomeDefaults, awake: awake)
@@ -258,7 +262,10 @@ extension PortfolioSnapshot {
                 self.reviewWelcome(snapshot)
                 self.reviewLibraryOffer(snapshot)
             }
-            providerConnections.bind(host: host)
+            providerConnections.bind(host: host) { [weak self] in
+                guard let self else { return false }
+                return !self.widgets.quitting && !self.updateHandoff
+            }
             chat.bind(host: host)
         }
         if let id = host.snapshot?.homeID { updateWidgets(in: id) }
@@ -282,6 +289,9 @@ extension PortfolioSnapshot {
             return
         }
 
+        if provider.automaticUpdate != nil || providerConnections.updates.working?.rawValue == provider.id {
+            return
+        }
         if setupHomeID == nil, welcomeDefaults.bool(forKey: welcomeKey(snapshot.homeID)) {
             welcomeSettled = true
         } else if ProviderAccount(provider).status == .connected && !provider.executionBlocked {
@@ -295,7 +305,8 @@ extension PortfolioSnapshot {
     // Offer a local scan only after a verified connection transition. The
     // composer stays available, including when the user ignores this invitation.
     private func reviewLibraryOffer(_ snapshot: NativeHostSnapshot) {
-        guard host.isReady, !store.isStale else { return }
+        guard host.isReady, !store.isStale, providerConnections.updates.working == nil,
+              !snapshot.providers.contains(where: { $0.automaticUpdate != nil }) else { return }
         let key = "orbit.library.offered." + snapshot.homeID
         if !snapshot.providers.contains(where: { ProviderAccount($0).status == .connected }) {
             awaitingConnection = snapshot.homeID
@@ -552,7 +563,8 @@ struct MultplxApp: App {
                     workspace.sheet = .setup
                 }
                 .keyboardShortcut(",")
-                .disabled(workspace.demo || workspace.findingAgent || (workspace.sheet != nil && workspace.sheet?.agent == nil))
+                .disabled(workspace.demo || workspace.updateHandoff || workspace.findingAgent ||
+                          (workspace.sheet != nil && workspace.sheet?.agent == nil))
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Workspace", action: statusMenu.showWorkspace).keyboardShortcut("n")
@@ -570,7 +582,8 @@ struct MultplxApp: App {
                     workspace.sheet = nil
                     workspace.findingAgent = false
                 }.keyboardShortcut("2")
-                    .disabled(workspace.setupHomeID != nil || (workspace.sheet != nil && workspace.sheet?.agent == nil))
+                    .disabled(workspace.updateHandoff || workspace.setupHomeID != nil ||
+                              (workspace.sheet != nil && workspace.sheet?.agent == nil))
                 Group {
                     Button("Orchestrator", action: workspace.showPrimaryChat)
                         .keyboardShortcut("1")
@@ -578,18 +591,19 @@ struct MultplxApp: App {
                     Button("Search agents") { workspace.findingAgent = true }.keyboardShortcut("f")
                     Button("Recenter", action: workspace.recenter)
                         .keyboardShortcut("0", modifiers: [.option, .command])
-                }.disabled(workspace.setupHomeID != nil || workspace.sheet != nil || workspace.providerReviewTarget != nil ||
+                }.disabled(workspace.updateHandoff || workspace.setupHomeID != nil ||
+                           workspace.sheet != nil || workspace.providerReviewTarget != nil ||
                            workspace.findingAgent || workspace.store.counts == nil)
                 Button("Chat history", action: workspace.showHistory)
                     .keyboardShortcut("h", modifiers: [.command, .shift])
-                    .disabled(!workspace.canOpenHistory)
+                    .disabled(workspace.updateHandoff || !workspace.canOpenHistory)
                 Divider()
                 Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)
-                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .keyboardShortcut("m", modifiers: [.command, .shift]).disabled(workspace.updateHandoff)
                 Button("Refresh workspace") { Task { await workspace.store.refresh() } }
-                    .keyboardShortcut("r").disabled(workspace.demo)
+                    .keyboardShortcut("r").disabled(workspace.demo || workspace.updateHandoff)
                 Button("Reconnect Chat") { Task { await workspace.reconcile() } }
-                    .disabled(workspace.demo || workspace.opening)
+                    .disabled(workspace.demo || workspace.opening || workspace.updateHandoff)
             }
         }
     }
@@ -638,6 +652,7 @@ struct WorkspaceView: View {
         // AppKit can route a search result's accessibility hit to the graph.
         .accessibilityElement(children: covered ? .ignore : .contain)
         .accessibilityHidden(covered)
+        .modifier(HomeUpdateLayer(workspace: workspace, covered: covered || expandedWidget != nil))
         .overlay { WidgetInspectorOverlay(selection: $widgetInspector) }
         .onChange(of: workspace.sheet?.id) { _, id in if id != nil { widgetInspector = nil } }
         .onChange(of: workspace.displayedSessionID) {
@@ -694,6 +709,7 @@ struct WorkspaceView: View {
                     .font(.astra(.body))
             }
         }
+        .modifier(HomeUpdateHandoffLayer(workspace: workspace))
         .environment(workspace)
         .environment(workspace.host)
         .environment(workspace.store)
@@ -743,7 +759,9 @@ struct WorkspaceView: View {
         if workspace.demo {
             Text("Sample workspace · Read only").font(.astra(.caption)).padding(5)
         }
-        if let error = workspace.displayedStartupError ?? workspace.store.error {
+        if let recovery = workspace.updatePrompt.recovery {
+            HomeUpdateRecovery(workspace: workspace, message: recovery)
+        } else if let error = workspace.displayedStartupError ?? workspace.store.error {
             HStack {
                 AstraLabel(error, icon: "triangle-alert").lineLimit(3).textSelection(.enabled).help(error)
                 Spacer()
@@ -842,6 +860,7 @@ struct OrbitHeader: View {
         let ready = workspace.setupHomeID == nil && workspace.store.counts != nil
         return HStack(spacing: 0) {
             if !workspace.demo {
+                HomeUpdateButton(workspace: workspace)
                 WorkspaceToolbarButton(symbol: "new-session", label: "New session", action: workspace.showNewSession)
                     .disabled(!ready || !workspace.host.hasLiveSnapshot)
                     .accessibilityIdentifier("workspace-new-session")

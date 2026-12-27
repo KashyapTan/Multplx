@@ -24,7 +24,9 @@ unset MULTPLX_TEST_CLAUDE_PEER MULTPLX_TEST_CURSOR_PEER
 if [[ -z $mode ]]; then
   cargo build --locked --release -p multplx-host --bin multplx-host
 fi
-if [[ $mode != --build-only ]]; then
+# The controlled UI can rehearse a replacement using the same two pinned
+# executables. Keep the second one in the build target, outside the app.
+if [[ $mode != --build-only || $ui_peers == 1 ]]; then
   MULTPLX_TEST_CODEX_VERSION=0.177.4 cargo build --locked -p multplx-host --example host_e2e_peer
   export MULTPLX_TEST_CODEX_NEXT="$CARGO_TARGET_DIR/host_e2e_next"
   cp "$CARGO_TARGET_DIR/debug/examples/host_e2e_peer" "$MULTPLX_TEST_CODEX_NEXT"

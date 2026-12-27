@@ -11,6 +11,13 @@ protocol GitHubTransport: Sendable {
 }
 
 final class GitHubTransportSession: NSObject, URLSessionTaskDelegate, GitHubTransport {
+    private let limit: Int
+
+    init(limit: Int = 4 * 1024 * 1024) {
+        self.limit = limit
+        super.init()
+    }
+
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -27,7 +34,6 @@ final class GitHubTransportSession: NSObject, URLSessionTaskDelegate, GitHubTran
 
     func send(_ request: URLRequest) async throws -> GitHubResponse {
         let (bytes, response) = try await session.bytes(for: request, delegate: self)
-        let limit = 4 * 1024 * 1024
         guard let response = response as? HTTPURLResponse, response.url == request.url,
               response.expectedContentLength <= limit else { throw GitHubError.invalid }
         var data = Data()

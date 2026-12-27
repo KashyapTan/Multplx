@@ -50,6 +50,20 @@ fn only_pinned_peers_in_opted_in_ui_workspaces_are_detected() {
         fs::write(&path, b"untrusted replacement").unwrap();
         assert_eq!(detect(&mut host, id), empty);
         fs::remove_file(&path).unwrap();
+        fs::copy(std::env::var_os("MULTPLX_TEST_CODEX_NEXT").unwrap(), &path).unwrap();
+        if id == "codex" {
+            assert_eq!(detected["candidate"]["version"], "0.174.0");
+            let next = detect(&mut host, id);
+            assert_eq!(next["candidate"]["path"], json!(path));
+            assert_eq!(next["candidate"]["version"], "0.177.4");
+            assert_eq!(next["cli_profile"], true);
+            fs::remove_file(&flag).unwrap();
+            assert_eq!(detect(&mut host, id), empty);
+            fs::write(&flag, []).unwrap();
+        } else {
+            assert_eq!(detect(&mut host, id), empty);
+        }
+        fs::remove_file(&path).unwrap();
         fs::copy(&source, &path).unwrap();
         let snapshot = host.read("snapshot");
         host.accept(json!({"op":"adopt_provider","provider":id,"path":path,

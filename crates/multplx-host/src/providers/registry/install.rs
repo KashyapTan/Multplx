@@ -1,5 +1,6 @@
-//! Only the explicit installation operation may change the user's Homebrew
-//! prefix. Never upgrade, force-link or replace a detected installation.
+//! Fresh installation and explicit upgrades are separate operations. An
+//! install must never replace a command. Discovery never runs either.
+mod update;
 use super::{Error, Registry, detect, package::discovery::Detection, standard_home};
 use crate::providers::driver::environment;
 use std::{
@@ -46,6 +47,10 @@ fn brew_at(prefix: &Path, provider: &str) -> Option<PathBuf> {
     if !vacant(&destination(&prefix.join("bin"), provider)?) {
         return None;
     }
+    manager(prefix)
+}
+
+fn manager(prefix: &Path) -> Option<PathBuf> {
     let brew = prefix.join("bin/brew").canonicalize().ok()?;
     let meta = brew.metadata().ok()?;
     (brew.starts_with(prefix)
@@ -57,6 +62,12 @@ fn brew_at(prefix: &Path, provider: &str) -> Option<PathBuf> {
 }
 
 fn installation(program: &Path, provider: &str, home: &Path) -> Result<Command, Error> {
+    let mut command = package_command(program, provider, home)?;
+    command.args(["install", "--cask", cask(provider)?]);
+    Ok(command)
+}
+
+fn package_command(program: &Path, provider: &str, home: &Path) -> Result<Command, Error> {
     let mut command = Command::new(program);
     environment::configure_native(&mut command, provider, home)?;
     // Never pass provider credentials or custom config to a package manager.
@@ -89,12 +100,31 @@ fn installation(program: &Path, provider: &str, home: &Path) -> Result<Command, 
         .env("HOMEBREW_NO_AUTO_UPDATE", "1")
         .env("HOMEBREW_NO_ENV_HINTS", "1")
         .current_dir("/")
-        .args(["install", "--cask", cask(provider)?])
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     Ok(command)
+}
+
+fn run(command: &mut Command, timeout: Duration) -> Result<(), Error> {
+    let mut child = command.spawn().map_err(|_| Error::Transport)?;
+    let until = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err(Error::Transport),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(200)),
+            _ => {
+                if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
+                    rustix::process::kill_process_group(group, rustix::process::Signal::TERM).ok();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error::Uncertain);
+            }
+        }
+    }
 }
 
 impl Registry {
@@ -139,29 +169,7 @@ impl Registry {
             if !self.root.is_absolute() || discover().active().is_some() || !vacant(&installed) {
                 return Err(Error::Stale);
             }
-            let mut child = command.spawn().map_err(|_| Error::Transport)?;
-            let until = Instant::now() + timeout;
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) if status.success() => break,
-                    Ok(Some(_)) => return Err(Error::Transport),
-                    Ok(None) if Instant::now() < until => {
-                        std::thread::sleep(Duration::from_millis(200))
-                    }
-                    _ => {
-                        if let Some(group) = rustix::process::Pid::from_raw(child.id() as i32) {
-                            rustix::process::kill_process_group(
-                                group,
-                                rustix::process::Signal::TERM,
-                            )
-                            .ok();
-                        }
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(Error::Uncertain);
-                    }
-                }
-            }
+            run(&mut command, timeout)?;
         }
         let found = discover();
         let (path, version) = found.active().ok_or(Error::Unsupported)?;
