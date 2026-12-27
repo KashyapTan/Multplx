@@ -154,6 +154,82 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testSessionPullRequestsCombineChildLinksAndOpenFilesInTheWorkspace() async throws {
+        let app = try await launch(connectedChat: true, profile: "pulls")
+        let request = "Review both proposals."
+        send(request, in: app)
+        try received(request, in: app)
+        try await waitForEvent("terminal", count: 3)
+        let events = try await peer()
+        let inputs = events.filter { $0.name == "input" }
+        XCTAssertEqual(inputs.first?.text, request)
+        XCTAssertEqual(Set(inputs.map(\.session)).count, 3)
+        XCTAssertEqual(inputs.dropFirst().compactMap(\.text).sorted(), [
+            "Review https://github.com/Tools/Common/pull/1 and https://github.com/tools/common/pull/3",
+            "Review https://github.com/tools/common/pull/1 and https://github.com/tools/common/pull/2"
+        ])
+        draft("Keep this draft", in: app)
+
+        // Use only the signed test target's built-in GitHub fixture.
+        app.typeKey(",", modifierFlags: .command)
+        let settings = settingsWindow(app)
+        selectSettings("settings-github", in: app)
+        let connect = button("github-connect-github.com/personal", app)
+        revealSettingsControl(connect, in: settings)
+        try requireSetup(ownsForeground(app) && connect.isEnabled, "Missing fixture account")
+        connect.click()
+        expect(settings.buttons["github-account"], NSPredicate(format: "value == %@", "@personal · github.com"))
+        let common = element("github-repository-tools/common", app)
+        revealSettingsControl(common, in: settings)
+        XCTAssertFalse(try XCTUnwrap(common.value as? NSNumber).boolValue)
+        common.click()
+        XCTAssertTrue(try XCTUnwrap(common.value as? NSNumber).boolValue)
+        selectSettings("settings-widgets", in: app)
+        let enable = element("widget-enable-gitPullRequests", app)
+        revealSettingsControl(enable, in: settings)
+        XCTAssertFalse(try XCTUnwrap(enable.value as? NSNumber).boolValue)
+        enable.click()
+        closeSheet(app, "Done")
+
+        let filters = ["open", "merged", "closed"].map { button("widget-pr-filter-" + $0, app) }
+        for filter in filters { expect(filter, NSPredicate(format: "value == %@", "1"), timeout: 12) }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
+        let open = app.buttons["widget-pr-github.com/tools/common#1"]
+        try requireSetup(open.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing open pull request")
+        XCTAssertEqual(rows.count, 1)
+        reviewWindow(app, named: "Pull requests from two workers")
+        open.click()
+        let inspector = element("widget-inspector-gitPullRequests", app)
+        try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
+        XCTAssertTrue(inspector.staticTexts["Update desktop layout"].existsOrWait(timeout: 8))
+        XCTAssertTrue(element("pr-viewer-external", app).existsOrWait(timeout: 5))
+        button("pr-viewer-timeline", app).click()
+        button("pr-viewer-files", app).click()
+        button("pr-viewer-file-Sources/Theme.swift", app).click()
+        try requireSetup(button("pr-viewer-back", app).isHittable, "File did not open in the viewer")
+        reviewWindow(app, named: "Pull request file in the workspace")
+        button("pr-viewer-close", app).click()
+        try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request viewer remained open")
+
+        for (filter, number) in zip(filters.dropFirst(), [2, 3]) {
+            filter.click()
+            let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
+            try requireSetup(row.existsOrWait(timeout: 5), "Missing filtered pull request")
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertFalse(open.exists)
+        }
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
+        clickToolbarButton(app.windows["Multplx"].buttons["workspace-new-session"])
+        button("workspace-session-create", app).click()
+        try requireSetup(app.staticTexts["No pull requests in this session."].existsOrWait(timeout: 10),
+                         "New session retained earlier pull requests")
+        for filter in filters { XCTAssertEqual(filter.value as? String, "0") }
+        XCTAssertEqual(rows.count, 0)
+        let after = try await observed(inputs.compactMap(\.text))
+        XCTAssertFalse(after.contains { ["thread/resume", "turn/interrupt"].contains($0.name) })
+    }
+
+    @MainActor @objc
     func testGitHubCLIAccountsKeepRepositoryChoicesSeparateAcrossSettingsPages() async throws {
         let app = try await launch(profile: "github")
         draft("Review the checkout", in: app)

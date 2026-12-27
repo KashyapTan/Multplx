@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CASES = {"routing", "providers", "github", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
+CASES = {"routing", "providers", "github", "pulls", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
          "library", "compatibility", "startup", "bulk-skills", "preferences"}
 FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
          "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
@@ -213,8 +213,19 @@ class Fixture:
                 (controls / name).chmod(0o700)
             for name in ("codex", "claude", "cursor"):
                 (controls / ("discover-" + name)).touch(mode=0o600, exist_ok=False)
-        if profile == "github":
+        if profile in ("github", "pulls"):
             (controls / "discover-github").touch(mode=0o600, exist_ok=False)
+        if profile == "pulls":
+            # Only the children see URLs. The main conversation cannot satisfy
+            # a session-wide lookup, even if its own prompt is echoed back.
+            (controls / "delegations").write_text(json.dumps({
+                "Review both proposals.": [
+                    dict(id="writer", name="Writer", role="researcher",
+                         text="Review https://github.com/tools/common/pull/1 and https://github.com/tools/common/pull/2"),
+                    dict(id="designer", name="Designer", role="researcher",
+                         text="Review https://github.com/Tools/Common/pull/1 and https://github.com/tools/common/pull/3")
+                ]
+            }))
         if profile == "conflict":
             # An unrelated file at the proposed root is never available for initialization.
             (root / "Workspace").write_text("Unrelated data.\n")
