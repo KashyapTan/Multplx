@@ -332,3 +332,6 @@ impl State {
         self.images.retain(&live)
     }
 }
+
+#[cfg(test)]
+mod tests;
