@@ -678,17 +678,31 @@ impl Host {
             Control::Steer { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let interrupt = matches!(control, Control::Interrupt);
         let sent = self
             .runs
             .get(&self.store.state().provider_run_key(target))
             .filter(|run| run.target == *target)
-            .is_some_and(|run| run.execution.send(target, control).is_ok());
-        if !sent {
+            .map(|run| run.execution.send(target, control));
+        if sent != Some(Ok(())) {
             let mut next = self.store.state().clone();
             if let Some(id) = steering {
                 // Failed mailbox admission is proof this guidance wasn't sent.
                 next.chat(target)?
                     .steer_status(&id, crate::providers::SteerStatus::Rejected);
+            } else if interrupt
+                && matches!(
+                    sent,
+                    Some(Err(
+                        crate::providers::Error::Stale | crate::providers::Error::Busy
+                    ))
+                )
+                && next.chat(target)?.pending_handoff.is_some()
+            {
+                // A terminal frame may already be in the inbound mailbox.
+                // A refused stop grants no continuation and says nothing
+                // about the actual outcome of the previously submitted turn.
+                next.chat(target)?.refused_handoff_stop();
             } else {
                 next.chat(target)?.uncertain(
                     "The provider could not confirm the action. Check the turn before retrying."
@@ -1183,7 +1197,7 @@ impl Host {
                     chat.agent.can_interrupt_and_follow_up = run
                         .execution
                         .can_interrupt_and_follow_up(&chat.agent.target);
-                    state.tree.submitted(&target, &message)?;
+                    state.record_submission(&target, &message)?;
                     if target.is_main() {
                         state.history.turn(
                             &state.chats[cid].agent.target,

@@ -37,6 +37,10 @@ pub(super) struct Transfer {
     hold_saved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    directions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    answers: Vec<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -79,6 +83,13 @@ impl Chat {
         if let Some(intent) = self.pending_handoff.take() {
             self.handoff_row(&intent.id, "failed", format!("Handoff stopped. {reason}"));
         }
+    }
+
+    pub(super) fn refused_handoff_stop(&mut self) {
+        self.queue.refuse_interrupt();
+        self.stop_handoff(
+            "The previous turn could not be interrupted. Check its result before trying again.",
+        );
     }
 
     fn current_transfer(&self) -> Option<&Transfer> {
@@ -126,6 +137,27 @@ impl Chat {
 }
 
 impl State {
+    /// Submission of the continuation and of the exact retained decisions
+    /// carried in it share the provider's Started receipt. Ready alone is
+    /// not delivery. A new handoff can still carry an unconfirmed answer.
+    pub(super) fn record_submission(
+        &mut self,
+        target: &Target,
+        message: &str,
+    ) -> Result<(), String> {
+        let chat = &self.chats[&target.conversation_id];
+        if let Some(h) = chat.continuation()
+            && h.input == message
+            && h.context.is_none()
+            && chat.execution.as_ref().is_some_and(|d| d.submitted)
+        {
+            for answer in &h.answers {
+                self.tree.submitted(target, answer)?;
+            }
+        }
+        self.tree.submitted(target, message)
+    }
+
     fn validate_destination(
         &self,
         intent: &Intent,
@@ -216,6 +248,21 @@ impl State {
         let revision = old.preference_revision().checked_add(1).ok_or_else(stale)?;
         let input = key("continuation", &[target.lease_id(), &intent.id]);
         let previous = old.current_transfer().map(|h| h.input.clone());
+        let superseded = previous
+            .as_deref()
+            .and_then(|id| old.queue.saved_route(id))
+            .cloned();
+        let mut directions = old
+            .current_transfer()
+            .map(|h| h.directions.clone())
+            .unwrap_or_default();
+        if intent.note.is_some() {
+            directions.push(input.clone());
+            if directions.len() > 4 {
+                directions.remove(0);
+            }
+        }
+        let context = self.handoff_context(target, &intent)?;
         let transfer = Transfer {
             id: intent.id.clone(),
             source: intent.source.clone(),
@@ -228,7 +275,9 @@ impl State {
                 .or_else(|| old.agent.requested_model.clone()),
             input: input.clone(),
             hold_saved: false,
-            context: Some(self.handoff_context(target, &intent)?),
+            context: Some(context.text),
+            answers: context.answers,
+            directions,
         };
         let summary = self.notify_handoff(target, &intent)?;
         let text = intent.note.as_ref().map_or_else(
@@ -254,6 +303,10 @@ impl State {
             &chat.routed,
             intent.was_paused,
         )?;
+        if let Some(message) = superseded {
+            let row = chat.submission_row(&message, "cancelled", Some(now()));
+            chat.agent.messages.push(row);
+        }
         chat.handoff = Some(Transfer {
             hold_saved,
             ..transfer
@@ -420,7 +473,7 @@ impl Host {
             // Prove queue space and context safety before requesting a stop.
             let mut preview = state.clone();
             preview.notify_handoff(target, &intent)?;
-            let text = preview.handoff_context(target, &intent)?;
+            let text = preview.handoff_context(target, &intent)?.text;
             preview.route(
                 target,
                 queue::Message {

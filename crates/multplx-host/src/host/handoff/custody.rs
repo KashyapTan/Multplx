@@ -117,6 +117,26 @@ impl Host {
         {
             return Err(stale());
         }
+        // A direct message reopening a closed assignment also became the
+        // stored brief. Never expose its old copy while the original is an
+        // unsent, changed or deleted draft.
+        if let Some((opened, id)) = &chat.follow_up
+            && same_assignment(opened, target)
+            && !chat.agent.messages.iter().any(|row| {
+                row.role == "user"
+                    && &row.id == id
+                    && row.text == item.text
+                    && chat.queue.accepted_send(id)
+                    && matches!(
+                        row.status.as_str(),
+                        "sent" | "completed" | "interrupted" | "failed"
+                    )
+            })
+        {
+            return Err(blocked(
+                "The follow-up that reopened this task is unsent or changed. Send it first or ask the parent to revise the assignment.",
+            ));
+        }
         let source = chat.turn_source()?;
         if source == Source::Busy {
             if !self.runs.get(&target.execution_id).is_some_and(|run| {

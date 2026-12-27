@@ -748,7 +748,8 @@ fn bounded_context_keeps_only_public_progress_and_current_decisions() {
     }
     let text = state
         .handoff_context(&child, &intent(&child))
-        .unwrap_or_else(|e| panic!("{}", e.1));
+        .unwrap_or_else(|e| panic!("{}", e.1))
+        .text;
     for expected in [
         "Review outstanding edits first",
         "Which output?",
@@ -816,3 +817,5 @@ fn bounded_context_keeps_only_public_progress_and_current_decisions() {
             .is_ok()
     );
 }
+
+mod retries;

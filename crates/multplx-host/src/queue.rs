@@ -442,6 +442,22 @@ impl QueueState {
         Ok(())
     }
 
+    /// The provider mailbox refused the interrupt. Keep the queue paused
+    /// and the reservation intact until normal, verified settlement.
+    pub(crate) fn refuse_interrupt(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.stopping = false;
+            active.interrupt_issued = false;
+        }
+    }
+
+    pub(crate) fn saved_route(&self, id: &str) -> Option<&Message> {
+        self.pending
+            .iter()
+            .find(|p| p.message.id == id && self.routed(id) == Some(true))
+            .map(|p| &p.message)
+    }
+
     /// Move exactly the consented, host-routed continuation to the front.
     /// It subsumes an unsent initial brief (also supplied at launch) or an
     /// earlier unsent continuation. Keep every other entry and edit token.
