@@ -16,30 +16,52 @@ static HEADER: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Copy)]
 enum Tail {
     Data,
+    Wrapped,
+    Indent,
     Padding,
 }
 
+fn symbol(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/')
+}
+
 impl Tail {
-    // Stop at the first delimiter or completed padding. Never consume prose
-    // after a quote, Markdown delimiter, newline or a padded image.
-    fn consume(self, bytes: &[u8]) -> (usize, Option<Self>) {
-        if bytes.is_empty() {
-            return (0, Some(self));
+    // Quoted HTML and Markdown destinations can fold Base64 onto multiple
+    // lines. Never infer wrapping just because prose follows an ordinary URI.
+    fn payload(before: &[u8], bytes: &[u8]) -> (usize, Option<Self>) {
+        if !matches!(before.last(), Some(b'"' | b'\'' | b'(' | b'<')) {
+            return Self::Data.consume(bytes);
         }
-        if matches!(self, Self::Padding) {
-            return (usize::from(bytes.starts_with(b"=")), None);
-        }
-        let count = bytes
+        let leading = bytes
             .iter()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            .take(256)
+            .take_while(|b| b.is_ascii_whitespace())
             .count();
-        match &bytes[count..] {
-            [] => (count, Some(Self::Data)),
-            [b'='] => (count + 1, Some(Self::Padding)),
-            [b'=', b'=', ..] => (count + 2, None),
-            [b'=', ..] => (count + 1, None),
-            _ => (count, None),
+        let body = &bytes[leading..];
+        let first_line = body.iter().take(257).take_while(|&&b| symbol(b)).count();
+        let mode = if first_line > 0 && matches!(body.get(first_line), Some(b'\n' | b'\r')) {
+            Self::Wrapped
+        } else {
+            Self::Data
+        };
+        let (count, tail) = mode.consume(body);
+        (leading + count, tail)
+    }
+
+    // Delimiters and complete padding end a payload, even across chunks.
+    fn consume(mut self, bytes: &[u8]) -> (usize, Option<Self>) {
+        for (index, &byte) in bytes.iter().enumerate() {
+            self = match (self, byte) {
+                (Self::Padding, _) => return (index + usize::from(byte == b'='), None),
+                (_, b'=') => Self::Padding,
+                (Self::Wrapped | Self::Indent, b'\n' | b'\r') => Self::Indent,
+                (Self::Indent, b' ' | b'\t') => Self::Indent,
+                (Self::Indent, b) if symbol(b) => Self::Wrapped,
+                (_, b) if symbol(b) => self,
+                _ => return (index, None),
+            };
         }
+        (bytes.len(), Some(self))
     }
 }
 
@@ -81,7 +103,10 @@ impl Streams {
             if cursor < earliest {
                 continue;
             }
-            let (count, next) = Tail::Data.consume(&text.as_bytes()[cursor..]);
+            let (count, next) = Tail::payload(
+                &text.as_bytes()[..header.start()],
+                &text.as_bytes()[cursor..],
+            );
             if count <= INLINE_LIMIT {
                 continue;
             }
@@ -142,6 +167,45 @@ mod tests {
             streams.bound(0, &mut text, start, false);
             assert_eq!(text, expected, "split {split}");
             assert!(streams.tails.is_empty());
+        }
+    }
+
+    #[test]
+    fn quoted_html_and_markdown_can_fold_a_large_payload_across_lines() {
+        let line = "A+/b".repeat(19);
+        for (prefix, payload, suffix) in [
+            (
+                "<img src=\"",
+                "\n".to_owned() + &"A".repeat(70_000),
+                "\"> Visible",
+            ),
+            (
+                "<img src='",
+                format!("{line}\r\n    ").repeat(900),
+                "' alt='kept'>",
+            ),
+            ("![image](", format!("{line}\n").repeat(900), ") and more"),
+        ] {
+            let input = format!("{prefix}data:image/png;base64,{payload}{suffix}");
+            let expected = format!("{prefix}{OMITTED}{suffix}");
+            for chunk in [76, 77, 78, 1024, input.len()] {
+                let mut streams = Streams::default();
+                let mut text = String::new();
+                for bytes in input.as_bytes().chunks(chunk) {
+                    let start = text.len();
+                    text.push_str(std::str::from_utf8(bytes).unwrap());
+                    streams.bound(0, &mut text, start, chunk == input.len());
+                }
+                assert_eq!(text, expected);
+            }
+        }
+        for prefix in ["", "\"", "![sample]("] {
+            let mut text = format!(
+                "{prefix}data:image/png;base64,{}\nFollow up below.",
+                "A".repeat(70_000)
+            );
+            Streams::default().bound(0, &mut text, 0, true);
+            assert_eq!(text, format!("{prefix}{OMITTED}\nFollow up below."));
         }
     }
 
