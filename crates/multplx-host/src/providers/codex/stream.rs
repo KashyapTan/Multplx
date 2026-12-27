@@ -436,11 +436,25 @@ impl Adapter {
                 } else {
                     kind.into()
                 };
+                // Dynamic names are chosen by the tool provider. Neither a
+                // builtin name nor an MCP server/tool pair proves the same
+                // source. key() forbids spaces, so these identities cannot
+                // alias one another, even with a namespaced dynamic tool.
+                let identity = if kind == "dynamicToolCall" {
+                    let namespace = if v["namespace"].is_null() {
+                        String::new()
+                    } else {
+                        key(&v["namespace"])?
+                    };
+                    format!("{kind} {namespace} {name}")
+                } else {
+                    name.clone()
+                };
                 if active {
-                    if self.tools.insert(id.clone(), name.clone()).is_some() {
+                    if self.tools.insert(id.clone(), identity).is_some() {
                         return Err(Error::Stale);
                     }
-                } else if self.tools.remove(&id).as_ref() != Some(&name)
+                } else if self.tools.remove(&id).as_ref() != Some(&identity)
                     || (matches!(
                         kind,
                         "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall"
@@ -559,6 +573,34 @@ mod image_tests {
             let events = adapter.notify("item/completed", &params).unwrap();
             assert!(
                 matches!(&events[..], [Output::Event(Event::Tool{active:false, activity, ..})] if activity.images.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn images_require_the_same_kind_and_namespace_that_started_the_tool() {
+        for (mut started, tool) in [
+            (
+                json!({"type":"mcpToolCall","server":"reports","tool":"chart","arguments":{}}),
+                "reports/chart",
+            ),
+            (json!({"type":"imageGeneration"}), "imageGeneration"),
+            (
+                json!({"type":"dynamicToolCall","tool":"render","namespace":"other"}),
+                "render",
+            ),
+        ] {
+            let mut adapter = active();
+            started["id"] = json!("t");
+            started["status"] = json!("inProgress");
+            adapter.item(&started, true).unwrap();
+            let completion = json!({"type":"dynamicToolCall","id":"t","tool":tool,
+                "status":"completed","success":true,
+                "contentItems":[{"type":"inputImage","imageUrl":"data:image/png;base64,iVBORw0KGgo="}]
+            });
+            assert_eq!(
+                adapter.item(&completion, false).err(),
+                Some(Error::Uncertain)
             );
         }
     }
