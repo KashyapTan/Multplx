@@ -117,6 +117,19 @@ struct FilePreviewKeyboardTests {
         #expect(group.copyText == source)
     }
 
+    @Test func wrappedFilesRetainTheirTargetsInMarkdownAndLiteralReceipts() {
+        let url = "file:///Users/alice/Documents/Release%20Notes.txt"
+        let path = "/Users/alice/Documents/Notes.txt"
+        let source = "See <\(url)> and `\(path)`. Run `./bin/mx show /tmp/output.md`."
+        let literal = ChatFileLinks.display(AttributedString(source))
+        #expect(String(literal.characters) == "See <Release Notes.txt> and `Notes.txt`. Run `./bin/mx show /tmp/output.md`.")
+        for receipt in [true, false] {
+            let actions = ChatFileLinks.actions(in: source, receipt: receipt)
+            #expect(actions.map(\.url.absoluteString) == [url, path])
+            #expect(actions.map(\.label) == ["Release Notes.txt", "Notes.txt"])
+        }
+    }
+
     @Test func homeDoesNotAnnounceLocalPathsOnFoldedLines() async throws {
         let path = "/Users/alice/Documents/Notes.txt"
         for link in ["file://\(path)", "<file://\(path)>", path, "\u{60}\(path)\u{60}",

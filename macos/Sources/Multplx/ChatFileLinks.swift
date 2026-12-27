@@ -7,7 +7,7 @@ enum ChatFileLinks {
     // Also recognize explicit local paths in prose, without turning ordinary
     // words, slash commands, web addresses or source code into file links.
     private static let candidates = try? NSRegularExpression(pattern:
-        #"(?i)\[([^\[\]\n]{1,256})\]\(((?:[^()\n]|\([^()\n]*\)){1,4096})\)|(?<![\w:/])((?:file:/|sandbox:/|(?:~|\.\.?)?/(?!/))[^\s<>"'\[\](),;]*\.[\p{L}\p{N}]{1,20}(?::\d+(?::\d+)?)?(?:#[\w-]+)?)(?=$|[\s.…,;!?\]\)])"#)
+        #"(?i)\[([^\[\]\n]{1,256})\]\(((?:[^()\n]|\([^()\n]*\)){1,4096})\)|(?<![\w:/])((?:file:/|sandbox:/|(?:~|\.\.?)?/(?!/))[^\s<>"'`\[\](),;]*\.[\p{L}\p{N}]{1,20}(?::\d+(?::\d+)?)?(?:#[\w-]+)?)(?=$|[\s.…,;!?>\]\)])|`([^`\n]{1,4096})`"#)
 
     struct Action: Identifiable, Hashable {
         let label: String
@@ -100,10 +100,14 @@ enum ChatFileLinks {
         let matches = candidates?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
         for match in matches {
             let explicit = match.range(at: 1).location != NSNotFound
-            guard let range = Range(match.range, in: text),
-                  let target = Range(match.range(at: explicit ? 2 : 3), in: text),
-                  let label = Range(match.range(at: explicit ? 1 : 3), in: text),
-                  let url = localURL(String(text[target])) else { continue }
+            // Literal receipts keep their backticks. Consume a whole span
+            // so a command's last argument never turns into a file button.
+            let code = match.range(at: 4).location != NSNotFound
+            let destination = code ? 4 : (explicit ? 2 : 3)
+            guard let target = Range(match.range(at: destination), in: text),
+                  let range = code ? target : Range(match.range, in: text),
+                  let label = Range(match.range(at: explicit ? 1 : destination), in: text),
+                  let url = localURL(String(text[target]), inlineCode: code) else { continue }
             result += AttributedString(String(text[cursor..<range.lowerBound]), attributes: attributes)
             result += link(label: explicit ? String(text[label]) : nil, url: url, attributes: attributes)
             cursor = range.upperBound
