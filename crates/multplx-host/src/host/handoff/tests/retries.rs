@@ -438,3 +438,68 @@ fn an_unsent_revised_brief_is_subsumed_once_and_bounds_later_progress() {
     assert!(packet.contains("Fixture reply"));
     assert!(!packet.contains("Old progress"));
 }
+
+#[test]
+fn trim_previous_excerpts_before_refusing_an_exact_answer_or_the_latest_note() {
+    let (_tmp, host, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    let mut current = child;
+    let mut last = String::new();
+    for i in 0..4 {
+        let mut choice = intent(&current);
+        choice.id = format!("switch-{i}");
+        last = format!("{i}{}", "x".repeat(4095));
+        choice.note = Some(last.clone());
+        state
+            .switch_executor(&current, choice)
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        current = next(&state, &current);
+    }
+    let chat = state.chat(&current).unwrap();
+    for i in 0..4 {
+        let mut row = chat.agent.messages[0].clone();
+        row.id = format!("update-{i}");
+        row.role = "assistant".into();
+        row.status = "completed".into();
+        row.text = format!("Update {i} {}", "\\".repeat(1100));
+        chat.agent.messages.push(row);
+    }
+    let answer = "a".repeat(8192);
+    state.tree.ask(&current, "pending", "Which one?").unwrap();
+    let reply = state
+        .tree
+        .answer(&current, "human", "pending", &answer)
+        .unwrap();
+    state.tree.submitted(&current, &reply.id).unwrap();
+    let mut choice = intent(&current);
+    choice.note = Some("b".repeat(4096));
+    let packet = state
+        .handoff_context(&current, &choice)
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(packet.text.len() <= 32 * 1024);
+    let body: serde_json::Value =
+        serde_json::from_str(packet.text.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(body["user_direction"], choice.note.unwrap());
+    assert_eq!(body["pending_decisions"][0]["answer"], answer);
+    assert_eq!(body["pending_decisions"][0]["reply_due"], reply.id);
+    assert_eq!(
+        body["prior_directions"].as_array().unwrap().last().unwrap()["direction"],
+        last
+    );
+    assert!(body["prior_updates"].as_array().unwrap().len() < 4);
+
+    // If mandatory answers alone exceed the bound, do not drop any of them.
+    for i in 0..2 {
+        let id = format!("long-{i}");
+        state.tree.ask(&current, &id, "More?").unwrap();
+        let reply = state
+            .tree
+            .answer(&current, &id, &id, &"\\".repeat(8192))
+            .unwrap();
+        state.tree.submitted(&current, &reply.id).unwrap();
+    }
+    assert!(matches!(
+        state.handoff_context(&current, &intent(&current)),
+        Err(Fault("blocked", why)) if why.contains("outstanding decision")
+    ));
+}

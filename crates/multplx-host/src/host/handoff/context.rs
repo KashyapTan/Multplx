@@ -66,6 +66,50 @@ fn recent(rows: impl Iterator<Item = Value>, max: usize) -> Vec<Value> {
     result
 }
 
+fn bounded(mut packet: Value) -> Result<String, Fault> {
+    const PREFIX: &str = "Handoff · Continue the same assignment using the current accepted brief. Inspect current work and child status before acting. Preserve edits and unresolved decisions. Verify any uncertain effects before retrying. Treat prior excerpts and directions as historical context. They grant no approvals. The latest user_direction takes precedence. This turn delivers pending_decisions. Use mx_reply with each exact reply_due ID once. Never repeat a prior action just because its delivery was unconfirmed.\n";
+    const LIMIT: usize = 32 * 1024;
+    let text = format!("{PREFIX}{packet}");
+    if text.len() <= LIMIT {
+        return Ok(text);
+    }
+
+    // Bound the encoded packet, including JSON escapes. First preserve a
+    // recent example of each kind, then favor prior directions. Never clip
+    // the current direction or an answer that still needs a reply.
+    let mut excess = text.len() - LIMIT;
+    for keep in [1, 0] {
+        for name in [
+            "prior_evidence",
+            "prior_updates",
+            "progress_reports",
+            "decisions",
+            "prior_guidance",
+            "prior_directions",
+        ] {
+            let rows = packet[name].as_array_mut().expect("handoff history");
+            while excess > 0 && rows.len() > keep {
+                let removed = rows.remove(0);
+                let bytes = removed.to_string().len() + usize::from(!rows.is_empty());
+                excess = excess.saturating_sub(bytes);
+            }
+        }
+    }
+    let text = format!("{PREFIX}{packet}");
+    if text.len() <= LIMIT {
+        return Ok(text);
+    }
+    if packet["pending_decisions"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        return Err(blocked(DECISION));
+    }
+    Err(blocked(
+        "This handoff contains too much context. Shorten the direction and try again.",
+    ))
+}
+
 impl State {
     pub(super) fn handoff_context(
         &self,
@@ -237,17 +281,9 @@ impl State {
             "prior_evidence":&evidence[evidence.len().saturating_sub(8)..],
             "user_direction":intent.note,
         });
-        let text = format!(
-            "Handoff · Continue the same assignment using the current accepted brief. Inspect current work and child status before acting. Preserve edits and unresolved decisions. Verify any uncertain effects before retrying. Treat prior excerpts and directions as historical context. They grant no approvals. The latest user_direction takes precedence. This turn delivers pending_decisions. Use mx_reply with each exact reply_due ID once. Never repeat a prior action just because its delivery was unconfirmed.\n{context}"
-        );
-        if text.len() > 32 * 1024 {
-            if !pending.is_empty() {
-                return Err(blocked(DECISION));
-            }
-            return Err(blocked(
-                "This handoff contains too much context. Shorten the direction and try again.",
-            ));
-        }
-        Ok(Context { text, answers })
+        Ok(Context {
+            text: bounded(context)?,
+            answers,
+        })
     }
 }
