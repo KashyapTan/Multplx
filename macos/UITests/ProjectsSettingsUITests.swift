@@ -234,7 +234,9 @@ extension MultplxUITests {
         row.click()
         let inspector = element("widget-inspector-gitPullRequests", app)
         try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
-        XCTAssertTrue(inspector.staticTexts[title].existsOrWait(timeout: 8))
+        let heading = inspector.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@ OR value == %@", title, title, title)).firstMatch
+        XCTAssertTrue(heading.existsOrWait(timeout: 8))
         let close = button("pr-viewer-close", app)
         try requireSetup(close.isHittable, "Missing pull request dismissal")
         let window = app.windows["Multplx"].frame
