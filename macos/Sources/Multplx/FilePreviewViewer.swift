@@ -58,7 +58,8 @@ private struct FilePreviewDocument: View {
     private var header: some View {
         HStack(spacing: 8) {
             if let back {
-                WorkspaceToolbarButton(symbol: "chevron-left", label: "Go back", action: back)
+                AstraIconButton("Go back", icon: "chevron-left", size: 18, action: back)
+                    .frame(width: 36, height: 32)
                     .accessibilityIdentifier("file-preview-back")
             }
             AstraIcon(fileIcon, size: 17).foregroundStyle(AstraStyle.muted)
@@ -85,7 +86,8 @@ private struct FilePreviewDocument: View {
                 .accessibilityIdentifier("file-preview-source")
                 Divider().frame(height: 18)
             }
-            WorkspaceToolbarButton(symbol: "x", label: "Close preview", help: "Close preview (Esc)", action: close)
+            AstraIconButton("Close preview", icon: "x", size: 18, help: "Close preview (Esc)", action: close)
+                .frame(width: 36, height: 32)
                 .accessibilityIdentifier(request.attachment == nil ? "file-preview-close" : "attachment-preview-close")
         }
         .padding(.leading, back == nil ? 20 : 10)
@@ -135,13 +137,18 @@ private struct FilePreviewDocument: View {
         """
     }
 
-    private func readingColumn<Content: View>(@ViewBuilder _ makeContent: () -> Content) -> some View {
+    private func readingColumn<Content: View>(_ actions: [ChatFileLinks.Action],
+                                              @ViewBuilder _ makeContent: () -> Content) -> some View {
         AstraScrollView(gutter: .reserved) {
             makeContent()
                 .frame(maxWidth: 760, alignment: .leading)
                 .padding(.horizontal, 32)
                 .padding(.vertical, 36)
                 .frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier(request.isReceipt ? "file-preview-receipt" : "file-preview-markdown")
+        .overlay(alignment: .bottomLeading) {
+            FilePreviewLinkActions(actions: actions, identifier: "file-preview-link")
         }
         .filePreviewLinks(request: request)
     }
@@ -153,11 +160,12 @@ private struct FilePreviewDocument: View {
                 .accessibilityLabel(request.fileExtension == "svg" ? "SVG preview" : "Static HTML preview")
                 .accessibilityIdentifier("file-preview-html")
         case .markdown(let text) where !source && !text.isEmpty:
-            readingColumn { ChatMarkdown(source: text, size: 16).equatable() }
-                .accessibilityIdentifier("file-preview-markdown")
+            let blocks = ChatMarkdownBlock.parse(text)
+            readingColumn(ChatFileLinks.Reading(blocks: blocks).actions) {
+                ChatMarkdown(source: text, size: 16, preparedBlocks: blocks).equatable()
+            }
         case .text(let text) where request.isReceipt && !source && !text.isEmpty:
-            readingColumn { FilePreviewReceipt(text: text) }
-                .accessibilityIdentifier("file-preview-receipt")
+            readingColumn(ChatFileLinks.actions(in: text, receipt: true)) { FilePreviewReceipt(text: text) }
         case .html(let text), .markdown(let text), .text(let text):
             if text.isEmpty {
                 Text("Empty file").foregroundStyle(AstraStyle.muted)

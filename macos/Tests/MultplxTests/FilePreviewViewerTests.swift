@@ -14,6 +14,36 @@ struct FilePreviewViewerTests {
         return file
     }
 
+    @Test func accessibleLinksUseTheOriginalDocumentAndRestoreItOnBack() async throws {
+        let plan = try document("Plan.md", text: "# Rollout checklist\n\nRead the [Notes.txt](Notes.txt) before shipping.")
+        defer { try? FileManager.default.removeItem(at: plan.deletingLastPathComponent()) }
+        let notes = plan.deletingLastPathComponent().appending(path: "Notes.txt")
+        try "Review finished".write(to: notes, atomically: true, encoding: .utf8)
+        let navigation = FilePreviewNavigation()
+        navigation.open(.init(target: plan.path))
+        let view = HostedView(Color.clear.filePreviewLayer(navigation, store: PortfolioStore(preview: true),
+                                                          host: nil, scale: 1)
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        func link() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.role == .button && $0.id == "file-preview-link-0" }
+        }
+        try await view.wait(for: "accessible file link") { link()?.isEnabled == true }
+        #expect(link()?.label == "Open Notes.txt")
+        #expect(view.displayedText("Read the Notes.txt before shipping.") != nil)
+        try await view.clickButton("View source")
+        try await view.wait(for: "no active links in raw source") { link() == nil }
+        try await view.clickButton("Preview")
+        try await view.wait(for: "restored file link") { link() != nil }
+        try #require(link()).press()
+        try await view.wait(for: "relative link") { view.views(NSTextView.self).first?.string == "Review finished" }
+        #expect(navigation.current?.request.path == notes.path)
+        try await view.clickButton("Go back")
+        try await view.wait(for: "original document") { navigation.current?.request.path == plan.path && link() != nil }
+        try await view.clickButton("Close preview")
+        #expect(!navigation.isPresented)
+    }
+
     @Test func linkedTextPreservesUnicodeAndRevealsSourceLine() async throws {
         let lines = (1...150).map { "Message \($0) 🪶\t✓" }
         let contents = lines.joined(separator: "\r\n")
