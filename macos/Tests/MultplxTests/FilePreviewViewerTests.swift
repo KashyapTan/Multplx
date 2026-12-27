@@ -111,6 +111,8 @@ struct FilePreviewViewerTests {
     }
 
     @Test func nativeReceiptsKeepChecksAndLimitationsVisibleAlongsideFileLinks() async throws {
+        let notes = try document("Notes.txt", text: "Review finished")
+        defer { try? FileManager.default.removeItem(at: notes.deletingLastPathComponent()) }
         let receipt = """
         Report.html
         <style>body{display:none}</style>
@@ -121,9 +123,16 @@ struct FilePreviewViewerTests {
         Limitations
         offline only
 
-        [Report](/tmp/report.html)
+        [Notes](\(notes.absoluteString)) · [Second](sandbox:\(notes.path))
         """
-        let view = HostedView(FilePreviewReceipt(text: receipt).environment(\.accessibilityEnabled, true))
+        let peer = NativePortfolioPeer(source: receipt, path: nil)
+        let store = PortfolioStore(host: NativeHostStore(transport: peer))
+        await store.refresh()
+        let navigation = FilePreviewNavigation()
+        let file = try #require(store.snapshot?.artifacts.first)
+        navigation.open(.init(artifact: file))
+        let view = HostedView(Color.clear.filePreviewLayer(navigation, store: store, host: nil, scale: 1)
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "literal receipt") {
             view.displayedText { value in
@@ -132,6 +141,16 @@ struct FilePreviewViewerTests {
             } != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
+        for index in 0..<2 {
+            let id = "file-preview-link-\(index)"
+            try await view.wait(for: "receipt link") { view.widgetElements().contains { $0.id == id } }
+            let elements = view.widgetElements()
+            #expect(!elements.contains { $0.role == .link || ($0.id + $0.label + $0.value + $0.help).contains(notes.path) })
+            try #require(elements.first { $0.id == id }).press()
+            try await view.wait(for: "in-app file") { view.views(NSTextView.self).first?.string == "Review finished" }
+            #expect(navigation.current?.request.path == notes.path)
+            try await view.clickButton("Go back")
+        }
     }
 
     @Test func inMemoryDiagramsKeepTheirOriginalSourceAndUseTheWindow() async throws {

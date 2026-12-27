@@ -201,7 +201,7 @@ struct FilePreviewReceipt: View {
     let text: String
 
     var body: some View {
-        Text(ChatFileLinks.display(AttributedString(text)))
+        ChatLinkText(ChatFileLinks.display(AttributedString(text)))
             .font(.astra(size: 15))
             .lineSpacing(5)
             .fixedSize(horizontal: false, vertical: true)
