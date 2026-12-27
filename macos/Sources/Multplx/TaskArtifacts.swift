@@ -29,6 +29,12 @@ extension PortfolioArtifact {
         if title == sourcePath || (route != nil && title.contains("/")) {
             return WorkspaceLocation.pathLabel(title)
         }
+        // Native summaries can contain inline file links. Use their displayed
+        // labels for rows, tooltips and the reader without changing the record.
+        if nativeTarget != nil, title.contains("/") {
+            let displayed = ChatFileLinks.display(AttributedString(title))
+            return WorkspaceLocation.label(String(displayed.characters))
+        }
         return WorkspaceLocation.label(title)
     }
 

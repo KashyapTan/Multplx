@@ -114,8 +114,10 @@ struct FilePreviewViewerTests {
         let notes = try document("Notes.txt", text: "Review finished")
         defer { try? FileManager.default.removeItem(at: notes.deletingLastPathComponent()) }
         let checkout = "/Users/alice/Work/.multplx-worktrees-123/abcdef"
+        let title = "Report [Dashboard](\(notes.absoluteString))"
+        let label = "Report Dashboard · Notes.txt"
         let receipt = """
-        Report.html
+        \(title)
         <style>body{display:none}</style>
 
         \(checkout)
@@ -131,11 +133,20 @@ struct FilePreviewViewerTests {
 
         [Notes](\(notes.absoluteString)) · [Second](sandbox:\(notes.path))
         """
-        let peer = NativePortfolioPeer(source: receipt, path: nil)
+        let peer = NativePortfolioPeer(source: receipt, path: nil, summary: title)
         let store = PortfolioStore(host: NativeHostStore(transport: peer))
         await store.refresh()
         let navigation = FilePreviewNavigation()
         let file = try #require(store.snapshot?.artifacts.first)
+        #expect(file.title == title && file.displayTitle == label)
+        #expect(FilePreviewRequest(artifact: file).displayName == label)
+        let plain = PortfolioArtifact(title: "Release documents", kind: file.kind, sourcePath: nil, route: nil,
+                                      nativeTarget: file.nativeTarget)
+        #expect(plain.displayTitle == plain.title)
+        let row = HostedView(TaskArtifactRow(file: file) {}.environment(\.accessibilityEnabled, true))
+        defer { row.close() }
+        try await row.wait(for: "abbreviated task tooltip") { row.widgetElements().contains { $0.help == label } }
+        #expect(!row.widgetElements().contains { ($0.label + $0.value + $0.help).contains(notes.path) })
         navigation.open(.init(artifact: file))
         let view = HostedView(Color.clear.filePreviewLayer(navigation, store: store, host: nil, scale: 1)
             .environment(\.accessibilityEnabled, true))
@@ -148,6 +159,7 @@ struct FilePreviewViewerTests {
             } != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
+        #expect(view.widgetElements().contains { $0.help == label })
         try await view.clickButton("View source")
         try await view.wait(for: "verbatim checkout path in source") { view.views(NSTextView.self).first?.string == receipt }
         try await view.clickButton("Preview")
