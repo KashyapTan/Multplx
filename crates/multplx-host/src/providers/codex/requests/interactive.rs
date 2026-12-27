@@ -456,8 +456,23 @@ impl Adapter {
         })
     }
 
+    pub(super) fn declined_prompt(&mut self, prompt: &Prompt) {
+        if let Some(source) = &prompt.source
+            && let Some(call) = self.mcp_sources.get_mut(&source.item)
+        {
+            call.declined = true;
+        }
+    }
+
     pub(super) fn interactive(&mut self, rpc: &Value, p: &Value, mcp: bool) -> Outputs {
         let Some(prompt) = Prompt::new(self, rpc, p, mcp).filter(|p| self.live_source(p)) else {
+            if mcp {
+                for call in self.mcp_sources.values_mut() {
+                    if p["serverName"] == call.identity.0 && p["environmentId"] == call.identity.1 {
+                        call.declined = true;
+                    }
+                }
+            }
             return Ok(vec![
                 reply(rpc, decline(mcp)),
                 event(Event::Progress(INTERACTIVE_REFUSAL.into())),
@@ -483,6 +498,7 @@ impl Adapter {
                 .count()
                 >= MAX_FORMS_PER_CALL
         {
+            self.declined_prompt(&prompt);
             return Ok(vec![
                 reply(rpc, decline(true)),
                 event(Event::Progress(
@@ -539,6 +555,7 @@ impl Adapter {
         let mut prompt = self.requests.prompts.remove(id).ok_or(Error::Stale)?;
         let resolved = event(Event::Resolved(id.into()));
         if !self.live_source(&prompt) {
+            self.declined_prompt(&prompt);
             return Ok(vec![reply(&prompt.rpc, decline(true)), resolved]);
         }
         if prompt
@@ -577,6 +594,7 @@ impl Adapter {
         let result = if allow && self.live_source(&prompt) {
             prompt.result()
         } else {
+            self.declined_prompt(&prompt);
             decline(prompt.source.is_some())
         };
         Ok(vec![

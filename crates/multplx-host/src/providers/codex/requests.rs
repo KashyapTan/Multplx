@@ -302,7 +302,9 @@ impl Adapter {
             .iter()
             .find_map(|(key, prompt)| (prompt.rpc == p["requestId"]).then(|| key.clone()))
         {
-            self.requests.prompts.remove(&key);
+            if let Some(prompt) = self.requests.prompts.remove(&key) {
+                self.declined_prompt(&prompt);
+            }
             return Ok(vec![event(Event::Resolved(key))]);
         }
         if self.requests.permissions.remove(&id).is_some() {

@@ -1003,6 +1003,27 @@ fn a_registered_call_does_not_cover_follow_up_consent_or_missing_inputs() {
 }
 
 #[test]
+fn a_refused_form_cannot_be_followed_by_automatic_consent_on_the_same_call() {
+    let mut p = full_session(
+        json!({"mcp_servers":{"fixture":{"enabled":true,"command":"/fixture"}}}),
+        Value::Null,
+        false,
+        "researcher",
+    );
+    p.notify("item/started", native_call("one", "term", &json!({})))
+        .unwrap();
+    let mut invalid = confirmation(1, "term", json!({}));
+    invalid["params"]["mode"] = json!("openai/userVerification");
+    p.apply(Input::Frame(invalid)).unwrap();
+    assert_eq!(p.current()["result"], json!({"action":"decline"}));
+    let sent = p.sent.len();
+    p.apply(Input::Frame(confirmation(2, "term", json!({}))))
+        .unwrap();
+    assert_eq!(p.sent.len(), sent);
+    prompt(&p, "one-time confirmation");
+}
+
+#[test]
 fn organization_and_plugin_denials_survive_a_live_native_call() {
     for (config, policy, origin) in [
         (

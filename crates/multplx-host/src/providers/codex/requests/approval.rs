@@ -13,6 +13,8 @@ pub(in crate::providers::codex) struct ActiveMcp {
     requirement: Option<ReviewReason>,
     pub(super) requested: bool,
     pub(super) allows_prompt: bool,
+    // Keep refusals bound to the active item even after its form is gone.
+    pub(in crate::providers::codex) declined: bool,
 }
 
 fn digest(value: &Value) -> Option<[u8; 32]> {
@@ -39,6 +41,7 @@ impl ActiveMcp {
             link,
             scoped,
             requested: false,
+            declined: false,
             allows_prompt: adapter.registrations.allows_prompt(item),
             requirement: if item["status"] == "inProgress" {
                 requirement
@@ -63,7 +66,7 @@ impl ActiveMcp {
             Some("browser_auth") => Some(ReviewReason::Authentication),
             _ if meta["codex_requires_user_input"] == true => Some(ReviewReason::Input),
             Some("mcp_tool_call") if self.requirement.is_some() => self.requirement,
-            Some("mcp_tool_call") if scoped && !self.requested => None,
+            Some("mcp_tool_call") if scoped && !self.requested && !self.declined => None,
             Some(_) => Some(ReviewReason::Provider),
             None => Some(ReviewReason::Source),
         };
