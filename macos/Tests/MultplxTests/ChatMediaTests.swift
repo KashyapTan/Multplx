@@ -279,3 +279,31 @@ extension ChatMediaTests {
         #expect(opened == [1, 0, 8, 0].map { items[$0].id })
     }
 }
+
+extension ChatMediaTests {
+    @Test func omittedContentRetainsTheHostOutcomeAndNeverEchoesUnrecognizedText() throws {
+        var agent = ChatFixture.agent()
+        let partial = "Integration tool · Some result content could not be displayed"
+        agent.messages = [
+            message("a:tool:1", "system", "Integration tool · Image unavailable"),
+            message("a:tool:2", "system", "Command · exit 0 · Image unavailable"),
+            message("a:tool:3", "system", partial, ["2"]),
+            message("a:tool:4", "system", partial, status: "failed"),
+            message("a:tool:5", "system", "Private arguments · Image unavailable"),
+            message("a:tool:6", "system", partial + " at https://private.invalid")
+        ]
+        let entries = try #require(ChatTranscript.rows(for: agent).first?.activity?.entries)
+        try #require(entries.count == 6)
+        #expect(entries[0].title == "1. Integration tool · Completed")
+        #expect(entries[1].title == "2. Command · Completed")
+        #expect(entries[1].output?.contains("Exit code 0") == true)
+        #expect(entries.prefix(2).allSatisfy { $0.output?.contains("Image unavailable") == true })
+        #expect(entries[2].images.map(\.image) == [image("2")])
+        #expect(entries[2].status == .completed && entries[3].status == .failed)
+        #expect(entries[2...3].allSatisfy { $0.output?.contains("Some result content") == true })
+        #expect(entries.prefix(4).allSatisfy { $0.output?.contains("No output was saved") == false })
+        #expect(entries.suffix(2).allSatisfy {
+            $0.title.contains("Tool call") && $0.output == "The provider reported completion. No output was saved."
+        })
+    }
+}

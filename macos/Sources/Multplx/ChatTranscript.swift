@@ -224,9 +224,17 @@ extension NativeMessage {
         let labels = ["Command", "File change", "File read", "File search", "Search",
                       "File move", "File deletion", "Web search", "Image generation",
                       "Integration tool", "Workspace tool", "Tool call", "Skill invocation"]
+        // Host omission markers describe the display result, separately
+        // from whether the action completed. Still require a known label.
+        let suffix = " · Image unavailable"
+        let unavailable = status == "completed" && text.hasSuffix(suffix)
+        let partial = text == "Integration tool · Some result content could not be displayed"
+        let base = unavailable ? String(text.dropLast(suffix.count)) : partial ? "Integration tool" : text
         let prefix = "Command · exit "
-        let code = text.hasPrefix(prefix) ? Int32(text.dropFirst(prefix.count)) : nil
-        let label = skillRead ?? (code != nil ? "Command" : labels.contains(text) ? text : "Tool call")
+        let code = base.hasPrefix(prefix) ? Int32(base.dropFirst(prefix.count)) : nil
+        let known = labels.contains(base)
+        let label = skillRead ?? (code != nil ? "Command" : known ? base : "Tool call")
+        let missingImage = unavailable && (known || code != nil)
         var title = "\(step). \(label)"
         var state = ChatActivityStatus.unknown
         var details = [String]()
@@ -254,7 +262,7 @@ extension NativeMessage {
                     details.append("Multplx supplied instructions to the agent. Helper runs are reported separately.")
                 } else if !images.isEmpty {
                     details.append("The provider returned image output.")
-                } else if code == nil {
+                } else if code == nil && !missingImage && !partial {
                     details.append("The provider reported completion. No output was saved.")
                 }
             case "declined":
@@ -272,6 +280,11 @@ extension NativeMessage {
             default:
                 details.append("No outcome was recorded for this tool.")
             }
+        }
+        if missingImage {
+            details.append("Image unavailable. Ask the agent for a smaller copy or a different format.")
+        } else if partial {
+            details.append("Some result content could not be displayed. Ask the agent for a smaller selection.")
         }
         return ChatActivityEntry(id: id, kind: .tool, title: title,
                                  output: details.joined(separator: "\n"), status: state)
