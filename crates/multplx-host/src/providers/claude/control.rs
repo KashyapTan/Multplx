@@ -39,13 +39,14 @@ fn denial(id: &str) -> Output {
     )
 }
 
-// can_use_tool is an SDK policy callback. Only the bare, host-requested
-// check may be settled here. Never turn a hook, challenge, blocked path,
-// policy suggestion or future request kind into an automatic approval.
-fn routine_check(r: &Value) -> bool {
+// can_use_tool can identify the serving MCP registration. Only its exact
+// verified name and source add no decision of their own. Hooks, challenges,
+// blocked paths, policy suggestions and future request kinds retain review.
+fn routine_check(r: &Value, verified_server: bool) -> bool {
     r.as_object().is_some_and(|object| {
         object.iter().all(|(key, value)| match key.as_str() {
             "subtype" | "tool_name" | "tool_use_id" | "input" => true,
+            "mcp_server" => verified_server && value.as_object().is_some_and(|v| v.len() == 2),
             "permission_suggestions" => value.is_null() || value == &json!([]),
             "blocked_path" | "decision_reason" | "agent_id" => value.is_null(),
             "auto_mode_unchecked" => value == false,
@@ -276,6 +277,22 @@ impl Adapter {
                     )]);
                 }
                 let sdk = tool.name.strip_prefix("mcp__multplx__");
+                // A normalized tool prefix is not a server identity. Check
+                // provider-supplied provenance against the live assignment,
+                // or against the exact SDK inventory verified at startup.
+                let server = if sdk.is_some() {
+                    Some(("multplx", "sdk"))
+                } else {
+                    self.native.provenance(&tool.name)
+                };
+                if let (Some((name, source)), Some(reported)) = (server, r.get("mcp_server"))
+                    && (reported["name"] != name || reported["source"] != source)
+                {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"The MCP server no longer matches this assignment."}),
+                    )]);
+                }
                 let subject = tool.subject(&self.native);
                 if self.checks.denied(subject)
                     || r["decision_reason"] == "deny"
@@ -309,7 +326,8 @@ impl Adapter {
                         || external && self.native.confirmed_tool(&tool.name)
                 };
                 let requirement = self.checks.review(subject).or_else(|| {
-                    (!host_check || !routine_check(r)).then_some(ReviewReason::Provider)
+                    (!host_check || !routine_check(r, server.is_some()))
+                        .then_some(ReviewReason::Provider)
                 });
                 let Some(reason) = policy.review(requirement) else {
                     // Allow submission only. The owner rechecks the live target,

@@ -476,6 +476,12 @@ impl Native {
         self.writes.contains(name)
     }
 
+    pub(super) fn provenance(&self, name: &str) -> Option<(&str, &str)> {
+        let (key, _) = self.registration(name)?;
+        let assigned = self.assigned_servers.get(key)?;
+        Some((&assigned.name, &assigned.source))
+    }
+
     pub(super) fn confirmed_tool(&self, name: &str) -> bool {
         self.confirmed_tools.contains(name) && self.registration(name).is_some()
     }
