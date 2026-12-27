@@ -16,6 +16,7 @@ struct ChatActivityEntry: Identifiable, Equatable {
     var status: ChatActivityStatus
     var startedAt: Date?
     var durationMs: Int?
+    var images: [ChatImageItem] = []
 }
 
 struct ChatTurnActivity: Identifiable, Equatable {
@@ -62,6 +63,7 @@ extension ChatActivityEntry {
         startedAt = start
         detail = next.detail ?? previous.detail
         output = next.output ?? previous.output
+        if next.images.isEmpty { images = previous.images }
         durationMs = next.durationMs ?? previous.durationMs
         if next.status == .unknown { status = previous.status }
     }

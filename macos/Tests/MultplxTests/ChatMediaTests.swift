@@ -1,0 +1,235 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@Suite(.serialized) @MainActor struct ChatMediaTests {
+    private func image(_ digit: String) -> ChatImage {
+        ChatImage(id: "img_" + String(repeating: digit, count: 32), mime: "image/png",
+                  size: 720, sha256: String(repeating: digit, count: 64), saved: false)
+    }
+
+    private func message(_ id: String, _ role: String = "assistant", _ text: String = "",
+                         _ images: [String] = [], status: String = "completed") -> NativeMessage {
+        var row = NativeMessage(id: id, role: role, text: text, status: status)
+        row.images = images.map(image)
+        return row
+    }
+
+    @Test func singleImageRestoresInHomeAndRetainsTheFinalReplyAnchor() throws {
+        var agent = ChatFixture.agent()
+        agent.messages = [
+            message("request", "user", "Show me the result"),
+            message("run:image:1", "assistant", "", ["a", "a"])
+        ]
+        let restored = try JSONDecoder().decode(NativeAgent.self, from: JSONEncoder().encode(agent))
+        let rows = ChatTranscript.rows(for: restored)
+        let answer = try #require(ChatTranscript.recent(rows).last)
+        #expect(rows.count == 2)
+        #expect(rows.hasUniqueAnchor("run:image:1", role: .assistant))
+        #expect(answer.images.map(\.image) == [image("a")])
+        #expect(answer.images.first?.target == agent.target)
+        #expect(String(answer.homeAnswerPreview.characters) == "1 image")
+        #expect(ChatMessageGroup(first: answer).copyText.isEmpty)
+    }
+
+    @Test func separateDeliveriesFormOneOrderedGalleryWithoutMovingProseOrTools() throws {
+        var agent = ChatFixture.agent()
+        let source = "First pass.\n\n```mermaid\nflowchart LR\nA --> B\n```"
+        agent.messages = [
+            message("prompt", "user", "Show all three."),
+            message("run:one", "assistant", source, ["b", "a"]),
+            message("run:tool:first", "system", "Integration tool", ["a", "d", "d"]),
+            message("guidance", "user", "Include the third.", status: "steer_accepted"),
+            message("run:two", "assistant", "", ["a", "c"]),
+            message("run:three", "assistant", "", ["c"]),
+            message("run:three", "assistant", "", ["f"])
+        ]
+        let rows = ChatTranscript.rows(for: agent)
+        #expect(rows.map(\.id) == ["prompt", "run:one", "activity:run:tool:first", "guidance", "run:three"])
+        #expect(ChatMessageGroup(first: rows[1]).copyText == source)
+        let gallery = try #require(rows.last)
+        #expect(gallery.images.map(\.image) == ["b", "a", "c"].map(image))
+        #expect(rows.dropLast().allSatisfy { $0.images.isEmpty })
+        #expect(String(gallery.homeAnswerPreview.characters) == "3 images")
+        #expect(rows.hasUniqueAnchor("run:three", role: .assistant))
+        let tool = try #require(rows[2].activity?.entries.first)
+        #expect(tool.images.map(\.image) == ["a", "d"].map(image))
+        #expect(tool.output?.contains("No output was saved") == false)
+        #expect(!ChatTranscript.recent(rows).contains { $0.activity != nil })
+    }
+
+    @Test func explicitAssistantImagesStayInTheirExecutionAndConversation() throws {
+        var agent = ChatFixture.agent()
+        let source = "![local](report.png) [link](https://example.invalid) ![remote](https://example.invalid/secret.png)"
+        agent.messages = [
+            message("one:user", "user", "Compare", ["1"]),
+            message("one:x", "assistant", "Left", ["2"]),
+            message("one:private", "internal", "", ["3"]),
+            message("two:x", "assistant", "Right", ["2", "4"]),
+            message("two:y", "assistant", source),
+            message("unknown-id", "assistant", "", ["5"]),
+            message("another-id", "assistant", "", ["6"])
+        ]
+        let rows = ChatTranscript.rows(for: agent)
+        #expect(rows.map { $0.images.map(\.image) } == [[], [image("2")], [image("2"), image("4")], [],
+                                                        [image("5")], [image("6")]])
+        #expect(rows[3].text == source)
+        var other = ChatFixture.agent("other")
+        other.messages = [message("one:x", "assistant", "", ["2"])]
+        let item = try #require(ChatTranscript.rows(for: other).first?.images.first)
+        #expect(item.target == other.target)
+        #expect(item != rows[1].images.first)
+    }
+
+    @Test func longHistoryKeepsARowPerTurnAndOnlyMeasuresTheTail() {
+        var agent = ChatFixture.agent()
+        for index in 0..<1000 {
+            agent.messages.append(message("\(index):first", "assistant", "", ["1", "2"]))
+            agent.messages.append(message("\(index):last", "assistant", "", ["2", "3"]))
+        }
+        let rows = ChatTranscript.rows(for: agent)
+        #expect(rows.count == 1000)
+        #expect(rows.allSatisfy { $0.images.count == 3 })
+        let sections = ChatRowSections(groups: ChatMessageGroup.rows(rows), retained: [])
+        #expect(sections.history.count == 994)
+        #expect(sections.recent.count == 6)
+        #expect(ChatTranscript.recent(rows).map(\.id) == ["996:last", "997:last", "998:last", "999:last"])
+    }
+
+    @Test func previewsStayInsideTheClosedToolStepUntilRequested() async throws {
+        var agent = ChatFixture.agent()
+        agent.messages = [message("run:tool:1", "system", "Integration tool", ["a"])]
+        let rows = ChatTranscript.rows(for: agent)
+        #expect(ChatTranscript.recent(rows).isEmpty)
+        let turn = try #require(rows.first?.activity)
+        let view = HostedView(ChatWorkView(turn: turn).environment(\.accessibilityEnabled, true),
+                              width: 380, height: 380)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+        try await view.wait(for: "closed activity") { element("chat-work") != nil }
+        #expect(element("chat-tool-image-1") == nil)
+        try #require(element("chat-work")).press()
+        try await view.wait(for: "closed step") { element("chat-work-tool") != nil }
+        #expect(element("chat-tool-image-1") == nil)
+        try #require(element("chat-work-tool")).press()
+        try await view.wait(for: "tool preview") { element("chat-tool-image-1") != nil }
+        #expect(element("chat-image-1") == nil)
+        try #require(element("chat-work-tool")).press()
+        try await view.wait(for: "removed preview") { element("chat-tool-image-1") == nil }
+    }
+
+    @Test(arguments: [false, true])
+    func carouselMovesHorizontallyAndOpensTheSelectedReference(compact: Bool) async throws {
+        let target = ChatFixture.agent().target
+        let items = ["1", "2", "3"].map { ChatImageItem(target: target, image: image($0)) }
+        let context = try #require(CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let preview = try #require(context.makeImage())
+        var opened = [String]()
+        let width: CGFloat = compact ? 208 : 400
+        let height: CGFloat = compact ? 110 : 260
+        let content = ChatMediaStrip(items: items, style: compact ? .compact : .answer, available: true,
+                                     thumbnail: { _ in preview }, open: { opened.append($0) })
+            .frame(width: width, height: height)
+            .environment(\.accessibilityEnabled, true)
+        let view = HostedView(content, width: width, height: height)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "chat-image-" + id }
+        }
+        try await view.wait(for: "first preview") { element("1")?.value == "Loaded" }
+        #expect(element("position")?.value == "1 / 3")
+        #expect(element("previous")?.isEnabled == false)
+        #expect(element("next")?.isEnabled == true)
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        #expect((scroll.documentView?.bounds.width ?? 0) > scroll.contentView.bounds.width)
+        let first = try #require(element("1")?.frame)
+        try #require(element("next")).press()
+        try await view.wait(for: "second preview") {
+            guard let second = element("2"), let frame = second.frame else { return false }
+            return second.value == "Loaded" && abs(frame.midX - view.window.frame.midX) < 2
+        }
+        #expect(element("position")?.value == "2 / 3")
+        let second = try #require(element("2")?.frame)
+        #expect(abs(first.midY - second.midY) < 1)
+        #expect(scroll.contentView.bounds.minX > 0)
+        try #require(element("2")).press()
+        try await view.wait(for: "selected reference") { opened == [items[1].id] }
+        try #require(element("next")).press()
+        try await view.wait(for: "last preview") {
+            element("next")?.isEnabled == false && element("3")?.value == "Loaded"
+        }
+        try #require(element("previous")).press()
+        try await view.wait(for: "move back") {
+            element("next")?.isEnabled == true && element("previous")?.isEnabled == true
+        }
+    }
+}
+
+extension ChatMediaTests {
+    @Test func homeFitsThreeNeighborsAndScrollsWhenAFourthArrives() async throws {
+        let target = ChatFixture.agent().target
+        let all = ["1", "2", "3", "4"].map { ChatImageItem(target: target, image: image($0)) }
+        func content(_ count: Int) -> some View {
+            ChatMediaStrip(items: Array(all.prefix(count)), style: .compact, available: true,
+                           thumbnail: { _ in nil }, open: { _ in })
+                .frame(width: 398, height: 145)
+                .environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(content(3), width: 398, height: 145)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "chat-image-" + id }
+        }
+        try await view.wait(for: "three visible images") { element("3")?.value == "Preview unavailable" }
+        #expect(element("next") == nil)
+        #expect(element("position") == nil)
+        let first = try #require(element("1")?.frame)
+        let last = try #require(element("3")?.frame)
+        #expect(abs(first.midY - last.midY) < 1 && last.minX > first.maxX)
+        #expect(view.views(NSScrollView.self).isEmpty)
+        view.host.rootView = content(4)
+        try await view.wait(for: "scrollable set") { element("position")?.value == "1–3 / 4" }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        try #require(element("next")).press()
+        try await view.wait(for: "last three") {
+            element("position")?.value == "2–4 / 4" && element("next")?.isEnabled == false
+                && scroll.contentView.bounds.minX > first.width
+        }
+        try #require(element("previous")).press()
+        try await view.wait(for: "first three again") {
+            element("position")?.value == "1–3 / 4" && scroll.contentView.bounds.minX < 1
+        }
+    }
+
+    @Test func offlinePreviewsReloadAndNeverReusePixelsAcrossTargets() async throws {
+        let first = ChatImageItem(target: ChatFixture.agent().target, image: image("a"))
+        let other = ChatImageItem(target: ChatFixture.agent("other").target, image: image("a"))
+        let pixels = try #require(CGContext(data: nil, width: 10, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        var reads = [ChatImageItem]()
+        func content(_ item: ChatImageItem, live: Bool) -> some View {
+            ChatMediaStrip(items: [item], style: .answer, available: live, thumbnail: { request in
+                reads.append(request)
+                return request == first ? pixels : nil
+            }, open: { _ in })
+            .frame(width: 320, height: 220)
+            .environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(content(first, live: false), width: 320, height: 220)
+        defer { view.close() }
+        func preview() -> HostedWidgetElement? { view.widgetElements().first { $0.id == "chat-image-1" } }
+        try await view.wait(for: "offline placeholder") { preview()?.value == "Offline" }
+        #expect(reads.isEmpty && preview()?.isEnabled == false)
+        view.host.rootView = content(first, live: true)
+        try await view.wait(for: "reconnected image") { preview()?.value == "Loaded" }
+        let frame = try #require(preview()?.frame)
+        view.host.rootView = content(other, live: true)
+        try await view.wait(for: "different workspace") { preview()?.value == "Preview unavailable" }
+        #expect(reads == [first, other])
+        #expect(preview()?.frame == frame)
+        #expect(view.views(NSScrollView.self).isEmpty)
+    }
+}

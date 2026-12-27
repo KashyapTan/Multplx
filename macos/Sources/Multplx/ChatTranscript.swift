@@ -6,6 +6,7 @@ struct ChatMessage: Identifiable, Equatable {
     let role: Role
     var text: String
     var attachments: [ChatAttachment] = []
+    var images: [ChatImageItem] = []
     var model: String?
     var timestamp: Date?
     var hasUnrestorableInput = false
@@ -17,6 +18,21 @@ struct ChatMessage: Identifiable, Equatable {
 }
 
 extension NativeMessage {
+    // Host message IDs are execution:item. Never infer a shared run from
+    // proximity, model or text, including in a truncated history.
+    fileprivate var imageExecution: String {
+        guard let colon = id.firstIndex(of: ":"), colon != id.startIndex else { return id }
+        return String(id[...colon])
+    }
+
+    fileprivate func imageItems(for target: NativeTarget) -> [ChatImageItem] {
+        var seen = Set<String>()
+        return images.compactMap { image in
+            guard seen.insert(image.id).inserted else { return nil }
+            return ChatImageItem(target: target, image: image)
+        }
+    }
+
     // Only the host's public status and notification records are notices.
     // A routed continuation or tool result stays in the normal activity feed.
     fileprivate var isHandoffNotice: Bool {
@@ -55,7 +71,7 @@ enum ChatTranscript {
     static func recent(_ messages: [ChatMessage]) -> [ChatMessage] {
         Array(messages.lazy.filter {
             $0.role != .recovery && $0.role != .handoff &&
-                (!$0.text.isEmpty || !$0.attachments.isEmpty || $0.localDelivery != nil)
+                (!$0.text.isEmpty || !$0.attachments.isEmpty || !$0.images.isEmpty || $0.localDelivery != nil)
         }.suffix(4))
     }
 
@@ -71,6 +87,7 @@ enum ChatTranscript {
         var work: ChatTurnActivity?
         var seen = Set<String>()
         var group = "initial"
+        var imageRows = [String: [Int]]()
         for message in agent.messages where seen.insert(message.id).inserted {
             let attachments = message.attachments.map(ChatAttachment.init(reference:))
             switch message.role {
@@ -87,8 +104,12 @@ enum ChatTranscript {
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },
                                         deliveryDetail: inspection?.detail))
             case "assistant":
+                if !message.images.isEmpty {
+                    imageRows[message.imageExecution, default: []].append(rows.count)
+                }
                 rows.append(ChatMessage(id: message.id, role: .assistant, text: message.text,
-                                        attachments: attachments, model: message.recordedModel,
+                                        attachments: attachments, images: message.imageItems(for: agent.target),
+                                        model: message.recordedModel,
                                         timestamp: message.recordedDate, activity: work, turnID: group,
                                         status: message.status))
                 work = nil
@@ -106,9 +127,11 @@ enum ChatTranscript {
                 work = nil
                 rows.append(ChatMessage(id: message.id, role: .recovery, text: message.text, status: message.status))
             case "system":
-                guard let detail = ActivityText.clean(message.text) else { continue }
+                let images = message.imageItems(for: agent.target)
+                guard let detail = ActivityText.clean(message.text) ?? (images.isEmpty ? nil : "Image output") else { continue }
                 var step = work ?? ChatTurnActivity.begin(message.id, at: nil, status: .unknown)
-                if let tool = message.toolActivity(step: step.entries.count + 1) {
+                if var tool = message.toolActivity(step: step.entries.count + 1) {
+                    tool.images = images
                     step.add(tool)
                     work = step
                     continue
@@ -121,7 +144,8 @@ enum ChatTranscript {
                 case "running": status = .running
                 default: status = .unknown
                 }
-                step.add(.init(id: message.id, kind: .tool, title: "Activity", detail: detail, status: status))
+                step.add(.init(id: message.id, kind: .tool, title: "Activity", detail: detail,
+                               status: status, images: images))
                 work = step
             default: continue
             }
@@ -136,6 +160,7 @@ enum ChatTranscript {
             }
             rows.append(work.row)
         }
+        if !imageRows.isEmpty { collectImages(imageRows, in: &rows) }
         // Never deduplicate by text. Repeated intentional sends can be identical.
         let localIDs = Set(deliveries.map(\.id))
         for item in agent.queue {
@@ -149,6 +174,31 @@ enum ChatTranscript {
         }
         if let pending, !seen.contains(pending.id) { rows.append(pending) }
         return rows
+    }
+
+    // Several public image returns can belong to one execution. Keep the
+    // final reply addressable by Inbox, and retain independent text, source,
+    // activity and notices. Only redundant, empty image rows disappear.
+    private static func collectImages(_ groups: [String: [Int]], in rows: inout [ChatMessage]) {
+        var folded = Set<String>()
+        for indices in groups.values where indices.count > 1 {
+            guard let last = indices.last else { continue }
+            var seen = Set<String>()
+            var images = [ChatImageItem]()
+            for index in indices {
+                for image in rows[index].images where seen.insert(image.id).inserted {
+                    images.append(image)
+                }
+                guard index != last else { continue }
+                rows[index].images = []
+                let row = rows[index]
+                if row.text.isEmpty && row.attachments.isEmpty && row.activity == nil && !row.needsAttention {
+                    folded.insert(row.id)
+                }
+            }
+            rows[last].images = images
+        }
+        if !folded.isEmpty { rows.removeAll { folded.contains($0.id) } }
     }
 }
 
@@ -202,6 +252,8 @@ extension NativeMessage {
                 title += " · Completed"
                 if skillRead != nil {
                     details.append("Multplx supplied instructions to the agent. Helper runs are reported separately.")
+                } else if !images.isEmpty {
+                    details.append("The provider returned image output.")
                 } else if code == nil {
                     details.append("The provider reported completion. No output was saved.")
                 }

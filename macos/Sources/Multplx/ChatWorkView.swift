@@ -245,7 +245,7 @@ private struct WorkStep: View {
             if entry.kind == .commentary, let detail = entry.detail {
                 ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
                     .padding(.vertical, 4)
-            } else if entry.detail != nil || entry.output != nil {
+            } else if entry.detail != nil || entry.output != nil || !entry.images.isEmpty {
                 WorkDisclosure(expanded: $expanded, identifier: "chat-work-\(entry.kind)") { title }
                 if expanded {
                     if entry.kind == .reasoning, let detail = entry.detail {
@@ -270,6 +270,10 @@ private struct WorkStep: View {
                         .padding(10)
                         .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                         .padding(.leading, 24)
+                    }
+                    if !entry.images.isEmpty {
+                        ChatMediaGallery(items: entry.images, style: .tool)
+                            .padding(.leading, 24)
                     }
                 }
             } else {
@@ -302,6 +306,11 @@ private struct WorkStep: View {
                     .font(.astra(size: max(12, textSize - 3)))
                     .lineLimit(1).truncationMode(.middle)
                     .layoutPriority(-1)
+            }
+            if !entry.images.isEmpty {
+                AstraIcon("image", size: 14)
+                Text(verbatim: String(entry.images.count))
+                    .accessibilityLabel(entry.images.count == 1 ? "1 image" : "\(entry.images.count) images")
             }
             switch entry.status {
             case .running: WorkProgress()

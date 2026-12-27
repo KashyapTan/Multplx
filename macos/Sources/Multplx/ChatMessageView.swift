@@ -50,6 +50,7 @@ extension ChatMessage {
     var promptPreview: String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
+            if !images.isEmpty { return images.count == 1 ? "1 image" : "\(images.count) images" }
             if attachments.isEmpty { return hasUnrestorableInput ? "Attachment unavailable" : "Empty message" }
             return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
         }
@@ -287,7 +288,7 @@ struct ChatMessageView<Actions: View>: View {
 
     @ViewBuilder private var answer: some View {
         if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
-        if group.hasAnswer || !message.attachments.isEmpty {
+        if group.hasAnswer || !message.attachments.isEmpty || !message.images.isEmpty {
             if compact && homeStrip {
                 // Home shares the prompt's trailing inset with the initial
                 // native track. Keep it outside the reply's hit area without
@@ -316,6 +317,10 @@ struct ChatMessageView<Actions: View>: View {
                         Text(verbatim: message.promptPreview).font(.astra(size: size))
                     }
                 }
+            }
+            if !message.images.isEmpty {
+                ChatMediaGallery(items: message.images, style: compact ? .compact : .answer)
+                    .padding(.top, compact ? 2 : 4)
             }
             if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
             if message.needsAttention && !compact { status }
