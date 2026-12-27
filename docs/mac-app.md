@@ -135,6 +135,7 @@ Refreshing tools can start configured servers or contact services.
 - If Cursor Agent reports that runtime markers failed verification, let active work finish before closing Cursor Agent and rechecking the installation.
   If package verification still fails, repair the installation through its original installer.
 - For a usage limit, check the provider's terms and refresh the affected account in **Settings → Usage** after the limit changes.
+  To keep a delegated task moving, [hand it off](#hand-off-an-assignment) to an available model on another connected provider.
 - For a model restriction, choose a model the account can use.
   If access is managed, ask your administrator about model availability.
 
@@ -228,6 +229,8 @@ The composer on Home addresses the orchestrator.
 Graph labels appear only when you hover over an agent or move keyboard focus to it.
 The center animates during the orchestrator’s turn, or shows a static cue with Reduce Motion.
 Hover over or focus the center to see the **Working** label during that turn.
+A soft light sweeps from left to right across each worker or sub-orchestrator while it works.
+The light stops when the agent waits for input or approval, or when Reduce Motion is on.
 VoiceOver can read each agent’s name and status even when the label is hidden.
 
 Select the orchestrator or press **⌘1** to open the full conversation.
@@ -256,12 +259,44 @@ Compacting keeps the same session, local history and drafts.
 Cursor does not support manual compaction in Multplx.
 
 Drag the graph to look around or choose **Recenter**.
-Use **Search agents** (**⌘F**) to find a name or task title in the current session.
-Select a result to open the agent’s chat, even for a hidden agent.
-Opening a chat leaves graph visibility unchanged.
 Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
+
+### Find an agent, message or decision
+
+On Home, open **Search agents** (**⌘F**) and type a name or phrase.
+**Agents** (**⌥⌘1**) finds names and task titles in the current session, including hidden agents.
+Choose **Everything** (**⌥⌘2**) to search saved sessions for titles, agents, task descriptions, messages, questions, decisions and results.
+For example, enter a phrase from an earlier reply and switch to **Everything** without retyping it.
+
+Choose **Show more results** to continue through the list.
+Use the arrow keys and Return to open a result in its original session.
+If a message is outside the visible chat history, Multplx opens a read-only view of the match.
+Choose **Show chat** to return to that conversation.
+Drafts stay with their original conversations and hidden agents stay hidden on the graph.
+Search includes messages you’ve sent to a paused queue.
+It runs locally and skips drafts, attachment contents and private provider records.
+
+### Hand off an assignment
+
+To change course or continue after a [usage limit](#costs-and-limits), open a worker’s or sub-orchestrator’s chat on the graph.
+The main orchestrator’s own chat has no Handoff control.
+
+1. Choose **Handoff** (**⌃⌘H**) beside the close button.
+2. Pick a model from a connected account and set the reasoning effort if available.
+   Add a direction if useful, such as “Keep the edits and run the tests before changing anything else.”
+3. Confirm with **Handoff** (**⌘↩**) or choose **Cancel** to leave the current turn running.
+
+Multplx verifies that the previous turn stopped before starting a fresh provider session for the same assignment.
+The task, checkout, conversation and permissions stay in place.
+The new model receives the brief, your direction, answers awaiting a reply and selected excerpts from recent progress, guidance and decisions.
+Drafts, attachments and tool approvals stay out of the handoff.
+Multplx queues a notice for the main orchestrator and, if different, the agent’s direct parent.
+
+If Handoff is unavailable, wait for any active tools to finish and resolve pending approvals in **Inbox**.
+For an unconfirmed handoff, choose **Check status** and review the conversation before trying again.
+Review any paused messages before choosing **Resume queue**.
 
 ### Prompt suggestions
 
@@ -287,7 +322,7 @@ Settings, connected accounts and registered projects remain available across ses
 Open **Chat history** (**⇧⌘H**) and choose a session to return to its graph, tasks, Inbox and conversations.
 The selected session is marked **Current**.
 Switching sessions leaves drafts with their original conversations and does not resend messages.
-Within the selected session, use **Search agents** (**⌘F**) to reopen a conversation.
+Use [**Search agents**](#find-an-agent-message-or-decision) (**⌘F**) to reopen a conversation.
 To continue, the provider must recognize the saved session in its original workspace and account.
 Multplx also checks that the selected model and permissions still fit the assignment.
 
@@ -1030,10 +1065,29 @@ With the title focused, use the arrow keys to move, **Shift** and arrows to resi
 - **Review Groups** can alert you when all selected results are delivered.
   Enable alerts in **Settings → Preferences → Notifications**.
   The original results stay in Inbox.
-- **Git & Pull Requests** uses your selected checkout.
-  Connect [GitHub](#github) separately for pull requests.
+- **Git** shows [pull requests from this session](#read-pull-requests-on-home).
+  To inspect local edits, choose the branch icon (**Show Git**), select a checkout and open **Changes**.
 - **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
 - **Calendar** needs Full Access from macOS to read events. Choose the calendars to show. Multplx doesn't edit them.
+
+### Read pull requests on Home
+
+Turn on **Git** in **Settings → Widgets**.
+Connect [GitHub](#github) and enable the repositories you want to check.
+The widget gathers pull requests created or linked in this session, including work by child agents.
+Each pull request appears once, even if several agents mention it.
+You can read these requests without selecting a checkout.
+
+Choose **Open**, **Merged** or **Closed** to filter the list.
+If a status is unavailable, the link stays under **Open** without increasing its count.
+Select a pull request to open a read-only view that fills most of the window.
+Start with **Summary**, read the discussion in **Timeline** or inspect a diff in **Files**.
+Open the pull request on GitHub for missing or shortened patches.
+Choose **Close pull request** or press Escape to return to the same filter and widget size.
+
+While the widget is active, Multplx refreshes open and recently changed pull requests about every 15 seconds for small lists.
+Older merged and closed requests refresh about every 90 seconds.
+Large lists and GitHub rate limits can slow updates.
 
 ### Use Stay Awake
 
