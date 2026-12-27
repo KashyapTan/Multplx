@@ -174,7 +174,7 @@ def preview_inputs(root, controls):
     flow = ("Proposed rollout\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Verify]\n```\n\n"
             f"Read the [Plan]({plan.as_uri()}) before deploying.")
     card = ("Ordinary sample\n\n```html\n<code>Example only</code>\n```\n\n"
-            "Current status\n\n```html-preview\n<h1>Ready to ship</h1>\n```\n\nEnd of report.")
+            "Current status\n\n```html-preview\n<h1>Ready for release</h1>\n```\n\nEnd of report.")
     (controls / "preview-artifact").write_text(links)
     (controls / "finish-leaf").touch(mode=0o600, exist_ok=False)
     (controls / "delegations").write_text(json.dumps({

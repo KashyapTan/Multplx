@@ -126,7 +126,7 @@ final class ChatUITests: WorkspaceUITestCase {
         try await waitForEvent("terminal", count: 3)
         for (name, source, before, after) in [
             ("Planner", "A[Build] --> B[Verify]", "Proposed rollout", "before deploying."),
-            ("Designer", "<h1>Ready to ship</h1>", "Current status", "End of report.")
+            ("Designer", "<h1>Ready for release</h1>", "Current status", "End of report.")
         ] {
             selectWorker(name, in: app)
             let toggle = button("inline-visualization-toggle", app)
