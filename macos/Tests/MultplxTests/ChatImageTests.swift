@@ -326,5 +326,6 @@ private actor ChatImagePeer: NativeHostTransport {
         #expect(snapshot.tasks.first?.artifacts == snapshot.artifacts)
         #expect(snapshot.artifacts.compactMap(\.chatImage).map(\.image) == [saved])
         #expect(ArtifactsWidgetRow.rows(snapshot).map(\.report.title) == ["Report"])
+        #expect(ArtifactsWidgetRow.images(snapshot).compactMap(\.chatImage).map(\.image) == [saved])
     }
 }
