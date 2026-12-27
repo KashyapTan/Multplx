@@ -300,6 +300,22 @@ fn native_consent_remains_mandatory() {
         }
         assert_eq!(events(&lab, event), [denial]);
         assert_eq!(lab.inputs(), ["controlled native consent"]);
+        if provider == "claude" {
+            // A native interactive card cannot be replaced by a yes/no prompt.
+            let done = reply(&mut host, "controlled native interaction");
+            tool(&done, "interaction", "failed");
+            assert!(messages(&done).iter().any(|row| {
+                row["role"] == "system"
+                    && row["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("Open Claude Code"))
+            }));
+            assert_eq!(events(&lab, event), ["deny", "deny"]);
+            assert_eq!(
+                lab.inputs(),
+                ["controlled native consent", "controlled native interaction"]
+            );
+        }
         host.quit();
         lab.no_children();
     }

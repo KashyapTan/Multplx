@@ -197,13 +197,16 @@ fn main() {
             for (id, blocks) in
                 library::images::results(text, |name, data| trace.record(name, data))
             {
-                native_result(&trace, id, Some(blocks), false);
+                native_result(&trace, id, Some(blocks));
             }
             if text == "controlled native consent" {
-                native_result(&trace, "consent", Some(vec![]), true);
+                native_result(&trace, "consent", Some(vec![]));
+            }
+            if text == "controlled native interaction" {
+                native_result(&trace, "interaction", Some(vec![]));
             }
             if text == "controlled lost tool" {
-                native_result(&trace, "lost-call", None, false);
+                native_result(&trace, "lost-call", None);
             }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
@@ -472,7 +475,7 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         .clone()
 }
 
-fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>, mandatory: bool) {
+fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>) {
     let name = "mcp__fixture-connector__lookup";
     let args = json!({"query":id});
     assistant(
@@ -481,14 +484,19 @@ fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>, mandatory:
         json!({"type":"tool_use","name":name,"id":id,"input":args}),
     );
     let mut request = json!({
-        "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args
+        "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args,
+        "mcp_server":{"name":"fixture-connector","source":"claude.ai"},
+        "display_name":"Lookup","decision_reason_type":"rule",
+        "decision_reason_rule_source":"flagSettings","server_policy_ask_only":false
     });
-    if mandatory {
+    if id == "consent" {
         request["decision_reason"] = json!("Independent provider check");
+    } else if id == "interaction" {
+        request["requires_user_interaction"] = json!(true);
     }
     let approved = control(trace, &format!("approve-{id}"), request);
     let denied = approved["behavior"] == "deny";
-    if mandatory {
+    if matches!(id, "consent" | "interaction") {
         assert!(denied);
     } else {
         assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
