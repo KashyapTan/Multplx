@@ -22,13 +22,31 @@ extension NativeAgent {
         state == "uncertain" && turnVerification == "awaiting_exit" && target.turnID?.isEmpty == false
     }
 
-    var offersRecovery: Bool {
-        // Older hosts enforce ownership in the recovery command itself.
-        guard state == "uncertain" else { return false }
-        if turnVerification == "exited_unconfirmed" {
-            return target.sessionID?.isEmpty == false && target.turnID?.isEmpty == false
+    enum RecoveryStatus { case exited, exitedBeforeAcknowledgement, needsCheck, unavailable }
+
+    // Only the host can establish whether the previous run ended. A failure
+    // description or an unfinished tool is never proof of exit.
+    var recoveryStatus: RecoveryStatus? {
+        guard state == "uncertain", !isSettling else { return nil }
+        let identified = !target.executionID.isEmpty && target.sessionID?.isEmpty == false
+        switch turnVerification {
+        case "exited_unconfirmed" where identified && target.turnID?.isEmpty == false:
+            return .exited
+        case "exited_before_ack" where identified && target.turnID == nil:
+            // Only this explicit host capability can identify a submitted
+            // run that ended before the provider returned a turn ID.
+            return .exitedBeforeAcknowledgement
+        case "owner_lost", nil:
+            // Older hosts check ownership and process absence in Reconcile.
+            return .needsCheck
+        default:
+            return .unavailable
         }
-        return turnVerification == "owner_lost" || turnVerification == nil
+    }
+
+    var offersRecovery: Bool {
+        guard !archived, !handoffPending, let recoveryStatus else { return false }
+        return recoveryStatus != .unavailable
     }
 
     var needsReconciliation: Bool {
@@ -61,6 +79,8 @@ extension NativeAgent {
         case "blocked": "Blocked"
         case "stopping": "Stopping"
         case "interrupted": "Interrupted"
+        case "uncertain" where recoveryStatus == .exited || recoveryStatus == .exitedBeforeAcknowledgement:
+            "Needs recovery"
         case "uncertain": "Needs verification"
         case "failed": "Failed"
         case "completed": "Task complete"

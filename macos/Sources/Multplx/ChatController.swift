@@ -294,8 +294,17 @@ struct ChatActionScope: Hashable {
         isReady && canDisplayRecovery(target)
     }
 
+    // A prior owner's permission is history. Never act on a conflicting
+    // projection that still carries a live request for this exact turn.
+    func hasPendingPermission(for target: NativeTarget) -> Bool {
+        snapshot?.questions.contains {
+            $0.target == target && $0.kind == "permission" && $0.status == "pending"
+        } == true
+    }
+
     func canDisplayRecovery(_ target: NativeTarget) -> Bool {
-        hasLiveSnapshot && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
+        hasLiveSnapshot && sending[target.conversationID] == nil &&
+            queueAgent(target)?.offersRecovery == true && !hasPendingPermission(for: target)
     }
 
     /// The host alone verifies that the previous execution is gone. This
@@ -794,9 +803,13 @@ struct ChatActionScope: Hashable {
             }
         } catch {
             let failure: Error
-            if let error = error as? NativeHostError,
+            if recovery, let error = error as? NativeHostError, error.code == "blocked" {
+                failure = ChatFailure.unavailable("The previous run may still be active. Check delivery before recovering.")
+            } else if let error = error as? NativeHostError,
                ["disconnected", "timeout", "invalid_frame", "uncertain", "unconfirmed", "storage", "conflict"].contains(error.code) {
-                failure = ChatFailure.uncertain("Delivery unconfirmed. " + error.message)
+                failure = ChatFailure.uncertain(recovery
+                    ? "Recovery is unconfirmed. Check delivery before continuing."
+                    : "Delivery unconfirmed. " + error.message)
             } else if submission && !(error is NativeHostError) && !(error is ChatFailure)
                         && !(error is ChatAttachmentError) {
                 failure = ChatFailure.uncertain("Delivery unconfirmed. Check this message before retrying.")

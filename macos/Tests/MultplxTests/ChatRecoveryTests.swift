@@ -54,7 +54,10 @@ import Testing
             let current = try #require(chat.main)
             #expect(current.needsReconciliation)
             #expect(current.portfolioLabel == "Needs verification")
-            #expect(current.verificationWarning?.contains("could not be verified") == true)
+            let warning = try #require(current.verificationWarning)
+            #expect(!warning.contains("Execution exit"))
+            #expect(warning.contains("Recovery will check") == (detail == "owner_lost" || detail == nil))
+            #expect(warning.contains("Check delivery") == (detail == "unverified" || detail == "unknown"))
             #expect(chat.canReconcile(current.target) == (detail == "owner_lost" || detail == nil))
             #expect(!chat.canManageQueue(current.target))
         }
@@ -65,7 +68,10 @@ import Testing
         interrupted.turnVerification = "exited_unconfirmed"
         let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([interrupted]))
         let agent = try #require(chat.main)
-        #expect(agent.verificationWarning?.contains("without confirming Stop") == true)
+        let warning = try #require(agent.verificationWarning)
+        #expect(agent.portfolioLabel == "Needs recovery")
+        #expect(warning.contains("without repeating the request"))
+        #expect(!warning.contains("Stop"))
         #expect(chat.canReconcile(agent.target))
         #expect(!chat.canSend(agent))
         #expect(!chat.canDisplayStop(agent.target))
@@ -229,6 +235,198 @@ import Testing
             #expect(chat.outcome(for: main)?.contains("unconfirmed") == true)
             #expect(await peer.writes.map(\.op) == ["reconcile"])
         }
+    }
+}
+
+private extension ChatPeer {
+    func publishRecoverySnapshot(_ next: NativeHostSnapshot) { snapshot = next }
+}
+
+extension ChatRecoveryTests {
+    private struct Controls: View {
+        @ObservedObject var chat: ChatController
+        var body: some View {
+            if let main = chat.main {
+                ChatSessionControls(controller: chat, agent: main, writable: true)
+            }
+        }
+    }
+
+    private func lostResult(beforeAcknowledgement: Bool = false) -> NativeAgent {
+        var agent = ChatFixture.agent(state: "uncertain", turn: beforeAcknowledgement ? nil : "turn")
+        agent.turnVerification = "unverified"
+        agent.reason = "The provider message exceeded the size limit."
+        agent.messages = [.init(id: "request", role: "user", text: "Update the sample.", status: "sent")]
+        if !beforeAcknowledgement {
+            agent.messages.append(.init(id: "exec:tool:1", role: "system", text: "Integration tool", status: "sent"))
+        }
+        return agent
+    }
+
+    private func recovered(_ prior: NativeAgent, manual: Bool, keepsAttempt: Bool = false) -> NativeAgent {
+        let successor = manual && !keepsAttempt
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
+            taskID: "main", attemptID: successor ? "next" : "a", generation: successor ? 4 : 3,
+            revision: 2, executionID: "recovered-1", sessionID: nil, turnID: nil)
+        var next = NativeAgent(target: target, name: prior.name, role: prior.role, provider: prior.provider,
+                               state: manual ? "interrupted" : "idle")
+        next.queue = prior.queue
+        next.paused = manual
+        next.messages = prior.messages.map {
+            NativeMessage(id: $0.id, role: $0.role, text: $0.text, status: "uncertain")
+        }
+        next.messages.append(.init(id: "recovery:" + target.executionID, role: "system",
+                                   text: "Review changes before repeating the request.", status: "uncertain"))
+        return next
+    }
+
+    @Test(arguments: [false, true])
+    func liveVerificationUnlocksOnlyTheReviewedRecovery(beforeAcknowledgement: Bool) async throws {
+        var prior = lostResult(beforeAcknowledgement: beforeAcknowledgement)
+        prior.paused = true
+        prior.queue = [.init(id: "queued@0", text: "Later", held: false, routed: false)]
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([prior]))
+        let drafts = chat.drafts.drafts(for: prior.target)
+        drafts.draft.text = "Keep this draft"
+        let view = HostedView(Controls(chat: chat).environment(\.accessibilityEnabled, true),
+                              width: 480, height: 140)
+        defer { view.close() }
+        view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        func control(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        try await view.wait(for: "delivery check") { control("chat-check-delivery")?.isEnabled == true }
+        #expect(control("chat-recover") == nil)
+        #expect(control("chat-resume") == nil)
+        let warning = try #require(chat.main?.verificationWarning)
+        #expect(warning.contains("Check delivery"))
+        #expect(!warning.contains("size limit"))
+        #expect(!warning.contains("verified exit"))
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(prior.target) }
+
+        prior.turnVerification = beforeAcknowledgement ? "exited_before_ack" : "exited_unconfirmed"
+        #expect(prior.homeReviewLabel.contains("1 message saved"))
+        #expect(prior.verificationWarning?.contains("without confirming receipt") == beforeAcknowledgement)
+        await peer.publishRecoverySnapshot(ChatFixture.projection([prior], cursor: 3))
+        try await view.pressWidget("Check delivery")
+        try await view.wait(for: "recover after refresh") { control("chat-recover")?.isEnabled == true }
+        #expect(control("chat-resume") == nil)
+        #expect(!chat.canSend(prior))
+        try await view.pressWidget("Recover Conversation…")
+        try await view.wait(for: "recovery review") { view.window.attachedSheet?.defaultButtonCell != nil }
+        let sheet = try #require(view.window.attachedSheet)
+        sheet.ignoresMouseEvents = true
+        sheet.alphaValue = 0
+        let confirm = try #require(sheet.defaultButtonCell)
+        try #require(confirm.title == "Verify and recover")
+        #expect(await peer.writes.isEmpty)
+        let next = recovered(prior, manual: true)
+        await peer.afterWrite(ChatFixture.projection([next], cursor: 4))
+        confirm.performClick(nil)
+        try await view.wait(for: "paused recovered queue") {
+            view.window.attachedSheet == nil && control("chat-resume")?.isEnabled == true
+        }
+        #expect(control("chat-recover") == nil)
+        #expect(chat.main?.queue == prior.queue)
+        #expect(chat.drafts.drafts(for: next.target).draft.text == "Keep this draft")
+        #expect(!chat.canSend(next))
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["reconcile"])
+        #expect(writes.first?.target == prior.target)
+        #expect(writes.first?.allow == nil && writes.first?.text == nil && writes.first?.questionID == nil)
+    }
+
+    @Test func automaticRecoveryShowsOneNoticeWithoutReplayingOrLosingTheDraft() async throws {
+        let prior = lostResult()
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([prior]))
+        let draft = chat.drafts.drafts(for: prior.target).draft
+        draft.text = "Follow up"
+        var next = recovered(prior, manual: false)
+        await peer.publishRecoverySnapshot(ChatFixture.projection([next], cursor: 3))
+        await chat.refresh()
+        #expect(chat.displayedAgent(for: prior.target) == next)
+        #expect(chat.drafts.drafts(for: next.target).draft === draft)
+        #expect(draft.text == "Follow up")
+        #expect(chat.canSend(next))
+        #expect(!chat.canReconcile(next.target) && !next.canResumeQueue)
+        #expect(next.verificationWarning == nil)
+        #expect(next.hasRecoveryNotice && next.homeReviewLabel == "Last result unknown · Review conversation")
+        let rows = chat.messages
+        #expect(rows.map(\.role) == [.user, .assistant, .recovery])
+        let previous = try #require(rows.first)
+        #expect(ChatReplay.unavailableReason(for: previous) != nil)
+        let tool = try #require(rows.first(where: { $0.activity != nil })?.activity?.entries.first)
+        #expect(tool.status == .unknown)
+        #expect(tool.title == "1. Integration tool · Outcome unknown")
+        #expect(tool.output?.contains("may have taken effect") == true)
+        #expect(await peer.writes.isEmpty)
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(prior.target) }
+        try await chat.send("Follow up", attachments: [])
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["send"])
+        #expect(writes.first?.target == next.target)
+        #expect(writes.first?.text == "Follow up")
+        next.messages.append(.init(id: "next", role: "user", text: "Follow up", status: "sent"))
+        #expect(!next.hasRecoveryNotice)
+    }
+
+    @Test func conflictingPermissionAndIncompleteExitNeverEnableRecovery() async throws {
+        var prior = lostResult()
+        prior.turnVerification = "exited_unconfirmed"
+        let pending = NativeQuestion(id: "permission", target: prior.target, kind: "permission",
+                                     text: "Allow this change?", status: "pending")
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([prior], questions: [pending]))
+        #expect(chat.questions(for: prior) == [pending])
+        #expect(!chat.canDisplayRecovery(prior.target))
+        await #expect(throws: NativeHostError.self) { try await chat.reconcile(prior.target) }
+        await #expect(throws: NativeHostError.self) { try await chat.decide(pending, allow: true) }
+        var missing = ChatFixture.agent(state: "uncertain", turn: nil)
+        missing.turnVerification = "exited_unconfirmed"
+        #expect(!missing.offersRecovery && missing.recoveryStatus == .unavailable)
+        for turn in ["turn", ""] {
+            var invalid = ChatFixture.agent(state: "uncertain", turn: turn)
+            invalid.turnVerification = "exited_before_ack"
+            #expect(!invalid.offersRecovery && invalid.recoveryStatus == .unavailable)
+        }
+        let missingSession = NativeAgent(target: recovered(prior, manual: false).target, name: prior.name,
+            role: prior.role, provider: prior.provider, state: "uncertain", turnVerification: "exited_before_ack")
+        #expect(!missingSession.offersRecovery)
+        prior.handoffPending = true
+        #expect(!prior.offersRecovery)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func manualIsolationPreservesAPausedRoutedReportOnTheSameAttempt() async throws {
+        var prior = lostResult()
+        prior.turnVerification = "exited_unconfirmed"
+        prior.paused = true
+        prior.queue = [.init(id: "report@1", text: "Worker update", held: false, routed: true)]
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([prior]))
+        let draft = chat.drafts.drafts(for: prior.target).draft
+        draft.text = "Review this update"
+        let next = recovered(prior, manual: true, keepsAttempt: true)
+        await peer.afterWrite(ChatFixture.projection([next], cursor: 3))
+        try await chat.reconcile(prior.target)
+        #expect(chat.displayedAgent(for: prior.target) == next)
+        #expect(chat.drafts.drafts(for: next.target).draft === draft)
+        #expect(draft.text == "Review this update")
+        #expect(chat.main?.queue == prior.queue)
+        #expect(next.canResumeQueue && !chat.canSend(next))
+        #expect(await peer.writes.map(\.op) == ["reconcile"])
+    }
+
+    @Test func uncertainToolRowsRemainGroupedAndDoNotRepeatRawOutput() throws {
+        var agent = recovered(lostResult(), manual: false)
+        agent.messages.insert(contentsOf: [
+            .init(id: "exec:tool:2", role: "system", text: "Tool ended", status: "uncertain"),
+            .init(id: "exec:tool:3", role: "system", text: "Private tool argument", status: "uncertain")
+        ], at: 2)
+        let rows = ChatTranscript.rows(for: agent)
+        #expect(rows.map(\.role) == [.user, .assistant, .recovery])
+        let entries = try #require(rows.first { $0.activity != nil }?.activity?.entries)
+        #expect(entries.count == 3)
+        #expect(entries.allSatisfy { $0.status == .unknown && $0.title.hasSuffix("Outcome unknown") })
+        #expect(entries.allSatisfy { !$0.title.contains("Private") && $0.output?.contains("Private") == false })
     }
 }
 

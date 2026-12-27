@@ -505,7 +505,7 @@ extension WorkspaceUITestCase {
     func requireUnconfirmedTurn(in app: XCUIApplication, timeout: TimeInterval = 10) throws {
         let recover = app.buttons["chat-recover"]
         try requireSetup(recover.existsOrWait(timeout: timeout), "Missing conversation recovery")
-        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover conversation…"))
+        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover Conversation…"))
         XCTAssertTrue(button("chat-check-delivery", app).isEnabled)
         XCTAssertFalse(app.buttons["chat-resume"].exists)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)

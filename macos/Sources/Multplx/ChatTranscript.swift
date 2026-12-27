@@ -98,7 +98,8 @@ enum ChatTranscript {
                 work = nil
                 rows.append(ChatMessage(id: message.id, role: .handoff, text: text, timestamp: message.recordedDate,
                                         status: message.status))
-            case "system" where message.isCommandDenial || ["uncertain", "held"].contains(message.status):
+            case "system" where message.isCommandDenial || message.status == "held" ||
+                (message.status == "uncertain" && !message.id.contains(":tool:")):
                 // Keep recovery notices visible by default, separate from
                 // normal tool activity and never as a replayable user row.
                 if let work { rows.append(work.row) }
@@ -182,7 +183,7 @@ extension NativeMessage {
         if let recordedDate {
             details.append("Recorded \(recordedDate.formatted(date: .abbreviated, time: .standard))")
         }
-        if text == "Tool ended" {
+        if text == "Tool ended" && status != "uncertain" {
             // Older hosts marked every ended tool completed, even after an error.
             title += " · Ended"
             details.append("The tool type and outcome weren’t recorded.")
@@ -213,6 +214,9 @@ extension NativeMessage {
             case "sent":
                 title += " · Started"
                 details.append("No final outcome has been recorded.")
+            case "uncertain":
+                title += " · Outcome unknown"
+                details.append("The action may have taken effect. Review any changes before repeating it.")
             default:
                 details.append("No outcome was recorded for this tool.")
             }

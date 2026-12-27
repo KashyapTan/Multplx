@@ -3,9 +3,21 @@ import SwiftUI
 extension NativeAgent {
     var hasPausedMessages: Bool { paused && !queue.isEmpty }
 
+    // Home omits system notices from its compact transcript. Link to the
+    // latest recovery only until another message or execution supersedes it.
+    var hasRecoveryNotice: Bool {
+        guard state == "idle", !paused, target.turnID == nil, target.sessionID == nil,
+              let last = messages.last, last.role == "system", last.status == "uncertain" else { return false }
+        return last.id == "recovery:" + target.executionID
+    }
+
     var homeReviewLabel: String {
-        guard hasPausedMessages else { return portfolioLabel + " · Review conversation" }
+        if hasRecoveryNotice { return "Last result unknown · Review conversation" }
         let count = queue.count == 1 ? "1 message saved" : "\(queue.count) messages saved"
+        if offersRecovery {
+            return (hasPausedMessages ? count + " · " : "") + "Review and recover conversation…"
+        }
+        guard hasPausedMessages else { return portfolioLabel + " · Review conversation" }
         return portfolioLabel + " · " + count + " · Review queue"
     }
 }
@@ -104,7 +116,7 @@ struct OrbitHomeChat: View {
                     UsageDenialNotice(expiry: expiry, providerID: main.provider, connections: workspace.providerConnections,
                                       refresh: controller.refresh)
                 }
-                if !writable || main.needsReconciliation || main.paused ||
+                if !writable || main.needsReconciliation || main.paused || main.hasRecoveryNotice ||
                     (main.state == "stopping" && !main.continuingCursorConversation) {
                     Button {
                         if writable { controller.prepareQueueReview(main) }
