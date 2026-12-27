@@ -89,9 +89,9 @@ actor ChangesPeer: NativeHostTransport {
         let links = GitWidgetMentions.links(agent: agent, evidence: evidence, site: try GitHubSite("github.com"))
         #expect(links.map(\.number) == [4,7])
         let server = try GitHubSite("code.example.test")
-        #expect(!GitPullRequestScope.isGitHub(server, connected: nil))
-        #expect(GitPullRequestScope.isGitHub(server, connected: server))
-        #expect(GitPullRequestScope.isGitHub(try GitHubSite("other.ghe.com"), connected: nil))
+        #expect(!GitPullRequestScope.isGitHub(server, confirmed: []))
+        #expect(GitPullRequestScope.isGitHub(server, confirmed: [server, try GitHubSite("github.com")]))
+        #expect(GitPullRequestScope.isGitHub(try GitHubSite("other.ghe.com"), confirmed: []))
     }
 
     @Test func patchLayoutBoundsGeneratedLinesAndLongRows() {

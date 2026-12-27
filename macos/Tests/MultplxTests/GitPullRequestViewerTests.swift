@@ -83,8 +83,10 @@ struct GitPullRequestViewerTests {
         let text = "[Local file](file:///sample) ![tracker](https://example.test/icon.png)"
         let details = GitHubPullDetails(summary: summary, snapshot: snapshot, body: text,
                                         files: [file, image], comments: [comment])
+        let source = ReadingSource()
+        source.details = details
         let content = WidgetContext.Inspector(style: .reader) { close in
-            AnyView(GitPullRequestViewer(row: row, details: details, canRead: true, settings: {}, refresh: {},
+            AnyView(GitPullRequestViewer(row: row, details: source.details, canRead: true, settings: {}, refresh: {},
                                          openExternal: { Issue.record("Unexpected external action") }, close: close))
         }
         let inspector = WidgetInspector(kind: .gitPullRequests, detail: content)
@@ -113,7 +115,17 @@ struct GitPullRequestViewerTests {
         }
         #expect(view.displayedText("+new") == nil)
         #expect(view.displayedText("From old.png") != nil)
+        source.details = nil
+        try await view.wait(for: "refresh pending") { view.displayedText("From old.png") == nil }
+        source.details = details
+        try await view.wait(for: "same-head refresh preserves the selected image") {
+            view.displayedText("No patch available. Open on GitHub for the full change.") != nil
+        }
         try await view.pressWidget("Summary")
         try await view.wait(for: "back to summary") { view.displayedText(text) != nil }
     }
+}
+
+@MainActor @Observable private final class ReadingSource {
+    var details: GitHubPullDetails?
 }

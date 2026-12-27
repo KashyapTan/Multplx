@@ -510,23 +510,34 @@ struct CompanionGitHubCards: View {
 
     private var links: [Item] {
         guard let agent, let snapshot = workspace.host.snapshot else { return [] }
-        let connected = workspace.github.connection?.account.registration.site
-        let site = connected ?? (try? GitHubSite("github.com"))
+        let site = try? GitHubSite("github.com")
         let session = summary || agent.target.taskID == "main"
-        // Main and Settings share the widget's graph, including overflow pages.
-        // A single chat still shows its own mentions when a second agent also
-        // referred to that PR. Legacy hosts only have the loaded conversation.
-        if session && (snapshot.sessionPullRequestRevision != nil || !snapshot.sessionPullRequests.isEmpty) {
-            guard let scope = GitPullRequestScope(workspace) else { return [] }
+        // An explicit empty index is authoritative. The individual chat can
+        // also show a link most recently cited by another member, but only if
+        // the host recognized that same reference in this session.
+        if snapshot.sessionPullRequestRevision != nil || !snapshot.sessionPullRequests.isEmpty {
+            guard let scope = GitPullRequestScope(workspace),
+                  snapshot.agents.contains(where: { $0.target == agent.target }) else { return [] }
+            let links = scope.references(in: workspace)
+            if !session {
+                guard !links.isEmpty else { return [] }
+                let mentioned = Set(GitWidgetMentions.links(agent: agent, evidence: snapshot.evidence, site: site))
+                return links.compactMap { ref in
+                    guard ref.conversationID == agent.id || mentioned.contains(ref.pull) else { return nil }
+                    return Item(id: ref.pull, target: agent.target)
+                }
+            }
             let targets = Dictionary(uniqueKeysWithValues: snapshot.agents.map { ($0.id, $0.target) })
-            return scope.references(in: workspace).compactMap { ref in
+            return links.compactMap { ref in
                 targets[ref.conversationID].map { Item(id: ref.pull, target: $0) }
             }
         }
+        // Legacy hosts only expose the loaded conversation.
+        let confirmed = GitPullRequestScope.confirmedSites(workspace.github)
         var seen = Set<GitHubPull>()
         return (session ? [agent] + snapshot.agents.filter { $0.id != agent.id } : [agent]).flatMap { chat in
             GitWidgetMentions.links(agent: chat, evidence: snapshot.evidence, site: site).compactMap { pull in
-                guard GitPullRequestScope.isGitHub(pull.site, connected: connected),
+                guard GitPullRequestScope.isGitHub(pull.site, confirmed: confirmed),
                       seen.insert(pull).inserted else { return nil }
                 return Item(id: pull, target: chat.target)
             }

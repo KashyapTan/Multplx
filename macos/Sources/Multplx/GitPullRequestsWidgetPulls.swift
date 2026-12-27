@@ -14,19 +14,28 @@ struct GitPullRequestScope: Hashable {
         session = root.id
     }
 
-    static func isGitHub(_ site: GitHubSite, connected: GitHubSite?) -> Bool {
-        site.kind != .server || site == connected
+    /// A detected CLI login alone does not establish that an arbitrary
+    /// Enterprise host is GitHub. Keep links to confirmed inactive hosts
+    /// discoverable while the reader still requires the matching account.
+    @MainActor static func confirmedSites(_ reader: CompanionGitHubReader) -> Set<GitHubSite> {
+        var sites = Set(reader.accounts.compactMap { reader.connectedAccount(for: $0)?.account.registration.site })
+        if let active = reader.connection { sites.insert(active.account.registration.site) }
+        return sites
+    }
+
+    static func isGitHub(_ site: GitHubSite, confirmed: Set<GitHubSite>) -> Bool {
+        site.kind != .server || confirmed.contains(site)
     }
 
     @MainActor func references(in workspace: Workspace) -> [SessionPullRequest] {
         guard self == Self(workspace) else { return [] }
-        let site = workspace.github.connection?.account.registration.site
-        return workspace.host.sessionPullRequests.filter { Self.isGitHub($0.pull.site, connected: site) }
+        let sites = Self.confirmedSites(workspace.github)
+        return workspace.host.sessionPullRequests.filter { Self.isGitHub($0.pull.site, confirmed: sites) }
     }
 
     @MainActor func contains(_ pull: GitHubPull, in workspace: Workspace) -> Bool {
         self == Self(workspace)
-            && Self.isGitHub(pull.site, connected: workspace.github.connection?.account.registration.site)
+            && Self.isGitHub(pull.site, confirmed: Self.confirmedSites(workspace.github))
             && workspace.host.sessionPullRequests.contains { $0.pull == pull }
     }
 }
@@ -43,7 +52,7 @@ extension GitPullRequestRow {
         } else {
             issue = "Connect \(pull.site.host) in GitHub settings to read this pull request."
         }
-        return Self(id: pull, agent: agent, summary: summary, stale: summary != nil && reader.stale.contains(pull),
+        return Self(id: pull, agent: agent, summary: summary, stale: summary != nil && issue != nil,
                     issue: issue, loading: allowed && reader.sessionLoading(pull))
     }
 }
@@ -52,6 +61,7 @@ extension GitPullRequestRow {
     let context: WidgetContext
     let showGit: () -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
     private var workspace: Workspace { context.workspace }
 
     var body: some View {
@@ -74,7 +84,7 @@ extension GitPullRequestRow {
         let pulls = references.map(\.pull)
         let names = Dictionary(uniqueKeysWithValues: (workspace.host.snapshot?.agents ?? []).map { ($0.id, $0.name) })
         let rows = references.map { GitPullRequestRow.read($0.pull, agent: names[$0.conversationID], using: reader) }
-        let active = !workspace.demo && phase == .active && workspace.sheet == nil
+        let active = enabled && !workspace.demo && phase == .active && workspace.sheet == nil
         let key = reader.liveKey(sessionID: scope.session, pulls: pulls, active: active)
         return GitPullRequestList(rows: rows, partial: workspace.host.sessionPullRequestsTruncated, size: context.size,
                                   canRefresh: !workspace.demo && pulls.contains(where: reader.canRead),

@@ -2,6 +2,15 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+private struct DisplayChatLinks: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack {
+            configuration.label
+            configuration.content
+        }
+    }
+}
+
 @MainActor @Suite(.serialized)
 struct GitWidgetDetailTests {
     @Test func openChangesShowsOnlyTextPatchesAndReturnsToTheFullList() async throws {
@@ -137,9 +146,12 @@ struct GitWidgetDetailTests {
         let context = WidgetContext(workspace: workspace, snapshot: try AgentFixture.portfolio(),
                                     size: CGSize(width: 270, height: 174), collapsed: false, stale: false,
                                     present: { presented = $0 })
-        let widget = HostedView(GitPullRequestsWidget(context: context).textSelection(.enabled)
-            .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active),
-            width: context.size.width, height: context.size.height)
+        func content(covered: Bool) -> some View {
+            GitPullRequestsWidget(context: context).textSelection(.enabled)
+                .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active)
+                .disabled(covered)
+        }
+        let widget = HostedView(content(covered: true), width: context.size.width, height: context.size.height)
         defer { widget.close() }
         let label = "View " + fixture.pull.label
         try await widget.wait(for: "unverified reference from a grandchild") {
@@ -153,6 +165,11 @@ struct GitWidgetDetailTests {
         fixture.reader.confirm(discoverAccess: true)
         await fixture.reader.operation?.value
         try #require(fixture.reader.canRead(fixture.pull))
+        try await widget.wait(for: "covered widget recognizes approved access") {
+            widget.widgetElements().contains { $0.id == "widget-pr-refresh" && !$0.isEnabled }
+        }
+        #expect(await fixture.peer.requests.allSatisfy { $0.url?.path != "/repos/org/demo/pulls/8" })
+        widget.host.rootView = content(covered: false)
         try await widget.wait(for: "automatically read draft") {
             widget.widgetElements().contains { $0.label == label && $0.value.contains("Draft") }
         }
@@ -200,6 +217,36 @@ struct GitWidgetDetailTests {
         #expect(!widget.widgetElements().contains { $0.label == label })
         try await view.pressWidget("Close pull request")
         try await view.wait(for: "closed viewer") { closed }
+    }
+
+    @Test(arguments: [false, true])
+    func indexedChatsRetainRepeatedLinksAndNeverRescanRejectedOnes(includeKnown: Bool) async throws {
+        let main = ChatFixture.agent()
+        var worker = ChatFixture.agent("worker")
+        worker.messages = [.init(id: "1", role: "assistant", text: "org/demo#8", status: "completed"),
+                           .init(id: "2", role: "system", text: "org/demo#7", status: "completed")]
+        var snapshot = ChatFixture.projection([main, worker])
+        snapshot.workspaceSessionID = main.id
+        snapshot.workspaceSessions = [.init(id: main.id, title: "First", updatedAtMs: 1, activeCount: 0, pendingCount: 0)]
+        let known = try #require(GitHubPull("https://github.com/org/demo/pull/8"))
+        snapshot.sessionPullRequests = includeKnown ? [.init(pull: known, conversationID: main.id)] : []
+        snapshot.sessionPullRequestCount = snapshot.sessionPullRequests.count
+        snapshot.sessionPullRequestRevision = "index"
+        let host = NativeHostStore(home: AgentFixture.home, transport: ChatPeer(snapshot))
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host)
+        try #require(GitPullRequestScope(workspace) != nil)
+        for agent in [main, worker] {
+            let view = HostedView(VStack {
+                Text("Chat")
+                CompanionGitHubCards(workspace: workspace, agent: agent)
+            }.disclosureGroupStyle(DisplayChatLinks()).textSelection(.enabled))
+            defer { view.close() }
+            try await view.wait(for: "chat mounted") { view.displayedText("Chat") != nil }
+            #expect((view.displayedText("Pull requests (1)") != nil) == includeKnown)
+            #expect((view.displayedText(known.label) != nil) == includeKnown)
+            #expect(view.displayedText("github.com/org/demo#7") == nil)
+        }
     }
 
     @Test func manualRepositoryDiscoveryCannotPopulateAnUnrelatedSession() async throws {

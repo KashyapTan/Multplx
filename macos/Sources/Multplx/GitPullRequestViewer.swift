@@ -38,7 +38,9 @@ struct GitPullRequestViewer: View {
         }
         .font(.astra(.body))
         .foregroundStyle(AstraStyle.text, AstraStyle.muted)
-        .onChange(of: details?.summary.sha) { _, _ in file = nil; search = "" }
+        // A metadata refresh can temporarily discard the heavyweight details
+        // while a reader is viewing a patch on the same commit.
+        .onChange(of: row.summary?.sha) { _, _ in file = nil; search = "" }
     }
 
     private func content(wide: Bool) -> some View {
