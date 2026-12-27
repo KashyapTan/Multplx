@@ -1137,9 +1137,12 @@ pub struct Preferences {
 #[serde(rename_all = "snake_case")]
 pub enum TurnVerification {
     AwaitingExit,
-    /// A matching local exit was recorded after an interrupt. The outcome
+    /// A matching local exit followed an interrupt or failure. The outcome
     /// remains unknown. The host still has to prove absence on confirmation.
     ExitedUnconfirmed,
+    /// The provider exited after submission but before acknowledging a turn.
+    /// Only explicit reconciliation can retire this local reservation.
+    ExitedBeforeAck,
     Unverified,
     OwnerLost,
 }

@@ -58,6 +58,8 @@ pub(super) struct Dispatch {
     pub(super) terminal: Option<Outcome>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) quota_failure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delivery_failure: Option<recovery::DeliveryFailure>,
     pub(super) failure: Option<String>,
     // Direct results accepted in this execution can supply explicit images.
     // Only an uninterrupted main execution may retire its result notices.
@@ -213,6 +215,19 @@ impl Chat {
         }
         let _ = self.observe(TurnEvent::Uncertain { reason });
     }
+
+    fn provider_failed(&mut self, error: crate::providers::Error) -> Result<(), String> {
+        let started = self.agent.target.turn_id.is_some();
+        let dispatch = self.record()?;
+        if dispatch.failure.is_none() {
+            dispatch.delivery_failure = recovery::DeliveryFailure::from_error(error, started);
+        }
+        dispatch.quota_failure = error == crate::providers::Error::Quota
+            && (dispatch.failure.is_none() || dispatch.quota_failure);
+        self.uncertain(error.to_string());
+        Ok(())
+    }
+
     fn final_answer(&mut self, item: &str, text: String) {
         if !text.trim().is_empty()
             && let Some(run) = &mut self.execution
@@ -525,6 +540,13 @@ impl State {
                 chat.queue.retire_notices(&notices, &chat.routed);
             }
         } else {
+            if failed.is_empty() && state.terminal.is_none() {
+                chat.record()?.delivery_failure = Some(if target.turn_id.is_some() {
+                    recovery::DeliveryFailure::Connection
+                } else {
+                    recovery::DeliveryFailure::BeforeAck
+                });
+            }
             chat.uncertain(if failed.is_empty() {
                 "No verified end of the turn and all its tool work.".into()
             } else {
@@ -899,6 +921,9 @@ impl Host {
             checkout.as_ref(),
         )?;
         instructions.push_str(&dependencies);
+        if target.session_id.is_none() && chat.recovered_submission() {
+            instructions.push_str("\nA previous turn in this conversation has an unknown outcome. Earlier actions may already have taken effect. Review current work before acting. Never repeat a request or tool action solely because its result is missing.");
+        }
         state.append_routed_guidance(chat, &mut instructions);
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::checkout_guidance(
@@ -1071,15 +1096,17 @@ impl Host {
                     state.finish(&target, None)?;
                     remove = true;
                 } else if chat.record()?.submitted {
-                    let dispatch = chat.record()?;
-                    dispatch.quota_failure = error == crate::providers::Error::Quota
-                        && (dispatch.failure.is_none() || dispatch.quota_failure);
-                    chat.uncertain(error.to_string());
+                    chat.provider_failed(error)?;
                 } else {
                     chat.record()?.failure = Some(error.to_string());
                 }
             }
             Observation::Exited(exit) => {
+                if run.provider != state.chats[cid].agent.provider {
+                    return Err("The provider changed before its exit was confirmed."
+                        .to_owned()
+                        .into());
+                }
                 state.finish(&target, Some(exit))?;
                 remove = true;
             }
@@ -1140,7 +1167,7 @@ impl Host {
                             .then(|| "The installed CLI changed. Verify the installation before resuming.".into()))
                         .or_else(|| state.thread_in_other_session(&target, &run.provider, &session)
                             .then(|| if chat.needs_fresh_thread() {
-                                "The CLI returned an existing thread. Check the provider before resuming the handoff.".into()
+                                "The provider returned an existing session. Check the connection before resuming.".into()
                             } else {
                                 "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()
                             }))
@@ -1506,6 +1533,10 @@ impl Host {
                         chat.note_session_failure(&e);
                     }
                     let dispatch = chat.record()?;
+                    if dispatch.failure.is_none() && dispatch.servers.permits_chat() {
+                        dispatch.delivery_failure =
+                            recovery::DeliveryFailure::from_error(e, target.turn_id.is_some());
+                    }
                     dispatch.quota_failure = e == crate::providers::Error::Quota
                         && dispatch.servers.permits_chat()
                         && (dispatch.failure.is_none() || dispatch.quota_failure);
@@ -1543,6 +1574,7 @@ impl Host {
         if remove {
             self.runs.remove(id);
             self.finish_handoff(&target)?;
+            self.recover_failed_exit(&target, true)?;
             self.schedule = true;
         } else {
             self.runs.get_mut(id).unwrap().target = current.clone();
@@ -1635,6 +1667,7 @@ impl Host {
         if let Some(last) = pending {
             self.update(last)?;
         }
+        self.recheck_failed_exits()?;
         self.timers()?;
         // A hint can arrive in its own frame, between usage and the next
         // delta. Advance the snapshot cursor only if no other event did.
@@ -2363,3 +2396,6 @@ mod capacity_tests;
 
 #[cfg(test)]
 mod compact_tests;
+
+#[cfg(test)]
+mod exit_tests;

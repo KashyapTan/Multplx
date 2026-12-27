@@ -553,6 +553,7 @@ struct Host {
     registry: Arc<Registry>,
     runtime: crate::upgrade::Runtime,
     runs: BTreeMap<String, Run>,
+    pending_exit_checks: std::collections::VecDeque<(Instant, Target)>,
     bridge: bridge::Pending,
     inbox: mpsc::Receiver<Update>,
     updates: mpsc::SyncSender<Update>,
@@ -656,6 +657,7 @@ impl Host {
             updates,
             inbox,
             runs: BTreeMap::new(),
+            pending_exit_checks: Default::default(),
             bridge: bridge::Pending::default(),
             last_tick: Instant::now(),
             schedule: false,
@@ -704,10 +706,15 @@ impl Host {
                     chat.project_verification(&mut agent, run.map(|r| &r.target));
                     if run.is_none()
                         && agent.turn_verification == Some(TurnVerification::Unverified)
-                        && self.recovery_path(state, &agent.target).ok()
-                            == Some(queue::Isolation::ExitedInterrupt)
+                        && let Ok(path) = self.recovery_path(state, &agent.target)
                     {
-                        agent.turn_verification = Some(TurnVerification::ExitedUnconfirmed);
+                        agent.turn_verification = Some(match path {
+                            queue::Isolation::PreviousOwner => TurnVerification::OwnerLost,
+                            queue::Isolation::ExitedBeforeAck => TurnVerification::ExitedBeforeAck,
+                            queue::Isolation::ExitedInterrupt | queue::Isolation::ExitedFailure => {
+                                TurnVerification::ExitedUnconfirmed
+                            }
+                        });
                     }
                 }
                 chat.project_submission(&mut agent);

@@ -1,11 +1,39 @@
-//! User-directed isolation after owner loss or verified local exit following
-//! an interrupt. Never resubmit an uncertain input or transfer an approval.
+//! Isolate a lost owner or a verified local exit with an unknown outcome.
+//! Never resubmit an uncertain input or transfer an approval.
 use super::*;
+use crate::providers::Error;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+/// Durable classification from the provider boundary. Display text is never
+/// authority to unlock an execution, including on pre-classification saves.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DeliveryFailure {
+    Oversize,
+    Connection,
+    BeforeAck,
+}
+
+impl DeliveryFailure {
+    pub(super) fn from_error(error: Error, started: bool) -> Option<Self> {
+        let kind = match error {
+            Error::Oversize => Self::Oversize,
+            Error::Transport
+            | Error::Protocol
+            | Error::Timeout
+            | Error::Uncertain
+            | Error::Outage => Self::Connection,
+            _ => return None,
+        };
+        Some(if started { kind } else { Self::BeforeAck })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Orphan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<(String, Target)>,
     dispatch: provider::Dispatch,
     active: queue::ActiveTurn,
     pub(super) permissions: Vec<Question>,
@@ -15,6 +43,10 @@ pub(super) struct Orphan {
 }
 
 impl Chat {
+    pub(super) fn recovered_submission(&self) -> bool {
+        self.recovery.iter().any(|r| r.dispatch.submitted)
+    }
+
     // Ended and Exited are separate observations. Only a matching live run
     // with an uncontested terminal can be waiting normally for its exit proof.
     // Keep the queue and its write fence unchanged, including across restart.
@@ -24,9 +56,6 @@ impl Chat {
             return;
         };
         if dispatch.lost.is_some() {
-            if live.is_none() {
-                agent.turn_verification = Some(TurnVerification::OwnerLost);
-            }
             return;
         }
         if live == Some(&agent.target)
@@ -50,10 +79,22 @@ impl Chat {
     // An older pending input or an unfinished tool row must not be swept into
     // the history of the interrupted turn.
     pub(super) fn isolated_input(&self, ticket: &queue::ActiveTurn) -> bool {
+        self.isolated_rows(ticket, &BTreeSet::new())
+    }
+
+    /// Match each open tool once, on the exact submitted execution. A bare
+    /// tool ID, a previous turn's row or a finished row is insufficient.
+    fn isolated_rows(&self, ticket: &queue::ActiveTurn, tools: &BTreeSet<String>) -> bool {
         let mut input = false;
         let prefix = format!("{}:", self.agent.target.execution_id);
+        let tool_prefix = format!("{prefix}tool:");
+        let mut unmatched: BTreeSet<_> = tools.iter().map(String::as_str).collect();
         for row in &self.agent.messages {
-            if row.status == "pending" || self.unresolved_history(row) {
+            if matches!(
+                row.status.as_str(),
+                "pending" | "steer_pending" | "steer_submitted"
+            ) || self.unresolved_history(row)
+            {
                 return false;
             }
             if row.status != "sent" {
@@ -61,14 +102,60 @@ impl Chat {
             }
             if !input
                 && row.id == ticket.message.id
-                && matches!(row.role.as_str(), "user" | "system")
+                && row.text == ticket.message.text
+                && row.attachments == ticket.message.attachments
+                && row.role
+                    == if self.routed.contains(&row.id) {
+                        "system"
+                    } else {
+                        "user"
+                    }
             {
                 input = true;
+            } else if input
+                && row.role == "system"
+                && let Some(id) = row.id.strip_prefix(&tool_prefix)
+                && !id.trim().is_empty()
+                && unmatched.remove(id)
+            {
+                continue;
             } else if !input || row.role != "assistant" || !row.id.starts_with(&prefix) {
                 return false;
             }
         }
-        input
+        input && unmatched.is_empty()
+    }
+
+    fn matching_exit(&self, dispatch: &provider::Dispatch) -> bool {
+        self.exits
+            .get(&self.agent.target.execution_id)
+            .is_some_and(|exit| {
+                Some(&exit.process) == dispatch.proof.as_ref()
+                    && exit.output_closed
+                    && matches!(
+                        (exit.code, exit.signal),
+                        (Some(0..=255), None) | (None, Some(1..))
+                    )
+            })
+    }
+
+    /// Before Started, the only execution history is the exact input logged
+    /// before writing to the provider. Missing turn IDs alone prove nothing.
+    fn awaiting_start(&self, ticket: &queue::ActiveTurn) -> bool {
+        let id = &ticket.message.id;
+        let prefix = format!("{}:", self.agent.target.execution_id);
+        ticket.unacknowledged_exit()
+            && self.queue.routed(id) == Some(self.routed.contains(id))
+            && self
+                .agent
+                .messages
+                .last()
+                .is_some_and(|m| m.id == *id && m.status == "sent")
+            && !self
+                .agent
+                .messages
+                .iter()
+                .any(|m| m.id.starts_with(&prefix))
     }
 
     // Previously isolated turns stay visible as uncertain history. They do
@@ -140,6 +227,23 @@ impl Host {
                 "The turn reservation changed.".into(),
             ));
         }
+        // An owner change cannot make contradictory evidence trustworthy.
+        // A genuine crash can leave no exit receipt at all. In that case the
+        // explicit previous-owner path still verifies both process groups.
+        if (chat.exits.contains_key(&target.execution_id) && !chat.matching_exit(dispatch))
+            || (dispatch.proof.is_some() == dispatch.prelaunch)
+            || (dispatch.prelaunch && dispatch.submitted)
+            || (!dispatch.tools.is_empty()
+                && (target.turn_id.as_ref().is_none_or(String::is_empty)
+                    || target.session_id.as_ref().is_none_or(String::is_empty)
+                    || !chat.isolated_rows(ticket, &dispatch.tools)))
+        {
+            return Err(Fault(
+                "uncertain",
+                "The previous session's records don't match. Check its activity before continuing."
+                    .into(),
+            ));
+        }
         if let Some(lost) = dispatch.lost.as_ref() {
             let mut original = target.clone();
             original.epoch = lost.epoch;
@@ -163,15 +267,21 @@ impl Host {
         // The same owner needs a closed, matching exit receipt in addition
         // to process absence. A timeout or a vanished callback is insufficient.
         let parent = state.tree.parent(target)?;
+        let before_ack = matches!(dispatch.delivery_failure, Some(DeliveryFailure::BeforeAck));
+        let interrupted = ticket.interrupted_without_outcome();
+        // Earlier hosts retained the unfinished tool set and its transcript
+        // but did not classify the transport failure. Match both below.
+        let failed = ticket.failed_without_outcome()
+            && (dispatch.delivery_failure.is_some() || !dispatch.tools.is_empty());
         if lease.home.parent.as_deref() != target.lease_parent(parent)
             || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
-            || !ticket.interrupted_without_outcome()
             || !dispatch.submitted
             || dispatch.prelaunch
+            || dispatch.compact
             || dispatch.failure.is_none()
             || dispatch.terminal.is_some()
             || dispatch.completion.is_some()
-            || !dispatch.tools.is_empty()
+            || chat.pending_handoff.is_some()
             || !chat.permissions.is_empty()
             || chat.queue.pending_route(&chat.routed)
             || self.bridge_pending(target)
@@ -180,16 +290,13 @@ impl Host {
             || !state.tree.can_isolate_interrupt(target)
             || state.pending_reviews().any(|r| r.involves(cid))
             || target.session_id.as_ref().is_none_or(String::is_empty)
-            || target.turn_id.as_ref().is_none_or(String::is_empty)
-            || !chat.exits.get(&target.execution_id).is_some_and(|exit| {
-                Some(&exit.process) == dispatch.proof.as_ref()
-                    && exit.output_closed
-                    && matches!(
-                        (exit.code, exit.signal),
-                        (Some(0..=255), None) | (None, Some(1..))
-                    )
-            })
-            || !chat.isolated_input(ticket)
+            || if before_ack {
+                !dispatch.tools.is_empty() || !chat.awaiting_start(ticket)
+            } else {
+                !(interrupted || failed) || target.turn_id.as_ref().is_none_or(String::is_empty)
+            }
+            || !chat.exits.contains_key(&target.execution_id)
+            || (dispatch.tools.is_empty() && !chat.isolated_input(ticket))
         {
             return Err(Fault(
                 "blocked",
@@ -197,7 +304,95 @@ impl Host {
                     .into(),
             ));
         }
-        Ok(queue::Isolation::ExitedInterrupt)
+        Ok(if before_ack {
+            queue::Isolation::ExitedBeforeAck
+        } else if interrupted {
+            queue::Isolation::ExitedInterrupt
+        } else {
+            queue::Isolation::ExitedFailure
+        })
+    }
+
+    /// Called only after the exit commit and removal of the private callback.
+    /// Keep the assignment (and its drafts), but retire the failed execution
+    /// and provider thread. Only a separate, new input can start another turn.
+    pub(super) fn recover_failed_exit(
+        &mut self,
+        target: &Target,
+        retry: bool,
+    ) -> Result<(), Fault> {
+        let state = self.store.state();
+        let Some(chat) = state.chats.get(&target.conversation_id) else {
+            return Ok(());
+        };
+        if chat.execution.as_ref().is_none_or(|dispatch| {
+            dispatch.delivery_failure.is_none()
+                || dispatch.quota_failure
+                || !dispatch.servers.permits_chat()
+        }) || chat.queue.paused()
+            || chat.queue.has_pending()
+            || chat.continued_handoff()
+            || !matches!(
+                self.recovery_path(state, target),
+                Ok(queue::Isolation::ExitedFailure)
+            )
+            || state.tree.state(target)? != "idle"
+        {
+            return Ok(());
+        }
+        self.store.verify()?;
+        if chat.exits[&target.execution_id]
+            .process
+            .verify_absent()
+            .is_err()
+        {
+            // The guard can be awaiting its final wait() when it publishes
+            // the exit receipt. Recheck once on the serialized host loop.
+            // Remaining uncertainty requires a fresh explicit verification.
+            if retry {
+                self.pending_exit_checks
+                    .push_back((Instant::now() + Duration::from_millis(250), target.clone()));
+            }
+            return Ok(());
+        }
+        let mut next = state.clone();
+        let fresh = Target {
+            execution_id: crate::coordinator::key(
+                "recovered",
+                &[&target.home_id, &target.owner_id, &target.execution_id],
+            ),
+            turn_id: None,
+            session_id: None,
+            ..target.clone()
+        };
+        next.retain_thread(target);
+        next.tree.release(target)?;
+        next.tree.update_target(&fresh)?;
+        next.timing.cancel(target);
+        next.history.turn(
+            target,
+            chat.agent.parent_id.as_deref(),
+            events::Stage::Settled(Some(Outcome::Interrupted)),
+            false,
+        );
+        let chat = next.chat(target)?;
+        let active = chat.queue.close_failed_exit()?;
+        chat.record_recovery(fresh, active, vec![], BTreeSet::new(), false);
+        self.store.commit(next)?;
+        self.schedule = true;
+        Ok(())
+    }
+
+    pub(super) fn recheck_failed_exits(&mut self) -> Result<(), Fault> {
+        while self
+            .pending_exit_checks
+            .front()
+            .is_some_and(|(when, _)| *when <= Instant::now())
+        {
+            let (_, target) = self.pending_exit_checks.pop_front().expect("due check");
+            self.recover_failed_exit(&target, false)?;
+        }
+        Ok(())
     }
 
     /// Only the app may initiate this operation against a freshly fetched
@@ -225,7 +420,9 @@ impl Host {
         match (&dispatch.proof, dispatch.prelaunch, dispatch.submitted) {
             (Some(proof), false, _) => proof.verify_absent().map_err(|e| match isolation {
                 queue::Isolation::PreviousOwner => Fault("uncertain", e),
-                queue::Isolation::ExitedInterrupt => Fault(
+                queue::Isolation::ExitedInterrupt
+                | queue::Isolation::ExitedFailure
+                | queue::Isolation::ExitedBeforeAck => Fault(
                     "blocked",
                     format!("{e} Check delivery before trying again."),
                 ),
@@ -263,7 +460,32 @@ impl Host {
             }
             state.attachments.recover_pending(target, &next, &pending)?;
         }
+        chat.record_recovery(next, active, routed, interrupted_quits, cancelled);
+        Ok(if cancelled {
+            "The previous session is closed. The assignment remains cancelled."
+        } else {
+            "Conversation recovered. Review any changes before resuming the queue."
+        }
+        .into())
+    }
+}
+
+impl Chat {
+    fn record_recovery(
+        &mut self,
+        next: Target,
+        active: queue::ActiveTurn,
+        routed: Vec<queue::Message>,
+        interrupted_quits: BTreeSet<String>,
+        cancelled: bool,
+    ) {
+        let chat = self;
         let mut dispatch = chat.execution.take().expect("checked dispatch");
+        let submitted = dispatch.submitted;
+        let original = dispatch
+            .lost
+            .clone()
+            .unwrap_or_else(|| chat.agent.target.clone());
         // Keep the durable evidence, never a live catalog grant or delivery route.
         dispatch.library = None;
         dispatch.listed.clear();
@@ -271,7 +493,18 @@ impl Host {
         dispatch.answered.clear();
         let permissions = std::mem::take(&mut chat.permissions);
         let mut status = if submitted {
-            "The previous turn may have had effects. Its input will not be sent again.".to_owned()
+            let reason = match dispatch.delivery_failure {
+                Some(DeliveryFailure::Oversize) => {
+                    "The provider's reply was too large to display. Multplx couldn't confirm the result."
+                }
+                Some(DeliveryFailure::BeforeAck) => {
+                    "The provider stopped before confirming whether it received your message."
+                }
+                _ => "The provider stopped before Multplx could confirm the result.",
+            };
+            format!(
+                "{reason} Review any changes before repeating a request. Multplx won't resend this turn."
+            )
         } else if cancelled {
             "The previous input was never submitted.".to_owned()
         } else {
@@ -281,11 +514,16 @@ impl Host {
             status.push_str("\nPrior permission, outcome unknown: ");
             status.push_str(&question.text);
         }
-        if !routed.is_empty() || !dispatch.tools.is_empty() {
-            status.push_str("\nPrior tool activity or routed decisions require review.");
+        if !dispatch.tools.is_empty() {
+            status.push_str("\nThe outcome of unfinished tools is unknown.");
+        }
+        if !routed.is_empty() {
+            status.push_str("\nReview the previous decisions before continuing.");
         }
         if cancelled {
             status.push_str("\nThe assignment remains cancelled.");
+        } else if !chat.queue.paused() {
+            status.push_str("\nYour next message will start a fresh provider session.");
         }
         let mut uncertain_message_ids = BTreeSet::new();
         for message in &mut chat.agent.messages {
@@ -307,6 +545,7 @@ impl Host {
             attachments: vec![],
         });
         chat.recovery.push(Orphan {
+            origin: Some((chat.agent.provider.clone(), original)),
             dispatch,
             active,
             permissions,
@@ -316,12 +555,16 @@ impl Host {
         });
         chat.agent.target = next;
         if cancelled {
-            return Ok("Previous execution isolated. The assignment remains cancelled.".into());
+            return;
         }
+        chat.usage_cache = None;
         chat.agent.actual_model = None;
         chat.agent.usage = None;
         chat.agent.context_window = None;
-        Ok("Previous execution isolated. Review history and resume explicitly.".into())
+        chat.agent.reason = None;
+        chat.agent.needs_session_recovery = false;
+        chat.agent.can_steer = false;
+        chat.agent.can_interrupt_and_follow_up = false;
     }
 }
 

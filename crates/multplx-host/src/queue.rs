@@ -159,6 +159,8 @@ pub struct ActiveTurn {
 pub(crate) enum Isolation {
     PreviousOwner,
     ExitedInterrupt,
+    ExitedFailure,
+    ExitedBeforeAck,
 }
 
 impl ActiveTurn {
@@ -169,7 +171,7 @@ impl ActiveTurn {
             && self.uncontested_terminal(Outcome::Interrupted)
     }
 
-    pub(crate) fn quota_interruption(&self) -> bool {
+    pub(crate) fn uncertain_without_outcome(&self) -> bool {
         self.uncertain.is_some()
             && !self.owner_lost
             && !self.permission_denied
@@ -179,14 +181,17 @@ impl ActiveTurn {
     }
 
     pub(crate) fn interrupted_without_outcome(&self) -> bool {
-        self.stopping
-            && self.interrupt_issued
-            && !self.owner_lost
-            && !self.permission_denied
-            && !self.conflict
-            && self.terminal.is_none()
-            && self.blocked.is_none()
-            && self.uncertain.is_some()
+        self.stopping && self.interrupt_issued && self.uncertain_without_outcome()
+    }
+
+    pub(crate) fn failed_without_outcome(&self) -> bool {
+        !self.stopping && !self.interrupt_issued && self.uncertain_without_outcome()
+    }
+
+    pub(crate) fn unacknowledged_exit(&self) -> bool {
+        self.provider_turn_id.is_none()
+            && !self.interrupt_issued
+            && self.uncertain_without_outcome()
     }
 
     pub(crate) fn denied(&self) -> bool {
@@ -447,12 +452,27 @@ impl QueueState {
         if !self
             .active
             .as_ref()
-            .is_some_and(ActiveTurn::quota_interruption)
+            .is_some_and(ActiveTurn::uncertain_without_outcome)
         {
             return Err("The quota failure no longer matches this turn.".into());
         }
         self.active = None;
         Ok(())
+    }
+
+    /// Automatic isolation is narrower than an explicit recovery. It can
+    /// never unlock a paused queue, release pending work, or override Stop.
+    pub(crate) fn close_failed_exit(&mut self) -> Result<ActiveTurn, String> {
+        if self.paused()
+            || self.has_pending()
+            || !self
+                .active
+                .as_ref()
+                .is_some_and(ActiveTurn::failed_without_outcome)
+        {
+            return Err("Review the previous turn before continuing.".into());
+        }
+        Ok(self.active.take().expect("checked active turn"))
     }
 
     /// The provider mailbox refused the interrupt. Keep the queue paused
@@ -650,6 +670,8 @@ impl QueueState {
             .filter(|a| match isolation {
                 Isolation::PreviousOwner => a.owner_lost && a.uncertain.is_some(),
                 Isolation::ExitedInterrupt => submitted && a.interrupted_without_outcome(),
+                Isolation::ExitedFailure => submitted && a.failed_without_outcome(),
+                Isolation::ExitedBeforeAck => submitted && a.unacknowledged_exit(),
             })
             .ok_or("The active turn no longer matches the recovery evidence.")?;
         if cancelled && !active.stopping {
@@ -697,10 +719,7 @@ impl QueueState {
                 true
             }
         });
-        self.pause(
-            false,
-            "Previous execution isolated. Review history and resume explicitly.",
-        );
+        self.pause(false, "Review any changes before resuming the queue.");
         Ok((self.active.take().expect("checked active turn"), history))
     }
 

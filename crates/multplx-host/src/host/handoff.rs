@@ -125,7 +125,8 @@ impl Chat {
     }
 
     pub(super) fn needs_fresh_thread(&self) -> bool {
-        self.agent.target.session_id.is_none() && self.current_transfer().is_some()
+        self.agent.target.session_id.is_none()
+            && (self.current_transfer().is_some() || self.recovered_submission())
     }
 
     // Each fresh provider session owns an independent tool-call namespace,

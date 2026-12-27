@@ -57,7 +57,7 @@ impl Chat {
         }
         if dispatch.quota_failure
             && dispatch.failure.is_some()
-            && active.quota_interruption()
+            && active.uncertain_without_outcome()
             && self.exits.get(&target.execution_id).is_some_and(|exit| {
                 complete_exit(exit) && Some(&exit.process) == dispatch.proof.as_ref()
             })
