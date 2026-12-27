@@ -258,6 +258,25 @@ private actor SearchPeer: NativeHostTransport {
         }
     }
 
+    @Test func identicalSearchMetadataAppearsOnlyOnceWithoutHidingRelatedTitles() {
+        let firstPrompt = SearchPeer.hits[2]
+        #expect(firstPrompt.metadata.context == nil)
+        #expect(firstPrompt.metadata.label == "You · Orchestrator")
+        #expect(!firstPrompt.metadata.accessibilityValue.contains(firstPrompt.snippet))
+        #expect(SearchPeer.hits[0].metadata.context == "Field notes · Prepare the autumn release")
+
+        func metadata(_ project: String?, _ title: String, _ snippet: String) -> WorkspaceSearchHit.Metadata {
+            WorkspaceSearchHit(id: "hit", sessionID: "main", conversationID: "Writer", sourceID: "message",
+                               kind: "message", speaker: "Writer", agentName: "Writer", sessionTitle: title,
+                               projectName: project, timestampMs: nil, prefix: "", matched: snippet, suffix: "").metadata
+        }
+        #expect(metadata("Paper", "  ReLease  notes ", "Release\nnotes").accessibilityValue == "Writer, Paper")
+        #expect(metadata("Paper", "Paper", "Release").accessibilityValue == "Writer, Paper")
+        #expect(metadata("Paper", "Release notes", "Release").context == "Paper · Release notes")
+        #expect(metadata("Writer", "Paper", "Writer").accessibilityValue == "Paper")
+        #expect(metadata(nil, "Writer", "Writer").accessibilityValue.isEmpty)
+    }
+
     @Test func savedSearchPhraseSurvivesScopeSwitchAndReturnOpensTheOriginal() async throws {
         try await withWorkspace { workspace, _ in
             let snapshot = try #require(workspace.store.snapshot)
@@ -281,6 +300,9 @@ private actor SearchPeer: NativeHostTransport {
             let result = try #require(view.widgetElements().first { $0.id == "orbit-search-hit-first" })
             #expect(result.label == SearchPeer.hits[0].snippet)
             #expect(result.value.contains("Field notes") && result.value.contains("Writer"))
+            let prompt = try #require(view.widgetElements().first { $0.id == "orbit-search-hit-third" })
+            #expect(prompt.label == SearchPeer.old.title)
+            #expect(prompt.value.contains("Orchestrator") && !prompt.value.contains(prompt.label))
             let currentField = try #require(view.views(NSTextField.self).first { $0.isEditable })
             let currentEditor = try #require(currentField.currentEditor() as? NSTextView)
             #expect(currentEditor.string == "release")
