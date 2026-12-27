@@ -13,7 +13,7 @@ fn complete_exit(exit: &ExitProof) -> bool {
 }
 
 impl Chat {
-    fn turn_source(&self) -> Result<Source, Fault> {
+    pub(super) fn turn_source(&self) -> Result<Source, Fault> {
         let target = &self.agent.target;
         let Some(dispatch) = &self.execution else {
             return if self.no_execution_effects() {
