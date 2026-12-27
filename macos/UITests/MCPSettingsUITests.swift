@@ -61,7 +61,9 @@ extension MultplxUITests {
         let category = element("orbit-inbox-category", app)
         try requireSetup(category.existsOrWait(timeout: 5), "Conversation did not open Inbox")
         category.click()
-        app.menuItems["Approvals"].click()
+        let approvals = app.buttons["inbox-filter-permission"]
+        try requireSetup(approvals.existsOrWait(timeout: 5), "Missing Inbox approval filter")
+        approvals.click()
         let search = sheet.textFields["orbit-inbox-search"]
         try requireSetup(search.existsOrWait(timeout: 5), "Inbox search missing")
         search.click()

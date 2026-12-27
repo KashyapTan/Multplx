@@ -190,7 +190,8 @@ enum OrbitPainter {
     }
 
     static func texture(index: Int, angle: Int, pixels: Double, center: NSImage? = nil,
-                        refinement: Refinement? = nil) -> CGImage? {
+                        refinement: Refinement? = nil, cache: NSCache<NSString, CGImage>? = nil) -> CGImage? {
+        let cache = cache ?? textures
         let width: Int
         let key: NSString
         if let center {
@@ -205,10 +206,10 @@ enum OrbitPainter {
             }
             key = "\(index)-\(angle)-\(width)" as NSString
         }
-        if let cached = textures.object(forKey: key) { return cached }
+        if let cached = cache.object(forKey: key) { return cached }
         if center == nil, width > 96, pixels <= 148,
            refinement?.deferIfNeeded(index: index, angle: angle) == true {
-            return texture(index: index, angle: angle, pixels: 96)
+            return texture(index: index, angle: angle, pixels: 96, cache: cache)
         }
         let image = center ?? OrbitCatalog.image(index: index, angle: angle, large: width > 96)
         guard let source = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
@@ -219,7 +220,7 @@ enum OrbitPainter {
         bitmap.interpolationQuality = .high
         bitmap.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
         let result = bitmap.makeImage() ?? source
-        textures.setObject(result, forKey: key, cost: result.height * result.bytesPerRow)
+        cache.setObject(result, forKey: key, cost: result.height * result.bytesPerRow)
         return result
     }
 

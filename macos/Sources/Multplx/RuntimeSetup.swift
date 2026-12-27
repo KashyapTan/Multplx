@@ -78,6 +78,7 @@ struct RuntimeSetup: View {
             hidden.formUnion(["preferences.history", "preferences.workers", "preferences.proposals", "preferences.cli"])
         }
 
+        if PromptSuggestionPreference(workspace.host.snapshot) == nil { hidden.insert("chat.suggestions") }
         var controls: [ModelControl] = []
         var efforts: [String] = []
         if let snapshot = workspace.host.snapshot, let agent = snapshot.settingsAgent(workspace.settingsTarget) {

@@ -71,6 +71,7 @@ struct ChatSettings: View {
     let target: NativeTarget?
     let navigate: (SetupSection) -> Void
     @State private var editor: AgentSettings?
+    @State private var permissions: AgentSettings?
 
     var body: some View {
         SettingsPage(.chat) {
@@ -83,18 +84,34 @@ struct ChatSettings: View {
                             unavailable
                         }
                     }
-                    SettingsGroup("Workspace defaults") {
+                    SettingsGroup("Permissions") {
+                        if let snapshot = host.snapshot, let agent = snapshot.settingsAgent(target) {
+                            currentAccess(AgentSettings(agent: agent, snapshot: snapshot))
+                                .settingsTarget("chat.permissions")
+                            Divider()
+                        }
                         if let snapshot = host.snapshot, snapshot.settingsAgent(target) != nil,
                            let main = snapshot.main, main.preferences != nil {
                             PermissionSettings(host: host, target: main.target)
+                                .settingsTarget("chat.defaults")
                         } else {
                             Text("Connect your workspace to check permissions for new sessions.")
                                 .frame(minHeight: SettingsLayout.rowHeight)
+                                .settingsTarget("chat.defaults")
                         }
                     }
-                    .settingsTarget("chat.defaults")
+                    if let reviewed = PromptSuggestionPreference(host.snapshot) {
+                        SettingsGroup("Workspace") {
+                            PromptSuggestionSettings(host: host, reviewed: reviewed)
+                                .id(reviewed.target)
+                                .settingsTarget("chat.suggestions")
+                        }
+                    }
                 }
             }
+        }
+        .sheet(item: $permissions) { review in
+            ChatPermissionEditor(host: host, review: review)
         }
         .sheet(item: $editor) { review in
             ModelEditor(role: .current, host: host, target: review.id, defaults: ModelDefaults(), review: review) { _ in }
@@ -112,7 +129,6 @@ struct ChatSettings: View {
     }
 
     @ViewBuilder private func conversation(_ review: AgentSettings) -> some View {
-        let access = ChatPermissionDraft(review)
         let choice = review.choice
         let effort = choice?.effort ?? "default"
         let levels = review.provider.flatMap { choice?.efforts(in: $0) } ?? []
@@ -133,7 +149,7 @@ struct ChatSettings: View {
                 id: "effort", review: review, available: supported)
             .settingsTarget("chat.effort")
         if let choice, let controls = review.provider?.controls[choice.model] {
-            ForEach(controls) { control in
+            ForEach(controls.filter { !$0.isServiceTier }) { control in
                 Divider()
                 setting(control.name, icon: "sliders-horizontal",
                         value: choice.options?[control.id].map(control.title) ?? control.defaultLabel,
@@ -142,21 +158,13 @@ struct ChatSettings: View {
             }
         }
         Divider()
-        setting("Permissions", icon: "shield-check", value: review.permission?.title ?? "Unavailable",
-                id: "permissions", review: review,
-                available: review.availablePermissions.count > 1 || access.canLimitWorkers)
-            .settingsTarget("chat.permissions")
-        if let summary = access.workerSummary {
-            detail(summary).accessibilityIdentifier("chat-worker-access")
-        }
-        Divider()
         let queues = BusyFollowUp.effectiveMode(for: review.agent, preference: "steer") == "queue"
         FollowUpSetting(target: review.id, queuesInsteadOfSteering: review.agent.canInterrupt && queues,
                         harness: ChatHarness(rawValue: review.agent.provider), nativeSteering: review.agent.canSteer)
             .id(BusyFollowUp.preferenceKey(for: review.id))
             .disabled(!host.hasLiveSnapshot || review.agent.archived)
             .settingsTarget("chat.busy")
-        if let reason = review.restriction ?? review.catalogWarning ?? review.permissionNotice {
+        if let reason = review.restriction ?? review.catalogWarning {
             detail(reason)
         }
         if let actual = review.agent.actualModel, actual != choice?.model {
@@ -165,6 +173,20 @@ struct ChatSettings: View {
         if ProviderAccount(review.provider).status != .connected && host.hasLiveSnapshot {
             Button("Connect a provider…") { navigate(.models) }
                 .buttonStyle(AstraButtonStyle(primary: true)).padding(.bottom, 12)
+        }
+    }
+
+    private func currentAccess(_ review: AgentSettings) -> some View {
+        let access = ChatPermissionDraft(review)
+        let editable = review.choice != nil && review.catalogWarning == nil &&
+            (review.availablePermissions.count > 1 || access.canLimitWorkers)
+        return VStack(alignment: .leading, spacing: 0) {
+            setting("Current conversation", icon: "shield-check", value: review.permission?.title ?? "Unavailable",
+                    id: "permissions", review: review, available: editable)
+            if let summary = access.workerSummary {
+                detail(summary).accessibilityIdentifier("chat-worker-access")
+            }
+            if let notice = review.permissionNotice, review.restriction != notice { detail(notice) }
         }
     }
 
@@ -188,7 +210,7 @@ struct ChatSettings: View {
         }
         let control = Button {
             guard enabled, host.snapshot?.settingsAgent(target)?.target == review.id else { return }
-            editor = review
+            if id == "permissions" { permissions = review } else { editor = review }
         } label: {
             HStack(spacing: 8) {
                 if id == "model", let choice = review.choice {
@@ -200,7 +222,9 @@ struct ChatSettings: View {
         }
         .buttonStyle(AstraButtonStyle())
         .disabled(!enabled)
-        .accessibilityIdentifier("chat-setting-" + id).accessibilityLabel(title).accessibilityValue(value)
+        .accessibilityIdentifier("chat-setting-" + id)
+        .accessibilityLabel(id == "permissions" ? "Permissions for current conversation" : title)
+        .accessibilityValue(value)
         .help(value)
         return ViewThatFits(in: .horizontal) {
             HStack { label.fixedSize(); Spacer(minLength: 12); control.fixedSize() }

@@ -128,7 +128,7 @@ Refreshing tools can start configured servers or contact services.
 
 - If asked to restore a saved session, restore the original CLI and login first.
   **Recheck installation** checks the installation without restoring the CLI or switching accounts.
-  If you cannot restore the session, review [Reset provider context](#updates-and-recovery) where offered.
+  If the provider cannot reopen the session, review the [recovery options](#updates-and-recovery).
 - For an installation change, choose **Recheck installation** if offered.
   Review the component and version before confirming **Recover installation** or **Recover Multplx**.
   Recovery checks saved work with the original account and leaves messages paused for [review](#updates-and-recovery).
@@ -233,16 +233,27 @@ VoiceOver can read each agent’s name and status even when the label is hidden.
 Select the orchestrator or press **⌘1** to open the full conversation.
 Select a worker on the graph to message that agent directly.
 With the graph focused, use the arrow keys to move between agents and Return to open Chat.
-Switch between **Chat** and **Timeline** to see messages and recent events without losing your draft.
+**Chat** and **Timeline** fill the app window.
+Switch between them to see messages and recent events without losing your draft.
 The newest events appear first.
-Close Chat with the close button, Escape or a click outside the panel.
-Work continues when you close it.
+Choose **Close conversation** (×) or press Escape to return to Home while work continues.
 
-Check permissions on the left of the composer and the model and reasoning effort on the right.
-A model change applies to the next turn and keeps your draft.
-The pie chart shows tokens used and remaining in this conversation’s context window.
-If the provider does not report capacity, the chart shows **Unavailable**.
+Click the model in the composer to see choices grouped by connected provider.
+Select a model, set **Reasoning effort** if available and choose **Save**.
+To change only the effort, choose a level directly in the composer.
+For Codex, **Persistent** appears after **Ultra** when the selected model and account support it.
+A model change applies to the next turn and keeps your draft and [permissions](#session-permissions).
+Use **Settings → Chat → Permissions** to review or change access.
+
+Open **Context window** in the composer to see the tokens used, total capacity and percentage used together inside the bar.
+If the provider does not report capacity, the panel shows **Unavailable**.
 Check [Usage](#costs-and-limits) separately for account limits.
+
+For an eligible Codex or Claude conversation, wait for the turn and queue to finish.
+Open **Context window** and choose **Compact** to reduce the context the provider carries forward.
+Check the outcome there before retrying.
+Compacting keeps the same session, local history and drafts.
+Cursor does not support manual compaction in Multplx.
 
 Drag the graph to look around or choose **Recenter**.
 Use **Search agents** (**⌘F**) to find a name or task title in the current session.
@@ -251,6 +262,21 @@ Opening a chat leaves graph visibility unchanged.
 Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
+
+### Prompt suggestions
+
+In **Settings → Chat**, turn on **Prompt suggestions** under **Workspace** (off by default).
+After you send a text message from Home or an agent’s chat, Codex or Claude Code may suggest a follow-up in the empty composer.
+Multplx skips skill commands and messages with attachments.
+Claude Code can skip suggestions in new sessions or when its own settings disable them.
+Cursor does not support prompt suggestions in Multplx.
+
+In the composer, press Tab to insert the suggestion as an editable draft without sending it.
+Press Escape, start typing or paste text to dismiss it.
+
+Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
+Cached input can still incur charges, so savings are not guaranteed.
+The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
 
 ### Start or revisit a session
 
@@ -558,7 +584,7 @@ Revoking GitHub CLI access affects other CLI sessions.
 
 ### Session permissions
 
-Open **Settings → Chat → Permissions for new sessions**, choose a mode and click **Save default**.
+In **Settings → Chat → Permissions**, choose a mode under **New sessions** and click **Save default**.
 The default applies to agents and orchestrator sessions created after you save.
 Existing conversations keep their permissions, even before their first message.
 
@@ -570,7 +596,8 @@ Existing conversations keep their permissions, even before their first message.
   Sessions without a qualifying checkout start with **Read only**.
 - **Read only** lets agents inspect files without permission to edit them.
 
-For one conversation, open **Chat → Permissions** in its settings, choose the access for future turns and click **Save**.
+For one conversation, press **⌘,** in that chat and open **Chat → Permissions → Current conversation**.
+Choose the access for future turns and click **Save**.
 A chat can be **Read only** while its new workers follow a broader workspace default.
 Check **New workers** under **Permissions** to see which limit applies.
 To keep workers read-only even if the workspace default changes, choose **Limit new workers to Read only** or select **Read only** again and click **Save**.
@@ -970,7 +997,6 @@ A development signature, closing the window or a successful foreground test does
 **Tasks** starts at the bottom left.
 To show a widget, turn it on in **Settings → Widgets**.
 Use the three-dot menu for that widget’s layout options.
-Widgets use recorded activity or local data.
 Turning one on never starts an agent or sends a message.
 
 On Home, drag the title to move a widget or drag a corner to resize it.
@@ -980,6 +1006,24 @@ Use the chevron for a one-line summary or the diagonal arrows for a larger view.
 Hover over a control for its name.
 With the title focused, use the arrow keys to move, **Shift** and arrows to resize, or **Option** and a horizontal arrow to change sides.
 
+- **Performance** shows CPU and memory together for the app and its private runtime.
+  The compact summary shows only the app.
+  CPU usage can exceed 100% across multiple cores.
+- **Usage** shows activity across chats for each connected provider.
+  Choose **1D**, **7D** or **30D** at the top right.
+  All three periods include the current UTC day.
+  Each row shows input tokens (↑), including cached tokens, and output tokens (↓), with a price when available.
+  API cost estimates exclude unpriced activity and can differ from actual charges.
+  When a provider reports a quota percentage, a bar below the amounts shows how much of the limit you’ve used.
+  Hover over a provider row or use VoiceOver for exact values, the data source and any gaps in history or pricing.
+  **Device usage** includes supported local CLI history by default and can span multiple accounts on this Mac.
+  History can be partial when older CLI records cannot be matched reliably to workspace activity.
+  Missing counts do not mean zero.
+  Device and account totals can overlap, so avoid adding them together.
+  While Multplx is active, the open widget automatically refreshes stale usage for eligible accounts.
+  These checks run separately from local history scans.
+  If a check fails, expand the provider and refresh its [account limits](#costs-and-limits).
+  Each limit follows its own reset schedule.
 - **Questions** lets you select questions and send the same answer to each.
   Check every recipient first.
   Use **Inbox → Approvals** for tool requests.
@@ -1029,7 +1073,8 @@ If a turn or stop is unconfirmed, choose **Check delivery** when offered.
 Inspect changes already made before retrying any action.
 **Recover conversation… → Verify and recover** checks that the prior run ended before closing its session.
 Recovery leaves drafts saved and the queue paused without replaying requests.
-If the provider cannot load the original session, choose **Reset provider context…** where offered to start fresh with the same provider and account.
+If the provider cannot reopen the original session, choose **New provider session…** where offered.
+Confirm **Use new provider session** to start fresh with the same provider and account.
 The graph and local history stay in place without replaying messages.
 Review the queue before resuming.
 To start a separate graph, use [New session](#start-or-revisit-a-session) on Home.

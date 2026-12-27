@@ -34,8 +34,7 @@ enum ProviderProduct: CaseIterable {
 
     @MainActor private static let cache = NSCache<NSString, NSImage>()
 
-    /// Keep the full SVG representation, intrinsic proportions and original
-    /// colors. Native menu items use the image's point size, ignoring View.frame.
+    /// Keep the full SVG representation, intrinsic proportions and original colors.
     @MainActor func image(_ scheme: ColorScheme, size: CGFloat) -> NSImage? {
         let path = asset(scheme)
         let key = "\(path)@\(size)" as NSString
@@ -53,23 +52,6 @@ enum ProviderProduct: CaseIterable {
     // Keep the full canvas in the surrounding row padding, without cropping.
     @MainActor func rowImage(_ scheme: ColorScheme, size: CGFloat) -> NSImage? {
         image(scheme, size: openAI ? size * 2 : size)
-    }
-
-    @MainActor func menuImage(_ scheme: ColorScheme) -> NSImage? {
-        // A single canvas size keeps menu titles aligned. Draw the source
-        // vector at the menu's actual backing scale, centered in that slot.
-        let key = "Menu/" + asset(scheme)
-        if let cached = Self.cache.object(forKey: key as NSString) { return cached }
-        guard let source = image(scheme, size: openAI ? 22 : 14) else { return nil }
-        let canvas = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
-            let size = source.size
-            let origin = NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
-            source.draw(in: NSRect(origin: origin, size: size))
-            return true
-        }
-        canvas.isTemplate = false
-        Self.cache.setObject(canvas, forKey: key as NSString)
-        return canvas
     }
 }
 
@@ -98,25 +80,6 @@ struct ProviderMark: View {
                 .accessibilityHidden(true)
         } else {
             Color.clear.frame(width: size, height: size).accessibilityHidden(true)
-        }
-    }
-}
-
-/// Keep title and icon separate so AppKit can extract both for native menus.
-struct ProviderMenuLabel: View {
-    let title: String
-    let product: ProviderProduct?
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if let image = product?.menuImage(scheme) {
-            Label {
-                Text(verbatim: title)
-            } icon: {
-                Image(nsImage: image).renderingMode(.original)
-            }
-        } else {
-            Text(verbatim: title)
         }
     }
 }

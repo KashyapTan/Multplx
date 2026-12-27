@@ -472,6 +472,32 @@ fn cursor_stop_resume_and_steer() {
     lifecycle("cursor");
 }
 
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_compact_is_blocked_without_launching_a_peer_or_resetting_the_session() {
+    let lab = Lab::new();
+    let mut h = conversation(&lab, "cursor");
+    h.queue("original");
+    let before = h.idle();
+    let target = main_target(&before);
+    assert!(target["session_id"].is_string());
+    assert_ne!(agent(&before, "main")["can_compact"], true);
+    let events = lab.events();
+    let error = h.reject(json!({"op":"compact","target":target}));
+    assert_eq!(error["code"], "blocked");
+    let after = h.read("snapshot");
+    assert_eq!(main_target(&after), target);
+    for field in ["messages", "queue", "context_window"] {
+        assert_eq!(agent(&after, "main")[field], agent(&before, "main")[field]);
+    }
+    assert_eq!(lab.events(), events);
+    h.queue("continue");
+    assert_eq!(main_target(&h.idle())["session_id"], target["session_id"]);
+    assert_eq!(lab.inputs(), ["original", "continue"]);
+    h.quit();
+    lab.no_children();
+}
+
 fn nested(name: &str) {
     let lab = Lab::new();
     let mut h = conversation(&lab, name);

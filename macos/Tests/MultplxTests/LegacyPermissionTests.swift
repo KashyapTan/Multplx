@@ -13,6 +13,7 @@ private actor LegacyAccessPeer: NativeHostTransport {
     private var effort: String? = "low"
     private var revision = 1
     private(set) var pins = [Bool?]()
+    private(set) var accessOnly = [Bool?]()
 
     init(workspace: String = "full_access", limit: String = "full_access", fault: Fault = .none) {
         self.workspace = workspace
@@ -53,6 +54,7 @@ private actor LegacyAccessPeer: NativeHostTransport {
         effort = request["effort"] as? String
         let pin = request["pin_read_only"] as? Bool
         pins.append(pin)
+        accessOnly.append(request["permission_only"] as? Bool)
         if pin == true && fault != .ignorePin { limit = "read_only" }
         if fault == .loseLimit { limit = "full_access" }
         revision += 1
@@ -110,7 +112,21 @@ struct LegacyPermissionTests {
                 #expect(try review(host).workerAccess?.limit.rawValue == limit)
             }
             #expect(await peer.pins == [nil, nil])
+            #expect(await peer.accessOnly == [nil, nil])
         }
+    }
+
+    @Test func accessSheetCannotChangeTheModelEvenWhenItsReplacementIsAvailable() async throws {
+        let peer = LegacyAccessPeer()
+        let host = await connect(peer)
+        let agent = try review(host)
+        let other = ModelChoice(harness: .codex, model: "other")
+        #expect(agent.permits(other, permission: .readOnly, host: host))
+        await #expect(throws: NativeHostError.stale) {
+            try await agent.save(other, permission: .readOnly, allowEditing: false,
+                                 pinReadOnly: true, permissionOnly: true, host: host)
+        }
+        #expect(await peer.pins.isEmpty)
     }
 
     @Test func changedWorkerAccessRequiresAReopenedEditor() async throws {
@@ -161,45 +177,38 @@ struct LegacyPermissionTests {
         #expect(await peer.pins.isEmpty)
     }
 
-    /// Exercise the real scrollable sheet and its native discard prompt in
-    /// the same isolated host used for the other Settings interactions.
+    /// Use the Settings permission sheet and its discard confirmation.
     @Test func limitingWorkersRequiresSaveAndIsVisibleOnReopening() async throws {
         let peer = LegacyAccessPeer()
         let host = await connect(peer)
-        var saves = 0
         func openEditor() throws -> HostedView<some View> {
-            let agent = try review(host)
-            let editor = ModelEditor(role: .current, host: host, target: agent.id, defaults: .init(), review: agent) { _ in
-                saves += 1
-            }
-            return HostedView(editor.environment(\.accessibilityEnabled, true), width: 480, height: 560)
+            let editor = ChatPermissionEditor(host: host, review: try review(host))
+            return HostedView(editor.environment(\.accessibilityEnabled, true), width: 460, height: 400)
         }
         func control(_ id: String, in view: HostedView<some View>) -> HostedWidgetElement? {
             view.widgetElements(scanVisibleContent: true).first { $0.id == id }
         }
         func summary(_ view: HostedView<some View>) -> String? {
-            control("models-worker-access", in: view)?.value
+            control("chat-permission-workers", in: view)?.value
         }
         func revealPermissions(_ view: HostedView<some View>) async throws {
-            try await view.wait(for: "model editor document") {
-                view.views(NSScrollView.self).first?.documentView?.bounds.isEmpty == false
-            }
-            let document = try #require(view.views(NSScrollView.self).first?.documentView)
-            let bottom = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
-            document.scrollToVisible(CGRect(x: 0, y: bottom, width: 1, height: 1))
             try await view.wait(for: "worker access summary") { summary(view) != nil }
+            #expect(control("chat-permission-save", in: view)?.isEnabled == false)
+            #expect(control("models-save", in: view) == nil)
         }
-        for action in ["models-cancel", "models-save"] {
+        for action in ["chat-permission-cancel", "chat-permission-save"] {
             let root = try openEditor()
             defer { root.close() }
             try await revealPermissions(root)
             #expect(summary(root) == "New workers · Full access (workspace default)")
-            try #require(control("models-limit-workers", in: root)).press()
+            try #require(control("chat-permission-limit-workers", in: root)).press()
             try await root.wait(for: "unsaved worker limit") { summary(root)?.contains("Save") == true }
             #expect(await peer.pins.isEmpty)
             try #require(control(action, in: root)).press()
-            if action == "models-save" {
-                try await root.wait(for: "saved worker limit") { saves == 1 }
+            if action == "chat-permission-save" {
+                try await root.wait(for: "saved worker limit") {
+                    host.isReady && host.snapshot?.main?.preferences?.workerPermissionLimit == "read_only"
+                }
             } else {
                 try await root.wait(for: "discard confirmation") { root.window.attachedSheet?.contentView != nil }
                 let sheet = try #require(root.window.attachedSheet)
@@ -215,16 +224,15 @@ struct LegacyPermissionTests {
                 let content = try #require(sheet.contentView)
                 try #require(discard(content)).performClick(nil)
                 try await root.wait(for: "discarded worker limit") { root.window.attachedSheet == nil }
-                #expect(saves == 0)
                 #expect(await peer.pins.isEmpty)
             }
         }
-        #expect(saves == 1)
         #expect(await peer.pins == [true])
+        #expect(await peer.accessOnly == [true])
         let reopened = try openEditor()
         defer { reopened.close() }
         try await revealPermissions(reopened)
         #expect(summary(reopened) == "New workers · Read only (chat limit)")
-        #expect(control("models-limit-workers", in: reopened) == nil)
+        #expect(control("chat-permission-limit-workers", in: reopened) == nil)
     }
 }

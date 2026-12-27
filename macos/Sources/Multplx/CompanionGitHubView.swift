@@ -277,9 +277,12 @@ struct CompanionGitHubView: View {
                 Text("Enter the public client ID of an approved GitHub App.")
                     .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
             }
-            Picker("Host", selection: Binding(get: { kind }, set: { kind = $0; address = ""; client = "" })) {
-                ForEach(GitHubSite.Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.accessibilityIdentifier("github-host")
+            HStack {
+                Text("Host")
+                AstraPicker("Host", selection: Binding(get: { kind }, set: { kind = $0; address = ""; client = "" }),
+                            options: GitHubSite.Kind.allCases.map { AstraChoice($0, $0.rawValue) })
+                    .accessibilityIdentifier("github-host")
+            }
             if kind != .cloud {
                 TextField(kind == .regional ? "tenant.ghe.com" : "Enterprise Server HTTPS host", text: $address)
                 Text("Start your organization’s SSO session before authorizing GitHub.").font(.astra(.caption))
@@ -395,19 +398,17 @@ private struct GitHubAccessView: View {
                     let site = connection.account.registration.site
                     let label = "@\(connection.identity.user.login) · \(site.host)"
                     if connection.account.registration.usesCLI {
-                        Menu {
-                            ForEach(reader.accounts) { row in
-                                Button(row.label + (row.active ? "" : " · Switch…")) { select(row) }
-                                    .disabled(row.state != .success || reader.connectedAccount(for: row) == connection)
+                        AstraMenu("Repository account", value: label, items: reader.accounts.map { row in
+                            let current = reader.connectedAccount(for: row) == connection
+                            return AstraMenuItem(row.label + (row.active ? "" : " · Switch…"), selected: current,
+                                                 enabled: row.state == .success && !current,
+                                                 id: "github-account-" + row.id) {
+                                guard reader.connection == connection, reader.accounts.contains(row) else { return }
+                                select(row)
                             }
-                        } label: {
-                            Text(label).lineLimit(1).truncationMode(.middle)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 300)
+                        })
+                        .frame(maxWidth: 300, alignment: .trailing)
                         .disabled(reader.busy || reader.cliMissing)
-                        .accessibilityLabel("Repository account")
-                        .accessibilityValue(label)
                         .accessibilityIdentifier("github-account")
                     } else {
                         Text(label).foregroundStyle(AstraStyle.muted)

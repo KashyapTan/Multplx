@@ -175,10 +175,11 @@ struct OrbitInbox: View {
                 select(category)
             }), id: "orbit-inbox-search")
             .frame(maxWidth: 200)
-            Picker("Inbox category", selection: Binding(get: { category }, set: { select($0) })) {
-                ForEach(InboxCategory.allCases) { Text($0.title).font(.astra(.body)).tag($0) }
-            }
-            .pickerStyle(.menu).labelsHidden().fixedSize().frame(minWidth: 112)
+            AstraPicker("Inbox category", selection: Binding(get: { category }, set: { select($0) }),
+                        options: InboxCategory.allCases.map {
+                            AstraChoice($0, $0.title, id: "inbox-filter-" + $0.rawValue)
+                        })
+            .fixedSize().frame(minWidth: 112)
             .focused($focusedRow, equals: "inbox-category")
             .accessibilityIdentifier("orbit-inbox-category")
             AstraIconButton("Close Inbox", icon: "x") { dismiss() }

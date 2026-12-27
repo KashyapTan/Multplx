@@ -426,6 +426,12 @@ impl State {
                 .as_ref()
                 .is_none_or(|pin| p.account.as_ref() == Some(pin));
         }
+        self.can_choose_provider(agent)
+    }
+
+    fn can_choose_provider(&self, agent: &Agent) -> bool {
+        let t = &agent.target;
+        let chat = &self.chats[&t.conversation_id];
         t.is_main()
             && agent.role == "orchestrator"
             && t.session_id.is_none()
@@ -633,6 +639,7 @@ impl Host {
                 options,
                 permission,
                 pin_read_only,
+                permission_only,
                 revision,
                 ..
             } => {
@@ -644,7 +651,7 @@ impl Host {
                 verify_choice(account, model, effort.as_ref())?;
                 verify_options(account, model, options)?;
                 let chat = &state.chats[&target.conversation_id];
-                if reduce_only {
+                if reduce_only || *permission_only {
                     let defaults = settings::defaults(&self.home)?;
                     let choice = chat.launch_defaults(&defaults);
                     let prior = agent.launch_preferences(
@@ -653,15 +660,19 @@ impl Host {
                         chat.assigned_effort.as_ref(),
                     )?;
                     if provider != &agent.provider
-                        || *permission == FullAccess
+                        || (reduce_only && *permission == FullAccess)
                         || prior.0 != model
                         || &prior.1 != effort
                         || &agent.model_options(&choice, chat.assigned_effort.as_ref()) != options
                     {
-                        return Err(Fault(
-                            "blocked",
-                            "Only a permission reduction is available while work is paused.".into(),
-                        ));
+                        if reduce_only {
+                            return Err(Fault(
+                                "blocked",
+                                "Only a permission reduction is available while work is paused."
+                                    .into(),
+                            ));
+                        }
+                        return Err(Fault("stale_target", STALE.into()));
                     }
                 }
                 if !chat
@@ -687,6 +698,17 @@ impl Host {
                     ));
                 }
                 let revision = revision.checked_add(1).ok_or(STALE.to_owned())?;
+                if *permission_only && state.can_choose_provider(agent) {
+                    // Access is independent of choosing an account. Keep the same
+                    // model inheritance and fence stale edits before first use.
+                    let chat = state.chat(target)?;
+                    if *pin_read_only || chat.permission() != *permission {
+                        chat.assigned_permission = Some(*permission);
+                        chat.legacy_model_only = false;
+                    }
+                    chat.initial_preference_revision = Some(revision);
+                    return Ok(());
+                }
                 let chat = state.chat(target)?;
                 chat.account.get_or_insert_with(|| expected.clone());
                 if chat.agent.provider != *provider

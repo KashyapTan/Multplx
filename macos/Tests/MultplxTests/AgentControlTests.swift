@@ -68,6 +68,30 @@ private struct ControlFixture {
 
 @MainActor @Suite(.serialized)
 struct AgentControlTests {
+    @Test func agentModalStandaloneGraphUsesTheCurrentWindow() async throws {
+        let fixture = try await ControlFixture()
+        defer { fixture.close() }
+        let graph = AgentGraphView(snapshot: fixture.snapshot, focusedTask: fixture.leaf.key,
+                                   onMessage: { _, _, _ in Issue.record("Unexpected message") },
+                                   onAnswer: { _, _ in Issue.record("Unexpected answer") })
+            .environment(\.accessibilityEnabled, true)
+        let view = fixture.show(graph)
+        defer { view.close() }
+        func conversation() -> CGRect? {
+            view.widgetElements().first { $0.id == "agent-window" }?.frame
+        }
+        try await view.wait(for: "standalone agent") { conversation() != nil }
+        let frame = try #require(conversation())
+        #expect(abs(frame.width - view.host.bounds.width) < 2)
+        #expect(abs(frame.height - view.host.bounds.height) < 2)
+        #expect(view.window.attachedSheet == nil)
+        try await view.pressWidget("Close conversation")
+        try await view.wait(for: "standalone graph restored") {
+            conversation() == nil && view.views(NSButton.self).contains { $0.accessibilityIdentifier().hasPrefix("agent-branch-") }
+        }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func standaloneModalKeepsDirectChatWithoutAnIdentityInspector() async throws {
         let fixture = try await ControlFixture()
         defer { fixture.close() }

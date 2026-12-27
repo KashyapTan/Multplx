@@ -231,6 +231,17 @@ impl Adapter {
         {
             return Err(Error::Model);
         }
+        // A resumed thread can report a previous effort even when this
+        // launch uses provider defaults. Never inherit Persistent after the
+        // current account or model has lost that capability.
+        if effort == "persistent"
+            && !self
+                .models
+                .get(&self.model)
+                .is_some_and(|levels| levels.iter().any(|level| level == "persistent"))
+        {
+            return Err(Error::Model);
+        }
         let s = &v[field];
         let valid = crate::providers::policy::active(&self.config, v, field);
         if !valid
@@ -365,6 +376,9 @@ impl Adapter {
                     return Err(Error::Uncertain);
                 }
                 self.phase = Phase::Done;
+                if self.compaction.is_some() {
+                    return self.compact_verified();
+                }
                 return Ok(vec![event(Event::Ended {
                     turn: self.turn.clone(),
                     status: self.end.ok_or(Error::Uncertain)?,

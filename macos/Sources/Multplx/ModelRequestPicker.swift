@@ -270,43 +270,40 @@ struct ModelRequestPicker: View {
             }
             .buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
             .help(title + " · " + item.role.capitalized)
-            if let option, let controls = option.controls, !controls.isEmpty {
-                Menu {
-                    Text("Model options can affect cost.")
-                    ForEach(controls) { control in
-                        Menu(control.name) {
-                            ModelOptionItems(control: control, selection: selected?.options?[control.id]) { value in
-                                guard drafts[item.id]?.optionID == option.id else { return }
-                                drafts[item.id]?.setOption(control.id, value)
-                            }
-                        }
-                    }
-                } label: {
-                    // AppKit extracts this image when bridging the menu.
-                    // A native symbol follows the control’s size and tint.
-                    Image(systemName: "slider.horizontal.3").imageScale(.small)
+            if let option {
+                let controls = (option.controls ?? []).filter { !$0.isServiceTier && !$0.values.isEmpty }
+                if !controls.isEmpty {
+                    AstraMenu("Model options for " + title, icon: "sliders-horizontal", style: .iconOnly,
+                              items: optionItems(controls, item: item, option: option))
+                        .accessibilityIdentifier("model-options-" + item.id)
                 }
-                .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityLabel("Model options for \(title)")
-                .accessibilityIdentifier("model-options-" + item.id)
-            }
-            if let option, !option.efforts.isEmpty {
-                Picker("Effort", selection: Binding<String?>(get: { selected?.effort }, set: { effort in
-                    guard drafts[item.id]?.optionID == option.id else { return }
-                    drafts[item.id]?.effort = effort
-                })) {
-                    Text("Provider default").tag(String?.none)
-                    ForEach(option.efforts, id: \.self) { effort in
-                        Text(ModelChoice.effortName(effort)).tag(Optional(effort))
+                let efforts = ModelChoice.orderedEfforts(option.efforts, providerID: option.provider)
+                if !efforts.isEmpty {
+                    ModelEffortPicker(title: "Effort for " + title, identifier: "model-effort-" + item.id,
+                                      efforts: efforts, selection: selected?.effort, compact: true) { effort in
+                        guard drafts[item.id]?.optionID == option.id, request.options.contains(option), !sending else { return }
+                        drafts[item.id]?.effort = effort
                     }
                 }
-                .font(.astra(.body)).pickerStyle(.menu).fixedSize()
-                .accessibilityLabel("Effort for \(title)")
             }
         }
         .padding(.horizontal, 10).frame(minHeight: 50)
         .background(current ? AstraStyle.selection : AstraStyle.card, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(current ? AstraStyle.muted : AstraStyle.line))
+    }
+
+    private func optionItems(_ controls: [ModelControl], item: NativeModelRequest.Item,
+                             option: NativeModelRequest.Option) -> [AstraMenuItem] {
+        var items: [AstraMenuItem] = []
+        for control in controls {
+            if !items.isEmpty { items.append(.separator) }
+            items.append(.header(control.name))
+            items += control.menuItems(selection: drafts[item.id]?.options?[control.id]) { value in
+                guard drafts[item.id]?.optionID == option.id, request.options.contains(option), !sending else { return }
+                drafts[item.id]?.setOption(control.id, value)
+            }
+        }
+        return items
     }
 
     private var results: some View {

@@ -229,14 +229,7 @@ struct ProviderSetupControls: View {
             if setup.usesOptionsMenu || setup.rescan != nil {
                 HStack(spacing: 16) {
                     if setup.usesOptionsMenu {
-                        Menu("More options") {
-                            ForEach(setup.menuOptions, id: \.title) { option in
-                                Button(option.title) { connections.selectDisplayedAction(option.action, from: setup) }
-                                    .accessibilityIdentifier(alternativeID(option.action))
-                            }
-                        }
-                        .font(.astra(.callout)).menuStyle(.borderlessButton).fixedSize()
-                        .accessibilityIdentifier("provider-more-options")
+                        ProviderOptionsMenu(connections: connections, setup: setup, style: .plain)
                     }
                     if let rescan = setup.rescan {
                         Button(rescan.title) { connections.selectDisplayedAction(rescan.action, from: setup) }
@@ -253,6 +246,25 @@ struct ProviderSetupControls: View {
         .font(.astra(.callout))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Each action carries the exact installation and account review shown
+/// when the person opened the menu, both in Settings and at first launch.
+struct ProviderOptionsMenu: View {
+    let connections: ProviderConnections
+    let setup: ProviderSetup
+    let style: AstraMenuStyle
+
+    var body: some View {
+        AstraMenu("More options", icon: "more-horizontal", style: style, items: setup.menuOptions.map { option in
+            AstraMenuItem(option.title, id: alternativeID(option.action)) {
+                connections.selectDisplayedAction(option.action, from: setup)
+            }
+        })
+        .fixedSize()
+        .help("More options")
+        .accessibilityIdentifier("provider-more-options")
     }
 
     private func alternativeID(_ action: ProviderSetup.Action) -> String {

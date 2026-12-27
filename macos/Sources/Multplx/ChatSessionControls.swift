@@ -28,7 +28,7 @@ private struct SessionActions: View {
     let agent: NativeAgent
     let writable: Bool
     @Environment(Workspace.self) private var workspace: Workspace?
-    @State private var replacement: NativeTarget?
+    @State private var unavailableSession: NativeTarget?
     @State private var recovery: NativeTarget?
     @State private var resumeReview: AgentResume?
     @State private var operation: String?
@@ -56,6 +56,9 @@ private struct SessionActions: View {
             return "Waiting for confirmation that this turn stopped."
         }
         if let blocker = agent.reportingBlocker { return blocker }
+        if agent.needsSessionRecovery == true && writable && !agent.archived {
+            return agent.reason ?? "The provider session is unavailable. Try restoring the original installation and account first."
+        }
         if agent.paused { return agent.reason ?? "Queue paused" }
         if !controller.hasLiveSnapshot || !writable || agent.archived { return "Read-only conversation" }
         return agent.reason
@@ -67,6 +70,7 @@ private struct SessionActions: View {
             VStack(alignment: .leading, spacing: 3) {
                 if let warning {
                     Text(verbatim: warning).foregroundStyle(.orange)
+                        .lineLimit(agent.needsSessionRecovery == true ? nil : 3)
                 }
                 if let operation {
                     Text(operation).accessibilityIdentifier("chat-operation-pending")
@@ -94,11 +98,10 @@ private struct SessionActions: View {
                 .help("Open Models & accounts to review \(review.packageName). Messages stay paused.")
                 .accessibilityIdentifier("chat-review-account-\(review.rawValue)")
             }
-            if writable && controller.canDisplayReplacement(agent.target) &&
-                (review == nil || controller.snapshot?.providers.first(where: { $0.id == agent.provider })?.executionHold == .restoreSession) {
-                Button("Reset provider context…") { replacement = agent.target }
-                    .help("Keep this conversation and its queue while replacing the provider session.")
-                    .accessibilityIdentifier("chat-replace-session")
+            if writable && controller.canDisplayReplacement(agent.target) {
+                Button("New provider session…") { unavailableSession = agent.target }
+                    .help("Keep this conversation and its queue if the original provider session cannot be restored.")
+                    .accessibilityIdentifier("chat-new-provider-session")
             }
             if agent.offersRecovery && writable {
                 Button("Recover conversation…") { recovery = agent.target }
@@ -130,14 +133,16 @@ private struct SessionActions: View {
         } message: { intent in
             Text(verbatim: intent.review ?? "")
         }
-        .astraAlert("Reset the provider context?", isPresented: Binding(presenting: $replacement),
-               presenting: replacement) { target in
-            Button("Reset provider context") { perform("Resetting provider context…", for: target) { try await controller.replaceSession(target) } }
-                .disabled(!writable || target != agent.target || !controller.canDisplayReplacement(target))
-                .accessibilityIdentifier("chat-confirm-replacement")
+        .astraAlert("Use a new provider session?", isPresented: Binding(presenting: $unavailableSession),
+               presenting: unavailableSession) { target in
+            Button("Use new provider session") {
+                perform("Closing unavailable session…", for: target) { try await controller.replaceSession(target) }
+            }
+            .disabled(!writable || target != agent.target || !controller.canDisplayReplacement(target))
+            .accessibilityIdentifier("chat-confirm-new-provider-session")
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("This conversation will stop using its previous provider session. The history stays on this Mac and will not be replayed. Messages stay paused for review with the original provider and account.")
+            Text("Only continue if you can’t restore the original session. This chat will use a fresh session with the same provider and account. History stays on this Mac and won’t be replayed. Queued messages stay paused for review.")
         }
         .astraAlert("Recover this conversation?", isPresented: Binding(presenting: $recovery),
                presenting: recovery) { target in

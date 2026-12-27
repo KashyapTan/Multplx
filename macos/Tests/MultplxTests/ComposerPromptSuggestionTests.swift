@@ -1,0 +1,358 @@
+import ScrollChrome
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct ComposerPromptSuggestionTests {
+    private let suggestion = NativePromptSuggestion(id: "after-1", text: "Review 'café' and test --dry-run 🧭")
+
+    private func recipient(_ role: String, working: Bool = false) -> NativeAgent {
+        let name = role == "orchestrator" ? "main" : "worker"
+        let state = working ? "busy" : "idle"
+        let target = ChatFixture.agent(name, state: state, turn: working ? "turn" : nil).target
+        var agent = NativeAgent(target: target, name: name, role: role, provider: "codex", state: state)
+        agent.promptSuggestion = suggestion
+        agent.hasPendingEffects = working
+        if working { agent.messages = [.init(id: "sent", role: "user", text: "Review this", status: "sent")] }
+        return agent
+    }
+
+    private func projection(_ agent: NativeAgent) -> NativeHostSnapshot {
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        var snapshot = ChatFixture.projection(agent.target.taskID == "main" ? [agent] : [main, agent])
+        snapshot.promptSuggestionsEnabled = true
+        return snapshot
+    }
+
+    @Test func optionalWireValueRequiresOptInAndTheExactConversation() throws {
+        let agent = recipient("researcher")
+        let snapshot = projection(agent)
+        let data = try JSONEncoder().encode(snapshot)
+        let wire = String(decoding: data, as: UTF8.self)
+        #expect(wire.contains("\"prompt_suggestions_enabled\":true"))
+        #expect(wire.contains("\"prompt_suggestion\":"))
+        let decoded = try JSONDecoder().decode(NativeHostSnapshot.self, from: data)
+        let hint = try #require(ComposerPromptSuggestion(agent: agent, snapshot: decoded))
+        #expect(hint.target == agent.target)
+        #expect(hint.text == suggestion.text)
+        let legacy = ChatFixture.projection([ChatFixture.agent()])
+        let older = try JSONDecoder().decode(NativeHostSnapshot.self, from: JSONEncoder().encode(legacy))
+        #expect(older.promptSuggestionsEnabled == nil && older.main?.promptSuggestion == nil)
+        var changed = snapshot
+        changed.promptSuggestionsEnabled = false
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        changed = snapshot
+        changed.providers[0].account = "other"
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) != hint)
+        changed = snapshot
+        changed.agents[1].paused = true
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        changed = snapshot
+        changed.agents[1].promptSuggestion = .init(id: "after-2", text: suggestion.text)
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        let switched = recipient("coordinator")
+        #expect(ComposerPromptSuggestion(agent: switched, snapshot: snapshot) == nil)
+        var active = ChatFixture.agent("worker")
+        active.promptSuggestion = suggestion
+        active.hasPendingEffects = true
+        let live = try #require(ComposerPromptSuggestion(agent: active, snapshot: projection(active)))
+        #expect(live != hint)
+        #expect(ComposerPromptSuggestion.Execution(live.target) == .init(hint.target))
+        changed = snapshot
+        changed.agents[1].hasPendingEffects = true
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        changed = snapshot
+        changed.agents[1].actualModel = "another-model"
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: projection(active)) == nil)
+        #expect(ComposerPromptSuggestion(agent: active, snapshot: snapshot) == nil)
+        var unbound = ChatFixture.agent("worker", state: "busy", turn: nil)
+        unbound.promptSuggestion = suggestion
+        #expect(ComposerPromptSuggestion(agent: unbound, snapshot: projection(unbound)) == nil)
+        let blank = ["", "  ", "line\nbreak", "a\tb", "hidden\u{202E}direction", "a\u{2069}b",
+                     "x\u{2028}y", String(repeating: "é", count: 513)]
+        for value in blank { #expect(!ComposerPromptSuggestion.isDisplayable(value)) }
+        #expect(ComposerPromptSuggestion.isDisplayable(String(repeating: "é", count: 512)))
+    }
+
+    @Test func providerSuggestionNeverEntersTheOfflineArchive() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = NativeHostCache(home: root.appending(path: "Workspace"))
+        await cache.save(projection(recipient("orchestrator")))
+        let data = try Data(contentsOf: root.appending(path: "History/last-workspace.json"))
+        #expect(!String(decoding: data, as: UTF8.self).contains("prompt_suggestion"))
+        let saved = await cache.load()
+        #expect(saved?.main != nil && saved?.main?.promptSuggestion == nil)
+    }
+
+    @Test(arguments: ["home", "orchestrator", "coordinator", "researcher"], [false, true])
+    func tabInsertsExactlyOneEditableDraftWithoutSending(_ surface: String, _ working: Bool) async throws {
+        let home = surface == "home"
+        let agent = recipient(home ? "orchestrator" : surface, working: working)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ChatPeer(projection(agent))
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let drafts = controller.drafts.drafts(for: agent.target)
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                               onDraftStateChanged: { _ in }, compact: home,
+                                               stopTarget: home ? agent.target : nil, inChatModal: !home)
+            .environment(host).environment(\.accessibilityEnabled, true), width: 424, height: 150)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        try await view.wait(for: "optional suggestion") { field.accessibilityHelp()?.contains(suggestion.text) == true }
+        #expect(field.string.isEmpty && !drafts.draft.hasContent)
+        #expect(view.window.makeFirstResponder(field))
+        let tab = #selector(NSResponder.insertTab(_:))
+        if home {
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            field.keyDown(with: key)
+        } else {
+            field.doCommand(by: tab)
+        }
+        #expect(field.string == suggestion.text)
+        #expect(field.selectedRange() == NSRange(location: suggestion.text.utf16.count, length: 0))
+        #expect(drafts.draft.text == suggestion.text && !drafts.draft.sending)
+        #expect(view.window.firstResponder === field)
+        field.insertText("!", replacementRange: field.selectedRange())
+        #expect(drafts.draft.text == suggestion.text + "!")
+        field.insertText("", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+        try await view.wait(for: "cleared draft without duplicate") {
+            field.string.isEmpty && field.accessibilityHelp()?.contains(suggestion.text) != true
+        }
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(drafts.deliveries.isEmpty && drafts.draft.text.isEmpty)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func focusAndMarkedTextRetainTabAndEscape() async throws {
+        let agent = recipient("orchestrator")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ChatPeer(projection(agent))
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        await host.refresh()
+        let draft = MessageDraft()
+        let view = HostedView(MessageComposer(placeholder: "Message", editorID: "composer",
+                                               retainedDraft: draft, recipient: agent, canSuggest: { true }) { _, _ in
+            Issue.record("Input method interaction sent a message")
+        }.environment(host), width: 424, height: 140)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        try await view.wait(for: "ghost") { field.accessibilityHelp()?.contains(suggestion.text) == true }
+        #expect(view.window.makeFirstResponder(nil))
+        let tab = #selector(NSResponder.insertTab(_:))
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(view.window.makeFirstResponder(field))
+        field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0),
+                            replacementRange: NSRange(location: 0, length: 0))
+        #expect(field.hasMarkedText())
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        let escape = #selector(NSResponder.cancelOperation(_:))
+        #expect(field.delegate?.textView?(field, doCommandBy: escape) == false)
+        #expect(field.string == "仮" && draft.dismissedPrompt == nil)
+        field.unmarkText()
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func realDraftAndPopoverWinThenEscapeDismissesOnlyTheHint() async throws {
+        let agent = recipient("orchestrator")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ChatPeer(projection(agent))
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        await host.refresh()
+        let draft = MessageDraft()
+        draft.text = "Literal draft"
+        let view = HostedView(MessageComposer(placeholder: "Message", editorID: "composer",
+                                               retainedDraft: draft, recipient: agent, canSuggest: { true }) { _, _ in
+            Issue.record("A suggestion should never send")
+        }.environment(host), width: 424, height: 180)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        #expect(view.window.makeFirstResponder(field))
+        let tab = #selector(NSResponder.insertTab(_:))
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(field.string == draft.text && field.accessibilityHelp()?.contains(suggestion.text) != true)
+        draft.text = ""
+        try await view.wait(for: "empty field") { field.accessibilityHelp()?.contains(suggestion.text) == true }
+        // Revalidate at the key event, even before SwiftUI repaints the field.
+        draft.attachments = [ChatAttachment(reference: "attached")]
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        draft.attachments.removeAll()
+        let modal = AstraModalMonitor(.overlay)
+        var closes = 0
+        modal.close = { closes += 1 }
+        modal.attach(to: view.window)
+        defer { modal.attach(to: nil) }
+        let menu = AstraModalMonitor(.popover)
+        menu.attach(to: view.window)
+        defer { menu.attach(to: nil) }
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(AstraModalMonitor.route(escape))
+        #expect(draft.dismissedPrompt == nil)
+        menu.attach(to: nil)
+        #expect(AstraModalMonitor.route(escape))
+        #expect(closes == 0 && draft.dismissedPrompt == ComposerPromptSuggestion.Execution(agent.target))
+        #expect(AstraModalMonitor.route(escape))
+        #expect(closes == 1)
+        #expect(field.string.isEmpty && !draft.hasContent)
+        #expect(await peer.writes.isEmpty)
+    }
+}
+
+/// Project a real Send ID back into the live user row while it is still
+/// accepted locally. The offer can arrive independently of the Send receipt.
+private actor PromptTurnPeer: NativeHostTransport {
+    var working: NativeAgent
+    private var current: NativeAgent
+    private var cursor: UInt64 = 1
+    private(set) var sends: [ChatPeer.Write] = []
+
+    init(working: NativeAgent) {
+        self.working = working
+        let initial = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
+                                   taskID: "main", attemptID: "a", generation: 3, revision: 2,
+                                   executionID: "before", sessionID: nil, turnID: nil)
+        current = NativeAgent(target: initial, name: "main", role: "orchestrator", provider: "codex", state: "idle")
+    }
+
+    func reveal() {
+        current.promptSuggestion = working.promptSuggestion
+        cursor += 1
+    }
+
+    func exchange(_ request: Data, id: String,
+                  observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        struct Header: Decodable { let op: String }
+        struct Frame: Encodable {
+            let v = 1
+            let type = "snapshot"
+            let id: String
+            let snapshot: NativeHostSnapshot
+        }
+        switch try JSONDecoder().decode(Header.self, from: request).op {
+        case "hello", "snapshot":
+            var projection = ChatFixture.projection([current], cursor: cursor)
+            projection.promptSuggestionsEnabled = true
+            return try JSONEncoder().encode(Frame(id: id, snapshot: projection))
+        case "send":
+            let send = try JSONDecoder().decode(ChatPeer.Write.self, from: request)
+            sends.append(send)
+            current = working
+            current.promptSuggestion = nil
+            current.messages = [.init(id: send.id, role: "user", text: send.text ?? "", status: "sent")]
+            cursor += 1
+            return try JSONSerialization.data(withJSONObject: [
+                "v": 1, "type": "receipt", "id": id, "cursor": cursor, "status": "sent", "message": "Sent"
+            ])
+        default: throw NativeHostError.invalidFrame
+        }
+    }
+}
+
+private struct PromptHome: View {
+    @ObservedObject var controller: ChatController
+    var body: some View {
+        if let agent = controller.main {
+            ChatQueueComposer(controller: controller, agent: agent, canSend: controller.canDisplaySend(agent),
+                              onDraftStateChanged: { _ in }, compact: true, stopTarget: agent.target)
+        }
+    }
+}
+
+extension ComposerPromptSuggestionTests {
+    @Test(arguments: ["type", "paste", "late", "accept"])
+    func emptyHomeThenDirectSendAndLiveOffer(_ action: String) async throws {
+        let agent = recipient("orchestrator", working: true)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = PromptTurnPeer(working: agent)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        let view = HostedView(PromptHome(controller: controller).environment(host)
+            .environment(\.accessibilityEnabled, true), width: 424, height: 150)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        func offered() -> Bool { field.accessibilityHelp()?.contains(suggestion.text) == true }
+        #expect(field.accessibilityLabel() == "Message the orchestrator")
+        #expect(field.string.isEmpty && !offered())
+        try #require(view.window.makeFirstResponder(field))
+        field.insertText("Review this", replacementRange: field.selectedRange())
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let drafts = controller.drafts.drafts(for: agent.target)
+        try await view.wait(for: "real sent row and active turn") {
+            controller.main?.state == "busy" && drafts.deliveries.first?.state == .accepted && field.string.isEmpty
+        }
+        #expect(!offered())
+        if action == "late" { field.insertText("NEW", replacementRange: field.selectedRange()) }
+        await peer.reveal()
+        await host.refresh()
+        try await view.wait(for: "provider hint received") { controller.main?.promptSuggestion == suggestion }
+        let tab = #selector(NSResponder.insertTab(_:))
+        if action != "late" {
+            try await view.wait(for: "live suggestion before exit") { offered() }
+            #expect(field.string.isEmpty && !drafts.draft.hasContent)
+        }
+        switch action {
+        case "type": field.insertText("NEW", replacementRange: field.selectedRange())
+        case "paste":
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try #require(board.setString("NEW", forType: .string))
+            try #require(field.readSelection(from: board, type: .string))
+        case "accept": field.doCommand(by: tab)
+        default: break
+        }
+        let expected = action == "accept" ? suggestion.text : "NEW"
+        try await view.wait(for: "editable draft only") {
+            !offered() && field.string == expected && drafts.draft.text == expected
+        }
+        field.insertText("", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+        #expect(drafts.draft.dismissedPrompt == ComposerPromptSuggestion.Execution(agent.target))
+        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(!offered() && field.string.isEmpty)
+        #expect(await peer.sends.map(\.text) == ["Review this"])
+    }
+
+    @Test func optionalPostTurnReadAllowsNormalSendButNeverRestoresAsLiveOffline() async throws {
+        var agent = ChatFixture.agent(state: "idle", turn: "turn")
+        agent.hasPendingEffects = true
+        agent.turnVerification = "awaiting_exit"
+        agent.promptSuggestion = suggestion
+        let snapshot = projection(agent)
+        #expect(ComposerPromptSuggestion(agent: agent, snapshot: snapshot) == nil)
+        #expect(!agent.isSettling && !agent.canInterrupt && !agent.hasActiveTurn)
+        #expect(BusyFollowUp.effectiveMode(for: agent, preference: "steer") == "queue")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let controller = ChatController()
+        controller.bind(host: host)
+        await host.refresh()
+        try #require(controller.canSend(agent))
+        try await controller.send("Follow up", attachments: [], target: agent.target, mode: "queue")
+        #expect(await peer.writes.map(\.mode) == ["queue"])
+        let cache = NativeHostCache(home: host.home)
+        await cache.save(snapshot)
+        let cached = await cache.load()
+        #expect(cached?.main?.turnVerification == "unverified")
+        #expect(cached?.main?.state == "uncertain")
+        #expect(host.snapshot?.main?.state == "idle")
+    }
+}

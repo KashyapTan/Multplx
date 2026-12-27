@@ -44,18 +44,21 @@ fn profile_digest(config: &Config, profile: &Path) -> Result<String, Error> {
     {
         return Err(Error::Policy);
     }
+    Ok(profile_pin(profile, &owned(home)?, &owned(profile)?))
+}
+
+pub(crate) fn profile_pin(profile: &Path, home: &fs::Metadata, directory: &fs::Metadata) -> String {
     let mut h = Sha256::new();
     h.update(b"claude-default-profile\0");
     h.update(profile.as_os_str().as_encoded_bytes());
-    for dir in [home, profile] {
-        let meta = owned(dir)?;
+    for meta in [home, directory] {
         h.update(meta.uid().to_le_bytes());
         h.update(meta.dev().to_le_bytes());
         h.update(meta.ino().to_le_bytes());
     }
     // The CLI owns settings, plugin locations, managed policy and cache files.
     // Their contents and replacement during profile refresh are not identity.
-    Ok(format!("{:x}", h.finalize()))
+    format!("{:x}", h.finalize())
 }
 
 pub(crate) fn use_cli_profile(

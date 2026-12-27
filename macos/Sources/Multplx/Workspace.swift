@@ -873,19 +873,15 @@ struct OrbitHeader: View {
 }
 
 private extension View {
-    func workspaceDialog(_ id: String, covered: Bool = false) -> some View {
+    func workspaceDialog(_ id: String) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return background(AstraStyle.base)
             .clipShape(shape)
             .contentShape(shape)
             .overlay { shape.strokeBorder(AstraStyle.line).allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.22), radius: 28, y: 10)
-            // A second accessibility group around this dialog can obscure
-            // scroll controls. Keep one group and hide its children in Settings.
-            .accessibilityElement(children: covered ? .ignore : .contain)
-            // AppKit can retain the ignored container as an anonymous
-            // AXUnknown node. Publish its identity only while it is active.
-            .accessibilityIdentifier(covered ? "" : id)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(id)
     }
 }
 
@@ -927,30 +923,18 @@ struct OrbitSheet: View {
     }
 
     private func agentLayer(_ selection: GraphAgentSelection, covered: Bool) -> some View {
-        let size = GraphAgentSelection.size(in: logicalViewport)
-        return ZStack {
-            if workspace.sheet?.agent != nil {
-                AstraModalBackdrop(handlesEscape: false) {
-                    if workspace.sheet?.agent?.id == selection.id { workspace.sheet = nil }
-                }
-            }
-            Group {
-                if let snapshot = workspace.store.snapshot {
-                    let model = GraphModel(snapshot, visibility: workspace.host.graphVisibility.pending)
-                    AgentModal(selection: selection, current: model.byID[selection.node.id],
-                               model: model, snapshot: snapshot, readOnly: workspace.demo,
-                               stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
-                               send: workspace.send, answer: workspace.answer,
-                               focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
-                } else { unavailable() }
-            }
-            .frame(width: size.width, height: size.height)
-            .workspaceDialog("agent-window", covered: covered)
-            .accessibilityHidden(covered)
-            .workspaceScale(workspace.zoom.scale)
-            .background(AstraPresentationFocus().allowsHitTesting(false))
-            .id(selection.id)
+        Group {
+            if let snapshot = workspace.store.snapshot {
+                let model = GraphModel(snapshot, visibility: workspace.host.graphVisibility.pending)
+                AgentModal(selection: selection, current: model.byID[selection.node.id],
+                           model: model, snapshot: snapshot, readOnly: workspace.demo,
+                           stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
+                           send: workspace.send, answer: workspace.answer,
+                           focus: { workspace.centerAgent(selection.node.id) }, openTask: workspace.showTask)
+            } else { unavailable() }
         }
+        .agentWindow(scale: workspace.zoom.scale, covered: covered)
+        .id(selection.id)
     }
 
     @ViewBuilder private func destination(_ sheet: WorkspaceSheet) -> some View {

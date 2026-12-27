@@ -36,11 +36,6 @@ import Observation
               let actual = current.hostAgent, actual.sameRecipient(as: original) else { return false }
         return host.recoveredTarget(for: original.target) == actual.target
     }
-
-    static func size(in available: CGSize) -> CGSize {
-        CGSize(width: min(720, floor(max(0, available.width) * 0.92)),
-               height: min(620, floor(max(0, available.height) * 0.92)))
-    }
 }
 
 extension Workspace {

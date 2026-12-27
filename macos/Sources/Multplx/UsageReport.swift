@@ -8,6 +8,7 @@ struct UsageReport: Decodable, Sendable {
         let id: String
         let source: String
         let status: String
+        let scope: String?
         let readIncomplete: Bool?
         let note: String
         let plan: String?
@@ -15,8 +16,11 @@ struct UsageReport: Decodable, Sendable {
         let hasTokens: Bool
         let hasTools: Bool
         let daily: [Day]
+        let workspaceDaily: [Day]?
+        let pendingReceipts: Bool?
         enum CodingKeys: String, CodingKey {
-            case id, source, status, note, plan, limits, daily
+            case id, source, status, scope, note, plan, limits, daily
+            case workspaceDaily = "workspace_daily", pendingReceipts = "pending_receipts"
             case hasTokens = "has_tokens", hasTools = "has_tools", readIncomplete = "read_incomplete"
         }
 
@@ -43,7 +47,7 @@ struct UsageReport: Decodable, Sendable {
         }
     }
 
-    struct Day: Decodable, Sendable {
+    struct Day: Decodable, Sendable, Equatable {
         let date: String
         let hasTokens: Bool?
         let inputTokens: Int
@@ -95,7 +99,11 @@ struct UsageReport: Decodable, Sendable {
         })
         guard Set(providers.map(\.id)).count == providers.count,
               providers.allSatisfy({ provider in
-                  ["codex", "claude", "cursor"].contains(provider.id)
+                  let baseline = provider.workspaceDaily ?? []
+                  return ["codex", "claude", "cursor"].contains(provider.id)
+                      && baseline.count <= days
+                      && Set(baseline.map(\.date)).count == baseline.count
+                      && baseline.allSatisfy { $0.valid && validDays.contains($0.date) }
                       && provider.daily.count <= days
                       && Set(provider.daily.map(\.date)).count == provider.daily.count
                       && (provider.hasTokens || provider.daily.allSatisfy { $0.totalTokens == 0 && $0.hasTokens != true })
@@ -186,6 +194,7 @@ struct UsageAmounts {
     private(set) var tokens: Int?
     private(set) var tools: Int?
     private(set) var reported: Double?
+    private(set) var estimate: Double?
     private(set) var missingPrice = false
     private(set) var input = 0
     private(set) var output = 0
@@ -206,6 +215,7 @@ struct UsageAmounts {
             cacheRead += day.cacheReadTokens
             cacheWrite += day.cacheWriteTokens
             unpriced += day.unpricedTokens
+            if let value = day.estimatedUsd { estimate = (estimate ?? 0) + value }
         }
         if source.hasTools { tools = (tools ?? 0) + day.tools }
         if let value = day.reportedUsd { reported = (reported ?? 0) + value }
@@ -215,8 +225,8 @@ struct UsageAmounts {
         }
     }
 
-    // The CLI can show API-rate estimates. Only explicitly denominated
-    // reported amounts can be displayed as costs in the native workspace.
+    // The Settings chart reports actual USD only. The widget presents the
+    // model-based API estimate separately, never as a subscription charge.
     var reportedCost: String? {
         guard let reported else { return nil }
         return (missingPrice ? "Partial reported cost" : "Reported cost") + " · " + Self.usd(reported) + " USD"
@@ -266,7 +276,9 @@ struct UsageAmounts {
                   let main = snapshot.main, !main.archived else { return nil }
             self.home = host.home
             target = main.target
-            accounts = snapshot.providers.sorted { $0.id < $1.id }.map { [$0.id, $0.state, $0.account, $0.authSource, $0.version] }
+            accounts = snapshot.providers.sorted { $0.id < $1.id }.map {
+                [$0.id, $0.state, $0.account, $0.authSource, $0.version, $0.connectID, $0.cliProfile.map(String.init)]
+            }
             utcDay = Int(Date.now.timeIntervalSince1970 / 86_400)
         }
     }
@@ -286,6 +298,7 @@ struct UsageAmounts {
         let value: UsageReport
     }
 
+    let widget = UsageWidgetCache()
     private var scope: Scope?
     private(set) var cached: (report: UsageReport, fetched: ContinuousClock.Instant)?
     private(set) var imported: UsageReport?

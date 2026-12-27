@@ -179,11 +179,14 @@ struct SkillViewer: View {
                     }.font(SettingsLayout.secondaryFont).pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("skill-viewer-tabs")
                 }
                 if references {
-                    Picker("File", selection: $file) {
-                        ForEach(preview.references) { reference in
-                            Text(verbatim: reference.path).lineLimit(1).truncationMode(.middle).tag(reference.id)
-                        }
-                    }.font(SettingsLayout.secondaryFont).help(file).accessibilityIdentifier("skill-viewer-files")
+                    HStack {
+                        Text("File")
+                        AstraPicker("File", selection: $file,
+                                    options: preview.references.map { AstraChoice($0.id, $0.path) })
+                            .help(file)
+                            .accessibilityIdentifier("skill-viewer-files")
+                    }
+                    .font(SettingsLayout.secondaryFont)
                 }
                 let source = references ? preview.references.first { $0.id == file }?.text ?? "" : preview.document
                 SkillSourceText(source: source)

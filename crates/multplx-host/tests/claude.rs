@@ -7,8 +7,12 @@ use serde_json::{Value, json};
 
 #[path = "claude/authority.rs"]
 mod authority;
+#[path = "claude/compact.rs"]
+mod compact;
 #[path = "claude/steer.rs"]
 mod steer;
+#[path = "claude/suggestions.rs"]
+mod suggestions;
 
 const MODEL: &str = "claude-sonnet-4-6";
 const SESSION: &str = "1d2d6934-b046-4cac-80a3-d734682c14bf";
@@ -302,7 +306,8 @@ fn isolated_single_turn_and_stop_proof() {
         &out[..],
         [Output::Event(Event::Usage {
             input: 20,
-            output: 3
+            output: 3,
+            ..
         })]
     ));
     assert!(
@@ -1382,6 +1387,38 @@ fn usage_refresh_is_account_bound_and_does_not_assert_spending_permission() {
     }) if Some(account)==c.account.as_ref())));
     assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
     assert_eq!(a.handle(start()), Err(Error::Busy));
+}
+
+#[test]
+fn usage_refresh_rejects_stale_or_unavailable_windows() {
+    for available in [true, false] {
+        let mut c = config();
+        c.resume = None;
+        c.probe = true;
+        c.usage_only = true;
+        let mut a = signed(&c);
+        a.handle(Input::Open).unwrap();
+        for (k, v) in [
+            ("init", init()),
+            ("settings", settings(true)),
+            ("hooks", hooks()),
+        ] {
+            frame(&mut a, reply(k, v)).unwrap();
+        }
+        let mut u = usage();
+        u["rate_limits_available"] = json!(available);
+        u["rate_limits"]["five_hour"] =
+            json!({"utilization":95.0,"resets_at":"2000-01-01T00:00:00Z"});
+        u["rate_limits"]["seven_day"] = json!({"utilization":50.0,"resets_at":null});
+        let out = frame(&mut a, reply("usage", u)).unwrap();
+        assert!(
+            out.iter()
+                .any(|o| matches!(o, Output::Event(Event::AccountUsage {
+            allowed:None, primary:None, secondary, ..
+        }) if *secondary == available.then_some(50)))
+        );
+        assert!(matches!(out.last(), Some(Output::Event(Event::Probed))));
+    }
 }
 
 #[test]

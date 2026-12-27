@@ -7,6 +7,7 @@ mod package;
 mod profile;
 pub(crate) use package::discovery::detect;
 pub(super) use profile::controlled_digest;
+pub(crate) use profile::history::HistoryProfile;
 pub(crate) use profile::standard_home;
 #[cfg(test)]
 mod tests;

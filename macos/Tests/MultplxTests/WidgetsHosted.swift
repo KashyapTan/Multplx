@@ -11,7 +11,7 @@ import Testing
     var role: NSAccessibility.Role? { node.accessibilityRole?() }
     var isEnabled: Bool { node.isAccessibilityEnabled?() == true }
     var help: String { node.accessibilityHelp?() ?? "" }
-    // A SwiftUI menu can expose its title as an NSAttributedString even
+    // A SwiftUI control can expose its title as an NSAttributedString even
     // though AppKit's formal signature declares NSString. Bridge after
     // checking the returned object instead of forcing it through String.
     private var title: String? {
@@ -21,11 +21,6 @@ import Testing
         return (result as? NSAttributedString)?.string ?? result as? String
     }
     var label: String { node.accessibilityLabel?() ?? title ?? "" }
-    // AppKit can report the name of an icon-only menu as a title and an empty label.
-    var menuName: String? {
-        guard role == .menuButton else { return nil }
-        return label.isEmpty ? title : label
-    }
     var value: String {
         let value = node.accessibilityValue?() as Any?
         return (value as? NSAttributedString)?.string ?? value as? String ?? ""

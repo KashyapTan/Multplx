@@ -60,11 +60,17 @@ struct SettingsRegistryTests {
         let registry = SettingsRegistry(demo: false)
         let matches = registry.search("  PÉRMISSIONS\n")
         #expect(matches.map(\.id) == ["chat.permissions", "chat.defaults", "preferences.workers", "preferences.cli"])
-        #expect(matches.first?.location == "Chat › Current conversation")
-        #expect(matches.dropFirst().first?.location == "Chat › Workspace defaults")
+        #expect(matches.prefix(2).allSatisfy { $0.location == "Chat › Permissions" })
+        #expect(matches.first?.label == "Permissions for current conversation")
+        #expect(matches.dropFirst().first?.label == "Permissions for new sessions")
+        #expect(registry.search("global permissions").first?.id == "chat.defaults")
+        #expect(registry.search("chat limit").first?.id == "chat.permissions")
         #expect(registry.search("parallel").first?.id == "preferences.concurrent")
         #expect(registry.search("steer").first?.id == "chat.busy")
         #expect(registry.search("queue").first?.id == "chat.busy")
+        #expect(registry.search("prompt suggestions").first?.id == "chat.suggestions")
+        #expect(registry.search("autocomplete").first?.location == "Chat › Workspace")
+        #expect(SettingsRegistry(demo: false, hidden: ["chat.suggestions"]).search("prompt suggestions").isEmpty)
         #expect(registry.search("wide").first?.id == "appearance.width")
         #expect(registry.search("reason").first?.id == "chat.effort")
         #expect(registry.search("14 days").first?.id == "usage.period")
@@ -87,13 +93,16 @@ struct SettingsRegistryTests {
     }
 
     @Test func providerChoicesUseVisibleLabelsAndNeverReadTheCurrentValue() {
-        let option = ModelControl(id: "serviceTier", name: "Service tier", category: "tier",
+        let tier = ModelControl(id: "serviceTier", name: "Service tier", category: "tier", values: ["hiddenvalue"])
+        let option = ModelControl(id: "speed", name: "Model speed", category: "speed",
                                   current: "opaque-current-value", values: ["basic", "rapid", "sk-notpublic", "unsafe"],
                                   groups: ["rapid": ["Priority"], "unsafe": ["user@example.test"]])
         let restricted = ModelControl(id: "apiKey", name: "API key", values: ["hiddenfixture"])
-        let registry = SettingsRegistry(demo: false, options: [option, restricted], efforts: ["Thorough"])
+        let registry = SettingsRegistry(demo: false, options: [option, restricted, tier], efforts: ["Thorough"])
         let target = SettingsRegistry.chatOptionID(option)
-        #expect(registry.search("service tier").first?.id == target)
+        #expect(registry.search("service tier").isEmpty)
+        #expect(registry.search("hiddenvalue").isEmpty)
+        #expect(registry.search("model speed").first?.id == target)
         #expect(registry.search("rapid").first?.id == target)
         #expect(registry.search("priority").first?.id == target)
         #expect(registry.search("thorough").first?.id == "chat.effort")

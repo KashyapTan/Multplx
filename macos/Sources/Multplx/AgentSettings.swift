@@ -203,6 +203,7 @@ struct AgentSettings: Identifiable, Sendable {
         let options: [String: String]?
         let permission: String
         let pinReadOnly: Bool?
+        let permissionOnly: Bool?
         let revision: UInt64
     }
 
@@ -218,7 +219,7 @@ struct AgentSettings: Identifiable, Sendable {
               availablePermissions.contains(permission),
               ProviderAccount(selected).models.contains(choice.model) else { return false }
         let latest = AgentSettings(agent: current, snapshot: snapshot)
-        guard latest.eligible.contains(selected) else { return false }
+        guard latest.eligible.contains(where: selected.matchesModelReview) else { return false }
         if reductionOnly {
             guard latest.reductionOnly, current.queue == agent.queue,
                   choice == self.choice, permission != .fullAccess else { return false }
@@ -230,8 +231,9 @@ struct AgentSettings: Identifiable, Sendable {
     }
 
     @MainActor func save(_ choice: ModelChoice, permission: AgentPermission, allowEditing: Bool,
-                         pinReadOnly: Bool = false, host: NativeHostStore) async throws {
-        guard !pinReadOnly || (permission == .readOnly && workerAccess != nil),
+                         pinReadOnly: Bool = false, permissionOnly: Bool = false, host: NativeHostStore) async throws {
+        guard !permissionOnly || choice == self.choice,
+              !pinReadOnly || (permission == .readOnly && workerAccess != nil),
               permits(choice, permission: permission, host: host),
               let selected = eligible.first(where: { $0.id == choice.harness.rawValue }), let account = selected.account,
               let preferences, !permission.expands(self.permission) || allowEditing
@@ -239,13 +241,14 @@ struct AgentSettings: Identifiable, Sendable {
         let request = Request(target: id, provider: selected.id, account: account,
                               model: choice.model, effort: choice.effort == "default" ? nil : choice.effort,
                               options: choice.options, permission: permission.rawValue, pinReadOnly: pinReadOnly ? true : nil,
-                              revision: preferences.revision)
+                              permissionOnly: permissionOnly ? true : nil, revision: preferences.revision)
         let receipt: NativeReceipt = try await host.request("set_preferences", request)
         guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot,
               let confirmed = snapshot.settingsAgent(id), confirmed.provider == request.provider,
               let current = snapshot.providers.first(where: { $0.id == request.provider }),
               current.account == account, current.version == selected.version, current.accountSource == selected.accountSource,
               ProviderAccount(current).models.contains(request.model),
+              request.effort == nil || choice.efforts(in: current).contains(choice.effort),
               let value = confirmed.preferences, value.revision > request.revision,
               value.model == request.model, value.effort == request.effort, value.permission == request.permission,
               value.options == request.options, choice.supportsOptions(in: current),

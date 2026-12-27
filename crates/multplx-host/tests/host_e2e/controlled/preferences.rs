@@ -417,3 +417,57 @@ fn reselecting_read_only_pins_future_delegations_without_widening_the_chat() {
     }
     h.quit();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn fresh_permission_only_save_preserves_verified_provider_choices() {
+    let lab = Lab::new();
+    let mut h = lab.adopt();
+    h.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    h.until(|s| codex(s)["state"] == "connected");
+    let peer = std::env::var("MULTPLX_TEST_CLAUDE_PEER").unwrap();
+    h.main(json!({"op":"adopt_provider","provider":"claude","path":peer}));
+    let before = accounts::verified(&mut h, &lab, "claude");
+    let original = &agent(&before, "main")["preferences"];
+    assert_eq!(original["permission"], "full_access");
+    assert_eq!(original["providers"].as_array().unwrap().len(), 2);
+    let mut restrict = accounts::select(&before, "codex");
+    restrict["permission_only"] = json!(true);
+    restrict["pin_read_only"] = json!(true);
+    h.accept(restrict.clone());
+    let saved = h.read("snapshot");
+    let p = &agent(&saved, "main")["preferences"];
+    assert_eq!(p["providers"], original["providers"]);
+    assert_eq!(p["permission"], "read_only");
+    assert_eq!(p["worker_permission_limit"], "read_only");
+    assert_eq!(p["model"], original["model"]);
+    assert_eq!(p["revision"], 1);
+    h.reject(restrict);
+    h.quit();
+
+    let mut h = lab.launch();
+    let reopened = h.read("hello");
+    assert_eq!(&agent(&reopened, "main")["preferences"], p);
+    let mut change = accounts::select(&reopened, "claude");
+    change["permission_only"] = json!(true);
+    h.reject(change);
+    h.accept(accounts::select(&reopened, "claude"));
+    let chosen = h.read("snapshot");
+    let current = agent(&chosen, "main");
+    assert_eq!(current["provider"], "claude");
+    assert_eq!(current["preferences"]["permission"], "read_only");
+    assert_eq!(
+        current["preferences"]["worker_permission_limit"],
+        "read_only"
+    );
+    assert_eq!(current["preferences"]["providers"], json!(["claude"]));
+    let mut bound = accounts::select(&chosen, "claude");
+    bound["permission_only"] = json!(true);
+    bound["permission"] = json!("full_access");
+    h.accept(bound);
+    let bound = h.read("snapshot");
+    h.reject(accounts::select(&bound, "codex"));
+    assert!(lab.inputs().is_empty());
+    h.quit();
+    lab.no_children();
+}

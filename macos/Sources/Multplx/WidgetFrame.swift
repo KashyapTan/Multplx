@@ -9,8 +9,16 @@ struct WidgetFrameMetrics {
     static let grip: CGFloat = 22
     static let control: CGFloat = 22
 
-    static func background(reduceTransparency: Bool, contrast: ColorSchemeContrast) -> Color {
-        AstraStyle.base.opacity(reduceTransparency || contrast == .increased ? 1 : 0.42)
+    static func background(expanded: Bool, reduceTransparency: Bool, contrast: ColorSchemeContrast)
+        -> (fill: Color, material: Material?) {
+        if reduceTransparency || contrast == .increased { return (AstraStyle.base, nil) }
+        // Only an enlarged widget overlaps other widgets and the composer.
+        // Diffuse their text behind the same tint without dimming the content.
+        return (AstraStyle.base.opacity(0.25), expanded ? .regular : nil)
+    }
+
+    static func border(resizing: Bool, contrast: ColorSchemeContrast) -> Color {
+        AstraStyle.text.opacity(resizing ? 0.85 : contrast == .increased ? 0.5 : 0.08)
     }
 
     init(_ size: TaskTilePlacement, collapsed: Bool, warning: Bool = false) {
@@ -57,7 +65,7 @@ struct WidgetFrame<Content: View>: View {
         let rect = area.frame(size)
         let available = metrics.available
         let shape = RoundedRectangle(cornerRadius: narrow ? 12 : 17, style: .continuous)
-        let fill = WidgetFrameMetrics.background(reduceTransparency: opaque, contrast: contrast)
+        let panel = WidgetFrameMetrics.background(expanded: expanded, reduceTransparency: opaque, contrast: contrast)
         ZStack(alignment: .topLeading) {
             header
             content(available)
@@ -76,8 +84,11 @@ struct WidgetFrame<Content: View>: View {
         .font(.astra(size: min(16, max(11, size.width / 16)) * textScale))
         .buttonStyle(.plain)
         .foregroundStyle(AstraStyle.text, contrast == .increased ? AstraStyle.text : AstraStyle.muted)
-        .background(fill, in: shape)
-        .overlay(shape.strokeBorder(AstraStyle.text.opacity(resizeActive ? 0.85 : contrast == .increased ? 0.5 : 0.18)))
+        .background(panel.fill, in: shape)
+        .background {
+            if let material = panel.material { shape.fill(material) }
+        }
+        .overlay(shape.strokeBorder(WidgetFrameMetrics.border(resizing: resizeActive, contrast: contrast)))
         .overlay(alignment: .top) {
             if resizeActive { WidgetSizeLabel(placement: size) }
         }

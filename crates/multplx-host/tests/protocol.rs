@@ -46,6 +46,23 @@ fn app_frames_round_trip_with_exact_wire_spelling() {
 }
 
 #[test]
+fn prompt_suggestions_distinguish_legacy_snapshots_from_explicit_settings() {
+    let legacy: Frame = serde_json::from_str(FRAMES.lines().next().unwrap()).unwrap();
+    for enabled in [false, true] {
+        let mut current = legacy.clone();
+        let Reply::Snapshot { snapshot, .. } = &mut current.body else {
+            panic!("expected a snapshot fixture")
+        };
+        assert_eq!(snapshot.prompt_suggestions_enabled, None);
+        snapshot.prompt_suggestions_enabled = Some(enabled);
+        let encoded = current.encode().unwrap();
+        let wire: Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(wire["snapshot"]["prompt_suggestions_enabled"], enabled);
+        assert_eq!(serde_json::from_slice::<Frame>(&encoded).unwrap(), current);
+    }
+}
+
+#[test]
 fn cold_start_does_not_retarget_a_previous_attempt() {
     let frame: Frame = serde_json::from_str(FRAMES.lines().next().unwrap()).unwrap();
     let Reply::Snapshot { snapshot, .. } = frame.body else {

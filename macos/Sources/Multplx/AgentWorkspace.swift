@@ -8,6 +8,7 @@ struct AgentWorkspace: View {
     let scope: AgentWorkspaceScope
     let focus: () -> Void
     let openTask: ((String) -> Void)?
+    let close: () -> Void
     @Binding var tab: AgentWorkspaceTab
     let resumeVisit: ResumePointsVisit?
 
@@ -112,10 +113,6 @@ struct AgentWorkspace: View {
         guard recoveredPage != page else { return }
         recoveredPage = page
         restartEvents.toggle()
-    }
-
-    private func close() {
-        workspace.sheet = nil
     }
 
     @ViewBuilder private var options: some View {

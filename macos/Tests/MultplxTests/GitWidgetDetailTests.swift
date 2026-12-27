@@ -75,6 +75,14 @@ struct GitWidgetDetailTests {
         try await widget.wait(for: "original checkout") { widget.displayedText("feature-branch") != nil }
         #expect(await fixture.peer.requests.isEmpty)
         #expect(await peer.reads == 4)
+
+        try await widget.selectAstraMenu("widget-git-checkout", option: "Shop / Details")
+        try await widget.wait(for: "Managed checkout and its comparison") {
+            let controls = widget.widgetElements()
+            return controls.contains { $0.id == "widget-git-checkout" && $0.role == .button && $0.value == "Shop / Details" }
+                && controls.contains { $0.label == "Open Changes" && $0.value.hasPrefix("Base → working tree,") }
+        }
+        #expect(await peer.reads == 5)
     }
 
     @Test func comparingCommitsClearsPatchAndAReplacedAssignmentHidesItsFiles() async throws {
@@ -83,9 +91,8 @@ struct GitWidgetDetailTests {
         await host.refresh()
         let scope = GitWidgetScope(target: AgentFixture.target("leaf"), projectID: "shop")
         let initial = try await scope.read(host, comparison: .status)
-        // Expose all three real picker actions without opening an AppKit menu.
         let view = HostedView(GitChangesInspector(host: host, initial: initial, onClose: {})
-            .pickerStyle(.segmented).textSelection(.enabled).environment(\.accessibilityEnabled, true))
+            .textSelection(.enabled).environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.waitForFileList()
         #expect(view.displayedText("Base " + String(repeating: "b", count: 40)) != nil)
@@ -94,11 +101,10 @@ struct GitWidgetDetailTests {
         })
         try await view.pressWidget("View changes to test")
         try await view.wait(for: "combined patch") { view.displayedText("+partial") != nil }
-        let picker = try #require(view.views(NSSegmentedControl.self).first)
-        let commits = try #require((0..<picker.segmentCount).first { picker.label(forSegment: $0) == "Base → HEAD" })
-        try #require(picker.isEnabled)
-        picker.selectedSegment = commits
-        try #require(picker.sendAction(picker.action, to: picker.target))
+        let picker = try #require(view.widgetElements().first { $0.id == "widget-git-compare" })
+        #expect(picker.role == .button && picker.isEnabled)
+        #expect(picker.label == "Compare" && picker.value == "Base → working tree")
+        try await view.selectAstraMenu("widget-git-compare", option: "Base → HEAD")
         try await view.waitForFileList()
         #expect(view.widgetElements().contains { $0.label == "Refresh changed files" && $0.value == "Base → HEAD" })
         #expect(view.displayedText("+partial") == nil)

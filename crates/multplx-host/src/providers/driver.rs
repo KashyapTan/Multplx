@@ -209,6 +209,7 @@ enum Phase {
     Login,
     Ready,
     Submitted,
+    Compacting,
     Active,
     Interrupting,
     Terminal,
@@ -288,6 +289,14 @@ impl Session {
                 self.phase = Phase::Login
             }
             Input::CancelLogin if self.phase == Phase::Login => self.phase = Phase::Opening,
+            Input::Compact { session }
+                if self.phase == Phase::Ready
+                    && !self.config.verify_checkpoint
+                    && self.config.resume.as_ref() == Some(session)
+                    && self.session.as_ref() == Some(session) =>
+            {
+                self.phase = Phase::Compacting;
+            }
             Input::Start { id: message, text }
             | Input::StartAttached {
                 id: message, text, ..
@@ -411,7 +420,10 @@ impl Session {
                 account,
                 observed_at_ms,
                 ..
-            } if opening
+            } if (opening
+                || running
+                    && self.config.provider == "codex"
+                    && self.config.existing_codex.is_some())
                 && !self.config.logout
                 && *observed_at_ms > 0
                 && self.account.as_ref() == Some(account) => {}
@@ -539,6 +551,11 @@ impl Session {
                 self.session = Some(session.clone());
                 self.phase = Phase::Ready;
             }
+            Event::Compacted { session }
+                if self.phase == Phase::Compacting && self.session.as_ref() == Some(session) =>
+            {
+                self.phase = Phase::Terminal;
+            }
             Event::Started { turn } if self.phase == Phase::Submitted && id(turn) => {
                 self.turn = Some(turn.clone());
                 self.phase = Phase::Active;
@@ -580,7 +597,18 @@ impl Session {
             Event::Steer {
                 id: message, turn, ..
             } if running && id(message) && self.turn.as_ref() == Some(turn) => {}
-            Event::Usage { .. } | Event::ContextWindow(_) if running => {}
+            Event::Usage { .. } | Event::ContextWindow(_)
+                if running || self.phase == Phase::Compacting => {}
+            Event::PromptSuggestion { turn, .. }
+                if self.phase == Phase::Active
+                    && self.config.prompt_suggestions
+                    && matches!(self.config.provider.as_str(), "claude" | "codex")
+                    && self.turn.as_ref() == Some(turn) => {}
+            Event::SampleUsage { turn, .. }
+                if running
+                    && self.config.prompt_suggestions
+                    && self.config.provider == "codex"
+                    && self.turn.as_ref() == Some(turn) => {}
             Event::Progress(_) if self.phase != Phase::Terminal => {}
             Event::CommandRefused(_) if running && self.config.provider == "codex" => {}
             Event::Ended { turn, .. } if running && self.turn.as_ref() == Some(turn) => {
@@ -597,12 +625,27 @@ impl Session {
     }
 }
 
+// Consume the live route exactly once at the send boundary. A foreground
+// cancellation can arrive while the worker waits for the assistant frame.
+pub(super) struct SamplePermit(pub(super) super::Arc<super::Mutex<super::Route>>);
+
+impl SamplePermit {
+    pub(super) fn authorize(self, turn: &str) -> bool {
+        self.0.lock().is_ok_and(|route| {
+            !route.suggestion_cancelled
+                && route.permits.contains(&super::Permit::Interrupt)
+                && route.target.turn_id.as_deref() == Some(turn)
+        })
+    }
+}
+
 pub struct Driver {
     guard: Guard,
     guard_exe: std::path::PathBuf,
     bridge: Option<Bridge>,
     adapter: Box<dyn AdapterProtocol>,
     state: Session,
+    sample: Option<SamplePermit>,
 }
 
 impl Driver {
@@ -668,6 +711,9 @@ impl Driver {
             guard_exe: guard_exe.to_owned(),
             bridge,
             adapter,
+            sample: route
+                .filter(|_| config.prompt_suggestions && config.provider == "codex")
+                .map(|(worker, _)| SamplePermit(worker.route.clone())),
             state: Session::new(config),
         })
     }
@@ -691,6 +737,14 @@ impl Driver {
 
     pub fn input(&mut self, input: Input) -> Result<Vec<Event>, Error> {
         self.state.request(&input)?;
+        if matches!(input, Input::Compact { .. }) {
+            let config = &self.state.config;
+            if config.provider == "codex" && config.existing_codex.is_none() {
+                super::personal::check_private(config)?;
+            } else {
+                super::Registry::check_cli_launch(config)?;
+            }
+        }
         if let Input::Steer { id, turn, .. } = &input {
             // Recheck the same pinned profile as the initial input, before
             // changing adapter state. Refusal leaves the current turn intact.
@@ -711,6 +765,11 @@ impl Driver {
         self.apply(input)
     }
 
+    pub(super) fn cancel_prompt_suggestion(&mut self) -> Result<Vec<Event>, Error> {
+        let outputs = self.adapter.cancel_prompt_suggestion();
+        self.apply_outputs(outputs)
+    }
+
     pub fn poll(&mut self, timeout: Duration) -> Result<Vec<Event>, Error> {
         if matches!(self.state.phase, Phase::New | Phase::Terminal) {
             return Err(Error::Stale);
@@ -723,7 +782,9 @@ impl Driver {
                 }
             }
             if self.state.phase == Phase::Opening
-                && (self.state.config.discovery || !self.state.config.mcp_servers.is_empty())
+                && (self.state.config.discovery
+                    || self.state.config.provider == "codex" && self.state.config.usage_only
+                    || !self.state.config.mcp_servers.is_empty())
             {
                 let outputs = self.adapter.discovery_tick(std::time::Instant::now());
                 if !outputs.is_empty() {
@@ -843,6 +904,18 @@ impl Driver {
                     if line.len() > MAX_FRAME_BYTES {
                         return Err(Error::Oversize);
                     }
+                    if c.provider == "codex"
+                        && value["method"] == "thread/sample"
+                        && !self.sample.take().is_some_and(|permit| {
+                            self.state
+                                .turn
+                                .as_deref()
+                                .is_some_and(|turn| permit.authorize(turn))
+                        })
+                    {
+                        self.adapter.discard_unsent_sample();
+                        continue;
+                    }
                     if self.state.stop_frame(&value) {
                         self.guard.send_stop(&line)
                     } else {
@@ -863,6 +936,70 @@ impl Driver {
             }
         }
         Ok(events)
+    }
+
+    pub(super) fn suggestions_enabled(&self) -> bool {
+        self.state.config.prompt_suggestions
+    }
+
+    pub(super) fn awaiting_prompt_suggestion(&self) -> bool {
+        self.state.phase == Phase::Terminal
+            && self.suggestions_enabled()
+            && matches!(self.state.config.provider.as_str(), "claude" | "codex")
+            && self.adapter.awaiting_suggestion()
+    }
+
+    /// The terminal event has already been delivered and controls revoked.
+    /// Only read the pending suggestion and its optional usage. Never send
+    /// or let a missing/malformed trailer change the outcome of the turn.
+    pub(super) fn trailing_suggestion(
+        &mut self,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Vec<Event> {
+        let provider = self.state.config.provider.as_str();
+        if !self.awaiting_prompt_suggestion() {
+            return Vec::new();
+        }
+        // Codex confirms a pending request and also checks the original
+        // request deadline. Claude can silently skip a cold conversation.
+        let limit = if provider == "codex" {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_millis(1500)
+        };
+        let until = std::time::Instant::now() + limit;
+        while !cancelled() && self.adapter.awaiting_suggestion() {
+            let Some(remaining) = until.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let Ok(line) = self
+                .guard
+                .recv_bounded(remaining.min(super::READ_SLICE), MAX_FRAME_BYTES)
+            else {
+                break;
+            };
+            let Some(line) = line else {
+                continue;
+            };
+            let Ok(frame) = serde_json::from_slice(&line) else {
+                break;
+            };
+            let mut events = self.adapter.trailing_suggestion(&frame);
+            if !events.is_empty() {
+                let expired = cancelled() || std::time::Instant::now() >= until;
+                events.retain(|event| match event {
+                    Event::PromptSuggestion { turn, .. } if !expired => {
+                        Some(turn) == self.state.turn.as_ref()
+                    }
+                    Event::SampleUsage { turn, .. } if provider == "codex" => {
+                        Some(turn) == self.state.turn.as_ref()
+                    }
+                    _ => false,
+                });
+                return events;
+            }
+        }
+        Vec::new()
     }
 
     pub fn stop(&mut self) -> io::Result<ExitProof> {
@@ -920,6 +1057,35 @@ mod tests {
         Event::Ended {
             turn: "t".into(),
             status: End::Interrupted,
+        }
+    }
+
+    #[test]
+    fn suggestion_delivery_requires_an_opted_in_matching_active_provider_turn() {
+        let offer = |turn: &str| Event::PromptSuggestion {
+            turn: turn.into(),
+            text: "Check the tests".into(),
+        };
+        let usage = Event::SampleUsage {
+            turn: "t".into(),
+            response: "result".into(),
+            model: Some("m".into()),
+            input: 12,
+            output: 3,
+            cached_input: Some(6),
+        };
+        for provider in ["codex", "claude", "cursor"] {
+            let mut session = active();
+            session.config.provider = provider.into();
+            assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));
+            assert_eq!(session.observe(&usage), Err(Error::Protocol));
+            session.config.prompt_suggestions = true;
+            assert_eq!(session.observe(&offer("stale")), Err(Error::Protocol));
+            assert_eq!(session.observe(&offer("t")).is_ok(), provider != "cursor");
+            assert_eq!(session.observe(&usage).is_ok(), provider == "codex");
+            session.observe(&end()).unwrap();
+            assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));
+            assert_eq!(session.observe(&usage), Err(Error::Protocol));
         }
     }
 

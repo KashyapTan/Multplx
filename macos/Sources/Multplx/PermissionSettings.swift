@@ -93,6 +93,7 @@ struct PermissionSettings: View {
     let host: NativeHostStore
     let target: NativeTarget
     @State var editor = SessionPermissionEditor()
+    @State private var hovering = false
 
     private var proposed: AgentPermission? {
         editor.reviewed?.target == target && editor.issue == nil ? editor.proposed : nil
@@ -117,6 +118,7 @@ struct PermissionSettings: View {
                     Text("Proposed · \(proposed.title)").foregroundStyle(AstraStyle.muted)
                     Spacer()
                     Button("Cancel") { editor.select(reviewed.permission) }
+                        .accessibilityIdentifier("settings-cancel-permissions")
                     Button("Save default") {
                         Task { await editor.check(host: host, target: target, saving: proposed) }
                     }
@@ -135,9 +137,9 @@ struct PermissionSettings: View {
     private var title: some View {
         HStack(spacing: 12) {
             AstraIcon("shield-check").foregroundStyle(AstraStyle.muted)
-            Text("Permissions for new sessions")
+            Text("New sessions")
             AstraInfoButton("About workspace permissions") {
-                Text("Applies only to new sessions. Existing conversations keep their permissions.")
+                Text("Workspace default for new sessions across all providers. Existing conversations keep their permissions.")
                 if let proposed { Text(proposed.defaultDetail) }
             }
         }
@@ -150,16 +152,12 @@ struct PermissionSettings: View {
             }
             .disabled(editor.busy || !host.hasLiveSnapshot)
         } else {
-            Menu {
-                ForEach(AgentPermission.allCases) { value in
-                    Button { editor.select(value) } label: {
-                        if value == proposed { Label(value.title, systemImage: "checkmark") }
-                        else { Text(value.title) }
-                    }
-                    .help(value.defaultDetail)
-                    .accessibilityIdentifier("settings-default-" + value.rawValue)
+            AstraMenu("Permissions for new sessions", value: permissionValue, items: AgentPermission.allCases.map { value in
+                AstraMenuItem(value.title, selected: value == proposed, id: "settings-default-" + value.rawValue) {
+                    editor.select(value)
                 }
-            } label: {
+            }) {
+                let shape = RoundedRectangle(cornerRadius: 9)
                 HStack(spacing: 8) {
                     ZStack {
                         ForEach(AgentPermission.allCases) { value in
@@ -167,16 +165,15 @@ struct PermissionSettings: View {
                         }
                         Text(proposed?.title ?? "—")
                     }
-                    AstraIcon("chevron-down", size: 12)
+                    AstraIcon("chevron-down", size: 14).foregroundStyle(AstraStyle.muted)
                 }
+                .font(.astra(size: 13, weight: .medium)).padding(.horizontal, 10).frame(minHeight: 32)
+                .background(hovering && !editor.busy && host.hasLiveSnapshot ? AstraStyle.selection : AstraStyle.card, in: shape)
+                .overlay(shape.strokeBorder(AstraStyle.line).allowsHitTesting(false))
+                .onHover { hovering = $0 }
             }
-            .menuStyle(.button).buttonStyle(AstraButtonStyle())
-            .menuIndicator(.hidden)
             .fixedSize()
-            .controlSize(.large)
             .disabled(editor.busy || !host.hasLiveSnapshot || proposed == nil)
-            .accessibilityLabel("Permissions for new sessions")
-            .accessibilityValue(permissionValue)
             .accessibilityIdentifier(proposed == nil ? "settings-check-permissions" : "settings-default-permissions")
         }
     }

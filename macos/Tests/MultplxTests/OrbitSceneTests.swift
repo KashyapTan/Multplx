@@ -442,12 +442,30 @@ extension NativeSessionTests {
 
 extension NativeSessionTests {
     @Test @MainActor func orbitGraphReusesFilteredTexturesWithoutMixingAnglesOrModels() throws {
-        let neutral = try #require(OrbitPainter.texture(index: 1, angle: 0, pixels: 33))
+        // NSCache may discard even the most recent insertion under memory
+        // pressure. Control residency here while exercising the real cache keys.
+        final class RetainedTextures: NSCache<NSString, CGImage> {
+            var entries: [NSString: CGImage] = [:]
+            override func object(forKey key: NSString) -> CGImage? { entries[key] }
+            override func setObject(_ image: CGImage, forKey key: NSString, cost: Int) { entries[key] = image }
+        }
+
+        let cache = RetainedTextures()
+        let neutral = try #require(OrbitPainter.texture(index: 1, angle: 0, pixels: 33, cache: cache))
         #expect(neutral.width == 40 && neutral.height == 40)
-        #expect(OrbitPainter.texture(index: 1, angle: 0, pixels: 36) === neutral)
-        let turned = try #require(OrbitPainter.texture(index: 1, angle: 1, pixels: 33))
-        let other = try #require(OrbitPainter.texture(index: 2, angle: 0, pixels: 33))
+        #expect(OrbitPainter.texture(index: 1, angle: 0, pixels: 36, cache: cache) === neutral)
+        let turned = try #require(OrbitPainter.texture(index: 1, angle: 1, pixels: 33, cache: cache))
+        let other = try #require(OrbitPainter.texture(index: 2, angle: 0, pixels: 33, cache: cache))
         #expect(neutral !== turned && neutral !== other)
+
+        cache.entries.removeAll()
+        let reloaded = try #require(OrbitPainter.texture(index: 1, angle: 0, pixels: 36, cache: cache))
+        #expect(reloaded !== neutral && reloaded.width == neutral.width && reloaded.height == neutral.height)
+        let original = try #require(neutral.dataProvider?.data) as Data
+        let rebuilt = try #require(reloaded.dataProvider?.data) as Data
+        #expect(original == rebuilt)
+        #expect(OrbitPainter.texture(index: 1, angle: 0, pixels: 33, cache: cache) === reloaded)
+
         #expect(OrbitPainter.texture(index: 1, angle: 4, pixels: 33) == nil)
         #expect(OrbitPainter.texture(index: -1, angle: 0, pixels: 33) == nil)
         #expect(OrbitPainter.texture(index: 1, angle: 0, pixels: 97)?.width == 176)

@@ -386,11 +386,8 @@ impl Adapter {
             _ => return Err(Error::Protocol),
         };
         let mut out = self.started()?;
-        if let (Some(input), Some(output)) = (
-            reply["usage"]["inputTokens"].as_u64(),
-            reply["usage"]["outputTokens"].as_u64(),
-        ) {
-            out.push(Output::Event(Event::Usage { input, output }));
+        if let Some(usage) = UsageDetail::cursor(&reply["usage"]) {
+            out.push(Output::Event(usage));
         }
         if self.capabilities["sessionCapabilities"]["close"].is_object() {
             out.push(self.request(

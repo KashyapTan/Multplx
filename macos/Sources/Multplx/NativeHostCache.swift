@@ -71,9 +71,7 @@ private extension NativeHostSnapshot {
     var offlineCopy: NativeHostSnapshot {
         // A saved snapshot cannot establish that a provider is still live.
         var offline = agents
-        for index in offline.indices where offline[index].turnVerification == "awaiting_exit" {
-            offline[index].turnVerification = "unverified"
-        }
+        for index in offline.indices { offline[index].prepareForOfflineCache() }
         return NativeHostSnapshot(ownerID: ownerID, homeID: homeID, cursor: cursor, service: "recovery",
                                   readOnly: true, observedAtMs: observedAtMs, agents: offline, questions: questions,
                                   evidence: evidence, projects: projects, groups: groups,

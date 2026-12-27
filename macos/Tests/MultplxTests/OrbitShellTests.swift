@@ -741,7 +741,9 @@ extension NativeSessionTests {
         let recenter = try #require(element("workspace-recenter"))
         try #require(recenter.isEnabled)
         let target = view.window.convertFromScreen(try #require(recenter.frame))
-        let point = CGPoint(x: target.midX, y: target.midY)
+        // The conversation close button overlaps the right side of the
+        // underlying toolbar. Use the leading part of Recenter for both clicks.
+        let point = CGPoint(x: target.minX + target.width / 6, y: target.midY)
         try #require(view.window.contentLayoutRect.contains(point))
         func clickRecenterPoint() throws {
             try #require(view.window.frame == frame && view.window.contentLayoutRect.contains(point))
@@ -761,25 +763,29 @@ extension NativeSessionTests {
         #expect(view.window.frame == frame && view.window.attachedSheet == nil)
         #expect(element("agent-window") == nil)
         workspace.closeSettings()
-        // Settings retains the agent content but replaces its backdrop.
-        // Let the restored layer finish mounting before sending a real click.
         await view.settleWorkspaceFrame()
-        try await view.wait(for: "same overlay with active backdrop") {
+        try await view.wait(for: "same conversation after Settings") {
             element("agent-window") != nil && element("settings-window") == nil
-                && view.views(AstraModalAnchor.Anchor.self).contains { $0.window === view.window }
         }
         #expect(workspace.sheet?.agent === origin)
         let agentFrame = try #require(element("agent-window")?.frame)
-        try #require(!agentFrame.contains(view.window.convertPoint(toScreen: point)))
+        #expect(abs(agentFrame.width - settings.width) < 2 && abs(agentFrame.height - settings.height) < 2)
+        let close = try #require(view.widgetElements().first { $0.label == "Close conversation" })
+        let closeFrame = try #require(close.frame)
+        let screenPoint = view.window.convertPoint(toScreen: point)
+        try #require(agentFrame.contains(screenPoint) && !closeFrame.contains(screenPoint))
         try clickRecenterPoint()
-        try await view.wait(for: "outside click dismissed agent only") { workspace.sheet == nil }
+        await view.settleWorkspaceFrame()
+        #expect(workspace.sheet?.agent === origin && element("workspace-recenter") == nil)
+        try close.press()
+        try await view.wait(for: "conversation closed") { workspace.sheet == nil }
         #expect(view.views(OrbitSurface.self).first === surface)
         #expect(surface.camera.zoom == camera.zoom && surface.camera.pan == camera.pan)
         #expect(view.window.frame == frame && workspace.resetSequence == 0)
-        // The very same click must reach Recenter once the backdrop is gone.
+        // The very same click must reach Recenter once Chat is gone.
         await view.settleWorkspaceFrame()
-        try await view.wait(for: "Recenter enabled without backdrop") {
-            element("workspace-recenter")?.isEnabled == true && view.views(AstraModalAnchor.Anchor.self).isEmpty
+        try await view.wait(for: "Recenter enabled on Home") {
+            element("workspace-recenter")?.isEnabled == true && element("agent-window") == nil
         }
         let uncovered = try #require(element("workspace-recenter")?.frame)
         try #require(uncovered.contains(view.window.convertPoint(toScreen: point)))

@@ -1,7 +1,9 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
 mod activity;
 mod labels;
+mod meter;
 pub(crate) use labels::{ModelLabels, spelling as model_spelling};
+pub use meter::UsageDetail;
 pub(crate) mod projection;
 pub(crate) use activity::Integration;
 pub use activity::ToolActivity;
@@ -50,6 +52,8 @@ pub struct Config {
     pub native_disabled: Vec<String>,
     /// Only a directly authored message may invoke the CLI's slash commands.
     pub native_command_message: Option<String>,
+    /// Explicit workspace opt-in on an interactive user turn only.
+    pub prompt_suggestions: bool,
     pub options: std::collections::BTreeMap<String, String>,
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
@@ -128,6 +132,9 @@ pub enum Input {
     Open, // begins handshake
     Login,
     CancelLogin, // explicit only
+    Compact {
+        session: String,
+    },
     Start {
         id: String,
         text: String,
@@ -216,8 +223,16 @@ pub enum Event {
         session: String,
         model: String,
     }, // negotiated verified idle + account and requested model
+    Compacted {
+        session: String,
+    },
     Started {
         turn: String,
+    },
+    /// Optional draft for a single provider turn. Never a new user message.
+    PromptSuggestion {
+        turn: String,
+        text: String,
     },
     Steer {
         id: String,
@@ -244,9 +259,20 @@ pub enum Event {
     CommandRefused(CommandRefusal),
     /// A missing or invalid capacity supersedes an earlier measurement.
     ContextWindow(Option<crate::protocol::ContextWindow>),
+    /// Isolated Codex thread/sample usage, never a thread high-water mark.
+    /// Emitted for the verified source turn even when no suggestion is shown.
+    SampleUsage {
+        turn: String,
+        response: String,
+        model: Option<String>,
+        input: u64,
+        output: u64,
+        cached_input: Option<u64>,
+    },
     Usage {
         input: u64,
         output: u64,
+        detail: UsageDetail,
     },
     Permission {
         reason: crate::protocol::ReviewReason,
@@ -336,6 +362,8 @@ impl std::fmt::Display for Deadline {
 pub enum Error {
     #[error("Check the approved installation and provider profile")]
     InvalidConfig,
+    #[error("The provider could not complete context compaction.")]
+    Compaction,
     #[error("This provider or version is unavailable")]
     Unsupported,
     #[error("Verify the provider account and sign in again")]
@@ -471,7 +499,7 @@ pub enum Error {
     )]
     CursorAmbient(&'static str),
     #[error(
-        "The provider could not reopen this session. Check the original account and retry, or choose New session to keep local history."
+        "The provider could not reopen this session. Check the original account and retry, or choose New provider session if available."
     )]
     Resume,
     #[error("Unexpected response from the provider")]
@@ -488,7 +516,58 @@ pub enum Error {
     Uncertain,
 }
 
+/// Treat provider drafts as untrusted display text. Drop unusable drafts in
+/// full instead of truncating them or turning them into commands.
+pub(crate) fn suggestion_text(text: &str) -> Option<&str> {
+    if text.len() > 1024 || text.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }) {
+        return None;
+    }
+    let text = text.trim();
+    if text.is_empty()
+        || text.chars().count() > 96
+        || text.split_whitespace().count() > 12
+        || text.starts_with(['/', '!'])
+        || crate::settings::sensitive(text)
+        || crate::library::skills::sensitive(text)
+    {
+        return None;
+    }
+    Some(text)
+}
+
+pub(crate) fn prompt_suggestion(turn: &str, text: &str) -> Option<Output> {
+    if turn.is_empty() {
+        return None;
+    }
+    let text = suggestion_text(text)?;
+    Some(Output::Event(Event::PromptSuggestion {
+        turn: turn.into(),
+        text: text.into(),
+    }))
+}
+
 pub trait AdapterProtocol: Send {
+    /// No sample reached the wire. Forget the unsent request without
+    /// issuing a cancellation or retaining an ID for future usage.
+    fn discard_unsent_sample(&mut self) {}
+
+    /// Revoke this optional read without interrupting the user's actual turn.
+    fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
+        Vec::new()
+    }
+
+    /// One optional read-only trailer from a provider that has already
+    /// completed the turn. No new commands or authority are granted here.
+    fn awaiting_suggestion(&self) -> bool {
+        false
+    }
+
+    fn trailing_suggestion(&mut self, _frame: &Value) -> Vec<Event> {
+        Vec::new()
+    }
+
     /// Negotiated for this execution when its active turn is confirmed.
     fn can_steer(&self) -> bool {
         false
@@ -553,4 +632,12 @@ macro_rules! private_debug {
         }
     )+};
 }
-private_debug!(Config, Input, Output, Event, ApprovedServer, McpStatus);
+private_debug!(
+    Config,
+    Input,
+    Output,
+    Event,
+    UsageDetail,
+    ApprovedServer,
+    McpStatus
+);

@@ -405,6 +405,13 @@ impl QueueState {
         }
     }
 
+    pub(crate) fn hold_after_compaction(&mut self) {
+        self.pause(
+            false,
+            "Compaction unconfirmed. Check this conversation before resuming.",
+        );
+    }
+
     fn pause(&mut self, failed: bool, reason: impl Into<String>) {
         self.pause = Some(Pause {
             failed,

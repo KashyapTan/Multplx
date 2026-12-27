@@ -189,6 +189,9 @@ fn approval() -> Input {
 #[path = "codex_protocol/steering.rs"]
 mod steering;
 
+#[path = "codex_protocol/compact.rs"]
+mod compact;
+
 #[test]
 fn probe_login_correlates_and_never_submits() {
     let mut c = config();
@@ -426,7 +429,11 @@ fn stream_tools_permissions_and_final_transcript() {
     p.notify("thread/tokenUsage/updated",json!({"threadId":"thread","turnId":"t","tokenUsage":{"total":{"inputTokens":20,"outputTokens":4}}})).unwrap();
     assert!(p.events.contains(&Event::Usage {
         input: 20,
-        output: 4
+        output: 4,
+        detail: UsageDetail {
+            cache_write: Some(0),
+            ..Default::default()
+        }
     }));
     for m in [
         "turn/diff/updated",
@@ -1695,7 +1702,11 @@ fn context_window_uses_last_call_only_and_clears_after_compaction() {
         })),
         Event::Usage {
             input: 1200,
-            output: 300
+            output: 300,
+            detail: UsageDetail {
+                cache_write: Some(0),
+                ..Default::default()
+            }
         },
     ]));
     p.notify(

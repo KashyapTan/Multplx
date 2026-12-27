@@ -7,6 +7,15 @@ mod accounts;
 #[path = "controlled/cursor_follow_up.rs"]
 mod cursor_follow_up;
 
+#[path = "controlled/claude_compact.rs"]
+mod claude_compact;
+
+#[path = "controlled/compact.rs"]
+mod compact;
+
+#[path = "controlled/prompt_suggestions.rs"]
+mod prompt_suggestions;
+
 #[path = "controlled/workflow.rs"]
 mod workflow;
 

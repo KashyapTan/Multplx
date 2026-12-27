@@ -12,6 +12,10 @@ use std::{collections::BTreeSet, thread};
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) compact: bool,
+    #[serde(skip)]
+    pub(super) compact_window: Option<ContextWindow>,
     #[serde(default)]
     pub(super) servers: servers::Servers,
     // Only a freshly prepared execution can use this launch inventory.
@@ -35,6 +39,8 @@ pub(super) struct Dispatch {
     pub(super) submitted: bool,
     #[serde(skip)]
     pub(super) new_session: bool,
+    #[serde(skip)]
+    pub(super) sample_recorded: bool,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
     pub(super) failure: Option<String>,
@@ -50,6 +56,8 @@ pub(super) struct Dispatch {
 }
 
 pub(super) struct Run {
+    pub prompt_suggestions: bool,
+    pub suggestion_cancelled: bool,
     pub started: Instant,
     pub target: Target,
     pub provider: String,
@@ -74,6 +82,19 @@ pub(super) enum Update {
 }
 
 impl Chat {
+    fn note_session_failure(&mut self, error: &crate::providers::Error) {
+        if *error == crate::providers::Error::Resume
+            && self.queue.active().is_some()
+            && self.agent.target.session_id.is_some()
+            && self
+                .execution
+                .as_ref()
+                .is_some_and(|run| !run.submitted && !run.new_session)
+        {
+            self.agent.needs_session_recovery = true;
+        }
+    }
+
     fn record_command_refusal(&mut self, reason: CommandRefusal) {
         let (kind, note) = match reason {
             CommandRefusal::ReadOnly => (
@@ -153,6 +174,14 @@ impl Chat {
         if let Some(execution) = self.execution.as_mut() {
             execution.failure = Some(reason.clone());
         }
+        if self.compacting() {
+            self.agent.context_window = None;
+            self.compact_status(
+                CompactionStatus::Unconfirmed,
+                "Compaction could not be confirmed. Check the conversation before retrying.".into(),
+            );
+            return;
+        }
         let _ = self.observe(TurnEvent::Uncertain { reason });
     }
     fn final_answer(&mut self, item: &str, text: String) {
@@ -220,6 +249,7 @@ impl State {
         });
         chat.agent.reason = None;
         chat.agent.project_profile_overlap = None;
+        chat.agent.needs_session_recovery = false;
         let target = chat.agent.target.clone();
         self.upgrades
             .preserve_session(selected, &target.execution_id);
@@ -357,7 +387,13 @@ impl State {
                 reason = format!("{size_error}. {reason}");
             }
             chat.uncertain(reason);
+            if state.compact {
+                chat.record()?.lost = Some(target.clone());
+            }
             return Ok(());
+        }
+        if state.compact {
+            return self.settle_compaction(target, &state);
         }
         if let Some(exit) = exit {
             chat.exits.insert(target.execution_id.clone(), exit);
@@ -515,7 +551,14 @@ impl Host {
         {
             return Err(reason);
         }
-        let purpose = if probe.is_some() {
+        let purpose = if probe.is_some()
+            || self
+                .store
+                .state()
+                .chats
+                .get(&target.conversation_id)
+                .is_some_and(Chat::compacting)
+        {
             servers::Purpose::Verification
         } else {
             servers::Purpose::Turn
@@ -531,7 +574,7 @@ impl Host {
             .store
             .home_lease(target.lease_id())
             .ok_or("Missing active lease")?;
-        let id = target.execution_id.clone();
+        let id = self.store.state().provider_run_key(&target);
         if self.runs.contains_key(&id) {
             return Err("Execution already running".into());
         }
@@ -546,6 +589,7 @@ impl Host {
         let cursor_profile = crate::upgrade::CursorProfile::capture(&config, worktree.as_ref());
         let started = Instant::now();
         let catalog = probe.as_ref().and_then(|p| p.catalog.clone());
+        let prompt_suggestions = config.prompt_suggestions;
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -582,6 +626,8 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                prompt_suggestions,
+                suggestion_cancelled: false,
                 started,
                 target,
                 provider,
@@ -611,7 +657,7 @@ impl Host {
         };
         let sent = self
             .runs
-            .get(&target.execution_id)
+            .get(&self.store.state().provider_run_key(target))
             .filter(|run| run.target == *target)
             .is_some_and(|run| run.execution.send(target, control).is_ok());
         if !sent {
@@ -699,6 +745,16 @@ impl Host {
         });
         self.schedule = true;
         Ok(())
+    }
+
+    pub(super) fn launch_compaction(&mut self, target: Target) -> Result<(), Fault> {
+        // A retained session must use its original checkout. Do not prepare,
+        // reassign or provision a project as a side effect of maintenance.
+        self.update(Update::Prepared(Box::new(Preparation {
+            target,
+            projects: Ok(self.store.state().projects.clone()),
+            library: None,
+        })))
     }
 
     fn prepared(
@@ -827,12 +883,26 @@ impl Host {
             chat.launch_account(state).map_err(str::to_owned)?,
         );
         config.native_command_message = chat.native_command_message();
+        config.prompt_suggestions =
+            state.prompt_suggestions_for(chat) && !state.native.invokes_claude_skill(&config, chat);
+        if chat.compacting() {
+            config.instructions.clear();
+            config.native_command_message = None;
+            config.library_mcp = false;
+            config.tools.clear();
+        }
         self.apply_workspace_approval(target, &mut config)?;
         self.launch(target.clone(), config, checkout, None)?;
         Ok(())
     }
 
     fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
+        // Hints do not change the transcript, the receipt journal or the
+        // execution lifetime. A stale hint must never abort a later run.
+        if let Observation::Event(Event::PromptSuggestion { turn, text }) = observation {
+            self.prompt_suggestion(id, &turn, text);
+            return Ok(());
+        }
         self.store.verify()?;
         if self.upgrade_run(id) {
             return self.upgrade_event(id, observation);
@@ -903,6 +973,7 @@ impl Host {
                     diagnostics::Failure::execution(&error).measured("driver", run.started),
                 );
                 let chat = state.chat(&target)?;
+                chat.note_session_failure(&error);
                 if !chat.record()?.submitted
                     && error == crate::providers::Error::ProjectProfileOverlap
                 {
@@ -958,13 +1029,15 @@ impl Host {
                         // A duplicate handshake can never authorize a replay.
                         return Ok(());
                     }
-                    let message = chat
-                        .queue
-                        .active()
-                        .ok_or("No current reservation".to_owned())?
-                        .message
-                        .clone();
-                    let attachments = state.turn_attachments(&self.home, &target, &message);
+                    let message = chat.queue.active().map(|a| a.message.clone());
+                    let compact = chat.compacting();
+                    if compact == message.is_some() {
+                        return Err("Missing or conflicting reservation".to_owned().into());
+                    }
+                    let attachments = message
+                        .as_ref()
+                        .map(|m| state.turn_attachments(&self.home, &target, m))
+                        .transpose();
                     let servers_verified = chat
                         .execution
                         .as_ref()
@@ -982,6 +1055,7 @@ impl Host {
                         .or_else(|| chat.agent.requested_model.as_ref().filter(|m| *m != &model)
                             .map(|_| "The CLI returned a different model. Review the selection before resuming.".into()));
                     if self.quitting
+                        || (compact && !state.in_selected_session(cid))
                         || workspace.is_err()
                         || !servers_verified
                         || attachments.is_err()
@@ -1005,8 +1079,14 @@ impl Host {
                                         .into()
                                 }
                             }));
+                    } else if compact {
+                        let dispatch = state.chat(&target)?.record()?;
+                        dispatch.submitted = true;
+                        dispatch.actual_model = Some(model);
+                        control = Some(Control::Compact);
                     } else {
-                        let attachments = attachments?;
+                        let message = message.expect("verified turn reservation");
+                        let attachments = attachments?.expect("verified turn attachments");
                         if run.provider == "cursor" {
                             state.upgrades.cursor_ready(
                                 run.cursor_profile.clone(),
@@ -1043,6 +1123,19 @@ impl Host {
                             }
                         });
                     }
+                }
+                Event::Compacted { session } => {
+                    let chat = state.chat(&target)?;
+                    let dispatch = chat.record()?;
+                    if !dispatch.compact
+                        || !dispatch.submitted
+                        || dispatch.failure.is_some()
+                        || dispatch.terminal.is_some()
+                        || target.session_id.as_ref() != Some(&session)
+                    {
+                        return Err("Compaction did not match this session.".to_owned().into());
+                    }
+                    dispatch.terminal = Some(Outcome::Completed);
                 }
                 Event::Started { turn } => {
                     let chat = state.chat(&target)?;
@@ -1088,7 +1181,15 @@ impl Host {
                     // The live run and full target were checked above. Only
                     // its confirmed provider turn may replace the reading.
                     let chat = state.chat(&target)?;
-                    if target.turn_id.is_none()
+                    if let Some(dispatch) = chat.execution.as_mut().filter(|d| d.compact) {
+                        if !dispatch.submitted
+                            || dispatch.terminal.is_some()
+                            || dispatch.failure.is_some()
+                        {
+                            return Ok(());
+                        }
+                        dispatch.compact_window = window;
+                    } else if target.turn_id.is_none()
                         || target.session_id.is_none()
                         || chat
                             .queue
@@ -1101,10 +1202,42 @@ impl Host {
                     {
                         return Ok(());
                     }
-                    chat.agent.context_window = window;
+                    if !chat.compacting() {
+                        chat.agent.context_window = window;
+                    }
                 }
-                Event::Usage { input, output } => {
-                    state.record_tokens(&target, &run.provider, input, output)?;
+                Event::SampleUsage {
+                    turn,
+                    response,
+                    model,
+                    input,
+                    output,
+                    cached_input,
+                } => {
+                    // Charge a genuine sample once, even if subsequent input
+                    // or a setting change already dismissed the hint.
+                    if !run.prompt_suggestions
+                        || run.provider != "codex"
+                        || target.turn_id.as_ref() != Some(&turn)
+                        || target.session_id.is_none()
+                        || !state.record_sample(
+                            &target,
+                            &turn,
+                            &response,
+                            model.as_deref(),
+                            [input, output],
+                            cached_input,
+                        )
+                    {
+                        return Ok(());
+                    }
+                }
+                Event::Usage {
+                    input,
+                    output,
+                    detail,
+                } => {
+                    state.record_tokens(&target, &run.provider, input, output, detail)?;
                 }
                 Event::Permission { ref id, .. } | Event::Resolved(ref id)
                     if bridge::reserved(id) =>
@@ -1200,7 +1333,14 @@ impl Host {
                         run.provider.clone(),
                         diagnostics::Failure::execution(&e).measured("provider", run.started),
                     );
-                    let dispatch = state.chat(&target)?.record()?;
+                    let chat = state.chat(&target)?;
+                    if chat.record()?.servers.permits_chat() {
+                        chat.note_session_failure(&e);
+                    }
+                    let dispatch = chat.record()?;
+                    if dispatch.compact {
+                        dispatch.terminal = Some(Outcome::Failed);
+                    }
                     dispatch.failure = Some(if dispatch.servers.permits_chat() {
                         e.to_string()
                     } else {
@@ -1247,6 +1387,10 @@ impl Host {
                     let mut state = self.store.state().clone();
                     if let Ok(chat) = state.chat(&run.target) {
                         chat.uncertain(error.1);
+                        if chat.compacting() {
+                            let _ = run.execution.send(&run.target, Control::Shutdown);
+                            chat.record()?.lost = Some(run.target.clone());
+                        }
                     }
                     self.store.commit(state)?;
                 }
@@ -1278,6 +1422,7 @@ impl Host {
     }
 
     pub(super) fn pump(&mut self) -> Result<(), Fault> {
+        let before = self.store.cursor();
         self.expire_change_reads(Instant::now())?;
         // Adjacent text chunks often arrive together. A single commit keeps
         // input responsive while preserving order across calls and turn edges.
@@ -1315,6 +1460,15 @@ impl Host {
             self.update(last)?;
         }
         self.timers()?;
+        // A hint can arrive in its own frame, between usage and the next
+        // delta. Advance the snapshot cursor only if no other event did.
+        // Hints never enter State, and an optional refresh cannot fail a run.
+        if std::mem::take(&mut self.suggestions.refresh) && before == self.store.cursor() {
+            let _ = self.store.commit(self.store.state().clone());
+        }
+        if before != self.store.cursor() {
+            self.prune_suggestions();
+        }
         if self.schedule && !self.quitting {
             self.dispatch()?;
         }
@@ -1348,6 +1502,7 @@ impl Host {
 
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
+        self.prune_suggestions();
         self.drain_library()?;
         let mut next = self.store.state().clone();
         next.fence()?;
@@ -1441,6 +1596,22 @@ fn terminal_fixture(outcome: Outcome) -> (State, Target, ProcessProof) {
     }
     state.tree.update_target(&target).unwrap();
     (state, target, process)
+}
+
+#[cfg(test)]
+#[test]
+fn session_recovery_only_records_a_failed_saved_thread_open() {
+    use crate::providers::Error;
+    let (mut state, target, _) = terminal_fixture(Outcome::Completed);
+    let chat = state.chat(&target).unwrap();
+    chat.agent.target.session_id = Some("saved".into());
+    chat.note_session_failure(&Error::Resume);
+    assert!(!chat.agent.needs_session_recovery);
+    chat.execution = Some(Dispatch::default());
+    chat.note_session_failure(&Error::Protocol);
+    assert!(!chat.agent.needs_session_recovery);
+    chat.note_session_failure(&Error::Resume);
+    assert!(chat.agent.needs_session_recovery);
 }
 
 #[cfg(test)]
@@ -1882,3 +2053,6 @@ mod context_tests;
 
 #[cfg(test)]
 mod capacity_tests;
+
+#[cfg(test)]
+mod compact_tests;

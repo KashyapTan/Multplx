@@ -544,6 +544,18 @@ final class MultplxUITests: WorkspaceUITestCase {
         let permissions = element("settings-default-permissions", app)
         XCTAssertTrue(permissions.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertEqual(permissions.value as? String, "Full access")
+        permissions.click()
+        let readOnly = button("settings-default-read_only", app)
+        XCTAssertTrue(button("settings-default-workspace_edit", app).isEnabled)
+        XCTAssertTrue(button("settings-default-full_access", app).isSelected)
+        readOnly.click()
+        expect(permissions, NSPredicate(format: "value == %@", "Proposed · Read only"))
+        XCTAssertEqual(button("chat-setting-permissions", app).value as? String, "Full access")
+        let cancelDefault = button("settings-cancel-permissions", app)
+        revealSettingsControl(cancelDefault, in: settings)
+        cancelDefault.click()
+        expect(permissions, NSPredicate(format: "value == %@", "Full access"))
+        XCTAssertFalse(app.buttons["settings-save-permissions"].exists)
         XCTAssertFalse(element("settings-shortcut-terminal", app).exists)
         XCTAssertFalse(element("settings-shortcut-browser", app).exists)
 
@@ -767,7 +779,7 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertEqual(finder.frame.midY, inbox.frame.midY, accuracy: 2)
         XCTAssertGreaterThan(finder.frame.minX, inbox.frame.maxX)
         XCTAssertEqual(finder.frame.maxX, button("workspace-recenter", app).frame.minX, accuracy: 2)
-        XCTAssertFalse(window.menuButtons["workspace-agent-menu"].exists)
+        XCTAssertFalse(element("workspace-agent-menu", app).exists)
         XCTAssertFalse(window.buttons["workspace-tab-chat"].exists)
         XCTAssertFalse(window.buttons["workspace-activity"].exists)
     }
@@ -815,10 +827,13 @@ class WorkspaceUITestCase: XCTestCase {
         let agent = element("agent-window", app)
         if agent.exists {
             XCTAssertFalse(window.sheets.firstMatch.exists)
-            XCTAssertEqual(agent.frame.midX, window.frame.midX, accuracy: 3)
-            XCTAssertEqual(agent.frame.midY, window.frame.midY, accuracy: 20)
-            XCTAssertEqual(agent.frame.width, min(720, window.frame.width * 0.92), accuracy: 3)
-            XCTAssertEqual(agent.frame.height, min(620, window.frame.height * 0.92), accuracy: 35)
+            XCTAssertEqual(agent.frame.minX, window.frame.minX, accuracy: 3)
+            XCTAssertEqual(agent.frame.maxX, window.frame.maxX, accuracy: 3)
+            XCTAssertEqual(agent.frame.maxY, window.frame.maxY, accuracy: 3)
+            // Chat fills the usable content while AppKit owns the title bar.
+            XCTAssertEqual(agent.frame.minY, window.frame.minY, accuracy: 38)
+            XCTAssertTrue(agent.buttons["Close conversation"].isHittable)
+            XCTAssertTrue(agent.buttons["graph-message-recipient"].isHittable)
             XCTAssertFalse(window.buttons["workspace-setup"].exists)
             return
         }
@@ -1409,7 +1424,7 @@ class WorkspaceUITestCase: XCTestCase {
         let check = window.buttons["provider-check-again"]
         try requireSetup(check.existsOrWait(timeout: 8) && check.isEnabled, "Missing installation rescan")
         XCTAssertEqual(check.label.isEmpty ? check.title : check.label, "Check again")
-        let menu = window.menuButtons["provider-more-options"]
+        let menu = window.buttons["provider-more-options"]
         try requireSetup(menu.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing More options")
         for control in [primary.element, check, menu] {
             XCTAssertTrue(control.isHittable && panel.frame.contains(control.frame), "Clipped provider setup action")
@@ -1424,9 +1439,7 @@ class WorkspaceUITestCase: XCTestCase {
         let options = try codexOptions(app)
         try requireSetup(ownsForeground(app), "Setup lost foreground access")
         options.click()
-        let choose = app.menuItems.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@ OR title == %@",
-            "provider-choose-cli", "Choose CLI…", "Choose CLI…")).firstMatch
+        let choose = app.buttons["provider-choose-cli"]
         try requireSetup(choose.existsOrWait(timeout: 8), "Missing local CLI option")
         try requireSetup(choose.label == "Choose CLI…" || choose.title == "Choose CLI…",
                          "Unexpected CLI action")
@@ -1519,8 +1532,8 @@ class WorkspaceUITestCase: XCTestCase {
         let model = picker.buttons["models-choice-codex-fixture"]
         try requireSetup(model.existsOrWait(timeout: 5) && model.isEnabled, "Missing available fixture model")
         for provider in ["claude", "cursor"] {
-            try requireSetup(picker.staticTexts["models-unavailable-" + provider].exists,
-                             "Missing unavailable provider " + provider)
+            try requireSetup(!picker.descendants(matching: .any)["models-unavailable-" + provider].exists,
+                             "Disconnected provider should not appear in the model editor")
             let choices = picker.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND enabled == true",
                                                               "models-choice-" + provider + "-"))
             try requireSetup(choices.count == 0, "Unavailable provider offered selectable models")

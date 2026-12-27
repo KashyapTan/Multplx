@@ -21,6 +21,7 @@ struct UsageQuota {
     struct Window: Identifiable {
         let id: String
         let name: String
+        let compactName: String?
         private let duration: String
         var summary: String? { used.map { "\(duration) · \($0)% used" } }
         let used: UInt64?
@@ -36,16 +37,20 @@ struct UsageQuota {
             if let minutes, minutes > 0 {
                 if minutes.isMultiple(of: 1_440) {
                     let days = minutes / 1_440
+                    compactName = "\(days)d"
                     name = "\(days)-day window"
                     duration = days == 1 ? "1 day" : "\(days) days"
                 } else if minutes.isMultiple(of: 60) {
+                    compactName = "\(minutes / 60)h"
                     name = "\(minutes / 60)-hour window"
                     duration = "\(minutes / 60) hr"
                 } else {
+                    compactName = "\(minutes)m"
                     name = "\(minutes)-minute window"
                     duration = "\(minutes) min"
                 }
             } else {
+                compactName = nil
                 name = label + " window"
                 duration = label
             }

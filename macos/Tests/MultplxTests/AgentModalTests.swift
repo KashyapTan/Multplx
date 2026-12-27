@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
-@Test func agentModalFollowsWindowAndScopesNestedAssignments() throws {
+@Test func agentModalScopesNestedAssignments() throws {
     let graph = GraphModel(try AgentFixture.portfolio())
     let root = try #require(graph.nodes.first)
     let coordinator = try #require(graph.nodes.first { $0.role == "Coordinator" })
@@ -18,16 +18,6 @@ import Testing
     #expect(original.matches(worker))
     #expect(!original.matches(newer.byID[worker.id]))
     #expect(!original.matches(nil))
-    for size in [CGSize(width: 500, height: 360), CGSize(width: 850, height: 540),
-                 CGSize(width: 1240, height: 800), CGSize(width: 3440, height: 1440)] {
-        for zoom in [0.8, 1.0, 1.3] {
-            let logical = CGSize(width: size.width / zoom, height: size.height / zoom)
-            let panel = GraphAgentSelection.size(in: logical)
-            #expect(panel.width * zoom < size.width && panel.height * zoom < size.height)
-            #expect(panel.width == min(720, floor(logical.width * 0.92)))
-            #expect(panel.height == min(620, floor(logical.height * 0.92)))
-        }
-    }
 }
 
 extension NativeSessionTests {

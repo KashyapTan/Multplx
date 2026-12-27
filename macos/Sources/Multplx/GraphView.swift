@@ -19,7 +19,7 @@ struct AgentGraphView: View {
     @State private var selectedID: String?
     @State private var opened: GraphAgentSelection?
     @State private var drafts: [String: GraphAgentSelection] = [:]
-    @State private var size = CGSize.zero
+    @State private var overlayFocus = WorkspaceOverlayFocus()
     @State private var focusRequest: GraphFocusRequest?
     @State private var revealedHistory: Set<String> = []
     @State private var collapsed: Set<String> = []
@@ -53,18 +53,23 @@ struct AgentGraphView: View {
             )
             .id(snapshot.home)
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-        .sheet(item: $opened) { selection in
-            let bounds = GraphAgentSelection.size(in: size)
-            AgentModal(selection: selection, current: model.byID[selection.node.id], model: model,
-                       snapshot: snapshot, readOnly: isReadOnly, stale: isStale,
-                       submissions: submissions, send: onMessage, answer: onAnswer,
-                       focus: { revealAndFocus(selection.node.id, branches: branches) },
-                       openTask: onOpenTask)
-                .font(.astra(.body))
-                .workspaceScale(scale)
-                .frame(width: bounds.width * scale, height: bounds.height * scale)
-                .astraModalClose()
+        .disabled(opened != nil)
+        .allowsHitTesting(opened == nil)
+        .accessibilityElement(children: opened == nil ? .contain : .ignore)
+        .accessibilityHidden(opened != nil)
+        .background(AstraPresentationFocus(onMount: { overlayFocus.anchor = $0 }).allowsHitTesting(false))
+        .onChange(of: opened == nil) { if opened == nil { overlayFocus.restore() } }
+        .overlay {
+            if let selection = opened {
+                AgentModal(selection: selection, current: model.byID[selection.node.id], model: model,
+                           snapshot: snapshot, readOnly: isReadOnly, stale: isStale,
+                           submissions: submissions, send: onMessage, answer: onAnswer,
+                           focus: { revealAndFocus(selection.node.id, branches: branches) },
+                           openTask: onOpenTask, onClose: { if opened === selection { opened = nil } })
+                    .font(.astra(.body))
+                    .agentWindow(scale: scale)
+                    .id(selection.id)
+            }
         }
         .onAppear {
             revealAndFocus(focusedTask, branches: branches)
@@ -144,6 +149,7 @@ struct AgentGraphView: View {
         drafts = drafts.filter { $0.value.hasDraft }
         let selection = drafts[id] ?? GraphAgentSelection(node: node)
         drafts[id] = selection
+        if opened == nil { overlayFocus.remember() }
         opened = selection
     }
 

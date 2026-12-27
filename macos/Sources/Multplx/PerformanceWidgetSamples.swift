@@ -45,17 +45,32 @@ enum PerformanceWidgetMetric: String, CaseIterable {
     case cpu = "CPU"
     case memory = "Memory"
 
-    func format(_ value: Double) -> String {
+    /// Decimal footprint units match the bytes reported by both processes.
+    /// Keep a small nonzero reading distinct from an idle process.
+    func format(_ value: Double, compact: Bool = false) -> String {
+        let unit: (scale: Double, suffix: String)
         switch self {
-        case .cpu:
-            return value.formatted(.number.precision(.fractionLength(0...1))) + "%"
+        case .cpu: unit = (1, "%")
         case .memory:
-            return (value / 1_000_000).formatted(.number.precision(.fractionLength(0...1))) + " MB"
+            switch value {
+            case 1_000_000_000_000...: unit = (1e12, "TB")
+            case 1_000_000_000...: unit = (1e9, "GB")
+            case 1_000_000...: unit = (1e6, "MB")
+            case 1_000...: unit = (1e3, "KB")
+            default: unit = (1, "B")
+            }
         }
+        let scaled = value / unit.scale
+        let digits = compact && scaled >= 10 ? 0 : (self == .memory && scaled < 10 && !compact ? 2 : 1)
+        let number = scaled > 0 && scaled < 0.1
+            ? "<" + 0.1.formatted(.number)
+            : scaled.formatted(.number.grouping(.never).precision(.fractionLength(0...digits)))
+        return number + (compact || self == .cpu ? "" : " ") + unit.suffix
     }
 
     var explanation: String {
-        self == .cpu ? "100% is one CPU core" : "Physical footprint · 1 MB = 1,000,000 bytes"
+        self == .cpu ? "CPU time per process. One fully used core is 100%. Several cores can exceed 100%."
+                     : "Physical memory footprint per process, in decimal units."
     }
 }
 
@@ -88,6 +103,12 @@ struct PerformanceWidgetHistory {
         }
         if points.count == Self.capacity { points.removeFirst() }
         points.append(Point(sample: sample, cpu: cpu))
+    }
+
+    func reading(_ metric: PerformanceWidgetMetric, compact: Bool = false) -> String {
+        guard let point = points.last else { return "—" }
+        guard let value = point.value(metric) else { return "…" }
+        return metric.format(value, compact: compact)
     }
 
     func label(_ metric: PerformanceWidgetMetric) -> String {

@@ -67,28 +67,19 @@ import SwiftUI
 
     @ViewBuilder private func filter(_ snapshot: NativeHostSnapshot?) -> some View {
         if let snapshot, !snapshot.projects.isEmpty || projectID != nil {
-            let selected = projectID.map(snapshot.decisionProjectLabel) ?? "All projects"
-            Menu {
-                Button("All projects") { select(nil) }
-                ForEach(snapshot.projects) { project in
-                    Button { select(project.id) } label: {
-                        Text(verbatim: snapshot.decisionProjectLabel(project.id))
-                    }
-                }
-            } label: {
-                Text(verbatim: selected).lineLimit(1)
-                    .font(.astra(.callout)).frame(minHeight: 22)
+            let projects = snapshot.projects.map { project in
+                AstraChoice<String?>(project.id, snapshot.decisionProjectLabel(project.id))
             }
-            .menuStyle(.borderlessButton)
-            .help("Filter decision history by project")
-            .accessibilityLabel("Filter decision history by project")
-            .accessibilityValue(Text(verbatim: selected))
+            let selection = Binding(get: { projectID }, set: {
+                projectID = $0
+                request = Request()
+            })
+            AstraPicker("Filter decision history by project", selection: selection,
+                        options: [AstraChoice<String?>(nil, "All projects")] + projects,
+                        placeholder: "Project unavailable", style: .compact)
+                .help("Filter decision history by project")
+                .accessibilityIdentifier("widget-history-project")
         }
-    }
-
-    private func select(_ id: String?) {
-        projectID = id
-        request = Request()
     }
 
     @ViewBuilder private func records(_ scope: DecisionHistoryWidgetFeed.Scope, in snapshot: NativeHostSnapshot) -> some View {

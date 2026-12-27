@@ -58,6 +58,18 @@ struct LibraryRecipient: View {
     let model: LibraryModel
     let agents: [NativeAgent]
 
+    private func choices(_ eligible: [NativeAgent], saved: String?) -> [AstraChoice<String?>] {
+        var options = [AstraChoice(String?.none, "All matching chats")]
+        for agent in eligible {
+            let title = "\(agent.name) · \(LibraryAudience.label(agent.role)) · \(agent.id)"
+            options.append(AstraChoice(agent.id, title))
+        }
+        if let saved, !eligible.contains(where: { $0.id == saved }) {
+            options.append(AstraChoice(saved, "Saved chat outside current access", enabled: false))
+        }
+        return options
+    }
+
     var body: some View {
         if let audience = model.selected[item.id] {
             let project = item.native == nil ? item.projectID : model.projectID
@@ -66,22 +78,18 @@ struct LibraryRecipient: View {
                     && item.compatible.contains($0.provider) && audience.destinations.contains($0.provider)
                     && audience.recipients.contains($0.role)
             }
-            Picker("Agent", selection: Binding(get: { audience.conversationID }, set: { id in
-                var updated = audience
-                updated.conversationID = id
-                model.customize(updated, item: item)
-            })) {
-                Text("All matching chats").tag(String?.none)
-                ForEach(eligible) { agent in
-                    Text("\(agent.name) · \(LibraryAudience.label(agent.role)) · \(agent.id)").tag(Optional(agent.id))
-                }
-                if let id = audience.conversationID, !eligible.contains(where: { $0.id == id }) {
-                    Text("Saved chat outside current access").tag(Optional(id))
-                }
+            HStack {
+                Text("Agent")
+                AstraPicker("Agent", selection: Binding(get: { audience.conversationID }, set: { id in
+                    guard model.selected[item.id] == audience else { return }
+                    var updated = audience
+                    updated.conversationID = id
+                    model.customize(updated, item: item)
+                }), options: choices(eligible, saved: audience.conversationID))
+                .accessibilityIdentifier("library-conversation-" + model.index.controlIdentity(item, projectID: model.projectID).suffix)
+                .help("Limit the assignment to one agent conversation within its destination, role and project.")
             }
             .font(SettingsLayout.secondaryFont)
-            .accessibilityIdentifier("library-conversation-" + model.index.controlIdentity(item, projectID: model.projectID).suffix)
-            .help("Limit the assignment to one agent conversation within its destination, role and project.")
         }
     }
 }

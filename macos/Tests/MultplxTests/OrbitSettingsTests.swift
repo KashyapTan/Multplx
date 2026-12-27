@@ -18,7 +18,10 @@ import Testing
 /// Two chats share a provider. The original main is restricted, the new main
 /// can choose Full access and only the worker can choose Workspace edit.
 private actor AgentPreferencePeer: NativeHostTransport {
-    enum Fault { case none, switchedAccount, staleTarget, removedModel, removedEffort, unchanged, denied }
+    enum Fault {
+        case none, switchedAccount, staleTarget, removedModel, removedEffort, unchanged, denied
+        case usageSample, usageDenied, removedEffortAfterSave
+    }
     private var fault: Fault = .none
     private var cursor = 1
     private var model = "reviewed"
@@ -86,12 +89,17 @@ private actor AgentPreferencePeer: NativeHostTransport {
                 result["preferences"] = values
                 return result
             }
-            let provider: [String: Any] = [
+            let lostEffort = fault == .removedEffort || (fault == .removedEffortAfterSave && writes > 0)
+            var provider: [String: Any] = [
                 "id": "codex", "state": "connected", "account": fault == .switchedAccount ? "different" : "binding",
                 "account_display": "te…@ex… · Dept… · plus", "version": "fixture",
                 "models": fault == .removedModel ? ["original"] : ["original", "reviewed"],
-                "efforts": ["original": ["low"], "reviewed": fault == .removedEffort ? ["low"] : ["low", "high"]]
+                "efforts": ["original": ["low"], "reviewed": lostEffort ? ["low"] : ["low", "high"]]
             ]
+            if fault == .usageSample || fault == .usageDenied {
+                provider["verified_at_ms"] = 30_000
+                provider["usage"] = ["observed_at_ms": 30_000, "allowed": fault == .usageSample, "primary": 20] as [String: Any]
+            }
             let snapshot: [String: Any] = ["owner_id": "owner", "home_id": "home", "cursor": cursor,
                                            "observed_at_ms": 10, "service": "foreground", "read_only": false,
                                            "agents": [agent("main"), agent("worker")], "providers": [provider]]
@@ -240,6 +248,40 @@ struct OrbitSettingsTests {
         #expect(await peer.writes == 2)
     }
 
+    @Test func fullAccessNeedsExplicitConfirmationFromThePermissionSheet() async throws {
+        let (peer, host, worker) = try await fixture()
+        let editor = ChatPermissionEditor(host: host, review: worker)
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        func control(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements(scanVisibleContent: true).first { $0.id == "chat-permission-" + id }
+        }
+        try await view.wait(for: "access controls") { control("full_access")?.isEnabled == true }
+        try #require(control("full_access")).press()
+        try await view.wait(for: "proposed expansion") { control("save")?.isEnabled == true }
+        try #require(control("save")).press()
+        try await view.wait(for: "separate access confirmation") { view.window.attachedSheet?.contentView != nil }
+        #expect(await peer.writes == 0)
+        #expect(host.snapshot?.settingsAgent(worker.id)?.preferences?.permission == "read_only")
+        let sheet = try #require(view.window.attachedSheet)
+        sheet.ignoresMouseEvents = true
+        sheet.alphaValue = 0
+        func confirm(_ node: NSView) -> NSButton? {
+            if let button = node as? NSButton, button.title == "Allow full access and save" { return button }
+            for child in node.subviews {
+                if let button = confirm(child) { return button }
+            }
+            return nil
+        }
+        let content = try #require(sheet.contentView)
+        try #require(confirm(content)).performClick(nil)
+        try await view.wait(for: "confirmed access expansion") {
+            host.isReady && host.snapshot?.settingsAgent(worker.id)?.preferences?.permission == "full_access"
+        }
+        #expect(host.snapshot?.main?.preferences?.permission == "read_only")
+        #expect(await peer.writes == 1)
+    }
+
     @Test func pausedLaunchCanOnlyLowerAccessForTheSameQueueAndModel() async throws {
         let (peer, host, worker) = try await fixture()
         func review() async throws -> AgentSettings {
@@ -265,21 +307,35 @@ struct OrbitSettingsTests {
         #expect(!current.permits(choice, permission: .fullAccess, host: host))
         #expect(!current.permits(.init(harness: .codex, model: "original"), permission: .readOnly, host: host))
         #expect(!current.permits(.init(harness: .codex, model: choice.model, effort: "low"), permission: .readOnly, host: host))
-        let editor = ModelEditor(role: .current, host: host, target: current.id, defaults: .init(), review: current) { _ in }
+        let suite = "PausedPermissions.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pane = ChatSettings(host: host, target: current.id) { _ in }
+        let settings = HostedView(pane.defaultAppStorage(defaults).environment(\.accessibilityEnabled, true))
+        defer { settings.close() }
+        try await settings.wait(for: "paused chat permits access changes only") {
+            let controls = settings.widgetElements(scanVisibleContent: true)
+            return controls.contains { $0.id == "chat-setting-model" && !$0.isEnabled }
+                && controls.contains { $0.id == "chat-setting-effort" && !$0.isEnabled }
+                && controls.contains { $0.id == "chat-setting-permissions" && $0.isEnabled }
+        }
+        let editor = ChatPermissionEditor(host: host, review: current)
         let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        // Provider/model menus became individual model buttons. Check every
-        // reviewed choice and the effort control, including the selected one.
-        let lockedIDs: Set<String> = ["models-choice-codex-original", "models-choice-codex-reviewed",
-                                      "models-effort", "models-save"]
-        try await view.wait(for: "only the permission selector enabled") {
-            let controls = view.widgetElements(scanVisibleContent: true)
-            let locked = controls.filter { lockedIDs.contains($0.id) }
-            return Set(locked.map(\.id)) == lockedIDs && locked.allSatisfy { !$0.isEnabled }
-                && controls.contains { $0.id == "models-permissions" && $0.isEnabled }
+        func control(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements(scanVisibleContent: true).first { $0.id == "chat-permission-" + id }
         }
+        try await view.wait(for: "only reductions enabled") {
+            control("read_only")?.isEnabled == true && control("workspace_edit")?.isEnabled == true &&
+                control("full_access")?.isEnabled == false && control("save")?.isEnabled == false
+        }
+        try #require(control("read_only")).press()
+        try await view.wait(for: "lower access selected") { control("save")?.isEnabled == true }
         #expect(await peer.writes == 0)
-        try await current.save(choice, permission: .readOnly, allowEditing: false, host: host)
+        try #require(control("save")).press()
+        try await view.wait(for: "lower access confirmed") {
+            host.isReady && host.snapshot?.settingsAgent(current.id)?.preferences?.permission == "read_only"
+        }
         let saved = try await review()
         #expect(saved.permission == .readOnly)
         #expect(saved.choice == choice)
@@ -442,6 +498,37 @@ struct OrbitSettingsTests {
         #expect(await peer.writes == 0)
     }
 
+    @Test func idleModelReviewSurvivesUsageRefreshAndRejectsARestriction() async throws {
+        let (peer, host, worker) = try await fixture()
+        let choice = try #require(worker.choice)
+        let editor = ModelEditor(role: .current, host: host, target: worker.id, defaults: .init(), review: worker) { _ in }
+        #expect(editor.providerOptions.flatMap(\.models) == ["original", "reviewed"])
+        await peer.simulate(.usageSample)
+        await host.refresh()
+        #expect(editor.providerOptions.flatMap(\.models) == ["original", "reviewed"])
+        #expect(worker.permits(choice, permission: .readOnly, host: host))
+        await peer.simulate(.usageDenied)
+        await host.refresh()
+        #expect(editor.providerOptions.isEmpty)
+        #expect(!worker.permits(choice, permission: .readOnly, host: host))
+        #expect(await peer.writes == 0)
+    }
+
+    @Test func effortRemovedDuringSaveCannotBeConfirmed() async throws {
+        let (peer, host, worker) = try await fixture()
+        let choice = try #require(worker.choice)
+        #expect(choice.effort == "high")
+        await peer.simulate(.removedEffortAfterSave)
+        await host.refresh()
+        do {
+            try await worker.save(choice, permission: .readOnly, allowEditing: false, host: host)
+            Issue.record("The selected effort is no longer advertised")
+        } catch {
+            #expect((error as? NativeHostError)?.code == "unconfirmed")
+        }
+        #expect(await peer.writes == 1)
+    }
+
     @Test func unchangedSnapshotIsNeverTreatedAsASuccessfulSave() async throws {
         let (peer, host, worker) = try await fixture()
         await peer.simulate(.unchanged)
@@ -463,10 +550,10 @@ struct OrbitSettingsTests {
         }
         let view = HostedView(editor.environment(\.accessibilityEnabled, true))
         defer { view.close() }
-        try await view.wait(for: "provider choices, effort and permissions") {
+        try await view.wait(for: "provider choices and effort only") {
             let identifiers = Set(view.widgetElements(scanVisibleContent: true).map(\.id))
-            return identifiers.isSuperset(of: ["models-choice-codex-original", "models-choice-codex-reviewed",
-                                                "models-effort", "models-permissions"])
+            return identifiers.isSuperset(of: ["models-choice-codex-original", "models-choice-codex-reviewed", "models-effort"])
+                && !identifiers.contains("models-permissions")
         }
         try await view.clickButton("Save")
         try await view.wait(for: "safe settings rejection") {

@@ -6,7 +6,7 @@ use crate::providers::{Error, Event, Execution, Observation};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-const PROFILE: &str = "Verify the original CLI profile and account before recovering. Choose New session to keep local history without reopening a missing session.";
+const PROFILE: &str = "Verify the original CLI profile and account before recovering. If you cannot restore the session, choose New provider session where available.";
 const UNSAFE: &str =
     "Check the saved account, workspace and prior execution exit before recovering this provider.";
 const DISCONNECTED: &str = "The saved thread or its exit could not be verified. Messages are paused. Reconcile the interrupted recovery before continuing.";
@@ -401,6 +401,8 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                prompt_suggestions: false,
+                suggestion_cancelled: true,
                 started,
                 target,
                 provider: r.provider.clone(),
@@ -617,7 +619,7 @@ impl Host {
                 }
                 Observation::Failure(e) | Observation::Event(Event::Blocked(e)) => {
                     fault = Some(format!(
-                        "{}. No message was sent. Choose New session to retain local history if this session is unavailable.",
+                        "{}. No message was sent. If the session is unavailable, choose New provider session where offered.",
                         e.to_string().trim_end_matches('.')
                     ))
                 }

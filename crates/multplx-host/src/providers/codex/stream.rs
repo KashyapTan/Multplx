@@ -15,6 +15,7 @@ impl Adapter {
             return Err(Error::Busy);
         }
         let input = self.user_input(&id, text, attachments)?;
+        self.arm_suggestion(&id, &input);
         let mut p = json!({
             "threadId": self.session, "clientUserMessageId": id, "input": input,
             "model": self.model, "effort": self.config.effort
@@ -38,6 +39,14 @@ impl Adapter {
         Ok(vec![self.request(Rpc::Turn, p)])
     }
 
+    // A suggested draft must never implicitly select a native skill.
+    // Resolve it with exactly the same grammar and inventory as a send.
+    pub(super) fn assigned_skill(&self, text: &str) -> Option<(&str, &str)> {
+        let name = text.split_whitespace().next()?.strip_prefix('$')?;
+        let (key, path) = self.skills.get_key_value(name)?;
+        Some((key, path.as_deref()?))
+    }
+
     fn user_input(
         &self,
         id: &str,
@@ -49,11 +58,7 @@ impl Adapter {
         }
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
         if self.config.native_command_message.as_deref() == Some(id)
-            && let Some(name) = text
-                .split_whitespace()
-                .next()
-                .and_then(|word| word.strip_prefix('$'))
-            && let Some(Some(path)) = self.skills.get(name)
+            && let Some((name, path)) = self.assigned_skill(&text)
         {
             input.push(json!({"type":"skill","name":name,"path":path}));
         }
@@ -119,7 +124,9 @@ impl Adapter {
         let send = self.request(Rpc::Steer, params);
         self.steer_ids.insert(id.clone());
         self.steers.insert(self.next, Some(id));
-        Ok(vec![send, submitted])
+        let mut out = vec![send, submitted];
+        out.extend(self.retire_sample());
+        Ok(out)
     }
 
     // Require both RPC acceptance and a matching live start notification.
@@ -176,6 +183,11 @@ impl Adapter {
         {
             out.push(event(Event::Progress(failure.to_string())));
         }
+        // Clean completion can race a sample response. Verification and
+        // delivery never wait for it; only the bounded reader can trail.
+        if self.end != Some(End::Completed) || !t["error"].is_null() {
+            out.extend(self.retire_sample());
+        }
         out.push(self.check_thread(Rpc::Read));
         Ok(out)
     }
@@ -187,6 +199,11 @@ impl Adapter {
         // Both pins can finish initial routing discovery after account/read
         // or thread/start. This exact notification is for the same owner.
         // It grants no authority and cannot replace our account checks.
+        if self.compaction.is_some()
+            && let Some(result) = self.compact_notification(method, p)
+        {
+            return result;
+        }
         if method == "account/updated"
             && p["reason"] == "workspaceRoutingReady"
             && p["authMode"] == "chatgpt"
@@ -245,7 +262,28 @@ impl Adapter {
                     return Err(Error::Auth);
                 }
             }
-            "account/rateLimits/updated" => setup::quota(p)?,
+            "account/rateLimits/updated" => {
+                setup::quota(p)?;
+                if running
+                    && self.compaction.is_none()
+                    && self.config.existing_codex.is_some()
+                    && p["rateLimits"]["limitId"] == "codex"
+                {
+                    let (mut sample, _) = self.identity.usage(p)?;
+                    if let Event::AccountUsage {
+                        primary,
+                        secondary,
+                        allowed,
+                        ..
+                    } = &mut sample
+                        && (primary.is_some() || secondary.is_some())
+                    {
+                        // A notification can update the meter, never grant billing.
+                        *allowed = None;
+                        return Ok(vec![event(sample)]);
+                    }
+                }
+            }
             "model/rerouted" => return Err(Error::Model),
             "thread/started" => self.context(&p["thread"], "idle")?,
             "thread/settings/updated" => self.settings(&p["threadSettings"], "sandboxPolicy")?,
@@ -308,10 +346,7 @@ impl Adapter {
                 let total = &usage["total"];
                 return Ok(vec![
                     event(Event::ContextWindow(window)),
-                    event(Event::Usage {
-                        input: total["inputTokens"].as_u64().ok_or(Error::Protocol)?,
-                        output: total["outputTokens"].as_u64().ok_or(Error::Protocol)?,
-                    }),
+                    event(UsageDetail::codex(total)?),
                 ]);
             }
             "item/agentMessage/delta" => {
@@ -353,19 +388,30 @@ impl Adapter {
     fn item(&mut self, v: &Value, active: bool) -> Outputs {
         let kind = text(&v["type"])?;
         let id = key(&v["id"])?;
-        let update = match kind {
-            "collabAgentToolCall" | "subAgentActivity" | "hookPrompt" => return Err(Error::Policy),
-            "contextCompaction" => Event::ContextWindow(None),
+        match kind {
+            "collabAgentToolCall" | "subAgentActivity" | "hookPrompt" => Err(Error::Policy),
+            "userMessage" if !active => Ok(self.confirm_message(v).into_iter().collect()),
+            "contextCompaction" => {
+                let mut out = vec![event(Event::ContextWindow(None))];
+                out.extend(self.retire_sample());
+                Ok(out)
+            }
             "agentMessage" if !active => {
                 if !self.finals.insert(id.clone()) {
                     return Err(Error::Stale);
                 }
-                let text = v["text"].as_str().ok_or(Error::Protocol)?.into();
-                if v["phase"] == "final_answer" {
+                let text: String = v["text"].as_str().ok_or(Error::Protocol)?.into();
+                let has_answer = !text.trim().is_empty();
+                let answer = if v["phase"] == "final_answer" {
                     Event::FinalAnswer { item: id, text }
                 } else {
                     Event::Final { item: id, text }
+                };
+                let mut out = vec![event(answer)];
+                if has_answer {
+                    out.extend(self.sample());
                 }
+                Ok(out)
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {
@@ -434,10 +480,9 @@ impl Adapter {
                     active,
                     activity,
                 }));
-                return Ok(out);
+                Ok(out)
             }
-            _ => return Ok(vec![]),
-        };
-        Ok(vec![event(update)])
+            _ => Ok(vec![]),
+        }
     }
 }

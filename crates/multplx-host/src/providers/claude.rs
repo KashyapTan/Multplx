@@ -10,13 +10,15 @@ use std::collections::{HashMap, HashSet};
 mod account;
 mod callback;
 mod catalog;
+mod compact;
 mod control;
 mod native;
 mod profile;
 mod usage;
-pub(crate) use profile::{check_cli_launch, supports_cli_login, use_cli_profile};
+pub(crate) use profile::{check_cli_launch, profile_pin, supports_cli_login, use_cli_profile};
 mod steer;
 mod stream;
+mod suggestion;
 
 type Reply = Result<Vec<Output>, Error>;
 
@@ -51,6 +53,8 @@ pub struct Adapter {
     interrupt_confirmed: bool,
     result: Option<End>,
     commands: steer::Commands,
+    suggestion: suggestion::State,
+    compact: compact::State,
     initialized: bool,
     mcp: Mcp,
     listed: bool,
@@ -61,6 +65,8 @@ pub struct Adapter {
     stream: stream::Blocks,
     native: native::Native,
     usage_available: bool,
+    usage_reported: bool,
+    usage_messages: stream::UsageMessages,
 }
 
 fn token(v: &Value) -> Result<&str, Error> {
@@ -188,6 +194,7 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         return Err(Error::Policy);
     }
     Ok(Adapter {
+        suggestion: suggestion::State::new(config),
         config: config.clone(),
         session: session_id(config.resume.as_deref())?,
         model,
@@ -196,9 +203,23 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
+        self.suggestion = suggestion::State::default();
+        Vec::new()
+    }
+
+    fn awaiting_suggestion(&self) -> bool {
+        self.suggestion.waiting
+    }
+
+    fn trailing_suggestion(&mut self, frame: &Value) -> Vec<Event> {
+        self.suggestion_trailer(frame)
+    }
+
     fn can_steer(&self) -> bool {
         self.phase == Phase::Running
             && self.initialized
+            && !self.compact.active()
             && self.commands.enabled
             && self.interrupt.is_none()
             && self.result.is_none()
@@ -244,6 +265,9 @@ impl AdapterProtocol for Adapter {
             "--system-prompt-snapshot",
             "off",
         ];
+        if self.suggestion.enabled {
+            args.push("--prompt-suggestions");
+        }
         // Print mode trusts the current project without an interactive prompt.
         // Only the explicit full-access grant can activate project hooks.
         if !self.config.probe && !self.full_access() {
@@ -320,13 +344,16 @@ impl AdapterProtocol for Adapter {
                     if !self.config.tools.is_empty() {
                         init["sdkMcpServers"] = json!(["multplx"]);
                     }
-                    init["appendSystemPrompt"] = json!(self.config.instructions);
+                    if !self.config.instructions.is_empty() {
+                        init["appendSystemPrompt"] = json!(self.config.instructions);
+                    }
                 }
                 Ok(vec![rpc("init", init)])
             }
             Input::Login | Input::CancelLogin => {
                 Ok(vec![event(Event::Blocked(Error::Unsupported))])
             }
+            Input::Compact { session } => self.compact(&session),
             Input::Start { id, text } => self.start(id, json!(text)),
             Input::StartAttached {
                 id,
@@ -342,6 +369,7 @@ impl AdapterProtocol for Adapter {
             } => self.steer(id, text, attachments, session, turn),
             Input::Interrupt { session, turn }
                 if session == self.session
+                    && !self.compact.active()
                     && turn == self.turn
                     && self.phase == Phase::Running
                     && self.interrupt.is_none() =>
@@ -523,6 +551,7 @@ impl Adapter {
         self.usage_available = r["capabilities"]
             .as_array()
             .is_some_and(|values| values.iter().any(|v| v == "get_usage_detached_v1"));
+        self.compact = compact::State::from_init(r);
         self.native.initialize(r);
         self.native.select_skills(&self.config.native_capabilities);
         self.discovery = vec![event(Event::Account(binding)), event(Event::Models(models))];
@@ -560,6 +589,7 @@ impl Adapter {
             profile::managed::effective(r, &expected, self.full_access())?;
             self.checks.settings(r, &expected);
         }
+        self.suggestion.settings(r);
         self.native.settings(r);
         self.phase = Phase::Hooks;
         Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])

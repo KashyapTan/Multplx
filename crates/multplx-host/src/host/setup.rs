@@ -407,7 +407,7 @@ fn sign_in_error(provider: &str, error: crate::providers::Error) -> String {
     }.into()
 }
 
-const RESTORE_SESSION: &str = "Saved sessions need the original CLI and login. Restore the original installation and account, restart Multplx and recheck. If you cannot restore them, choose New session in each affected chat where available. Local history and queued messages stay in place.";
+const RESTORE_SESSION: &str = "Saved sessions need the original CLI and login. Restore the original installation and account, restart Multplx and recheck. If you cannot restore them, choose New provider session in each affected chat where available. Local history and queued messages stay in place.";
 
 const MIGRATION: &str = "The CLI account or organization could not be matched to your previous sign-in. Check the original account and try again. Your saved conversations have not changed.";
 

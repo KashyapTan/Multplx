@@ -18,8 +18,9 @@ extension ModelChoice {
 
 extension NativeContextWindow {
     var percentageSummary: String {
-        let used = Int((usedFraction * 100).rounded())
-        return "\(used)% used · \(100 - used)% available"
+        if roundedPercent == 0 && usedTokens > 0 { return "<1% used · >99% available" }
+        if roundedPercent == 100 && remainingTokens > 0 { return ">99% used · <1% available" }
+        return "\(percentageLabel) used · \(100 - roundedPercent)% available"
     }
 }
 
@@ -42,24 +43,25 @@ extension AgentSettings {
     }
 }
 
-/// Borderless NSPopUpButton extracts a single, unscaled image from a
-/// composite label. Use SwiftUI's button menu style so the entire label
-/// keeps its typeface, template color, hit area and native menu semantics.
-struct ComposerMenu<Label: View, Items: View>: View {
-    @ViewBuilder let items: () -> Items
-    @ViewBuilder let label: () -> Label
+struct ComposerAddMenu: View {
+    let editorID: String
+    let pickFiles: () -> Void
+    let showTools: () -> Void
 
     var body: some View {
-        Menu(content: items) {
-            label().font(ComposerMetrics.controlFont)
+        AstraMenu("Add files, skills or tools", items: [
+            AstraMenuItem("Attach files…", icon: "paperclip", id: editorID + "-attach", action: pickFiles),
+            AstraMenuItem("Skills and tools…", icon: "skill", id: editorID + "-tools", action: showTools)
+        ]) {
+            AstraIcon("plus", size: ComposerMetrics.iconSize)
                 .foregroundStyle(AstraStyle.text)
-                .frame(minWidth: ComposerMetrics.controlSize)
-                .frame(height: ComposerMetrics.controlSize)
+                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .contentShape(Rectangle())
                 .accessibilityElement(children: .ignore)
         }
-        .menuStyle(.button).buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .astraSelection(false)
+        .accessibilityIdentifier(editorID + "-add")
+        .help("Add files, skills or tools. Type / or @ in chat to search.")
     }
 }
 
@@ -75,19 +77,36 @@ struct ComposerSelectorLabel: View {
         }
         .font(ComposerMetrics.controlFont)
         .foregroundStyle(AstraStyle.text)
+        .frame(minWidth: ComposerMetrics.controlSize)
+        .frame(height: ComposerMetrics.controlSize)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
     }
 }
 
-/// Only the active conversation's provider is offered here. Provider changes
-/// and access expansion use the same reviewed editor as Settings.
+/// Model changes use the same reviewed target and provider catalog as Settings.
+/// The effort shortcut changes only the selected conversation’s effort.
 struct ComposerSessionFooter: View {
     let host: NativeHostStore
     let recipient: NativeAgent
     let draft: MessageDraft
     let editorID: String
     let writable: Bool
-    @State private var permissions: AgentSettings?
+    @Binding var modelEditor: AgentSettings?
     @State private var showContext = false
+
+    // A different chat, account or revision can offer identical effort labels.
+    // Dismiss the menu instead of applying its pending selection to that replacement.
+    private struct EffortScope: Hashable {
+        let target: NativeTarget
+        let revision: UInt64?
+        let provider: String
+        let account, source, version: String?
+    }
+
+    private var modelPresentation: Binding<AgentSettings?> {
+        Binding(get: { modelEditor }, set: { if !draft.changingSettings { modelEditor = $0 } })
+    }
 
     private var review: AgentSettings? {
         guard let snapshot = host.snapshot, let live = snapshot.settingsAgent(recipient.target),
@@ -112,89 +131,62 @@ struct ComposerSessionFooter: View {
             .accessibilityIdentifier(editorID + "-context")
             .accessibilityValue(usage?.percentageSummary ?? "Unavailable")
             .astraPopover(isPresented: $showContext, arrowEdge: .bottom) {
-                contextDetails(usage)
+                ContextWindowDetails(host: host, recipient: recipient, draft: draft, editorID: editorID,
+                                     writable: writable)
             }
         }
         .font(ComposerMetrics.controlFont)
         .buttonStyle(.plain)
         .foregroundStyle(AstraStyle.text)
-        .sheet(item: $permissions) { captured in
-            ModelEditor(role: .current, host: host, target: captured.id,
-                        defaults: ModelDefaults(), review: captured) { _ in }
-        }
         .onChange(of: ChatActionScope(recipient.target)) { _, _ in
             showContext = false
-            permissions = nil
+            modelEditor = nil
         }
     }
 
     @ViewBuilder private func settings(_ review: AgentSettings) -> some View {
         let active = writable && host.hasLiveSnapshot && !draft.busy && !draft.changingSettings
         let editable = active && review.restriction == nil
-        let access = review.permission?.title ?? "Unavailable"
-        let changeAccess = (review.availablePermissions.count > 1 || ChatPermissionDraft(review).canLimitWorkers)
-            && (review.restriction == nil || review.reductionOnly)
-
-        Button { permissions = review } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) {
-                    AstraIcon("shield-check", size: ComposerMetrics.iconSize)
-                    Text(verbatim: access)
-                    AstraIcon("chevron-down", size: ComposerMetrics.chevronSize)
-                }.fixedSize()
-                AstraIcon("shield-check", size: ComposerMetrics.iconSize).frame(width: ComposerMetrics.controlSize)
-            }
-            .frame(height: ComposerMetrics.controlSize).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).astraSelection(false)
-        .disabled(!active || !changeAccess)
-        .accessibilityLabel("Permissions").accessibilityValue(access)
-        .accessibilityIdentifier(editorID + "-permissions")
-        .help(review.restriction ?? review.permissionNotice ?? "Permissions · " + access)
-
-        Spacer(minLength: 0)
         let choice = review.choice
         let provider = review.provider
-        let role = review.id.taskID == "main" ? "orchestrator" : review.agent.role
-        let options = provider?.models(for: role) ?? []
         let model = choice?.model ?? review.agent.actualModel ?? "Choose model"
-        ComposerMenu {
-            if let provider, let harness = ChatHarness(rawValue: provider.id) {
-                Picker("Model", selection: Binding(get: { choice?.model ?? "" }, set: { selected in
-                    guard options.contains(selected), selected != choice?.model else { return }
-                    let next = choice?.selecting(selected, in: provider) ?? ModelChoice(harness: harness, model: selected)
-                    save(next, for: review)
-                })) {
-                    ForEach(options, id: \.self) { item in Text(verbatim: item).font(.astra(.body)).tag(item) }
-                }.pickerStyle(.inline)
-            }
-        } label: {
+        let available = review.preferences == nil
+            ? provider?.models(for: "orchestrator").isEmpty == false : !review.eligible.isEmpty
+
+        Spacer(minLength: 0)
+        Button { modelEditor = review } label: {
             ComposerSelectorLabel(value: model, provider: ChatHarness(rawValue: review.agent.provider))
         }
-        .disabled(!editable || options.isEmpty)
+        .buttonStyle(.plain).astraSelection(modelEditor != nil)
+        .disabled(!editable || !available)
         .accessibilityLabel("Model").accessibilityValue(model)
         .accessibilityIdentifier(editorID + "-model")
         .help(review.restriction ?? review.catalogWarning ?? "Model · " + model)
+        .astraPopover(item: modelPresentation, arrowEdge: .bottom) { captured in
+            ModelEditor(role: .current, host: host, target: captured.id, defaults: ModelDefaults(),
+                        review: captured, presentation: .popover, draft: draft) { _ in }
+        }
+        .onDisappear { modelEditor = nil }
 
         let levels = provider.flatMap { choice?.efforts(in: $0) } ?? []
         let supported = !levels.isEmpty && review.preferences != nil
         let effort = choice?.effort ?? "default"
         let effortName = supported || effort != "default" ? ModelChoice.effortName(effort) : "Unavailable"
-        ComposerMenu {
-            Picker("Reasoning effort", selection: Binding(get: { effort }, set: { level in
-                guard var next = choice, effort != level, level == "default" || levels.contains(level) else { return }
+        let items = (["default"] + levels).map { level in
+            AstraMenuItem(ModelChoice.effortName(level), selected: effort == level,
+                          id: editorID + "-effort-" + level) {
+                guard var next = choice, effort != level else { return }
                 next.effort = level
                 save(next, for: review)
-            })) {
-                ForEach(["default"] + levels, id: \.self) { level in
-                    Text(verbatim: ModelChoice.effortName(level)).font(.astra(.body)).tag(level)
-                }
-            }.pickerStyle(.inline)
-        } label: {
+            }
+        }
+        AstraMenu("Reasoning effort", value: effortName, items: items) {
             ComposerSelectorLabel(value: effortName)
         }
+        .id(EffortScope(target: review.id, revision: review.preferences?.revision, provider: review.agent.provider,
+                        account: provider?.account, source: provider?.authSource, version: provider?.version))
+        .astraSelection(false)
         .disabled(!editable || !supported)
-        .accessibilityLabel("Reasoning effort").accessibilityValue(effortName)
         .accessibilityIdentifier(editorID + "-effort")
         .help(review.restriction ?? "Reasoning effort · " + effortName)
     }
@@ -211,27 +203,61 @@ struct ComposerSessionFooter: View {
             }
         }
     }
+}
 
-    private func contextDetails(_ usage: NativeContextWindow?) -> some View {
+struct ContextWindowDetails: View {
+    let host: NativeHostStore
+    let recipient: NativeAgent
+    let draft: MessageDraft
+    let editorID: String
+    let writable: Bool
+
+    private func unavailable(for agent: NativeAgent) -> String? {
+        guard writable, host.hasLiveSnapshot else { return "Compact requires a writable connection." }
+        if draft.busy || draft.changingSettings { return "Wait for the current request to finish." }
+        if host.compactions.canStart(agent, in: host) { return nil }
+        return agent.compactUnavailable ?? host.compactions.message(for: agent)
+            ?? "Compact is unavailable for this session."
+    }
+
+    var body: some View {
+        let current = host.snapshot?.settingsAgent(recipient.target)
+        let provider = host.snapshot?.providers.first { $0.id == recipient.provider }
+        let connected = host.hasLiveSnapshot && ProviderAccount(provider).status == .connected
+        let usage = connected && current?.provider == recipient.provider ? current?.contextWindow : nil
+        let agent = current ?? recipient
+        let reason = current?.provider == recipient.provider ? unavailable(for: agent) : NativeHostError.stale.message
+        let message = host.compactions.message(for: agent)
         VStack(alignment: .leading, spacing: 10) {
-            Text("Context window").font(.astra(.headline)).accessibilityAddTraits(.isHeader)
-            if let usage {
-                ProgressView(value: usage.usedFraction)
-                    .progressViewStyle(.linear).tint(AstraStyle.text)
-                    .accessibilityHidden(true)
-                Text(verbatim: usage.percentageSummary).monospacedDigit()
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(usage.usedTokens.formatted()) of \(usage.capacityTokens.formatted()) tokens used")
-                    Text("\(usage.remainingTokens.formatted()) tokens available")
+            HStack {
+                Text("Context window").font(.astra(.headline)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                AstraIconButton("Compact", icon: "compact", size: 14, help: reason) {
+                    guard writable, !draft.busy, !draft.changingSettings else { return }
+                    host.compactions.start(agent, in: host)
                 }
-                .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
+                .disabled(reason != nil)
+                .accessibilityIdentifier(editorID + "-compact")
+                .accessibilityValue(reason ?? message ?? "")
+            }
+            if let message, agent.compaction?.status != "running" {
+                Text(verbatim: message).font(.astra(.callout))
+                    .frame(maxWidth: 218, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(editorID + "-compact-status")
+            }
+            if let usage {
+                UsageQuotaGauge(fraction: usage.usedFraction, label: usage.tokenSummary(), roomy: true, labelPadding: 12)
+                    .lineLimit(1)
+                    .accessibilityLabel(Text(verbatim: usage.spokenUsage))
+                    .accessibilityIdentifier(editorID + "-context-usage")
             } else {
                 Text("Unavailable").foregroundStyle(AstraStyle.muted)
                     .accessibilityIdentifier(editorID + "-context-unavailable")
             }
         }
         .font(.astra(.body))
-        .frame(width: 218, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 218, alignment: .leading).fixedSize(horizontal: true, vertical: true)
         .padding(16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(editorID + "-context-details")

@@ -326,6 +326,14 @@ impl AdapterProtocol for Adapter {
                     }),
                 )])
             }
+            // Cursor's interactive UI owns summarizeAction. ACP advertises
+            // custom commands and skills too, so even an advertised /compact
+            // could send a normal user prompt instead of compacting context.
+            Input::Compact { session }
+                if self.phase == Phase::Ready && self.session.as_ref() == Some(&session) =>
+            {
+                Err(Error::Unsupported)
+            }
             Input::Start { id, text } => self.prompt(id, text, &[]),
             Input::StartAttached {
                 id,

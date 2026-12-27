@@ -885,3 +885,82 @@ mod native;
 
 #[path = "login.rs"]
 mod login;
+
+#[test]
+fn persistent_effort_requires_live_support_and_reaches_the_native_turn() {
+    let mut c = existing();
+    c.version = "0.177.4".into();
+    c.account = Some(binding(c.clone()));
+    c.probe = false;
+    c.model = Some("fixture".into());
+    c.effort = Some("persistent".into());
+    let open_catalog = |config: Config| {
+        let mut peer = account(config);
+        peer.result(session()).unwrap();
+        peer.until("model/list");
+        peer
+    };
+    let mut catalog = defaults("model/list", false);
+    catalog["data"].as_array_mut().unwrap().push(json!({
+        "model":"other","supportedReasoningEfforts":[{"reasoningEffort":"persistent"}]
+    }));
+    let mut unavailable = open_catalog(c.clone());
+    assert_eq!(unavailable.result(catalog.clone()), Err(Error::Model));
+    assert!(unavailable.sent.iter().all(|m| !matches!(
+        m["method"].as_str(),
+        Some("thread/start" | "thread/resume" | "turn/start")
+    )));
+
+    // An unrequested choice inherited from a stale native thread must
+    // still be supported by the actual model.
+    let mut ordinary = c.clone();
+    ordinary.effort = None;
+    let mut stale = open_catalog(ordinary);
+    stale.result(catalog.clone()).unwrap();
+    stale.until("thread/start");
+    let mut response = defaults("thread/start", true);
+    response["reasoningEffort"] = json!("persistent");
+    assert_eq!(stale.result(response.clone()), Err(Error::Model));
+
+    catalog["data"][0]["supportedReasoningEfforts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"reasoningEffort":"persistent"}));
+    let mut downgraded = open_catalog(c.clone());
+    downgraded.result(catalog.clone()).unwrap();
+    downgraded.until("thread/start");
+    let mut wrong = response.clone();
+    wrong["reasoningEffort"] = json!("ultra");
+    assert_eq!(downgraded.result(wrong), Err(Error::Model));
+    assert!(!downgraded.sent.iter().any(|m| m["method"] == "turn/start"));
+
+    let mut p = open_catalog(c);
+    assert!(
+        p.adapter
+            .args()
+            .iter()
+            .any(|v| v == r#"model_reasoning_effort="persistent""#)
+    );
+    p.result(catalog).unwrap();
+    p.until("thread/start");
+    assert!(p.events.contains(&Event::Efforts {
+        model: "fixture".into(),
+        efforts: vec!["high".into(), "ultra".into(), "persistent".into()],
+    }));
+    assert_eq!(
+        p.current()["params"]["config"]["model_reasoning_effort"],
+        "persistent"
+    );
+    p.result(response).unwrap();
+    assert_eq!(p.method(), "account/read");
+    p.result(auth()).unwrap();
+    p.result(session()).unwrap();
+    assert!(matches!(p.events.last(), Some(Event::Ready { .. })));
+    p.apply(start()).unwrap();
+    assert_eq!(p.method(), "turn/start");
+    assert_eq!(p.current()["params"]["effort"], "persistent");
+    assert_eq!(p.current()["params"]["model"], "fixture");
+    assert_eq!(p.notify("thread/settings/updated", json!({
+        "threadId":"thread","threadSettings":{"modelProvider":"openai","model":"fixture","effort":"high"}
+    })), Err(Error::Model));
+}

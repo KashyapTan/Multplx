@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// An active text editor may have an inline suggestion above its modal.
+@MainActor package protocol AstraInlineDismissal: AnyObject {
+    func dismissInlineSuggestion() -> Bool
+}
+
 /// A presentation opts in with its own safe cancel path. Never infer a button
 /// from its position, title, default key equivalent or the window's responder.
 @MainActor
@@ -21,6 +26,7 @@ package final class AstraModalMonitor {
     private weak var previousFocus: NSView?
     package var disabled = false
     package var handlesEscape = true
+    fileprivate var menuKey: ((NSEvent) -> Bool)?
     package var close: () -> Void = {}
 
     package init(_ kind: Kind) {
@@ -83,6 +89,10 @@ package final class AstraModalMonitor {
         lastLayer(in: presenter, kind: .popover) != nil
     }
 
+    package static func activePopover(in presenter: NSWindow) -> NSWindow? {
+        topPopover(in: presenter)?.popoverWindow
+    }
+
     private static func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(
@@ -101,12 +111,20 @@ package final class AstraModalMonitor {
     package static func route(_ event: NSEvent) -> Bool {
         switch event.type {
         case .keyDown:
-            guard event.keyCode == 53,
-                  event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
-                  let owner = event.window, owner.attachedSheet == nil,
+            guard let owner = event.window, owner.attachedSheet == nil,
                   (owner.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            let popover = topPopover(in: owner)
+            // A filter can open inside another popover and leave first responder
+            // in the underlying draft. Only its topmost menu owns navigation.
+            if event.keyCode != 53 {
+                guard let popover, !popover.disabled, popover.popoverWindow?.attachedSheet == nil else { return false }
+                return popover.menuKey?(event) ?? false
+            }
+            guard event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return false }
+            if popover == nil, !event.isARepeat,
+               (owner.firstResponder as? AstraInlineDismissal)?.dismissInlineSuggestion() == true { return true }
             let kind: Kind = NSApp.modalWindow === owner ? .application : .overlay
-            guard let layer = topPopover(in: owner) ?? lastLayer(in: owner, kind: kind),
+            guard let layer = popover ?? lastLayer(in: owner, kind: kind),
                   layer.handlesEscape, layer.popoverWindow?.attachedSheet == nil else { return false }
             if !layer.disabled, !event.isARepeat { layer.close() }
             return true
@@ -190,6 +208,7 @@ package struct AstraModalAnchor: NSViewRepresentable {
     let kind: AstraModalMonitor.Kind
     private var popover: AstraModalMonitor?
     private var surface = false
+    private var menuKey: ((NSEvent) -> Bool)?
     let disabled: Bool
     let handlesEscape: Bool
     let close: () -> Void
@@ -202,10 +221,12 @@ package struct AstraModalAnchor: NSViewRepresentable {
         self.close = close
     }
 
-    init(popover: AstraModalMonitor, surface: Bool = false, close: @escaping () -> Void = {}) {
+    init(popover: AstraModalMonitor, surface: Bool = false, menuKey: ((NSEvent) -> Bool)? = nil,
+         close: @escaping () -> Void = {}) {
         self.init(.popover, close: close)
         self.popover = popover
         self.surface = surface
+        self.menuKey = menuKey
     }
 
     package final class Anchor: NSView {
@@ -237,6 +258,7 @@ package struct AstraModalAnchor: NSViewRepresentable {
         guard !view.surface else { return }
         view.layerMonitor?.disabled = disabled
         view.layerMonitor?.handlesEscape = handlesEscape
+        view.layerMonitor?.menuKey = menuKey
         view.layerMonitor?.close = close
     }
 
@@ -244,6 +266,7 @@ package struct AstraModalAnchor: NSViewRepresentable {
         if view.surface { view.layerMonitor?.popoverWindow = nil }
         else {
             view.layerMonitor?.attach(to: nil)
+            view.layerMonitor?.menuKey = nil
             view.layerMonitor?.close = {}
         }
         view.layerMonitor = nil

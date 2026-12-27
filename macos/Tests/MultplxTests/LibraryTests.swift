@@ -588,6 +588,52 @@ extension ExtensionSettingsTests {
 }
 
 extension ExtensionSettingsTests {
+    @Test func libraryReviewMenusPreserveDistinctToolAccessUntilReset() async throws {
+        struct Review: View {
+            let settings: LibrarySettings
+            var body: some View { settings.review }
+        }
+        let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("first"), libraryRow("second")])])
+        let host = await peer.connect()
+        let domain = "LibraryReview." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: host.home)
+        }
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.selectCompatible()
+        let first = try #require(model.visible.first { $0.name == "first" })
+        let second = try #require(model.visible.first { $0.name == "second" })
+        model.customize(.init(destinations: ["codex"], recipients: ["reviewer"]), item: first)
+        model.customize(.init(destinations: ["claude"], recipients: ["researcher"]), item: second)
+        model.beginReview()
+        let view = HostedView(Review(settings: LibrarySettings(workspace: workspace, model: model))
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(), width: 460, height: 620)
+        defer { view.close() }
+        func summary(_ id: String) -> String? { view.widgetElements().first { $0.id == id }?.value }
+        let destinations = "library-destinations", roles = "library-roles"
+        try await view.wait(for: "mixed tool choices") { summary(destinations) == "Mixed" && summary(roles) == "Mixed" }
+        try await view.selectAstraMenu(destinations, option: "Claude Code")
+        #expect(model.selected[first.id]?.destinations == ["codex", "claude"])
+        #expect(model.selected[second.id]?.destinations == ["claude"])
+        #expect(model.selected[first.id]?.recipients == ["reviewer"])
+        #expect(model.selected[second.id]?.recipients == ["researcher"])
+        try await view.selectAstraMenu(destinations, option: "All compatible")
+        try await view.wait(for: "restored providers") { summary(destinations) == "All compatible" && summary(roles) == "Mixed" }
+        try await view.selectAstraMenu(roles, option: "All roles")
+        try await view.wait(for: "restored roles") { summary(roles) == "All roles" }
+        try await view.selectAstraMenu(roles, option: "Reviewer")
+        #expect(model.selected.count == 2)
+        for audience in model.selected.values {
+            #expect(audience.destinations == Set(LibraryAudience.providers))
+            #expect(audience.recipients == Set(LibraryAudience.roles).subtracting(["reviewer"]))
+        }
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
     @Test func librarySelectionDisclosesIndividualAccessWithoutChangingIt() async throws {
         let peer = ExtensionSettingsPeer([try libraryScan([libraryRow("team-docs", kind: "mcp")])])
         let host = await peer.connect()
@@ -605,10 +651,9 @@ extension ExtensionSettingsTests {
         let view = HostedView(LibraryRow(workspace: workspace, model: model, item: item, scope: "Workspace", rescan: {})
             .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults).astraPanel(), width: 320, height: 300)
         defer { view.close() }
-        // AppKit exposes the popup cells as named AXMenuButtons without the
-        // SwiftUI identifier. Exercise the same enabled targets VoiceOver sees.
-        func visibleControls() -> [String] {
-            view.widgetElements().filter { $0.role == .menuButton && $0.isEnabled }.map(\.label).sorted()
+        let ids = ["library-destinations-" + item.name, "library-roles-" + item.name]
+        func visibleControls() -> [HostedWidgetElement] {
+            view.widgetElements().filter { ids.contains($0.id) }
         }
         let menus = ["Destinations", "Roles"]
         let summary = "All 3 providers · All roles"
@@ -619,17 +664,21 @@ extension ExtensionSettingsTests {
             view.widgetElements().contains { $0.label == summary && $0.value == "Expanded" }
         }
         try await captureLayout(view.host, name: "library-access-320")
-        try await view.wait(for: "individual access controls") { visibleControls() == menus }
-        let popups = view.views(NSPopUpButton.self)
-        #expect(popups.count == menus.count)
-        for popup in popups {
-            let frame = popup.convert(popup.bounds, to: view.host)
-            #expect(!frame.isEmpty && view.host.bounds.contains(frame))
-            let point = view.host.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
-            let hit = view.host.accessibilityHitTest(view.window.convertPoint(toScreen: point)) as AnyObject
-            #expect(hit.accessibilityRole?() == .menuButton)
+        try await view.wait(for: "individual access controls") { visibleControls().map(\.label).sorted() == menus }
+        let controls = visibleControls()
+        #expect(controls.count == menus.count)
+        #expect(view.views(NSPopUpButton.self).isEmpty)
+        let bounds = view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil))
+        for control in controls {
+            #expect(control.role == .button && control.isEnabled)
+            let frame = try #require(control.frame)
+            #expect(!frame.isEmpty && bounds.contains(frame))
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            let hit = view.host.accessibilityHitTest(center) as AnyObject
+            #expect(hit.accessibilityRole?() == .button)
             #expect(hit.isAccessibilityEnabled?() == true)
-            #expect(hit.accessibilityLabel?() == popup.accessibilityLabel())
+            #expect(hit.accessibilityIdentifier?() == control.id)
+            #expect(hit.accessibilityLabel?() == control.label)
         }
         let access = LibraryAudience(destinations: ["codex"], recipients: ["reviewer"])
         model.customize(access, item: item)

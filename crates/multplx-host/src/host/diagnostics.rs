@@ -250,6 +250,12 @@ impl Failure {
                 false,
                 "Check the provider’s spending restrictions and account permissions.",
             ),
+            Compaction => (
+                "compaction",
+                "Context",
+                false,
+                "Check the retained session and current provider access before compacting again.",
+            ),
             Resume | Uncertain => (
                 "recovery",
                 "Session",

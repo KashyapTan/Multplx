@@ -167,7 +167,7 @@ extension MultplxUITests {
         revealSettingsControl(personal, in: settings)
         personal.click()
 
-        let account = element("github-account", app)
+        let account = settings.buttons["github-account"]
         let common = element("github-repository-tools/common", app)
         func checkRepositories(_ login: String, host: String, selected: Bool) throws {
             expect(account, NSPredicate(format: "value == %@", "@\(login) · \(host)"))
@@ -182,9 +182,12 @@ extension MultplxUITests {
         func choose(_ label: String) throws {
             revealSettingsControl(account, in: settings)
             account.click()
-            let entry = app.menuItems[label]
-            try requireSetup(entry.existsOrWait(timeout: 5) && entry.isEnabled, "Unavailable account " + label)
+            let entry = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND (label == %@ OR title == %@)", "github-account-", label, label)).element
+            try requireSetup(entry.existsOrWait(timeout: 5) && entry.isEnabled && entry.isHittable,
+                             "Unavailable account " + label)
             entry.click()
+            XCTAssertTrue(entry.waitForNonExistence(timeout: 5))
         }
         try checkRepositories("personal", host: "github.com", selected: false)
         common.click()

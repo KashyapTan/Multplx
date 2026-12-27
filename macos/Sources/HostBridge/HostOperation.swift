@@ -61,7 +61,7 @@ public struct HostOperation: Sendable {
              "settings.mcp", "settings.mcp_page", "settings.review_mcp", "settings.library_scan", "settings.native_page",
              "settings.library_list", "settings.library_preview_local", "settings.native_apply",
              "settings.library_apply",
-             "settings.inspect_legacy", "settings.import_legacy", "settings.rollback_legacy", "settings.usage",
+             "settings.inspect_legacy", "settings.import_legacy", "settings.rollback_legacy", "settings.usage", "settings.device_usage",
              "quit_confirmed", "quit_for_update": deadline = 90
         default: deadline = ordinary
         }
@@ -73,7 +73,7 @@ public struct HostOperation: Sendable {
              "settings.mcp_refresh", "settings.library_scan", "settings.library_list",
              "settings.native_page", "settings.library_preview_local", "settings.provider_diagnostics",
              "settings.detect_provider",
-             "settings.inspect_legacy", "settings.legacy_status", "settings.usage", "settings.models",
+             "settings.inspect_legacy", "settings.legacy_status", "settings.usage", "settings.usage_summary", "settings.device_usage", "settings.models",
              "settings.permissions", "settings.concurrency", "settings.skills", "settings.view_skill", "settings.review_skill",
              "settings.personal_instructions", "settings.review_workspace":
             readOnly = true

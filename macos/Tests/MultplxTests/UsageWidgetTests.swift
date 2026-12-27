@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import HostBridge
 @testable import Multplx
 
 struct UsageWidgetTests {
@@ -22,130 +23,89 @@ struct UsageWidgetTests {
         return try JSONDecoder().decode(NativeHostSnapshot.self, from: bytes)
     }
 
-    private func reading(_ snapshot: NativeHostSnapshot, provider: ChatHarness? = nil,
-                         choice: UsageWidgetReading.Choice? = nil, prior: UsageWidgetAccount? = nil, stale: Bool = false, age: Double = 0) -> UsageWidgetReading {
-        UsageWidgetReading(snapshot: snapshot, selection: provider, choice: choice, previous: prior, stale: stale,
+    private func reading(_ snapshot: NativeHostSnapshot, provider: ChatHarness = .codex,
+                         period: UsageWidgetPeriod = .today, age: Double = 0) -> UsageWidgetReading {
+        UsageWidgetReading(provider: provider, snapshot: snapshot, history: nil, period: period,
                            checking: false, failure: nil, now: now.addingTimeInterval(age))
     }
 
     @Test func realZeroMissingResetAndEarlyExpiry() throws {
         let host = try snapshot()
         let current = reading(host)
-        #expect(current.summary == "0% used")
-        #expect(current.spokenSummary == "Codex, 5-hour window, 0% used")
+        #expect(current.limit == "5 hr · 0% used")
         #expect(current.quota.windows.map(\.used) == [0, 98])
         #expect(current.quota.windows.last?.reset == nil)
+        #expect(current.quota.windows.first?.compactName == "5h")
+        #expect(current.quota.windows.last?.compactName == nil)
+        #expect(UsageQuota.Window("Day", minutes: 10_080, used: 50, reset: nil)?.compactName == "7d")
+        #expect(UsageQuota.Window("Short", minutes: 20, used: 20, reset: nil)?.compactName == "20m")
+        #expect(current.summary.contains("Checked " + now.formatted(date: .abbreviated, time: .shortened)))
+        #expect(current.summary.contains("Resets "))
+        #expect(current.summary.contains("98% used"))
         #expect(current.expiry == now.addingTimeInterval(30))
-        #expect(reading(host, age: 30).summary == "Cached 0%")
+        #expect(reading(host, age: 30).limit == nil)
         #expect(reading(host, age: 31).expiry == nil)
-        #expect(reading(host, stale: true).summary == "Cached 0%")
-        #expect(reading(host, age: -1).cached)
-        #expect(!current.spokenSummary.contains("private-key"))
+        #expect(reading(host, age: -1).limit == nil)
+        #expect(!current.summary.contains("private-key"))
+        #expect(reading(host, period: .month).limit == current.limit)
     }
 
-    @Test func staleReadingNeverCrossesAccountOrOwner() throws {
-        let prior = try #require(UsageWidgetAccount(snapshot()))
-        for (account, owner, expected) in [("private-key", "host", "Cached 0%"),
-                                          ("private-key", "new-owner", "No quota data"),
-                                          ("new-account", "host", "No quota data")] {
+    @Test func noReadingCrossesAccountProviderOrOwner() throws {
+        for (account, owner) in [("private-key", "host"), ("private-key", "other"), ("new", "host")] {
             var host = try snapshot(account: account, owner: owner)
             host.providers[0].usage = nil
-            #expect(reading(host, prior: prior).summary == expected)
+            #expect(reading(host).quota.windows.isEmpty)
+            #expect(reading(host, provider: .claude).limit == nil)
             host.providers[0].account = nil
-            #expect(reading(host, prior: prior).quota.windows.isEmpty)
+            #expect(UsageWidgetReading.providers(in: host).isEmpty)
         }
     }
 
-    @Test func remainingBalanceStaysWithOriginalProvider() throws {
+    @Test func allConnectedAccountsAppearWithOrWithoutAgents() throws {
         var host = try snapshot()
         let data = Data("""
         {"id":"claude","state":"connected","account":"private-key","version":"1",
          "models":["test"],"auth_source":"cli","supports_cli_login":true,
          "usage":{"observed_at_ms":1800000000000,"details":{"remaining_percent":68}}}
         """.utf8)
-        host.providers.append(try JSONDecoder().decode(NativeProviderInfo.self, from: data))
-        let prior = try #require(UsageWidgetAccount(host, provider: .claude))
-        #expect(reading(host, provider: .claude).summary == "68% remaining")
-        host.providers[1].usage = nil
-        host.providers[0].usage = nil
-        #expect(reading(host, provider: .claude, prior: prior).summary == "Cached 68% remaining")
-        #expect(reading(host, provider: .codex, prior: prior).summary == "No quota data")
+        host.providers.insert(try JSONDecoder().decode(NativeProviderInfo.self, from: data), at: 0)
+        #expect(UsageWidgetReading.providers(in: host) == [.codex, .claude])
+        #expect(reading(host, provider: .claude).limit == "68% remaining")
+        #expect(reading(host).activity == nil)
+        let summary = reading(host).summary
+        host.agents.removeAll()
+        #expect(UsageWidgetReading.providers(in: host) == [.codex, .claude])
+        #expect(reading(host).summary == summary)
+        #expect(!summary.contains("requested"))
+        #expect(!summary.contains("213"))
     }
 
-    @Test func separateProviderAndConversationScope() throws {
-        let host = try snapshot()
-        let codex = reading(host)
-        let main = try #require(codex.conversation)
-        #expect(main.usage?.inputTokens == 0)
-        #expect(main.usage?.outputTokens == 213)
-        #expect(main.actualModel == "actual")
-        let cursor = reading(host, provider: .cursor, prior: UsageWidgetAccount(host))
-        #expect(cursor.summary == "No quota data")
-        #expect(cursor.quota.windows.isEmpty)
-        #expect(cursor.conversation?.id == "second")
-        #expect(cursor.conversation?.usage == nil)
-        #expect(reading(host, provider: .claude).conversations.isEmpty)
-    }
-
-    private func worker(_ id: String, turn: String? = nil, owner: String = "host",
-                        provider: String = "codex", revision: UInt64 = 1, tokens: UInt64 = 50) -> NativeAgent {
-        let target = NativeTarget(homeID: id, ownerID: owner, epoch: 1, conversationID: id, taskID: "review",
-                                  attemptID: "attempt", generation: 1, revision: revision,
-                                  executionID: "execution", sessionID: "session", turnID: turn)
-        return NativeAgent(target: target, name: "Review", role: "worker", provider: provider,
-                           state: turn == nil ? "idle" : "busy",
-                           usage: NativeUsage(inputTokens: tokens, outputTokens: 1))
-    }
-
-    @Test func selectedWorkerFollowsItsSettledTurnEvenWithDuplicateNames() throws {
+    @Test func accountDaysAreSeparateBoundedAndExpireIndependently() throws {
+        let today = UInt64(now.timeIntervalSince1970 / 86_400)
         var host = try snapshot()
-        let busy = worker("second-review", turn: "active")
-        host.agents += [worker("first-review"), busy]
-        let initial = reading(host)
-        let choice = initial.choice(for: busy)
-        let labels = initial.conversationLabels
-        #expect(labels["main"] == "Root")
-        #expect(labels["first-review"] == "Review · first-review")
-        #expect(labels[busy.id] == "Review · second-review")
-        let settled = worker(busy.id, tokens: 781)
-        host.agents[3] = settled
-        host.agents.swapAt(2, 3)
-        let result = reading(host, choice: choice)
-        #expect(result.conversation == settled)
-        #expect(result.conversation?.usage?.inputTokens == 781)
-        #expect(result.conversationLabels == labels)
-    }
-
-    @Test func removedOrReplacedAssignmentsStayUnavailableUntilReselected() throws {
-        var host = try snapshot()
-        let original = worker("selected")
-        host.agents.append(original)
-        let choice = reading(host).choice(for: original)
-        host.agents.removeLast()
-        #expect(reading(host, choice: choice).conversation == nil)
-        #expect(reading(host).conversation?.id == "main")
-        for changed in [worker(original.id, revision: 2), worker(original.id, owner: "other"),
-                        worker(original.id, provider: "cursor")] {
-            host.agents.append(changed)
-            #expect(reading(host, choice: choice).conversation == nil)
-            host.agents.removeLast()
+        let details = UsageDetails(dailyTokens: [[today, 0], [today - 6, 88], [today - 7, 12], [today - 29, 100]],
+                                   dailyTokensObservedAtMs: 1_799_999_950_000)
+        host.providers[0].usage?.details = details
+        #expect(reading(host).account?.tokens == 0)
+        #expect(reading(host, period: .week).account?.tokens == 88)
+        #expect(reading(host, period: .week).account?.days == 2)
+        #expect(reading(host, period: .month).account?.tokens == 200)
+        #expect(reading(host).expiry == now.addingTimeInterval(10))
+        #expect(reading(host, age: 10).account == nil)
+        #expect(reading(host, age: 10).limit != nil)
+        for malformed in [[[today]], [[today + 1, 1]], [[today - 30, 1]], [[today, 1], [today, 1]], [[today, UInt64.max]]] {
+            var invalid = details
+            invalid.dailyTokens = malformed
+            #expect(UsageAccountTokens(invalid, period: .month, now: now) == nil)
         }
-        var replacement = try snapshot(owner: "new-owner")
-        replacement.agents.append(original)
-        #expect(reading(replacement, choice: choice).conversation == nil)
     }
 
-    @Test func manualChoicePinsTheProviderWhenQuotaBecomesAvailable() throws {
-        var host = try snapshot()
-        let selected = worker("cursor-review", provider: "cursor")
-        host.agents.append(selected)
-        let sample = host.providers[0].usage
-        host.providers[0].usage = nil
-        let choice = reading(host, provider: .cursor).choice(for: selected)
-        host.providers[0].usage = sample
-        let result = reading(host, choice: choice)
-        #expect(result.provider == .cursor)
-        #expect(result.conversation == selected)
-        #expect(result.quota.windows.isEmpty)
+    @Test func localSummaryIsReadOnlyAndDoesNotExtendToMutations() {
+        for kind in ["usage_summary", "device_usage", "save_permissions"] {
+            let request = Data(#"{"op":"settings","action":{"kind":"\#(kind)","days":30}}"#.utf8)
+            let policy = HostOperation(nil, ordinary: 15, request: request)
+            #expect(policy.name == "settings." + kind)
+            #expect(policy.readOnly == (kind != "save_permissions"))
+        }
     }
 }

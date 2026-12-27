@@ -303,6 +303,9 @@ impl Adapter {
                 Error::Auth
             });
         }
+        if self.usage_probe.is_some() {
+            return self.finish_usage();
+        }
         if self.phase == Phase::Confirming {
             return Ok(vec![self.ready()]);
         }
@@ -509,6 +512,13 @@ impl Adapter {
             Rpc::Models => return self.models(v),
             Rpc::Quota => {
                 let (snapshot, allowed) = self.identity.usage(v)?;
+                if self.config.usage_only
+                    && !self.config.discovery
+                    && self.config.existing_codex.is_some()
+                    && self.identity.supports_usage()
+                {
+                    return self.read_usage(snapshot);
+                }
                 let mut out = vec![event(snapshot)];
                 if self.config.probe {
                     if self.config.discovery {

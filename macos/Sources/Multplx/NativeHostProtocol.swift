@@ -84,6 +84,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     var workspaceBackgroundActiveCount, workspaceBackgroundPendingCount: UInt64?
     var applicationRevision: UInt64?
     var nativeRevision: UInt64?
+    var usageRevision: UInt64?
+    var promptSuggestionsEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -96,6 +98,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case workspaceBackgroundActiveCount = "workspace_background_active_count"
         case workspaceBackgroundPendingCount = "workspace_background_pending_count"
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
+        case usageRevision = "usage_revision"
+        case promptSuggestionsEnabled = "prompt_suggestions_enabled"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -115,15 +119,31 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Ephemeral provider output for one conversation. Never a message or delivery.
+struct NativePromptSuggestion: Codable, Equatable, Sendable, Identifiable {
+    let id, text: String
+}
+
 struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var id: String { target.conversationID }
     let target: NativeTarget
-    let name, role, provider, state: String
+    let name, role, provider: String
+    private(set) var state: String
+
+    mutating func prepareForOfflineCache() {
+        promptSuggestion = nil
+        if turnVerification == "awaiting_exit" {
+            turnVerification = "unverified"
+            if state == "idle", target.turnID != nil { state = "uncertain" }
+        }
+    }
+
     @NativeList var queue: [NativeQueueItem] = []
     @NativeList var messages: [NativeMessage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
+    var promptSuggestion: NativePromptSuggestion?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
     /// Completion of this revision only. Older hosts may not report a time.
@@ -145,10 +165,14 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var hasPendingEffects: Bool?
     var turnVerification: String?
     var projectProfileOverlap: Bool?
+    var needsSessionRecovery: Bool?
     /// Host capability for this exact live turn. Older hosts default to Queue.
     @NativeFlag var canSteer: Bool = false
     /// Cursor may instead offer a host-managed cancel and same-session follow-up.
     @NativeFlag var canInterruptAndFollowUp: Bool = false
+    @NativeFlag var canCompact: Bool = false
+    var compactUnavailable: String?
+    var compaction: NativeCompaction?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
     var preferences: NativePreferences?
@@ -156,14 +180,17 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case reportedContext = "context_window"
+        case promptSuggestion = "prompt_suggestion"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"
         case historyTruncated = "history_truncated", hasPendingEffects = "has_pending_effects"
         case turnVerification = "turn_verification"
         case projectProfileOverlap = "project_profile_overlap"
+        case needsSessionRecovery = "needs_session_recovery"
         case canSteer = "can_steer"
         case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
+        case canCompact = "can_compact", compactUnavailable = "compact_unavailable", compaction
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
@@ -217,13 +244,6 @@ struct NativeMessage: Codable, Equatable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, role, text, status, attachments
         case timestampMs = "timestamp_ms", actualModel = "actual_model"
-    }
-}
-
-struct NativeUsage: Codable, Equatable, Sendable {
-    let inputTokens, outputTokens: UInt64
-    enum CodingKeys: String, CodingKey {
-        case inputTokens = "input_tokens", outputTokens = "output_tokens"
     }
 }
 

@@ -146,19 +146,20 @@ struct LibraryChatUse: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("library-chat-issue-" + item.name)
             } else {
-                Menu(addsToDraft ? "Add to draft" : "Open chat") {
-                    Text(addsToDraft ? "Review the draft before sending." : "Ask the agent to use \(item.name). Review any required approvals in Inbox.")
-                    Divider()
-                    ForEach(eligible) { agent in
-                        Button(agent.target.taskID == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)") {
-                            Task { await use(agent.target) }
-                        }
+                let guidance = addsToDraft ? "Review the draft before sending." :
+                    "Ask the agent to use \(item.name). Review any required approvals in Inbox."
+                let chats = eligible.map { agent in
+                    let title = agent.target.taskID == "main" ? "Main chat" : "\(agent.name) · \(agent.role) · \(agent.id)"
+                    return AstraMenuItem(title, id: "library-chat-target-" + agent.id) {
+                        Task { await use(agent.target) }
                     }
                 }
-                .fixedSize()
-                .help(addsToDraft ? "Add to a draft without sending" : "Open a chat and ask the agent to use \(item.name)")
-                .accessibilityHint(addsToDraft ? "Adds to a draft without sending a message." : "Opens a chat without starting any tools.")
-                .accessibilityIdentifier("library-\(item.kind)-use-" + item.id)
+                AstraMenu(addsToDraft ? "Add to draft" : "Open chat", items: [.header(guidance)] + chats)
+                    .id(eligible.map(\.target))
+                    .fixedSize()
+                    .help(addsToDraft ? "Add to a draft without sending" : "Open a chat and ask the agent to use \(item.name)")
+                    .accessibilityHint(addsToDraft ? "Adds to a draft without sending a message." : "Opens a chat without starting any tools.")
+                    .accessibilityIdentifier("library-\(item.kind)-use-" + item.id)
             }
             if let issue { Text(verbatim: issue).font(.astra(.callout)) }
         }

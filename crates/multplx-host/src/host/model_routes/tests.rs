@@ -525,3 +525,69 @@ fn a_comma_introducing_a_provider_suffix_is_not_an_assignment_boundary() {
         }
     }
 }
+
+#[test]
+fn persistent_effort_does_not_infer_agent_lifetime_or_fall_back_to_a_default() {
+    let mut models = routes_for(&["codex"], &["atlas-9"]);
+    for input in [
+        "Use Atlas 9 Persistent",
+        "Use Codex for Atlas 9 in Persistent mode",
+        "Use Atlas 9 with persistent effort via Codex",
+        "Run Atlas 9 using Persistent mode through Codex",
+        "Use Atlas 9 with reasoning effort Persistent",
+        "Use Atlas 9 via Codex with Persistent mode",
+        "Use Atlas 9 through Codex CLI in Persistent mode",
+    ] {
+        let route = language::parse("active", input, &models).remove(0);
+        assert_eq!(
+            route.inline_effort.as_deref(),
+            Some("persistent"),
+            "{input}"
+        );
+        assert!(
+            language::effort(&route, &models[0], "persistent").is_none(),
+            "{input}"
+        );
+    }
+    models[0].efforts.push("persistent".into());
+    let grant =
+        language::parse("active", "Use Atlas 9 Persistent mode via Codex", &models).remove(0);
+    assert_eq!(
+        language::effort(&grant, &models[0], "Persistent"),
+        Some("persistent")
+    );
+    assert_eq!(language::effort(&grant, &models[0], "high"), None);
+    assert!(matches!(grant.direction, Some(Directive::Single)));
+    let reversed = language::parse(
+        "active",
+        "Use Atlas 9 via Codex with Persistent mode",
+        &models,
+    )
+    .remove(0);
+    assert!(matches!(reversed.direction, Some(Directive::Single)));
+    assert_eq!(reversed.provider.as_deref(), Some("codex"));
+    for input in [
+        "Use Atlas 9 Ultra via Codex with Persistent mode",
+        "Use Atlas 9 via Codex with Persistent mode or high effort",
+    ] {
+        assert!(
+            language::parse("active", input, &models)[0]
+                .options
+                .is_empty(),
+            "{input}"
+        );
+    }
+    for input in [
+        "Launch a persistent worker using Atlas 9",
+        "Start an Atlas 9 persistent agent",
+        "Use Atlas 9 for persistent memory",
+        "Use Atlas 9 with persistent storage",
+        "Use Atlas 9 via Codex with persistent storage",
+    ] {
+        let grant = language::parse("active", input, &models).remove(0);
+        assert!(
+            grant.inline_effort.is_none() && grant.efforts.is_empty(),
+            "{input}"
+        );
+    }
+}

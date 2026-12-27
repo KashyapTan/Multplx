@@ -363,7 +363,12 @@ impl State {
                 reported_blocker: None,
                 pending_application_approval: None,
                 project_profile_overlap: None,
+                needs_session_recovery: false,
                 follow_up_message_id: None,
+                prompt_suggestion: None,
+                can_compact: false,
+                compact_unavailable: None,
+                compaction: None,
                 can_steer: false,
                 can_interrupt_and_follow_up: false,
                 paused: false,
@@ -388,6 +393,7 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    usage_cache: None,
                     session_defaults: None,
                     follow_up: None,
                     assigned_permission: Some(permission),
@@ -875,7 +881,7 @@ impl Host {
         }
         self.last_tick = Instant::now();
         let mut state = self.store.state().clone();
-        let changed = state.timing.tick();
+        let changed = state.timing.tick() | state.recover_compactions()?;
         let due = state.tree.due(now());
         if changed || !due.is_empty() {
             for (actor, message) in due {

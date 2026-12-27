@@ -61,14 +61,13 @@ import SwiftUI
                     }
                     .font(.astra(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
                     .help("Show assignment details")
-                    Picker("Compare", selection: Binding(get: { mode }, set: {
+                    let comparisons = [GitComparison.combined, .commits, .working]
+                    AstraPicker("Compare", selection: Binding(get: { mode }, set: {
                         comparison = $0
                         file = nil
-                    })) {
-                        ForEach([GitComparison.combined, .commits, .working], id: \.self) {
-                            Text($0.title).tag($0)
-                        }
-                    }.disabled(busy)
+                    }), options: comparisons.map { AstraChoice($0, $0.title) })
+                    .disabled(busy)
+                    .accessibilityIdentifier("widget-git-compare")
                 } else {
                     Text(mode.title).font(.astra(.callout))
                 }

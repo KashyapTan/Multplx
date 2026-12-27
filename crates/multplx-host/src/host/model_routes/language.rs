@@ -304,11 +304,11 @@ fn marked(tokens: &[String], effort: &str) -> bool {
 // Distinguish a compact model/effort expression from ordinary prose such
 // as "high priority". Multi-task lists may still specify efforts per ref.
 fn attached(after: &[String], efforts: &[String]) -> (Option<String>, usize) {
-    let mut i = usize::from(
-        after
-            .first()
-            .is_some_and(|w| matches!(w.as_str(), "at" | "with")),
-    );
+    let mut i = usize::from(after.first().is_some_and(|w| {
+        matches!(w.as_str(), "at" | "with")
+            || matches!(w.as_str(), "in" | "using")
+                && after.get(1..3).is_some_and(|w| w == ["persistent", "mode"])
+    }));
     if after.get(i).is_some_and(|s| s == "reasoning") {
         i += 1;
     }
@@ -326,7 +326,22 @@ fn attached(after: &[String], efforts: &[String]) -> (Option<String>, usize) {
     };
     let key = effort_label(&value.join(" "));
     let mut end = i + width;
-    let suffix = after.get(end).is_some_and(|s| s == "effort");
+    let suffix = after
+        .get(end)
+        .is_some_and(|s| s == "effort" || (key == "persistent" && s == "mode"));
+    // "Persistent worker" describes assignment lifetime. Only a compact
+    // model suffix or an explicit mode/effort marker selects reasoning.
+    if key == "persistent"
+        && !marker
+        && !suffix
+        && after.get(end).is_some_and(|s| {
+            !s.is_empty()
+                && !connector(s, true)
+                && !matches!(s.as_str(), "to" | "for" | "and" | "or")
+        })
+    {
+        return (None, 0);
+    }
     if suffix {
         end += 1;
     }
@@ -339,7 +354,7 @@ fn attached(after: &[String], efforts: &[String]) -> (Option<String>, usize) {
         || suffix
         || matches!(
             key.as_str(),
-            "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" | "max"
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra" | "max" | "persistent"
         )
     {
         // An explicitly named unsupported level must not silently become a default.
@@ -488,18 +503,7 @@ pub(super) fn index<'a>(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let (inline_effort, width) = attached(after, &efforts);
-        let competing = inline_effort.is_some()
-            && (after[width..].iter().any(|s| s == "effort")
-                || after
-                    .get(width)
-                    .is_some_and(|s| matches!(s.as_str(), "and" | "or"))
-                    && attached(&after[width + 1..], &efforts).0.is_some());
-        efforts.retain(|e| {
-            inline_effort.as_ref() == Some(e)
-                || marked(after, e)
-                || (previous <= boundary && marked(before, e))
-        });
+        let (leading_effort, width) = attached(after, &efforts);
         let prefix = providers.adjacent(
             &tokens[left.max(prefix_start)..start],
             Side::Before,
@@ -518,6 +522,29 @@ pub(super) fn index<'a>(
             Side::After,
             separators.contains(&suffix_start),
         );
+        // A user can put the effort on either side of a provider
+        // qualifier. Never search through another assignment for it.
+        let provider_end = suffix_start + suffix.width;
+        let (trailing_effort, trailing_width) = if suffix.width > 0 {
+            attached(&tokens[provider_end..suffix_end], &efforts)
+        } else {
+            (None, 0)
+        };
+        let doubled = leading_effort.is_some() && trailing_effort.is_some();
+        let inline_effort = leading_effort.or(trailing_effort);
+        let tail = &tokens[provider_end + trailing_width..right];
+        let competing = doubled
+            || inline_effort.is_some()
+                && (tail.iter().any(|s| s == "effort")
+                    || tail
+                        .first()
+                        .is_some_and(|s| matches!(s.as_str(), "and" | "or"))
+                        && attached(&tail[1..], &efforts).0.is_some());
+        efforts.retain(|e| {
+            inline_effort.as_ref() == Some(e)
+                || marked(after, e)
+                || (previous <= boundary && marked(before, e))
+        });
         let mut qualifiers = prefix.ids;
         qualifiers.extend(suffix.ids);
         // A family alias followed by an unknown version is not an
@@ -553,7 +580,7 @@ pub(super) fn index<'a>(
             directive(
                 text,
                 &tokens[..start - prefix.width],
-                &tokens[end + width + suffix.width..],
+                &tokens[provider_end + trailing_width..],
                 !qualifiers.is_empty(),
             )
         } else {

@@ -12,6 +12,35 @@ enum Purpose {
 }
 
 impl Host {
+    pub(super) fn needs_session_recovery(
+        &self,
+        state: &State,
+        chat: &Chat,
+        agent: &Agent,
+        providers: &[ProviderInfo],
+    ) -> bool {
+        if agent.target.session_id.is_none() || agent.target.turn_id.is_some() {
+            return false;
+        }
+        let restore_login = chat
+            .account
+            .as_deref()
+            .is_some_and(|id| id.starts_with("cli:"))
+            && providers.iter().any(|p| {
+                p.id == agent.provider
+                    && p.execution_block_reason.as_deref() == Some("restore_session")
+            });
+        (restore_login
+            || state
+                .upgrades
+                .session_unavailable(&agent.provider, &agent.target)
+            || (agent.needs_session_recovery && agent.paused && agent.state == "failed"))
+            && self
+                .lifecycle_check(state, &agent.target, Purpose::ReplaceSession)
+                .is_ok()
+            && state.tree.quiescent(&agent.target).is_ok()
+    }
+
     pub(super) fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
         self.lifecycle_check(state, target, Purpose::Idle)
     }
@@ -70,10 +99,12 @@ impl Host {
                 .runs
                 .values()
                 .any(|r| r.target.conversation_id == target.conversation_id)
-            || self
-                .readers
-                .values()
-                .any(|r| r.conversation_id == target.conversation_id)
+            // Device history holds no conversation resources. Keep it registered
+            // for admission, draining and late-result checks across session changes.
+            || self.readers.iter().any(|(id, reader)| {
+                reader.conversation_id == target.conversation_id
+                    && self.read_classes.get(id) != Some(&inspection::ReadClass::Device)
+            })
             || chat.has_pending_effects()
             || matches!(state.tree.state(target)?, "retired" | "blocked")
             || (purpose != Purpose::Retire && state.tree.state(target)? == "cancelled")
@@ -132,6 +163,7 @@ impl Host {
                 let chat = state.chat(target)?;
                 chat.queue.replace_session()?;
                 chat.agent.target.session_id = None;
+                chat.agent.needs_session_recovery = false;
                 chat.agent.target.execution_id = format!("replaced:{}", target.execution_id);
                 chat.agent.actual_model = None;
                 chat.agent.usage = None;

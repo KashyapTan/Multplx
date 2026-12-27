@@ -5,11 +5,14 @@ import Foundation
 struct UsageDetails: Codable, Equatable, Sendable {
     var organization, subscription, billingModel, currency, spendingLimit, consumed, remaining, creditBalance, scope: String?
     var remainingPercent: UInt64?
+    var dailyTokens: [[UInt64]]?
+    var dailyTokensObservedAtMs: UInt64?
     var spendLimitReached, rateLimitReached, hasCredits, unlimited, extraUsageEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case organization, subscription, currency, consumed, remaining, scope, unlimited
         case billingModel = "billing_model", spendingLimit = "spending_limit", creditBalance = "credit_balance"
+        case dailyTokens = "daily_tokens", dailyTokensObservedAtMs = "daily_tokens_observed_at_ms"
         case remainingPercent = "remaining_percent", spendLimitReached = "spend_limit_reached"
         case rateLimitReached = "rate_limit_reached", hasCredits = "has_credits", extraUsageEnabled = "extra_usage_enabled"
     }

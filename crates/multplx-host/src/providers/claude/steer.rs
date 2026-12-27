@@ -300,9 +300,17 @@ impl Adapter {
         }
         commands.deadline = None;
         self.phase = Phase::Finished;
-        Ok(vec![event(Event::Ended {
+        if self.compact.active() {
+            return self.compact_finished(status);
+        }
+        let mut out = Vec::new();
+        if let Some(candidate) = self.complete_suggestion(status) {
+            out.push(candidate);
+        }
+        out.push(event(Event::Ended {
             turn: self.turn.clone(),
             status,
-        })])
+        }));
+        Ok(out)
     }
 }

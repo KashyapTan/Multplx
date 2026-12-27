@@ -82,13 +82,13 @@ private struct DiagnosticsPanel: View {
                             .help("Refresh local status and recovery checks")
                             .accessibilityIdentifier("diagnostics-refresh-" + provider.rawValue)
                             .disabled(working || !available)
-                        Menu("Run a check") {
-                            ForEach(Check.allCases) { check in
-                                Button(check.rawValue) { Task { await refresh(check) } }
-                                    .disabled(!canRun(check))
+                        AstraMenu("Run a check", style: .compact, items: Check.allCases.map { check in
+                            AstraMenuItem(check.rawValue, enabled: canRun(check),
+                                          id: "diagnostics-" + provider.rawValue + "-" + String(describing: check)) {
+                                Task { await refresh(check) }
                             }
-                        }
-                        .font(.astra(.callout)).fixedSize()
+                        })
+                        .fixedSize()
                         .disabled(working || !available)
                         .accessibilityIdentifier("diagnostics-check-" + provider.rawValue)
                     }

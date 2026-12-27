@@ -1,6 +1,22 @@
 import ScrollChrome
 import SwiftUI
 
+extension View {
+    /// Scale the conversation to the current content proposal on each resize.
+    /// Only the opaque background extends under the native title bar.
+    func agentWindow(scale: CGFloat, covered: Bool = false) -> some View {
+        frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // Settings keeps the conversation mounted. Do not expose its
+            // controls or leave the old identifier on an anonymous AX node.
+            .accessibilityElement(children: covered ? .ignore : .contain)
+            .accessibilityIdentifier(covered ? "" : "agent-window")
+            .workspaceScale(scale)
+            .background(AstraStyle.base.ignoresSafeArea())
+            .background(AstraPresentationFocus().allowsHitTesting(false))
+    }
+}
+
 struct AgentModal: View {
     let selection: GraphAgentSelection
     let current: GraphNode?
@@ -13,12 +29,12 @@ struct AgentModal: View {
     let answer: (PortfolioAttention, String) async throws -> Void
     let focus: () -> Void
     let openTask: ((String) -> Void)?
+    var onClose: (() -> Void)?
     var pathPasteboard: NSPasteboard = .general
 
     @Environment(Workspace.self) private var workspace: Workspace?
     @EnvironmentObject private var controller: ChatController
     @Environment(PortfolioStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     @Environment(NativeHostStore.self) private var host
     @State private var gallery = false
     @State private var optionsOpen = false
@@ -45,8 +61,8 @@ struct AgentModal: View {
             let scope = AgentWorkspaceScope(agent: agent, node: node, model: model, snapshot: snapshot,
                                             changed: changed, readOnly: !sameWorkspace || stale || changed)
             @Bindable var active = selection
-            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, tab: $active.workspaceTab,
-                           resumeVisit: selection.visit(in: workspace, agent: agent))
+            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, close: close,
+                           tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent))
             .id(selection.id)
         } else {
             standaloneInspector
@@ -104,10 +120,10 @@ struct AgentModal: View {
     }
 
     private func close() {
-        if let workspace, workspace.sheet?.agent?.id == selection.id {
+        if let onClose {
+            onClose()
+        } else if let workspace, workspace.sheet?.agent?.id == selection.id {
             workspace.sheet = nil
-        } else {
-            dismiss()
         }
     }
 
@@ -229,9 +245,9 @@ struct AgentModal: View {
                 }
                 if let openTask {
                     Button {
-                        // The workspace replaces content inside one sheet.
-                        // Only the standalone graph owns a separate sheet.
-                        if workspace == nil { dismiss() }
+                        // Workspace routing replaces its current selection.
+                        // The standalone graph owns its overlay separately.
+                        onClose?()
                         openTask(task.id)
                     } label: {
                         AstraLabel("Open in Tasks", icon: "arrow-right")

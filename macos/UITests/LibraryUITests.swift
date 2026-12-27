@@ -38,9 +38,18 @@ extension MultplxUITests {
     @MainActor
     private func libraryOption(_ title: String, from picker: String, in app: XCUIApplication) throws {
         try libraryClick(picker, in: app)
-        let option = app.menuItems[title]
-        try requireSetup(option.existsOrWait(timeout: 5) && option.isEnabled, "Missing option " + title)
+        let prefix: String
+        switch picker {
+        case "library-project": prefix = "library-scope-"
+        case "library-destinations", "library-roles": prefix = picker + "-"
+        default: prefix = "library-chat-target-"
+        }
+        let option = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND (label == %@ OR title == %@)", prefix, title, title)).element
+        try requireSetup(option.existsOrWait(timeout: 5) && option.isEnabled && option.isHittable,
+                         "Missing option " + title)
         option.click()
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -88,8 +97,8 @@ extension MultplxUITests {
     @MainActor
     private func libraryProject(_ title: String, in app: XCUIApplication) throws {
         try libraryClick("library-filters", in: app)
+        let scope = app.buttons["library-project"]
         try libraryOption(title, from: "library-project", in: app)
-        let scope = app.popUpButtons["library-project"]
         expect(scope, NSPredicate(format: "value == %@", title))
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(scope.waitForNonExistence(timeout: 5))
@@ -571,7 +580,15 @@ extension MultplxUITests {
             format: "label == %@ OR title == %@", "References · 1", "References · 1")).firstMatch
         try requireSetup(references.existsOrWait(timeout: 5) && references.isHittable, "Missing References tab")
         references.click()
-        expect(element("skill-viewer-files", app), NSPredicate(format: "value == %@", "references/guide.md"))
+        let files = app.buttons["skill-viewer-files"]
+        expect(files, NSPredicate(format: "value == %@", "references/guide.md"))
+        files.click()
+        let referenceOption = app.buttons["references/guide.md"]
+        try requireSetup(referenceOption.existsOrWait(timeout: 5) && referenceOption.isSelected,
+                         "Missing selected reference")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(referenceOption.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(files.isHittable)
         let reference = "Reference for annual-report."
         expect(content, NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", reference, reference))
         closeSheet(app, "skill-viewer-close")
@@ -952,6 +969,18 @@ extension MultplxUITests {
         selectSettings("settings-library", in: app)
         try librarySearch("project-api", in: app)
         XCTAssertTrue(settings.staticTexts["No matching tools"].existsOrWait(timeout: 5))
+        // Escape dismisses the inner chooser before Filters or Settings.
+        try libraryClick("library-filters", in: app)
+        try libraryClick("library-project", in: app)
+        let workspace = app.buttons["library-scope-workspace"]
+        try requireSetup(workspace.existsOrWait(timeout: 5) && workspace.isSelected, "Missing selected workspace")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
+        let scope = app.buttons["library-project"]
+        try requireSetup(scope.isHittable && scope.value as? String == "Workspace", "Project filter dismissed or changed")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(scope.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(settings.textFields["library-search"].value as? String, "project-api")
         try libraryProject("store-api", in: app)
         // A longer query used to move these controls to a second row and
         // replace the field while typing. Send the last key without refocusing.

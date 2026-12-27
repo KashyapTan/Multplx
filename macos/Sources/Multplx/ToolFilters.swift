@@ -55,7 +55,7 @@ struct ToolFilterButton<Content: View>: View {
             }
             .font(.astra(.body))
             .frame(width: 350)
-            .foregroundStyle(AstraStyle.text)
+            .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
         }
     }
 }
