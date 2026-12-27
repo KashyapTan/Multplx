@@ -5,7 +5,7 @@ use std::path::Path;
 
 const BRIEF: &str = "Check the amber migration";
 const NOTE: &str = "Preserve the index and check nulls first.";
-const DRAFT: &str = "Keep this edit off both providers";
+const HELD_SEND: &str = "Keep this saved message off both providers";
 
 fn connected(lab: &Lab) -> Host {
     let models = json!([
@@ -51,7 +51,7 @@ fn notice(text: &str, model: &str) {
     for required in ["handoff", "leaf", "claude", "codex", model] {
         assert!(lower.contains(required), "missing {required} in {text}");
     }
-    for private in [BRIEF, NOTE, DRAFT] {
+    for private in [BRIEF, NOTE, HELD_SEND] {
         assert!(!text.contains(private), "{text}");
     }
 }
@@ -65,7 +65,7 @@ fn continuation<'a>(events: &'a [Value], agent: &Value, note: Option<&str>) -> &
     assert_eq!(context["task"], agent["target"]["task_id"]);
     assert_eq!(context["revision"], agent["target"]["revision"]);
     assert_eq!(context["user_direction"], json!(note));
-    assert!(!text.contains(DRAFT));
+    assert!(!text.contains(HELD_SEND));
     text
 }
 
@@ -126,7 +126,9 @@ fn nested(lab: &Lab, host: &mut Host) -> Value {
         a["state"] == "busy" && a["target"]["turn_id"].is_string()
     });
     let target = &agent(&busy, "leaf")["target"];
-    host.accept(json!({"op":"send","target":target,"mode":"queue","text":DRAFT}));
+    host.accept(
+        json!({"op":"send","target":target,"mode":"queue","text":HELD_SEND,"id":"held-input"}),
+    );
     let pending = host.read("snapshot");
     host.accept(
         json!({"op":"hold","target":target,"item_id":agent(&pending,"leaf")["queue"][0]["id"]}),
@@ -212,7 +214,7 @@ fn verify_trace(lab: &Lab, before: &Value, after: &Value, cwd: &Path) {
         notice(inputs[1], "atlas");
     }
     assert_eq!(lab.inputs().len(), 7);
-    assert!(!lab.inputs().iter().any(|text| text.contains(DRAFT)));
+    assert!(!lab.inputs().iter().any(|text| text.contains(HELD_SEND)));
     assert_eq!(
         fs::read_to_string(cwd.join("file")).unwrap(),
         "uncommitted work"
@@ -225,14 +227,31 @@ fn verify_trace(lab: &Lab, before: &Value, after: &Value, cwd: &Path) {
 
 fn reopen_reply(host: &mut Host, s: &Value, original: &Value) {
     let fresh = sessions::create(host, s);
-    let query = |s: &Value| {
+    let query = |s: &Value, text: &str| {
         json!({"op":"search_workspace","target":main_target(s),
-        "query":"amber migration","limit":24})
+        "query":text,"limit":24})
     };
-    let mut draft = query(&fresh);
-    draft["query"] = json!(DRAFT);
-    assert_eq!(host.ask(draft)["value"]["rows"], json!([]));
-    let results = host.ask(query(&fresh));
+    // Hold keeps the accepted Send searchable under its original ID.
+    // The Mac editor's private working copy stays local until an Edit.
+    let leaf = agent(s, "leaf");
+    let held = &leaf["queue"][0];
+    assert_eq!(held["held"], true);
+    assert_eq!(held["routed"], false);
+    assert_eq!(held["text"], HELD_SEND);
+    assert_eq!(held["client_message_id"], "held-input");
+    let saved = host.ask(query(&fresh, HELD_SEND));
+    let [queued] = saved["value"]["rows"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one saved Send: {saved}");
+    };
+    assert!(saved["value"]["next_before"].is_null());
+    assert_eq!(queued["kind"], "message");
+    assert_eq!(queued["speaker"], "You");
+    assert_eq!(queued["session_id"], s["workspace_session_id"]);
+    assert_eq!(queued["conversation_id"], leaf["target"]["conversation_id"]);
+    assert_eq!(queued["source_id"], held["client_message_id"]);
+    assert_eq!(queued["matched"], held["text"]);
+    let phrase = "amber migration";
+    let results = host.ask(query(&fresh, phrase));
     assert_eq!(results["type"], "settings", "{results}");
     let hit = results["value"]["rows"]
         .as_array()
@@ -252,7 +271,7 @@ fn reopen_reply(host: &mut Host, s: &Value, original: &Value) {
         "workspace_session_id":hit["session_id"]}),
     );
     let selected = host.read("snapshot");
-    let mut open = query(&selected);
+    let mut open = query(&selected, phrase);
     open["selected"] = json!({"id":hit["id"],"conversation_id":hit["conversation_id"],
         "source_id":hit["source_id"]});
     let result = host.ask(open);
