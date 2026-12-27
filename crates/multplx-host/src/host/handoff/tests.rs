@@ -229,6 +229,16 @@ fn wire_is_app_only_and_fenced_to_the_visible_child() {
     ));
     let snap = host.snapshot();
     assert!(!snap.agents[0].can_handoff && snap.agents[1].can_handoff);
+    host.readers.insert("image".into(), child.clone());
+    host.read_classes
+        .insert("image".into(), inspection::ReadClass::Image);
+    assert!(!host.snapshot().agents[1].can_handoff);
+    assert!(host.handoff_source(host.store.state(), &child).is_err());
+    host.finish_inspection("image".into(), false, Err("Unavailable".into()))
+        .map_err(|e| e.1)
+        .unwrap();
+    assert_eq!(host.store.cursor(), snap.cursor);
+    assert!(host.snapshot().agents[1].can_handoff);
     let mut state = host.store.state().clone();
     state
         .tree

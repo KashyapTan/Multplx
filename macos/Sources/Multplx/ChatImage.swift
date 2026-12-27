@@ -90,17 +90,20 @@ extension NativeHostStore {
     }
 
     private func readChatImage(_ item: ChatImageItem, offset: UInt64,
-                               loader: ChatImageLoader) async throws -> ChatImageChunk {
+                               loader: ChatImageLoader, transfer: UUID) async throws -> ChatImageChunk {
         guard loader === chatImages, let current = currentChatImage(item) else { throw NativeHostError.stale }
+        if offset == 0 { beginImageRead(transfer) }
         let payload = ChatImageRequest(target: current.target, imageID: current.id, offset: offset)
         return try await request("read_chat_image", payload, decodeInBackground: true)
     }
 
     func chatImageThumbnail(_ item: ChatImageItem) async throws -> CGImage {
         let loader = chatImages
+        let transfer = UUID()
+        defer { finishImageRead(transfer) }
         guard let current = currentChatImage(item) else { throw NativeHostError.stale }
         let pixels = try await loader.thumbnail(current) { offset in
-            try await self.readChatImage(current, offset: offset, loader: loader)
+            try await self.readChatImage(current, offset: offset, loader: loader, transfer: transfer)
         }
         try Task.checkCancellation()
         guard loader === chatImages, currentChatImage(current) != nil else { throw NativeHostError.stale }
@@ -109,9 +112,11 @@ extension NativeHostStore {
 
     func chatImageOriginal(_ item: ChatImageItem) async throws -> ChatImageOriginal {
         let loader = chatImages
+        let transfer = UUID()
+        defer { finishImageRead(transfer) }
         guard let current = currentChatImage(item) else { throw NativeHostError.stale }
         let original = try await loader.original(current) { offset in
-            try await self.readChatImage(current, offset: offset, loader: loader)
+            try await self.readChatImage(current, offset: offset, loader: loader, transfer: transfer)
         }
         try Task.checkCancellation()
         guard loader === chatImages, currentChatImage(current) != nil else { throw NativeHostError.stale }

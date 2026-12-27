@@ -72,11 +72,31 @@ actor ChatImagePeer: NativeHostTransport {
     private let fault: Fault?
     private(set) var reads: [UInt64] = []
     private(set) var writes = 0
+    private(set) var projections = 0
+    private let started = AsyncStream.makeStream(of: Void.self)
+    private let resume = AsyncStream.makeStream(of: Void.self)
+    private var paused = false
+    private var notify: (@Sendable (NativeHostChange) -> Void)?
+    private var overtake = false
+
+    func settleDuringNextProjection(advance: Bool) {
+        overtake = true
+        if advance { snapshot = ChatFixture.projection(snapshot.agents, cursor: snapshot.cursor + 1) }
+    }
+
+    func pause() { paused = true }
+    func waitUntilReading() async { for await _ in started.stream { return } }
+    func release() {
+        paused = false
+        resume.continuation.finish()
+        notify?(.changed(owner: snapshot.ownerID, cursor: snapshot.cursor))
+        notify = nil
+    }
 
     enum Fault: CaseIterable { case id, offset, size, digest, bytes, empty, invalidBase64, unconfirmed }
 
     init(_ agent: NativeAgent, _ bytes: Data, fault: Fault? = nil) {
-        snapshot = ChatFixture.projection([agent])
+        snapshot = ChatFixture.projection(agent.target.taskID == "main" ? [agent] : [ChatFixture.agent(), agent])
         self.bytes = bytes
         self.fault = fault
     }
@@ -91,9 +111,21 @@ actor ChatImagePeer: NativeHostTransport {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         if request.op == "hello" || request.op == "snapshot" {
-            return try encoder.encode(Response(id: id, type: "snapshot", snapshot: snapshot))
+            projections += 1
+            var current = snapshot
+            if paused, current.agents.count == 2 {
+                current.agents[1].canHandoff = false
+                notify = observe
+            } else if overtake {
+                overtake = false
+                current.agents[1].canHandoff = false
+                observe(.changed(owner: current.ownerID, cursor: current.cursor))
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return try encoder.encode(Response(id: id, type: "snapshot", snapshot: current))
         }
-        guard let agent = snapshot.main, request.target == agent.target, request.image_id == ChatImageFixture.id
+        guard let agent = snapshot.agents.first(where: { $0.target == request.target }),
+              request.image_id == ChatImageFixture.id
         else { throw NativeHostError.invalidFrame }
         if request.op == "save_chat_image", request.offset == nil {
             writes += 1
@@ -111,6 +143,10 @@ actor ChatImagePeer: NativeHostTransport {
             throw NativeHostError.invalidFrame
         }
         reads.append(offset)
+        if paused {
+            started.continuation.yield(())
+            for await _ in resume.stream { break }
+        }
         let metadata = ChatImageFixture.image(bytes)
         var chunk = bytes.dropFirst(Int(offset)).prefix(384 * 1024)
         if fault == .bytes { chunk[chunk.startIndex] ^= 1 }
@@ -239,6 +275,62 @@ actor ChatImagePeer: NativeHostTransport {
             #expect(pixels.width == 960)
         } else { Issue.record("Saved image opened as text") }
         #expect(await peer.reads == offsets + offsets + offsets)
+    }
+
+    @Test(arguments: [false, true])
+    func handoffRefreshesAfterAnOverlappingImageTransfer(cancel: Bool) async throws {
+        let bytes = try ChatImageFixture.raster(width: 960, height: 480, noise: true)
+        try #require(bytes.count > NativeFrame.byteLimit)
+        let image = ChatImageFixture.image(bytes)
+        var agent = ChatImageFixture.agent(image, name: "worker", turn: nil)
+        agent.canHandoff = true
+        let item = ChatImageItem(target: agent.target, image: image)
+        let peer = ChatImagePeer(agent, bytes)
+        let host = NativeHostStore(home: home, transport: peer)
+        await host.refresh()
+        let before = try #require(host.snapshot)
+        try #require(before.agents.last?.canHandoff == true)
+
+        await peer.pause()
+        let transfer = Task { try await host.chatImageThumbnail(item) }
+        await peer.waitUntilReading()
+        if cancel {
+            transfer.cancel()
+            await #expect(throws: CancellationError.self) { try await transfer.value }
+        }
+        // The app waiter can be gone while the host still has the reader.
+        await host.refresh()
+        #expect(host.snapshot?.agents.last?.canHandoff == false)
+        await peer.release()
+        if cancel {
+            #expect(await peer.reads == [0])
+        } else {
+            let preview = try await transfer.value
+            #expect(try await host.chatImageThumbnail(item) === preview)
+            #expect(await peer.reads == stride(from: 0, to: bytes.count, by: 384 * 1024).map(UInt64.init))
+        }
+        try await waitForSettings { host.snapshot?.agents.last?.canHandoff == true }
+        #expect(host.snapshot == before)
+        // Observe several catch-up intervals. The restored snapshot is stable.
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(await peer.projections == 3)
+        #expect(await peer.writes == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func readerSettlementCanOvertakeHelloOrANewerSnapshot(opening: Bool) async throws {
+        let bytes = try ChatImageFixture.raster()
+        var worker = ChatImageFixture.agent(ChatImageFixture.image(bytes), name: "worker", turn: nil)
+        worker.canHandoff = true
+        let peer = ChatImagePeer(worker, bytes)
+        let host = NativeHostStore(home: home, transport: peer)
+        if !opening { await host.refresh() }
+        await peer.settleDuringNextProjection(advance: !opening)
+        await host.refresh()
+        try await waitForSettings { host.snapshot?.agents.last?.canHandoff == true }
+        #expect(host.snapshot?.cursor == (opening ? 2 : 3))
+        #expect(await peer.projections == (opening ? 2 : 3))
+        #expect(await peer.writes == 0)
     }
 
     @Test func corruptOrUnconfirmedRepliesStayLocalToTheOperation() async throws {

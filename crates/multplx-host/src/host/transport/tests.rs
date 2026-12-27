@@ -92,6 +92,55 @@ fn delayed_catalogs_have_independent_budgets_and_late_results_are_discarded() {
 }
 
 #[test]
+fn only_the_last_projected_reader_invalidates_after_timeout_or_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    host.connected = true;
+    let cursor = host.store.cursor();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let mut projected = ProjectedReads::default();
+    for (id, class) in [
+        ("image", inspection::ReadClass::Image),
+        ("catalog", inspection::ReadClass::Catalog),
+        ("access", inspection::ReadClass::Access),
+    ] {
+        host.readers.insert(id.into(), target.clone());
+        host.read_classes.insert(id.into(), class);
+    }
+    let snapshot = call(&mut host, json!({"op":"snapshot","id":"view"})).unwrap();
+    projected.observe(&host, &snapshot);
+    projected.observe(&host, &snapshot);
+    host.change_deadlines
+        .insert("image".into(), Some(Instant::now()));
+    assert!(host.expire_change_reads(Instant::now()).is_ok());
+    assert_eq!(host.results.len(), 1);
+    assert!(!projected.settled(&host));
+    for id in ["catalog", "access"] {
+        assert!(
+            host.finish_inspection(id.into(), false, Err("Cancelled".into()))
+                .is_ok()
+        );
+        assert!(!projected.settled(&host));
+    }
+    assert!(
+        host.finish_inspection("image".into(), false, Err("Late".into()))
+            .is_ok()
+    );
+    assert_eq!(host.results.len(), 3);
+    assert!(projected.settled(&host));
+    assert!(!projected.settled(&host));
+    let fresh = call(&mut host, json!({"op":"snapshot","id":"fresh"})).unwrap();
+    projected.observe(&host, &fresh);
+    host.readers.insert("later".into(), target);
+    assert!(
+        host.finish_inspection("later".into(), false, Err("Cancelled".into()))
+            .is_ok()
+    );
+    assert!(!projected.settled(&host));
+    assert_eq!(host.store.cursor(), cursor);
+}
+
+#[test]
 fn a_full_writer_queue_retains_correlated_replies_in_order() {
     let (out, rx) = mpsc::sync_channel(1);
     let mut pending = Outbox::default();

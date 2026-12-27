@@ -6,6 +6,7 @@ mod assignment;
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
     Idle,
+    NextModel,
     Retire,
     ReduceAccess,
     ReplaceSession,
@@ -43,6 +44,10 @@ impl Host {
 
     pub(super) fn lifecycle_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
         self.lifecycle_check(state, target, Purpose::Idle)
+    }
+
+    pub(super) fn model_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
+        self.lifecycle_check(state, target, Purpose::NextModel)
     }
 
     pub(super) fn reduction_ready(&self, state: &State, target: &Target) -> Result<(), Fault> {
@@ -99,11 +104,17 @@ impl Host {
                 .runs
                 .values()
                 .any(|r| r.target.conversation_id == target.conversation_id)
-            // Device history holds no conversation resources. Keep it registered
-            // for admission, draining and late-result checks across session changes.
             || self.readers.iter().any(|(id, reader)| {
                 reader.conversation_id == target.conversation_id
-                    && self.read_classes.get(id) != Some(&inspection::ReadClass::Device)
+                    && match self.read_classes.get(id) {
+                        // Device history holds no conversation resources.
+                        Some(inspection::ReadClass::Device) => false,
+                        // Reading an immutable original cannot affect the next model.
+                        // Completion rechecks the target and digest without a cursor
+                        // change, so a transient lock would persist in the snapshot.
+                        Some(inspection::ReadClass::Image) => purpose != Purpose::NextModel,
+                        _ => true,
+                    }
             })
             || chat.has_pending_effects()
             || matches!(state.tree.state(target)?, "retired" | "blocked")

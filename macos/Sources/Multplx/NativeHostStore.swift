@@ -10,7 +10,11 @@ import HostBridge
     let toolDiscovery = LibraryDiscovery()
     let pullRequestPages = SessionPullRequestPages()
     let graphVisibility = AgentGraphVisibility()
-    @ObservationIgnored private(set) var chatImages = ChatImageLoader()
+    @ObservationIgnored private(set) var chatImages = ChatImageLoader() {
+        didSet { imageReads.removeAll() }
+    }
+    @ObservationIgnored private var imageReads = Set<UUID>()
+    @ObservationIgnored private var inspectionInvalidated = false
     let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
@@ -340,7 +344,10 @@ import HostBridge
         catchUp?.cancel()
         catchUp = nil
         let task = Task {
-            defer { refreshing = nil }
+            defer {
+                refreshing = nil
+                scheduleInspectionRefresh()
+            }
             guard !draining else { return }
             let nonce = generation
             do {
@@ -375,6 +382,10 @@ import HostBridge
             do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
             guard let self, !Task.isCancelled, generation == nonce, !draining else { return }
             catchUp = nil
+            // The next queued thumbnail may have started during coalescing.
+            // Never delay cursor catch-up, wake verification or lost receipts.
+            if inspectionInvalidated, !imageReads.isEmpty, !needsProjection,
+               let snapshot, snapshot.cursor >= expectedCursor { return }
             await oneProjection()
         }
     }
@@ -391,6 +402,7 @@ import HostBridge
         #endif
         let id = UUID().uuidString
         let data = try NativeRequest(id: id, operation: connected ? "snapshot" : "hello", payload: NativeEmpty()).bytes()
+        inspectionInvalidated = false
         let (frame, _) = try await exchange(data, id: id)
         if frame.type == "error", let code = frame.code, let message = frame.message {
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
@@ -412,8 +424,9 @@ import HostBridge
         try validateConnection(current)
         // The first event can overtake a hello on the hop to the main actor.
         // Only an event from the owner confirmed by the reply counts.
-        if let openingCursor, openingCursor.owner == current.ownerID, openingCursor.cursor > current.cursor {
-            expectedCursor = max(expectedCursor, openingCursor.cursor)
+        if let openingCursor, openingCursor.owner == current.ownerID {
+            if openingCursor.cursor == current.cursor { inspectionInvalidated = true }
+            if openingCursor.cursor > current.cursor { expectedCursor = max(expectedCursor, openingCursor.cursor) }
         }
         openingCursor = nil
         let restored = !connected || revalidating || problem != nil
@@ -649,6 +662,22 @@ import HostBridge
         return value
     }
 
+    // Eligibility can change without a cursor advance. Defer this refresh
+    // through the current projection and the whole image transfer. A durable
+    // cursor advance still follows the normal path immediately.
+    func beginImageRead(_ id: UUID) {
+        imageReads.insert(id)
+    }
+
+    func finishImageRead(_ id: UUID) {
+        if imageReads.remove(id) != nil { scheduleInspectionRefresh() }
+    }
+
+    private func scheduleInspectionRefresh() {
+        guard inspectionInvalidated, connected, !draining, refreshing == nil, imageReads.isEmpty else { return }
+        scheduleCatchUp()
+    }
+
     // The viewer may read archived files. Offer a save only when the same
     // current recipient also permits an ordinary write through dispatch.
     func canSaveChatImage(_ item: ChatImageItem) -> Bool {
@@ -700,9 +729,15 @@ import HostBridge
                         return
                     }
                     guard let snapshot = self.snapshot, snapshot.ownerID == owner else { return }
-                    guard cursor > snapshot.cursor else { return }
-                    self.expectedCursor = max(self.expectedCursor, cursor)
-                    if self.refreshing == nil && self.catchUp == nil { await self.oneProjection() }
+                    guard cursor >= snapshot.cursor else { return }
+                    if cursor > snapshot.cursor { self.expectedCursor = max(self.expectedCursor, cursor) }
+                    // A reader can settle before its overlapping snapshot is published.
+                    if cursor == snapshot.cursor || self.refreshing != nil {
+                        self.inspectionInvalidated = true
+                        self.scheduleInspectionRefresh()
+                    } else if self.catchUp == nil {
+                        await self.oneProjection()
+                    }
                 case .disconnected(let error):
                     self.record(HostOperation("event_stream", ordinary: 0), UUID().uuidString, error,
                                 stage: "stream", start: .now)

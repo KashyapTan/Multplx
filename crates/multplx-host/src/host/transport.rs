@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     io::{self, BufRead, Read},
     sync::{
         Arc,
@@ -67,6 +67,38 @@ impl From<Fault> for HostFailure {
     }
 }
 
+// A snapshot can withhold Handoff, recovery or preferences during inspection.
+// Readers are transient. Invalidate only conversations actually projected while
+// busy, once their last reader settles, even after viewer cancellation or timeout.
+#[derive(Default)]
+struct ProjectedReads(BTreeSet<String>);
+
+impl ProjectedReads {
+    fn observe(&mut self, host: &Host, reply: &Reply) {
+        if let Reply::Snapshot { snapshot, .. } = reply {
+            for reader in host.readers.values() {
+                if snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.target.conversation_id == reader.conversation_id)
+                {
+                    self.0.insert(reader.conversation_id.clone());
+                }
+            }
+        }
+    }
+
+    fn settled(&mut self, host: &Host) -> bool {
+        let before = self.0.len();
+        self.0.retain(|cid| {
+            host.readers
+                .values()
+                .any(|reader| &reader.conversation_id == cid)
+        });
+        self.0.len() != before
+    }
+}
+
 /// Open exactly one owner, serving bounded NDJSON over inherited private pipes.
 /// A prospective owner cannot substitute a second writer on lock refusal.
 pub fn serve(home: &Path) -> Result<(), HostFailure> {
@@ -98,6 +130,7 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
         let _ = done.send(written);
     });
     let mut cursor = host.store.cursor();
+    let mut projected_reads = ProjectedReads::default();
     let mut label_reads = setup::model_labels::Pending::default();
     let mut quit = None;
     let mut pending = Outbox::default();
@@ -123,6 +156,7 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
                             quit = Some(reply);
                             break;
                         }
+                        projected_reads.observe(&host, &reply);
                         pending.push(reply)?;
                         // Return health, local results and committed receipts
                         // before scheduling any follow-up provider work.
@@ -171,13 +205,14 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
                 });
             pending.push(reply)?;
         }
-        // Changed is a cursor invalidation, never an operation receipt.
+        // Changed invalidates the projection, never an operation receipt.
+        // Settling an inspection can change eligibility at the same cursor.
         // Coalesce it while blocked so the pending bound is one admission
         // plus already admitted readers, setups and one invalidation.
         if host.connected
             && !host.quitting
-            && cursor != host.store.cursor()
             && pending.blocked_since.is_none()
+            && (projected_reads.settled(&host) || cursor != host.store.cursor())
         {
             cursor = host.store.cursor();
             let event = Reply::Event {
