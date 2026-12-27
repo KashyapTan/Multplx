@@ -190,7 +190,8 @@ enum OrbitPainter {
     }
 
     static func texture(index: Int, angle: Int, pixels: Double, center: NSImage? = nil,
-                        refinement: Refinement? = nil, cache: NSCache<NSString, CGImage> = textures) -> CGImage? {
+                        refinement: Refinement? = nil, cache: NSCache<NSString, CGImage>? = nil) -> CGImage? {
+        let cache = cache ?? textures
         let width: Int
         let key: NSString
         if let center {
