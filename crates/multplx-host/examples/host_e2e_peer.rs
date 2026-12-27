@@ -456,6 +456,11 @@ impl Peer {
                     serde_json::from_str::<String>(arg.strip_prefix("model=")?).ok()
                 });
                 if self.controls.join("trace-native-effort").exists() {
+                    if method == "thread/resume" {
+                        let mut fields = p.as_object().unwrap().keys().collect::<Vec<_>>();
+                        fields.sort_unstable();
+                        self.record("resume-fields", json!(fields));
+                    }
                     self.record(
                         "thread-effort",
                         json!([
@@ -484,7 +489,16 @@ impl Peer {
                         expected["approvalPolicy"] = self.approval();
                         expected["approvalsReviewer"] = json!("user");
                     }
-                    if self.controls.join("preferences").exists() || p.get("model").is_some() {
+                    // The two-model catalog also serves an automatic Main.
+                    // No model on argv means it must resume without a model
+                    // override or a fabricated default effort. Explicit saves
+                    // still have to send the complete reviewed parameters.
+                    let override_model = if self.controls.join("preferences").exists() {
+                        requested.is_some()
+                    } else {
+                        p.get("model").is_some()
+                    };
+                    if override_model {
                         let catalog = self.controls.join("catalog");
                         let rows: Value;
                         let (model, effort) = if catalog.exists() {

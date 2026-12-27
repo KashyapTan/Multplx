@@ -15,6 +15,10 @@ fn connected(lab: &Lab) -> Host {
          "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}
     ]);
     fs::write(lab.controls.join("catalog"), models.to_string()).unwrap();
+    connect_both(lab)
+}
+
+fn connect_both(lab: &Lab) -> Host {
     let mut host = lab.adopt();
     host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
     host.until(|s| codex(s)["state"] == "connected");
@@ -42,9 +46,9 @@ fn input_for<'a>(events: &'a [Value], agent: &Value) -> Vec<&'a str> {
         .collect()
 }
 
-fn notice(text: &str) {
+fn notice(text: &str, model: &str) {
     let lower = text.to_ascii_lowercase();
-    for required in ["handoff", "leaf", "claude", "codex", "atlas"] {
+    for required in ["handoff", "leaf", "claude", "codex", model] {
         assert!(lower.contains(required), "missing {required} in {text}");
     }
     for private in [BRIEF, NOTE, DRAFT] {
@@ -205,7 +209,7 @@ fn verify_trace(lab: &Lab, before: &Value, after: &Value, cwd: &Path) {
         let inputs = input_for(&events, recipient);
         assert_eq!(inputs.len(), 2, "{task}: {inputs:?}");
         assert_eq!(inputs[0], initial);
-        notice(inputs[1]);
+        notice(inputs[1], "atlas");
     }
     assert_eq!(lab.inputs().len(), 7);
     assert!(!lab.inputs().iter().any(|text| text.contains(DRAFT)));
@@ -370,7 +374,7 @@ fn settled(host: &mut Host, lab: &Lab) -> Value {
     let trace = lab.events();
     let inputs = input_for(&trace, agent(&done, "main"));
     assert_eq!(inputs.len(), 2);
-    notice(inputs[1]);
+    notice(inputs[1], "atlas");
     assert_eq!(lab.inputs().len(), 4);
     done
 }
@@ -513,4 +517,96 @@ fn open_approval_blocks_handoff_and_changed_destination_cannot_receive_context()
     continuation(&lab.events(), agent(&done, "leaf"), Some(NOTE));
     host.quit();
     lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn automatic_main_resumes_without_model_overrides_for_one_handoff_notice() {
+    let lab = Lab::new();
+    lab.mark("preferences");
+    lab.mark("trace-native-effort");
+    let mut host = connect_both(&lab);
+    // Only the child has a saved role choice. Main uses the provider default.
+    host.main(json!({"op":"settings","action":{"kind":"save_models","expected":{},
+        "defaults":{"researcher":{"harness":"claude","model":"claude-sonnet-4-6","effort":"default"}}}}));
+    let text = "Ask Writer to wait for instructions.";
+    fs::write(
+        lab.controls.join("delegations"),
+        json!({
+            (text):[{"id":"leaf","name":"Writer","role":"researcher","text":"wait"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    host.queue(text);
+    let busy = host.until(|s| {
+        agent(s, "main")["state"] == "idle"
+            && find(s, "leaf")
+                .is_some_and(|a| a["state"] == "busy" && a["target"]["turn_id"].is_string())
+    });
+    let main = agent(&busy, "main");
+    let leaf = agent(&busy, "leaf");
+    assert_eq!(main["actual_model"], "fixture");
+    assert!(main["preferences"]["effort"].is_null());
+    assert_eq!(leaf["provider"], "claude");
+    let request = json!({"op":"handoff","id":"one-notice","target":leaf["target"],
+        "revision":leaf["preferences"]["revision"],"provider":"codex","account":codex(&busy)["account"],
+        "model":"compact","effort":"low","note":NOTE});
+    assert_eq!(host.accept(request.clone()), host.accept(request));
+    let done = host.until(|s| {
+        let receiver = agent(s, "main");
+        let child = agent(s, "leaf");
+        assert_ne!(
+            receiver["paused"],
+            true,
+            "{receiver} {:?}",
+            lab.events()
+                .iter()
+                .filter(|e| e["event"] == "thread-effort" || e["event"] == "resume-fields")
+                .collect::<Vec<_>>()
+        );
+        receiver["state"] == "idle"
+            && receiver["queue"] == json!([])
+            && child["state"] == "idle"
+            && child["actual_model"] == "compact"
+            && lab.inputs().len() >= 4
+    });
+    assert_eq!(
+        main_target(&done)["session_id"],
+        main["target"]["session_id"]
+    );
+    let events = lab.events();
+    let inputs = input_for(&events, main);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0], text);
+    notice(inputs[1], "compact");
+    let trace = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e["event"] == kind && e["session"] == main["target"]["session_id"])
+            .map(|e| &e["data"])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        trace("thread-effort"),
+        [
+            &json!(["thread/start", null, null, null]),
+            &json!(["thread/resume", null, null, null]),
+        ]
+    );
+    assert_eq!(
+        trace("resume-fields"),
+        [&json!([
+            "approvalPolicy",
+            "approvalsReviewer",
+            "excludeTurns",
+            "sandbox",
+            "threadId"
+        ])]
+    );
+    assert_eq!(trace("selection"), [&json!(["fixture", null, false]); 2]);
+    continuation(&events, agent(&done, "leaf"), Some(NOTE));
+    host.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs().len(), 4);
 }

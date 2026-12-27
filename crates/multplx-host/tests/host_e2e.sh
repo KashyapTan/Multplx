@@ -110,7 +110,7 @@ else
       /^test controlled::continuity::.* ok$/ { continuity++ }
       /^test controlled::handoff::.* ok$/ { handoffs++ }
       END {
-        if (handoffs < 4) exit 1
+        if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
