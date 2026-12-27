@@ -24,6 +24,8 @@ struct UsageQuotaGauge: View {
     private let labelPadding: CGFloat
     private let height: CGFloat
     private let fontSize: CGFloat
+    private let fontWeight: Font.Weight
+    private let labelOpacity: Double
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -31,8 +33,10 @@ struct UsageQuotaGauge: View {
         fraction = min(1, Double(percent) / 100)
         label = "\(percent)%"
         labelPadding = 0
-        height = tight ? 11 : roomy ? 15 : 12
-        fontSize = tight ? 9 : roomy ? 11 : 10
+        height = tight ? 10 : roomy ? 13 : 11
+        fontSize = tight ? 8.5 : roomy ? 10 : 9.5
+        fontWeight = .medium
+        labelOpacity = 0.90
     }
 
     init(fraction: Double, label: String, roomy: Bool, tight: Bool = false, labelPadding: CGFloat = 0) {
@@ -40,13 +44,16 @@ struct UsageQuotaGauge: View {
         self.label = label
         self.labelPadding = labelPadding
         height = tight ? 13 : roomy ? 18 : 15
-        fontSize = tight ? 9.5 : roomy ? 11 : 10
+        fontSize = tight ? 9.5 : roomy ? 10.5 : 10
+        fontWeight = .medium
+        labelOpacity = 0.90
     }
 
     var body: some View {
+        let increased = contrast == .increased
         Text(verbatim: label)
-            .font(.astra(size: fontSize, weight: .semibold)).monospacedDigit()
-            .foregroundStyle(AstraStyle.text)
+            .font(.astra(size: fontSize, weight: increased ? .semibold : fontWeight)).monospacedDigit()
+            .foregroundStyle(AstraStyle.text.opacity(increased ? 1 : labelOpacity))
             .padding(.horizontal, labelPadding)
             .frame(minWidth: 44, maxWidth: .infinity)
             .frame(height: height)
@@ -57,7 +64,10 @@ struct UsageQuotaGauge: View {
                         .frame(width: area.size.width * fraction)
                 }
             }
-            .background(AstraStyle.text.opacity(0.04))
+            // Raise the contrast between track and fill for softer labels.
+            .background(labelOpacity < 1 && !increased
+                        ? Color.black.opacity(scheme == .dark ? 0.25 : 0)
+                        : AstraStyle.text.opacity(0.04))
             .background(AstraStyle.base)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(AstraStyle.text.opacity(contrast == .increased ? 0.65 : 0.18)))

@@ -90,9 +90,9 @@ import Testing
 
     @Test func compactUsageBarsLeaveRoomBetweenRowsWithoutShrinkingContext() throws {
         for (bar, expected) in [
-            (UsageQuotaGauge(percent: 10, roomy: false, tight: true), 11),
-            (UsageQuotaGauge(percent: 50, roomy: false), 12),
-            (UsageQuotaGauge(percent: 100, roomy: true), 15),
+            (UsageQuotaGauge(percent: 10, roomy: false, tight: true), 10),
+            (UsageQuotaGauge(percent: 50, roomy: false), 11),
+            (UsageQuotaGauge(percent: 100, roomy: true), 13),
             (UsageQuotaGauge(fraction: 0.34, label: "81,600/240K tokens (34%)", roomy: true, labelPadding: 12), 18)
         ] {
             let renderer = ImageRenderer(content: bar)
