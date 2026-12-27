@@ -3,6 +3,7 @@
 use crate::providers::driver::environment;
 mod admissible;
 pub(super) mod history;
+pub(super) mod standalone;
 use super::{Config, Error, Registry, location};
 use crate::{
     providers::{claude, cursor},
@@ -60,10 +61,12 @@ pub(crate) fn standard_home() -> Result<PathBuf, Error> {
 }
 
 fn binding(config: &Config, profile: &Path) -> Result<(String, admissible::Preferences), Error> {
-    for path in [&config.home, &config.executable] {
-        if path.starts_with(profile) || profile.starts_with(path) {
-            return Err(Error::Policy);
-        }
+    if config.home.starts_with(profile)
+        || profile.starts_with(&config.home)
+        || profile.starts_with(&config.executable)
+        || (config.executable.starts_with(profile) && !standalone::permitted(config, profile))
+    {
+        return Err(Error::Policy);
     }
     let (meta, prefs) = admissible::profile(
         profile,

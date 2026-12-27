@@ -320,8 +320,13 @@ struct NativeProviderInfo: Codable, Equatable, Sendable, Identifiable {
     var executionBlocked = false
     var executionBlockReason, recoveryExpected: String?
     var verifiedFrom: String?
+    // Ephemeral capabilities. Neither the installer token nor the host's
+    // authorization to repair a binding may be restored from offline cache.
+    var automaticUpdate: String?
+    var providerUpdate: ProviderUpdates.Offer?
     enum CodingKeys: String, CodingKey {
         case verifiedAtMs = "verified_at_ms"
+        case automaticUpdate = "automatic_update", providerUpdate = "provider_update"
         case id, state, models, reason, account, version, efforts, usage, controls, preview
         case loginURL = "login_url", connectID = "connect_id", accountDisplay = "account_display"
         case authSource = "auth_source", supportsCLILogin = "supports_cli_login"
@@ -360,6 +365,8 @@ extension NativeProviderInfo {
         loginURL = try fields.decodeIfPresent(String.self, forKey: .loginURL)
         models = try fields.decodeIfPresent([String].self, forKey: .models) ?? []
         verifiedFrom = try fields.decodeIfPresent(String.self, forKey: .verifiedFrom)
+        automaticUpdate = try fields.decodeIfPresent(String.self, forKey: .automaticUpdate)
+        providerUpdate = try fields.decodeIfPresent(ProviderUpdates.Offer.self, forKey: .providerUpdate)
         executionBlockReason = try fields.decodeIfPresent(String.self, forKey: .executionBlockReason)
         recoveryExpected = try fields.decodeIfPresent(String.self, forKey: .recoveryExpected)
         executionBlocked = try fields.decodeIfPresent(Bool.self, forKey: .executionBlocked) ?? false

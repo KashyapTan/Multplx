@@ -25,7 +25,11 @@ pub(super) fn detect(provider: &str) -> Option<Detection> {
     let path = controls.join(executable);
     let release = Release::identify(provider, &path).ok()?;
     let hash = digest(&mut checked_file(&path).ok()?).ok()?;
-    if release.sha256 != hash || hash != expected {
+    // Only the separately pinned Codex replacement may stand in for an
+    // external update. Keep the same workspace, path and opt-in checks.
+    let replacement =
+        provider == "codex" && option_env!("MULTPLX_TEST_CODEX_NEXT_SHA256") == Some(hash.as_str());
+    if release.sha256 != hash || (hash != expected && !replacement) {
         return None;
     }
     Some(Detection {

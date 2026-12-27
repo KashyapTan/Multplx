@@ -8,8 +8,8 @@ enum MacAppUpdateLaunch {
     static var handingOff = false
     static var reviewAfterLaunch = false
 
-    static func onlyCopy() -> Bool {
-        NSRunningApplication.runningApplications(withBundleIdentifier: MacAppRelease.product)
+    static func onlyCopy(identifier: String = MacAppRelease.product) -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             .filter { !$0.isTerminated }.map(\.processIdentifier) == [getpid()]
     }
 
@@ -20,15 +20,7 @@ enum MacAppUpdateLaunch {
         config.createsNewApplicationInstance = true
         config.environment = [key: record.id.uuidString]
         config.activates = false
-        let result = LaunchResult()
-        NSWorkspace.shared.openApplication(at: record.app, configuration: config) { app, error in
-            let pid = app?.processIdentifier
-            let failed = error != nil
-            Task { @MainActor in
-                result.failed = failed
-                result.pid = pid
-            }
-        }
+        let result = open(record.app, config)
         let deadline = ContinuousClock.now.advanced(by: .seconds(25))
         while ContinuousClock.now < deadline {
             if result.failed { throw UpdateIssue.restored }
@@ -46,7 +38,20 @@ enum MacAppUpdateLaunch {
         throw UpdateIssue.interrupted
     }
 
-    @MainActor private final class LaunchResult {
+    static func open(_ url: URL, _ config: NSWorkspace.OpenConfiguration) -> LaunchResult {
+        let result = LaunchResult()
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
+            let pid = app?.processIdentifier
+            let failed = error != nil
+            Task { @MainActor in
+                result.failed = failed
+                result.pid = pid
+            }
+        }
+        return result
+    }
+
+    @MainActor final class LaunchResult {
         var pid: pid_t?
         var failed = false
     }

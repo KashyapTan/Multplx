@@ -74,7 +74,10 @@ if [ ! -e "$link" ] && [ ! -L "$link" ]; then
 fi
 ```
 
-Quit the app and finish managed sessions before updating.
+### Update or remove a Homebrew installation
+
+To update from the Mac app, finish managed sessions and choose **Update** in the [update notice](mac-app.md#updating-the-app).
+To update in Terminal, finish managed sessions and quit the app first.
 
 ```sh
 brew update

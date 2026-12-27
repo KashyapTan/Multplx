@@ -674,3 +674,85 @@ fn replace_session_keeps_assignment_account_queue_and_history_without_replay() {
     assert_eq!(chat.agent.messages.len(), 2);
     assert_eq!(chat.agent.messages[0].text, "Draft");
 }
+
+#[test]
+fn provider_upgrade_preserves_waits_across_delivery_and_owner_rotation() {
+    let (_dir, host, worker, sibling) = fixture();
+    let mut tree = host.store.state().tree.clone();
+    let mut main = tree.parent(&worker).unwrap().unwrap().clone();
+    tree.cancel(&sibling).unwrap();
+    assert!(!tree.wait(&main, "main", "later", None).unwrap());
+    assert!(!tree.wait(&worker, "observer", "later", None).unwrap());
+    assert!(!tree.wait(&worker, "timer", "other", Some(100)).unwrap());
+    // Neither an unfinished child nor a live timer is a dormant wait.
+    assert!(tree.update_ready(&main).is_err());
+    assert!(tree.update_ready(&worker).is_err());
+    tree.record(
+        &worker,
+        Evidence {
+            id: "proof".into(),
+            summary: "Checked".into(),
+            verified: true,
+            target: Some(worker.clone()),
+            path: None,
+        },
+    )
+    .unwrap();
+    tree.report(&worker, "complete", "done", "Checked", Some("proof"))
+        .unwrap();
+    assert!(tree.update_ready(&main).is_err());
+    tree.deliver(&main, &worker, "accept", "Delivered").unwrap();
+
+    let saved = serde_json::to_vec(&tree).unwrap();
+    for target in [&worker, &main] {
+        assert!(tree.quiescent(target).is_err());
+        tree.update_ready(target).unwrap();
+    }
+    assert_eq!(serde_json::to_vec(&tree).unwrap(), saved);
+    let mut restored: Tree = serde_json::from_slice(&saved).unwrap();
+    let prior = main.clone();
+    main.owner_id = "renewed".into();
+    main.epoch += 1;
+    restored.update_target(&main).unwrap();
+    assert!(restored.update_ready(&prior).is_err());
+    restored.update_ready(&main).unwrap();
+    assert!(restored.due(101).is_empty());
+    restored
+        .startup(&main, "later", "started", "Correlation arrived")
+        .unwrap();
+    // A resolved wait can still own an unqueued notification.
+    assert!(restored.update_ready(&main).is_err());
+    let due = restored.due(102);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0, main);
+    assert!(restored.due(103).is_empty());
+    restored.update_ready(&main).unwrap();
+    assert!(restored.quiescent(&worker).is_err());
+}
+
+#[test]
+fn provider_upgrade_still_fences_reservations_answers_and_deadlines() {
+    let (_dir, host, worker, _) = fixture();
+    let mut tree = host.store.state().tree.clone();
+    assert!(!tree.wait(&worker, "observer", "future", None).unwrap());
+    tree.update_ready(&worker).unwrap();
+    assert!(tree.admit(&worker, now()).unwrap());
+    assert!(tree.update_ready(&worker).is_err());
+    tree.release(&worker).unwrap();
+
+    tree.ask(&worker, "question", "Continue?").unwrap();
+    assert!(tree.update_ready(&worker).is_err());
+    let answer = tree.answer(&worker, "answer", "question", "Yes").unwrap();
+    assert!(tree.update_ready(&worker).is_err());
+    tree.submitted(&worker, &answer.id).unwrap();
+    assert!(tree.update_ready(&worker).is_err());
+    tree.reply(&worker, &answer.id, "Received").unwrap();
+    tree.update_ready(&worker).unwrap();
+    assert!(!tree.wait(&worker, "scheduled", "event", Some(100)).unwrap());
+    assert!(tree.update_ready(&worker).is_err());
+    assert!(tree.due(99).is_empty());
+    assert!(tree.update_ready(&worker).is_err());
+    assert_eq!(tree.due(100).len(), 1);
+    tree.update_ready(&worker).unwrap();
+    assert!(tree.quiescent(&worker).is_err());
+}

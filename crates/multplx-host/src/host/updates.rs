@@ -3,6 +3,30 @@
 mod continuity;
 use super::*;
 impl State {
+    // A held queue can safely survive a provider check, but a runnable
+    // queue must be settled or explicitly paused before automatic work.
+    pub(in crate::host) fn require_update_idle(&self, provider: &str) -> Result<(), Fault> {
+        if !self.pending_quits.is_empty() || self.operations.values().any(|op| !op.completed) {
+            return Err("Wait for setup or shutdown to finish.".to_owned().into());
+        }
+        for chat in self.chats.values().filter(|c| c.agent.provider == provider) {
+            let target = &chat.agent.target;
+            if !chat.no_execution_effects()
+                || chat.awaiting_model.is_some()
+                || self.timing.active(target)
+                || chat.queue.ready()
+            {
+                return Err(
+                    "Resolve active work or pending decisions before checking the provider."
+                        .to_owned()
+                        .into(),
+                );
+            }
+            self.tree.update_ready(target)?;
+        }
+        Ok(())
+    }
+
     fn verify_upgrades(&mut self, host: &Host) -> bool {
         let agents = self.inventory();
         self.upgrades
@@ -78,7 +102,13 @@ impl Host {
                 .to_owned()
                 .into());
         }
-        if !self.runs.is_empty()
+        self.require_update_drain()
+    }
+
+    pub(super) fn require_update_drain(&self) -> Result<(), Fault> {
+        let state = self.store.state();
+        if self.quitting
+            || !self.runs.is_empty()
             || !self.deferred.is_empty()
             || !self.readers.is_empty()
             || !state.pending_quits.is_empty()
@@ -91,8 +121,11 @@ impl Host {
         for chat in state.chats.values() {
             let target = &chat.agent.target;
             state.idle(target)?;
-            state.tree.quiescent(target)?;
-            if target.turn_id.is_some() || chat.has_pending_effects() {
+            state.tree.update_ready(target)?;
+            if target.turn_id.is_some()
+                || chat.awaiting_model.is_some()
+                || chat.has_pending_effects()
+            {
                 return Err("Resolve uncertain turn activity before updating."
                     .to_owned()
                     .into());

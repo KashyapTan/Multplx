@@ -173,6 +173,18 @@ pub enum Command {
         target: Target,
         attachment_id: String,
     },
+    /// Advance one safe step for an already connected CLI. Neither an
+    /// executable path nor permission changes are accepted from the caller.
+    SyncProvider {
+        target: Target,
+        provider: String,
+        account: String,
+    },
+    UpdateProviderCli {
+        target: Target,
+        provider: String,
+        expected: String,
+    },
     AdoptProvider {
         target: Target,
         provider: String,
@@ -630,6 +642,12 @@ pub enum SettingsAction {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpdateAction {
     Status,
+    ConfirmHomebrew {
+        expected: String,
+        handoff_id: String,
+        app_sha256: String,
+        runtime_sha256: String,
+    },
     Recheck,
     Defer {
         component: String,
@@ -748,6 +766,8 @@ impl Command {
             | Self::Cancel { target }
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
+            | Self::SyncProvider { target, .. }
+            | Self::UpdateProviderCli { target, .. }
             | Self::AdoptProvider { target, .. }
             | Self::CreateGroup { target, .. }
             | Self::RenameGroup { target, .. }
@@ -1350,7 +1370,17 @@ pub struct ConnectionPreview {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderUpdate {
+    pub channel: String,
+    pub expected: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_update: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_update: Option<ProviderUpdate>,
     /// Original opaque account binding after a verified identity upgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_from: Option<String>,
@@ -1595,6 +1625,12 @@ impl Request {
             Command::AddAttachment { path, .. }
             | Command::AddProject { path, .. }
             | Command::LocateProject { path, .. } => absolute_path(path)?,
+            Command::UpdateProviderCli {
+                provider, expected, ..
+            } => {
+                identifier(provider)?;
+                archive_digest(expected)?;
+            }
             Command::AdoptProvider {
                 path,
                 provider,
@@ -1716,7 +1752,10 @@ impl Request {
                 discovery: false,
                 ..
             } => return Err("Installed tools require a discovery request.".into()),
-            Command::VerifyAccount {
+            Command::SyncProvider {
+                provider, account, ..
+            }
+            | Command::VerifyAccount {
                 provider, account, ..
             }
             | Command::RefreshUsage {
@@ -1771,6 +1810,20 @@ impl Request {
             Command::Update { target, action } => {
                 if target.task_id != "main" {
                     return Err("updates require the main conversation".into());
+                }
+                if let UpdateAction::ConfirmHomebrew {
+                    expected,
+                    handoff_id,
+                    app_sha256,
+                    runtime_sha256,
+                } = action
+                {
+                    archive_digest(expected)?;
+                    archive_digest(app_sha256)?;
+                    archive_digest(runtime_sha256)?;
+                    if crate::upgrade::homebrew::offered(handoff_id).is_none() {
+                        return Err("invalid Homebrew update handoff".into());
+                    }
                 }
                 if let UpdateAction::Recover {
                     component,

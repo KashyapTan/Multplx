@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
 type Slot = Result<Option<Installed>, Error>;
+type UpdateOffers = BTreeMap<String, (Installation, Option<crate::protocol::ProviderUpdate>)>;
 
 /// Opaque evidence passed from the registry to the launch worker. A CLI
 /// alias or a companion script can change after a request was accepted.
@@ -50,6 +51,29 @@ pub struct Registry {
     profile_home: Option<PathBuf>,
     slots: Arc<RwLock<BTreeMap<&'static str, Slot>>>,
     importing: Arc<Mutex<()>>,
+    update_offers: Arc<Mutex<UpdateOffers>>,
+    // Per workspace and owner. Manual verification always remains available.
+    cursor_backoff: Arc<Mutex<CursorBackoff>>,
+}
+
+#[derive(Default)]
+struct CursorBackoff {
+    failed: Option<std::time::Instant>,
+    offline_retry: bool,
+}
+
+impl CursorBackoff {
+    fn recent(&self) -> bool {
+        self.failed
+            .is_some_and(|when| when.elapsed() < std::time::Duration::from_secs(15 * 60))
+    }
+    fn record(&mut self, error: Option<&Error>) {
+        self.offline_retry = error == Some(&Error::Outage) && !self.recent();
+        self.failed = error.map(|_| std::time::Instant::now());
+    }
+    fn paused(&self) -> bool {
+        self.recent() && !self.offline_retry
+    }
 }
 
 impl Registry {
@@ -169,6 +193,8 @@ impl Registry {
             ),
         };
         ProviderInfo {
+            automatic_update: None,
+            provider_update: None,
             execution_blocked: false,
             execution_block_reason: None,
             recovery_expected: None,
@@ -201,6 +227,55 @@ impl Registry {
             usage: None,
             efforts: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn successor(id: &str, prior: &Installation, next: &Installation) -> bool {
+        Installed::successor(id, prior, next)
+    }
+
+    pub(crate) fn cursor_paused(&self) -> bool {
+        !self
+            .cursor_backoff
+            .lock()
+            .is_ok_and(|attempts| !attempts.paused())
+    }
+
+    pub(crate) fn follow_installation(
+        &self,
+        provider: &str,
+        previous: &Installation,
+    ) -> Result<(), Error> {
+        let _guard = self.importing.try_lock().map_err(|_| Error::Busy)?;
+        let id = PROVIDERS
+            .into_iter()
+            .find(|p| *p == provider)
+            .ok_or(Error::Unsupported)?;
+        if !self.root.is_absolute() || !Release::available(id) {
+            return Err(Error::Unsupported);
+        }
+        #[cfg(test)]
+        let enabled = previous.origin == "controlled-peer" && previous.sha256 == tests::PIN;
+        #[cfg(not(test))]
+        let enabled = profile::standard();
+        if !enabled {
+            return Err(Error::Unsupported);
+        }
+        if id == "cursor" && self.cursor_paused() {
+            return Err(Error::CursorPackage);
+        }
+        let next = Installed::follow(&location(&self.root, id), id, previous);
+        if id == "cursor" {
+            self.cursor_backoff
+                .lock()
+                .map_err(|_| Error::Uncertain)?
+                .record(next.as_ref().err());
+        }
+        let next = next?;
+        self.slots
+            .write()
+            .map_err(|_| Error::Uncertain)?
+            .insert(id, Ok(Some(next)));
+        Ok(())
     }
 
     /// Blocking. Call only after explicit user selection, acceptance by the

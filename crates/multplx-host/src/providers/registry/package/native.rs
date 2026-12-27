@@ -393,7 +393,13 @@ fn cursor_vendor(v: &str) -> Result<String, Error> {
             .current_dir("/"),
         archive.try_clone().map_err(io_error)?.into(),
     )
-    .map_err(|_| Error::Transport)?;
+    .map_err(|error| {
+        if error == Error::Outage {
+            error
+        } else {
+            Error::Transport
+        }
+    })?;
     ensure(archive.metadata().map_err(io_error)?.len() <= LIMIT)?;
     archive.rewind().map_err(io_error)?;
     archive_tree(archive)

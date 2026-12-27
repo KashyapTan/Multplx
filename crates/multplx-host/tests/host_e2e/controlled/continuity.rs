@@ -30,14 +30,21 @@ fn prepare(lab: &Lab) -> (Host, Value, Value) {
         host.main(json!({"op":"select_project","project_id":id}));
         assert_eq!(agent(&host.read("snapshot"), "main")["project_id"], id);
     }
+    let before = hold_input(lab, &mut host);
+    stage_replacement(host, before)
+}
+
+fn hold_input(lab: &Lab, host: &mut Host) -> Value {
     host.queue("wait");
     host.busy();
     host.queue("hold for editing");
     let queued = host.read("snapshot");
     host.main(json!({"op":"hold","item_id":agent(&queued,"main")["queue"][0]["id"]}));
     lab.mark("finish-wait");
-    let before =
-        host.until(|s| agent(s, "main")["state"] == "idle" && main_target(s)["turn_id"].is_null());
+    host.until(|s| agent(s, "main")["state"] == "idle" && main_target(s)["turn_id"].is_null())
+}
+
+fn stage_replacement(mut host: Host, before: Value) -> (Host, Value, Value) {
     let source = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
     host.main(json!({"op":"adopt_provider","provider":"codex","path":source}));
     let entry = status(&mut host);
@@ -435,5 +442,172 @@ fn missing_session_needs_explicit_replacement_and_resume_without_history_replay(
     assert_eq!(count(&lab, "thread/resume"), 0);
     host.quit();
     cli::no_auth_changes(&lab);
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn provider_upgrade_preserves_dormant_wait_and_held_input() {
+    let lab = Lab::new();
+    lab.mark("event-only-wait");
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    host.select_model();
+    let before = hold_input(&lab, &mut host);
+    assert_eq!(count(&lab, "wait-registered"), 1);
+    host.quit();
+
+    // Start a new owner, as after a package-manager upgrade while closed.
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(
+        main_target(&reopened)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    let (mut host, _, request) = stage_replacement(host, reopened);
+    host.accept(request);
+    let entry = status(&mut host);
+    assert_eq!(entry["state"], "current", "{entry}");
+    assert_eq!(entry["version"], "0.177.4");
+    preserved(&lab, &mut host, &before);
+    host.quit();
+
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(codex(&reopened)["account"], codex(&before)["account"]);
+    preserved(&lab, &mut host, &before);
+    // The explicit catalog refresh is a second account check. Neither
+    // verification may submit queued work or drop a retained event wait.
+    let catalog = json!([{"model":"fixture","isDefault":true,"defaultReasoningEffort":"medium",
+        "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"persistent"}]}]);
+    fs::write(lab.controls.join("catalog"), catalog.to_string()).unwrap();
+    host.main(
+        json!({"op":"verify_account","provider":"codex","account":codex(&before)["account"]}),
+    );
+    let refreshed = host.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&refreshed)["version"], "0.177.4");
+    assert_eq!(codex(&refreshed)["account"], codex(&before)["account"]);
+    assert_eq!(
+        codex(&refreshed)["efforts"]["fixture"],
+        json!(["medium", "persistent"])
+    );
+    preserved(&lab, &mut host, &before);
+    // Drain the held input explicitly on the verified replacement. The
+    // original wait must still prevent ending this assignment afterward.
+    let item = &agent(&before, "main")["queue"][0]["id"];
+    host.main(json!({"op":"edit","item_id":item,"text":"explicit continuation"}));
+    host.main(json!({"op":"resume"}));
+    let resumed = host.idle();
+    assert_eq!(lab.inputs(), ["wait", "explicit continuation"]);
+    let blocked = host.reject(json!({"op":"end_session","target":main_target(&resumed)}));
+    assert!(
+        blocked["message"]
+            .as_str()
+            .unwrap()
+            .contains("scheduled action remains pending"),
+        "{blocked}"
+    );
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn automatic_checkpoint_then_catalog_refresh_does_not_release_held_text() {
+    let lab = Lab::new();
+    lab.mark("event-only-wait");
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    host.select_model();
+    let before = hold_input(&lab, &mut host);
+    let (mut host, before, _) = stage_replacement(host, before);
+    let sync = json!({"op":"sync_provider","provider":"codex","account":codex(&before)["account"]});
+    host.main(sync.clone());
+    assert_eq!(status(&mut host)["state"], "current");
+    preserved(&lab, &mut host, &before);
+    host.quit();
+
+    let mut host = lab.launch();
+    let reopened = host.read("hello");
+    assert_eq!(codex(&reopened)["automatic_update"], "verify");
+    let catalog = json!([{"model":"fixture","isDefault":true,"defaultReasoningEffort":"medium",
+        "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"persistent"}]}]);
+    fs::write(lab.controls.join("catalog"), catalog.to_string()).unwrap();
+    host.main(sync);
+    let ready = host.until(|s| codex(s)["state"] == "connected");
+    assert_eq!(codex(&ready)["account"], codex(&before)["account"]);
+    assert_eq!(
+        codex(&ready)["efforts"]["fixture"],
+        json!(["medium", "persistent"])
+    );
+    assert!(codex(&ready)["automatic_update"].is_null());
+    preserved(&lab, &mut host, &before);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn automatic_recovery_cannot_grant_new_codex_hook_consent() {
+    let lab = Lab::new();
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    host.select_model();
+    let before = hold_input(&lab, &mut host);
+    let (mut host, before, _) = stage_replacement(host, before);
+    lab.mark("new-managed-hook");
+    let accounts = count(&lab, "account/read");
+    let reads = count(&lab, "thread/read");
+    let check = json!({"op":"sync_provider","provider":"codex","account":codex(&before)["account"],
+        "target":main_target(&before)});
+    host.reject(check.clone());
+    assert_eq!(count(&lab, "hooks/list"), 1);
+    assert_eq!(count(&lab, "account/read"), accounts);
+    assert_eq!(count(&lab, "thread/read"), reads);
+    assert_eq!(count(&lab, "thread/resume"), 0);
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_ne!(status(&mut host)["state"], "current");
+    host.reject(check);
+    assert_eq!(count(&lab, "hooks/list"), 1);
+    assert_eq!(
+        agent(&host.read("snapshot"), "main")["queue"],
+        agent(&before, "main")["queue"]
+    );
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "requires both build-time pins from host_e2e.sh"]
+fn active_turn_fences_provider_changes_until_its_verified_exit() {
+    let lab = Lab::new();
+    let mut host = lab.adopt();
+    host.main(json!({"op":"connect","provider":"codex","auth_source":"cli"}));
+    host.select_model();
+    host.queue("wait");
+    let busy = host.busy();
+    let source = std::env::var("MULTPLX_TEST_CODEX_NEXT").unwrap();
+    let target = main_target(&busy);
+    host.reject(json!({"op":"adopt_provider","target":target,"provider":"codex","path":source}));
+    host.reject(json!({"op":"sync_provider","target":target,"provider":"codex","account":codex(&busy)["account"]}));
+    assert_eq!(status(&mut host)["version"], "0.174.0");
+    assert_eq!(count(&lab, "thread/resume"), 0);
+    lab.mark("finish-wait");
+    let before = host.idle();
+    let (mut host, before, request) = stage_replacement(host, before);
+    host.accept(request);
+    let after = host.read("snapshot");
+    assert_eq!(
+        main_target(&after)["session_id"],
+        main_target(&before)["session_id"]
+    );
+    assert_eq!(
+        agent(&after, "main")["messages"],
+        agent(&before, "main")["messages"]
+    );
+    assert_eq!(lab.inputs(), ["wait"]);
+    assert_eq!(count(&lab, "turn/start"), 1);
+    assert_eq!(count(&lab, "thread/resume"), 1);
+    host.quit();
     lab.no_children();
 }

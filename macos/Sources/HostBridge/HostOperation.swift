@@ -52,9 +52,10 @@ public struct HostOperation: Sendable {
         name = (op == "settings" || op == "update") && !action.isEmpty ? op + "." + action : op
         switch name {
         case "health": deadline = 5
+        case "update_provider_cli": deadline = 720
         case "adopt_provider": deadline = envelope?.install_with_homebrew == true ? 720 : 120
         case "connect", "settings.library_auth", "settings.library_environment": deadline = 180
-        case "verify_account", "refresh_usage", "settings.detect_provider", "settings.provider_diagnostics",
+        case "sync_provider", "verify_account", "refresh_usage", "settings.detect_provider", "settings.provider_diagnostics",
              "update.recheck", "update.recover", "update.rollback": deadline = 120
         case "settings.read_mcp", "settings.library_read_local", "settings.library_preview_edit_local",
              "settings.mcp_refresh", "settings.edit_mcp", "settings.library_edit_local",

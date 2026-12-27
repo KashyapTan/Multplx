@@ -259,7 +259,7 @@ struct ModelsPane: View {
                     details(setup)
                         .padding(.leading, 42).padding(.bottom, 14)
                         .font(SettingsLayout.secondaryFont)
-                } else if let reason = connections.notice(provider) ?? connections.usageMessage(provider) {
+                } else if let reason = connections.notice(provider) ?? connections.usageMessage(provider) ?? connections.updates.message(provider) {
                     note(reason)
                 } else if setup.phase == .unavailable && setup.primary == nil {
                     note(setup.detail)
@@ -273,6 +273,8 @@ struct ModelsPane: View {
         if !host.hasLiveSnapshot {
             Text(host.snapshot?.readOnly == true ? "Read only" : "Offline")
                 .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+        } else if connections.updates.working == provider {
+            ProgressView().controlSize(.small).accessibilityLabel("Checking CLI")
         } else if connections.signingOut && connections.notice(provider) != nil {
             ProgressView().controlSize(.small).accessibilityLabel("Updating connection")
         } else if let pending = connections.pendingSignOut, pending.provider == provider {
@@ -315,8 +317,11 @@ struct ModelsPane: View {
     private func details(_ setup: ProviderSetup) -> some View {
         let provider = setup.harness
         return VStack(alignment: .leading, spacing: 10) {
+            ProviderUpdateControls(connections: connections, provider: provider)
             if connections.info(provider) == nil {
                 Text("This workspace can’t verify this provider. Check again to refresh available connections.")
+            } else if connections.updates.working == provider {
+                EmptyView()
             } else if setup.phase != .ready {
                 ProviderSetupControls(connections: connections, context: .settings, provider: provider)
                 if setup.requiresReview {

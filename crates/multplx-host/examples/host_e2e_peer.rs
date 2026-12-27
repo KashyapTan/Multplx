@@ -178,6 +178,9 @@ impl Peer {
                     }
                 }
                 self.cli_config(&mut response["config"]);
+                if self.controls.join("new-managed-hook").exists() {
+                    response["config"]["features"]["hooks"] = json!(true);
+                }
                 response
             }
             "app/list" if self.controls.join("directory-tail").exists() => {
@@ -249,6 +252,16 @@ impl Peer {
             }
             "configRequirements/read" if self.controls.join("deny-chatgpt").exists() => {
                 json!({"requirements":{"allowedLoginMethods":["apiKey"]}})
+            }
+            "configRequirements/read" if self.controls.join("new-managed-hook").exists() => {
+                json!({"requirements":{"allowedLoginMethods":["chatgpt"],
+                    "allowManagedHooksOnly":true,"allowLocal":true,"featureRequirements":{"hooks":true},
+                    "hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"fixture"}]}]}}})
+            }
+            "hooks/list" if self.controls.join("new-managed-hook").exists() => {
+                json!({"data":[{"cwd":self.cwd,"errors":[],"hooks":[{
+                    "source":"mdm","eventName":"preToolUse","enabled":true,
+                    "isManaged":true,"trustStatus":"managed","handlerType":"command"}]}]})
             }
             "configRequirements/read" => json!({"requirements":null}),
             "account/read" if self.controls.join("hold-account-read").exists() => return,
@@ -792,6 +805,9 @@ impl Peer {
                 self.text = "two provider results".into();
                 self.finish("completed");
             }
+            "wait" if self.controls.join("event-only-wait").exists() => {
+                self.tool("mx_wait", json!({"trigger":"later-correlation"}))
+            }
             "wait" => self.waiting = Some("finish-wait"),
             "fail" => self.finish("failed"),
             "ignore-stop" => (),
@@ -986,7 +1002,13 @@ impl Peer {
             return;
         }
         assert_eq!(result["success"], true);
-        if call.ends_with("-progress-first") {
+        if call.ends_with("mx_wait") {
+            let payload: Value =
+                serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["ready"], false);
+            self.record("wait-registered", json!(true));
+            self.waiting = Some("finish-wait");
+        } else if call.ends_with("-progress-first") {
             self.update("second", "Checked release calendar");
         } else if call.ends_with("-progress-second") {
             self.ask_date();

@@ -166,3 +166,27 @@ fn verified_cellar_handoff_accepts_a_move_and_forward_build_but_rejects_substitu
     other.sha256 = next.sha256;
     assert!(super::super::compatible(&helper, &other).is_err());
 }
+
+impl Runtime {
+    pub(crate) fn test_bundle(dir: &Path, build: u64) -> Self {
+        Self(Image::read(&install(dir, build)))
+    }
+}
+
+impl Runtime {
+    pub(crate) fn test_brew(dir: &Path, build: u64) -> Self {
+        let path = install(dir, build);
+        let manifest = path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Resources/RuntimeManifest.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        value["identifier"] = json!("com.kashyaptan.multplx.brew");
+        value["channel"] = json!("homebrew");
+        fs::write(manifest, value.to_string()).unwrap();
+        Self(Image::read(&path))
+    }
+}
