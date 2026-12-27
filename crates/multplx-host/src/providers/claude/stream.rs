@@ -276,7 +276,7 @@ impl Adapter {
                         images_seen = true;
                     }
                 }
-                "tool_use" => out.push(self.begin_tool(b)?),
+                "tool_use" => out.push(self.begin_tool(b, live)?),
                 "thinking" | "redacted_thinking" => {}
                 _ => return Err(Error::Policy),
             }
@@ -360,10 +360,16 @@ mod image_tests {
             (4, json!({}), 0), // declined
             (5, json!({}), 0), // no consent in a restricted session
             (6, json!({}), 0), // contradictory role
+            (7, json!({}), 0), // replayed tool_use
         ] {
             let id = format!("tool-{index}");
             adapter
-                .begin_tool(&json!({"name":"Read","id":id,"input":{}}))
+                .assistant(&json!({
+                    "type":"assistant","isReplay":index == 7,
+                    "message":{"role":"assistant","id":"start","model":"fixture","content":[
+                        {"type":"tool_use","name":"Read","id":id,"input":{}}
+                    ]}
+                }))
                 .unwrap();
             if index != 5 {
                 adapter.pending.insert("question".into(), id.clone());

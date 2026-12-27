@@ -8,6 +8,7 @@ pub(super) struct Tool {
     input: Value,
     decision: Option<bool>,
     called: bool,
+    live: bool,
 }
 
 impl Tool {
@@ -430,7 +431,7 @@ impl Adapter {
         )])
     }
 
-    pub(super) fn begin_tool(&mut self, block: &Value) -> Result<Output, Error> {
+    pub(super) fn begin_tool(&mut self, block: &Value, live: bool) -> Result<Output, Error> {
         let id = token(&block["id"])?;
         let name = token(&block["name"])?;
         let input = &block["input"];
@@ -448,6 +449,7 @@ impl Adapter {
                 input: input.clone(),
                 decision: None,
                 called: false,
+                live,
             },
         );
         Ok(event(Event::Tool {
@@ -511,7 +513,9 @@ impl Adapter {
             let approved = tool.decision.unwrap_or_else(|| {
                 tool.called || self.full_access() && self.file_tools().contains(&tool.name.as_str())
             });
-            if approved && self.live_images(v, "user") {
+            // Both ends must be live. A replayed tool_use can otherwise
+            // lend its ID to a later, apparently current tool_result.
+            if approved && tool.live && self.live_images(v, "user") {
                 activity.claude_images(block);
             }
             out.push(event(Event::Tool {
