@@ -420,6 +420,16 @@ impl Peer {
                     self.record("reviewed-server", Value::Null);
                 }
                 if method == "thread/start" {
+                    // The test links the still-locked source process lease here.
+                    // Observe custody before the new thread can receive any input.
+                    let source = self.controls.join("handoff-source");
+                    if source.exists() {
+                        let lease = File::open(source).unwrap();
+                        self.record(
+                            "handoff-checkout",
+                            json!({"released":lease.try_lock_shared().is_ok(),"cwd":self.cwd}),
+                        );
+                    }
                     library::check_tools(&p["dynamicTools"]);
                     if self.controls.join("assigned-apps").exists() {
                         let guidance = p["developerInstructions"].as_str().unwrap();

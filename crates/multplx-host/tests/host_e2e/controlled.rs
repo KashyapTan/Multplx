@@ -31,6 +31,9 @@ mod personal;
 #[path = "controlled/continuity.rs"]
 mod continuity;
 
+#[path = "controlled/handoff.rs"]
+mod handoff;
+
 #[path = "controlled/history.rs"]
 mod history;
 

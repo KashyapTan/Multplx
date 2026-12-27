@@ -180,7 +180,18 @@ fn main() {
                 continue;
             }
             if text == "wait" {
+                if trace.controls.join("observe-checkout").exists() {
+                    trace.record("checkout", json!(env::current_dir().unwrap()));
+                }
                 waiting = true;
+                continue;
+            }
+            if text == "quota after submission" {
+                trace.record("quota", json!(true));
+                frame(
+                    &trace,
+                    json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}),
+                );
                 continue;
             }
             let mut sequence = 1;
