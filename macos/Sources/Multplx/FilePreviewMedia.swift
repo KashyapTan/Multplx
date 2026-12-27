@@ -6,52 +6,26 @@ struct FilePreviewImage: View {
     var attachment = false
     var pages: Int = 1
     var page: Binding<Int> = .constant(1)
-    @State private var zoom: CGFloat = 1
-
-    private var picture: some View {
-        Image(image, scale: 1, label: Text(verbatim: name))
-            .resizable()
-            .accessibilityIdentifier(attachment ? "attachment-image-preview" : "file-preview-image")
-    }
-
-    @ViewBuilder private var canvas: some View {
-        if zoom == 1 {
-            picture.scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            GeometryReader { viewport in
-                let width = CGFloat(image.width)
-                let height = CGFloat(image.height)
-                let fit = min(viewport.size.width / width, viewport.size.height / height)
-                AstraScrollView([.horizontal, .vertical]) {
-                    picture.frame(width: width * fit * zoom, height: height * fit * zoom)
-                        .frame(minWidth: viewport.size.width, minHeight: viewport.size.height)
-                }
-            }
-        }
-    }
+    var close: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 0) {
-            canvas.padding(16)
-            HStack(spacing: 8) {
-                if pages > 1 {
-                    AstraIconButton("Previous page", icon: "chevron-left") { page.wrappedValue -= 1 }
-                        .disabled(page.wrappedValue <= 1)
-                    Text("\(page.wrappedValue) / \(pages)")
-                        .monospacedDigit()
-                        .accessibilityLabel("Page \(page.wrappedValue) of \(pages)")
-                    AstraIconButton("Next page", icon: "chevron-right") { page.wrappedValue += 1 }
-                        .disabled(page.wrappedValue >= pages)
-                    Divider().frame(height: 16)
-                }
-                AstraIconButton("Zoom out", icon: "minus") { zoom /= 2 }.disabled(zoom <= 1)
-                AstraIconButton("Fit to window", icon: "maximize") { zoom = 1 }.disabled(zoom == 1)
-                AstraIconButton("Zoom in", icon: "plus") { zoom *= 2 }.disabled(zoom >= 8)
+        MediaViewport(image: image, name: name,
+                      identifier: attachment ? "attachment-image-preview" : "file-preview-image",
+                      close: close) {
+            if pages > 1 {
+                AstraIconButton("Previous page", icon: "chevron-left") { page.wrappedValue -= 1 }
+                    .disabled(page.wrappedValue <= 1)
+                Text("\(page.wrappedValue) / \(pages)")
+                    .monospacedDigit()
+                    .accessibilityLabel("Page \(page.wrappedValue) of \(pages)")
+                AstraIconButton("Next page", icon: "chevron-right") { page.wrappedValue += 1 }
+                    .disabled(page.wrappedValue >= pages)
+                Divider().frame(height: 16)
             }
-            .fixedSize()
-            .padding(.bottom, 10)
         }
-        .background(AstraStyle.rail)
+        .background {
+            AstraStyle.rail.onTapGesture { close?() }
+        }
     }
 }
 

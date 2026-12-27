@@ -175,7 +175,8 @@ private struct FilePreviewDocument: View {
                 }
             }
         case .image(let image):
-            FilePreviewImage(image: image, name: request.displayName, attachment: request.attachment != nil)
+            FilePreviewImage(image: image, name: request.displayName,
+                             attachment: request.attachment != nil, close: close)
         case .pdf(let data):
             FilePreviewPDF(data: data)
         case .failure(let failure):
