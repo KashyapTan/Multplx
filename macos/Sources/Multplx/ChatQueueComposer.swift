@@ -365,6 +365,7 @@ private struct PreviousChatDrafts: View {
     let agent: NativeAgent
     let prior: ChatDrafts
     @State private var reviewing = false
+    @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     private var inputs: [MessageDraft] {
         [prior.draft] + prior.alternates + [prior.edit].compactMap { $0 }
@@ -373,7 +374,7 @@ private struct PreviousChatDrafts: View {
     var body: some View {
         Button("Review previous drafts") { reviewing = true }
             .accessibilityIdentifier("chat-previous-drafts")
-            .sheet(isPresented: $reviewing) {
+            .sheet(isPresented: previews?.suspending($reviewing) ?? $reviewing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Previous assignment").font(.astra(.headline))
                     Text("This assignment changed. Review any unsent text before copying it to a new draft.")

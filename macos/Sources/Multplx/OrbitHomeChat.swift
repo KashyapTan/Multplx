@@ -78,6 +78,7 @@ struct OrbitHomeChat: View {
             if let main {
                 recent(main, writable: writable)
                     .chatAppearance(compact: true)
+                    .filePreviewLinks(for: main.target)
                 ChatInboxLink(workspace: workspace, target: main.target)
                 if let requests = controller.snapshot?.modelRequests, !requests.isEmpty {
                     if requests.count == 1, let request = requests.first {

@@ -325,11 +325,7 @@ struct ChatMessageView<Actions: View>: View {
             .environment(\.openURL, OpenURLAction { url in
                 lastLink = .now
                 active.wrappedValue = nil
-                #if MULTPLX_UI_TESTS
-                ChatClickDiagnostics.recordLink(url)
-                #else
                 openURL(url)
-                #endif
                 return .handled
             })
             .background(ChatMessageHitArea(messageID: message.id) {

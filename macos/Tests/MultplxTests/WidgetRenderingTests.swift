@@ -397,7 +397,10 @@ private struct HostedBoard: View {
         case .artifacts:
             #expect(await peer.reports.isEmpty)
             #expect(!shows("Receipt #42"))
-            try await inspect("Report", close: "Close Verified report", detail: "Receipt #42")
+            try await view.pressWidget("Report")
+            #expect(workspace.filePreviews.current?.request.artifact == snapshot.artifacts.first)
+            workspace.filePreviews.close()
+            try await inspect("Report details", close: "Close Verified report", detail: "Receipt #42")
             #expect(await peer.reports == ["e1"])
         case .projects:
             try await inspect("Shop", close: "Close Project", detail: "Copy project path")

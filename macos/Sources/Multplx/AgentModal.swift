@@ -36,9 +36,10 @@ struct AgentModal: View {
     @EnvironmentObject private var controller: ChatController
     @Environment(PortfolioStore.self) private var store
     @Environment(NativeHostStore.self) private var host
+    @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
     @State private var gallery = false
     @State private var optionsOpen = false
-    @State private var artifact: PortfolioArtifact?
+    @State private var standalonePreviews = FilePreviewNavigation()
 
     private var node: GraphNode { changed ? selection.node : current ?? selection.node }
     private var sameWorkspace: Bool { !readOnly && host.home.path == snapshot.home }
@@ -56,7 +57,19 @@ struct AgentModal: View {
     }
     private var status: String { node.statusLabel }
 
+    private var reader: FilePreviewNavigation { previews ?? workspace?.filePreviews ?? standalonePreviews }
+
     var body: some View {
+        if previews == nil {
+            inspector
+                .background(AstraPresentationFocus(onMount: { reader.focus.anchor = $0 }).allowsHitTesting(false))
+                .filePreviewLayer(reader, store: store, host: host, scale: 1)
+        } else {
+            inspector
+        }
+    }
+
+    @ViewBuilder private var inspector: some View {
         if let workspace, let agent = node.hostAgent {
             let scope = AgentWorkspaceScope(agent: agent, node: node, model: model, snapshot: snapshot,
                                             changed: changed, readOnly: !sameWorkspace || stale || changed)
@@ -111,7 +124,6 @@ struct AgentModal: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .astraPanel()
         .interactiveDismissDisabled()
-        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
     }
 
     var centerControl: some View {
@@ -200,7 +212,7 @@ struct AgentModal: View {
                                   selection: selection, submissions: submissions, onAnswer: answer)
             }
             ForEach(snapshot.artifacts.filter { $0.nativeTarget?.taskID == "main" }) { file in
-                TaskArtifactRow(file: file) { artifact = file }
+                TaskArtifactRow(file: file) { reader.open(file, in: snapshot) }
             }
         }
         let rows = changed ? [node.task].compactMap { $0 } : model.assignments(for: node)
@@ -243,7 +255,9 @@ struct AgentModal: View {
                         Link(destination: url) { AstraLabel("Review pull request", icon: "arrow-up-right") }
                     }
                 }
-                ForEach(task.artifacts) { file in TaskArtifactRow(file: file) { artifact = file } }
+                ForEach(task.artifacts) { file in
+                    TaskArtifactRow(file: file) { reader.open(file, in: snapshot) }
+                }
                 if task.unavailableEvidence.contains(where: { $0.kind == "brief" }) {
                     Text("The accepted brief has no preview.").foregroundStyle(AstraStyle.muted)
                 }

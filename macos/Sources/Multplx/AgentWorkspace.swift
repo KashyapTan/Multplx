@@ -18,7 +18,6 @@ struct AgentWorkspace: View {
     @EnvironmentObject private var controller: ChatController
     @State private var optionsOpen = false
     @State private var gallery = false
-    @State private var artifact: PortfolioArtifact?
     @State private var restartEvents = false
     @State private var recoveredPage: Recovery?
 
@@ -114,7 +113,6 @@ struct AgentWorkspace: View {
                                     message: resumeVisit.message, date: Date())
             workspace.resumePoints.record(point, defaults: workspace.widgetDefaults)
         }
-        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
     }
 
     // Recover once per interrupted cursor and visit. A page still catching
@@ -185,7 +183,7 @@ struct AgentWorkspace: View {
                     ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title)
                 }.chatConversationColumn().padding(.vertical, 22)
             }
-            .chatMessageSurface().chatAppearance()
+            .chatMessageSurface().chatAppearance().filePreviewLinks(for: scope.target)
         }
     }
 
@@ -203,7 +201,9 @@ struct AgentWorkspace: View {
             AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable,
                                openTask: openTask)
         case .files:
-            AgentWorkspaceFiles(scope: scope, writable: writable, open: { artifact = $0 })
+            AgentWorkspaceFiles(scope: scope, writable: writable) {
+                workspace.filePreviews.open(FilePreviewRequest(artifact: $0))
+            }
         case .timeline:
             AgentTimelineFeed(scope: scope, feed: feed)
         case .transcript: EmptyView()

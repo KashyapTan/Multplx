@@ -56,25 +56,31 @@ struct ArtifactsWidgetRow: Identifiable {
                     if context.stale { Text("Last known reports").foregroundStyle(.secondary) }
                     if rows.isEmpty && unavailable.isEmpty { Text("No reports yet").foregroundStyle(.secondary) }
                     ForEach(rows) { row in
-                        Button {
-                            context.showInspector { close in
-                                ArtifactsWidgetDetail(row: row, store: context.workspace.store, close: close)
-                                    .id(row.report)
+                        HStack(spacing: 4) {
+                            Button {
+                                context.workspace.filePreviews.open(FilePreviewRequest(artifact: row.report))
+                            } label: {
+                                HStack(spacing: 4) {
+                                    WidgetSymbol(.verified, label: "Verified report")
+                                    WidgetRecordRow(title: row.report.displayTitle,
+                                        badge: row.report.isHistorical ? "Earlier" : nil,
+                                        subtitle: row.report.displayTitle == row.assignment ? "" : row.assignment,
+                                        extra: context.expanded ? "Revision \(row.source.revision)" : nil)
+                                }.contentShape(Rectangle())
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                WidgetSymbol(.verified, label: "Verified report")
-                                WidgetRecordRow(title: row.report.displayTitle,
-                                    badge: row.report.isHistorical ? "Earlier" : nil,
-                                    subtitle: row.report.displayTitle == row.assignment ? "" : row.assignment,
-                                    extra: context.expanded ? "Revision \(row.source.revision)" : nil)
-                            }.contentShape(Rectangle())
+                            .astraSelection(false)
+                            .help(Text(verbatim: "Read verified report\n\(row.period)\n\(row.origin)"))
+                            .accessibilityLabel(Text(verbatim: row.report.displayTitle))
+                            .accessibilityValue(Text(verbatim: "Verified report, \(row.period), \(row.origin), result \(row.recordID)"))
+                            .accessibilityHint("Read recorded report")
+                            AstraIconButton("Report details", icon: "circle-info", size: 14) {
+                                context.showInspector { close in
+                                    ArtifactsWidgetDetail(row: row, store: context.workspace.store, close: close)
+                                        .id(row.report)
+                                }
+                            }
+                            .accessibilityValue(Text(verbatim: row.report.displayTitle))
                         }
-                        .astraSelection(false)
-                        .help(Text(verbatim: "Read verified report\n\(row.period)\n\(row.origin)"))
-                        .accessibilityLabel(Text(verbatim: row.report.displayTitle))
-                        .accessibilityValue(Text(verbatim: "Verified report, \(row.period), \(row.origin), result \(row.recordID)"))
-                        .accessibilityHint("Read recorded report")
                         .disabled(context.stale)
                     }
                     ForEach(unavailable) { report in

@@ -69,9 +69,10 @@ extension AttributedString {
     /// snippets with a soft background and inherit the surrounding type size.
     /// Leave the parsed Markdown, links and other emphasis intact.
     var chatInlineText: AttributedString {
-        var display = self
+        let links = ChatFileLinks.display(self)
+        var display = links
         let inline = AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self
-        for (value, range) in runs[inline] {
+        for (value, range) in links.runs[inline] {
             guard let intent = value, intent.contains(.code) else { continue }
             let remaining = intent.subtracting(.code)
             display[range][inline] = remaining.isEmpty ? nil : remaining
@@ -133,6 +134,7 @@ struct ChatMarkdown: View, Equatable {
                 .font(.astra(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
                 .padding(.top, block.id == 0 ? 0 : size * 0.48)
                 .accessibilityAddTraits(.isHeader)
+                .id(MarkdownHeading(String(block.text.characters)))
         case .code:
             let code = String(block.text.characters).trimmingCharacters(in: .newlines)
             Text(verbatim: code)

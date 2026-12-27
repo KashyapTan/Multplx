@@ -287,6 +287,7 @@ struct NativeChatConversation: View {
                             ConversationMessageActions(controller: controller, agent: agent, message: message)
                         }
                     }
+                    .filePreviewLinks(for: agent.target)
                     if let workspace {
                         CompanionGitHubCards(workspace: workspace, agent: agent)
                         ChatInboxLink(workspace: workspace, target: agent.target)

@@ -645,24 +645,29 @@ private struct AttachmentChip: View {
     let attachment: ChatAttachment
     let onRemove: ((ChatAttachment) -> Void)?
     @State private var preview: CGImage?
-    @State private var showingPreview = false
+    @State private var unavailable = false
+    @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     var body: some View {
         HStack(spacing: 3) {
-            Group {
-                if attachment.isImage {
-                    Button { showingPreview = true } label: { contents }
-                        .buttonStyle(.plain)
-                        .astraSelection(false)
-                        .help("Preview \(attachment.name)")
-                        .accessibilityLabel("Preview \(attachment.name)")
-                        .astraPopover(isPresented: $showingPreview, arrowEdge: .bottom) {
-                            AttachmentPreview(attachment: attachment)
-                        }
+            Button {
+                // A saved handle is opaque. Explain it in place so the
+                // replay editor and its unsent text remain on screen.
+                if attachment.url == nil {
+                    unavailable = true
                 } else {
-                    contents.help(attachment.name)
+                    previews?.open(FilePreviewRequest(attachment: attachment))
                 }
+            } label: { contents }
+            .buttonStyle(.plain)
+            .astraSelection(false)
+            .disabled(attachment.url != nil && previews == nil)
+            .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
+                Text(FilePreviewFailure.attachment.localizedDescription)
+                    .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
             }
+            .help("Preview \(attachment.name)")
+            .accessibilityLabel("Preview \(attachment.name)")
             .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             if let onRemove {
@@ -695,53 +700,6 @@ private struct AttachmentChip: View {
         .padding(.horizontal, 10)
         .frame(height: 36)
         .contentShape(Rectangle())
-    }
-}
-
-private struct AttachmentPreview: View {
-    let attachment: ChatAttachment
-    @Environment(\.dismiss) private var dismiss
-    @State private var image: CGImage?
-    @State private var loading = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 9) {
-                AstraIcon("image", size: 18)
-                Text(attachment.name).font(.astra(size: 15, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle).help(attachment.name).textSelection(.enabled)
-                Spacer()
-                WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
-                    .accessibilityIdentifier("attachment-preview-close")
-            }
-            Group {
-                if let image {
-                    Image(image, scale: 1, label: Text(attachment.name))
-                        .resizable().scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .accessibilityIdentifier("attachment-image-preview")
-                } else if loading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    HStack {
-                        AstraIcon("circle-alert")
-                        Text("Preview unavailable")
-                    }.foregroundStyle(AstraStyle.muted)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 248)
-            .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 10))
-            Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.byteCount), countStyle: .file))
-                .font(.astra(size: 12)).foregroundStyle(AstraStyle.muted)
-        }
-        .font(.astra(.body))
-        .padding(16).frame(width: 440)
-        .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
-        .task(id: attachment.id) {
-            image = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 960) }.value
-            loading = false
-        }
     }
 }
 

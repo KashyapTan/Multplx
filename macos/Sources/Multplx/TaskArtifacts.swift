@@ -1,5 +1,4 @@
 import SwiftUI
-import ImageIO
 
 extension PortfolioSnapshot {
     func artifacts(in project: String?) -> [PortfolioArtifact] {
@@ -41,7 +40,7 @@ extension PortfolioArtifact {
         switch fileExtension {
         case "md", "markdown": ("file-text", "Markdown")
         case "log": ("square-terminal", "Log")
-        case "png", "jpg", "jpeg": ("image", "Image")
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "avif", "bmp": ("image", "Image")
         case "json", "jsonl", "xml", "yml", "yaml", "html", "htm": ("file-code", fileExtension.uppercased())
         default: ("file-text", kind.capitalized)
         }
@@ -135,122 +134,5 @@ struct ArtifactList: View {
         .font(.astra(.body))
         .padding(16).frame(width: 374, height: 356)
         .foregroundStyle(AstraStyle.text).background(AstraStyle.rail)
-    }
-}
-
-struct ArtifactReader: View {
-    let artifact: PortfolioArtifact
-    let store: PortfolioStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var preview: ArtifactPreview?
-    @State private var failure: String?
-    @State private var source = false
-    @State private var retry = 0
-    @State private var htmlFailed = false
-
-    private struct Request: Hashable {
-        let artifact: PortfolioArtifact
-        let retry: Int
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 9) {
-                AstraIcon(artifact.format.icon, size: 19)
-                Text(verbatim: artifact.displayTitle).font(.astra(size: 18, weight: .semibold)).lineLimit(1)
-                    .truncationMode(.middle).help(artifact.displayTitle)
-                if let path = artifact.copyPath { WorkspacePathButton(path: path, actionLabel: "Copy artifact path") }
-                Spacer()
-                if case .text(let text) = preview, (isHTML && !htmlFailed) || canRenderMarkdown(text) {
-                    Button { source.toggle() } label: {
-                        AstraLabel(source ? "Preview" : "View source", icon: source ? "inspect" : "file-code")
-                    }
-                    .buttonStyle(AstraButtonStyle())
-                    .accessibilityLabel(source ? "Preview" : "View source")
-                    .help(source ? "Show the rendered preview" : "Show the original text")
-                }
-                WorkspaceToolbarButton(symbol: "x", label: "Close preview") { dismiss() }
-            }
-            Divider()
-            Group {
-                switch preview {
-                case .text(let text) where isHTML && !source:
-                    ArtifactHTML(source: text) { htmlFailed = true; source = true }
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .accessibilityLabel("Static HTML preview")
-                case .text(let text):
-                    let markdown = !source && canRenderMarkdown(text)
-                    AstraScrollView {
-                        Group {
-                            if markdown {
-                                ChatMarkdown(source: text, size: 16)
-                                    .frame(maxWidth: 880, alignment: .leading)
-                                    .environment(\.openURL, OpenURLAction { url in
-                                        ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
-                                    })
-                            } else {
-                                Text(verbatim: text).font(previewFont)
-                                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: markdown ? .center : .leading)
-                            .padding(8)
-                    }
-                case .image(let image):
-                    Image(decorative: image, scale: 1).resizable().scaledToFit()
-                        .accessibilityLabel(artifact.displayTitle)
-                case nil:
-                    if let failure {
-                        VStack(spacing: 12) {
-                            AstraIcon("circle-alert", size: 28)
-                            Text(failure).textSelection(.enabled)
-                            Button("Refresh workspace") { retry += 1 }.buttonStyle(AstraButtonStyle())
-                        }
-                    } else { WorkspaceLoading("Loading preview…") }
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            HStack {
-                if case .text = preview, isHTML && (!source || htmlFailed) {
-                    if htmlFailed {
-                        AstraLabel("Preview unavailable. Showing HTML source.", icon: "circle-alert")
-                    } else {
-                        Text("Static preview").font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
-                        AstraInfoButton("About HTML previews", detail: "Scripts and external resources are disabled.")
-                    }
-                }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(AstraButtonStyle(primary: true))
-            }
-        }
-        .font(.astra(.body))
-        .padding(22).readerFrame()
-        .astraModalClose()
-        .foregroundStyle(AstraStyle.text).background(AstraStyle.base)
-        .task(id: Request(artifact: artifact, retry: retry)) {
-            preview = nil
-            failure = nil
-            source = false
-            htmlFailed = false
-            if retry > 0 { await store.refresh() }
-            do {
-                let loaded = try await store.artifactPreview(artifact)
-                if !Task.isCancelled { preview = loaded }
-            } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
-        }
-    }
-
-    private var previewFont: Font {
-        // Raw markup, logs and source files depend on column alignment.
-        if ["", "txt", "text"].contains(artifact.fileExtension) { return .astra(size: 14) }
-        return .system(size: 14, design: .monospaced)
-    }
-
-    private var isHTML: Bool { ["html", "htm"].contains(artifact.fileExtension) }
-
-    private func canRenderMarkdown(_ text: String) -> Bool {
-        ["md", "markdown"].contains(artifact.fileExtension) && text.utf8.count <= 128 * 1024
     }
 }
