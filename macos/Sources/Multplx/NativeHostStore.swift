@@ -8,6 +8,7 @@ import HostBridge
 @Observable final class NativeHostStore {
     let home: URL
     let toolDiscovery = LibraryDiscovery()
+    let pullRequestPages = SessionPullRequestPages()
     let graphVisibility = AgentGraphVisibility()
     let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
@@ -427,6 +428,7 @@ import HostBridge
         lastCheck = .now
         retry?.cancel()
         retry = nil
+        pullRequestPages.reconcile(current, host: self)
         if publish { for observer in observers { observer(current) } }
         if changed { signalEventFeeds() }
         if let target = ExtensionSettings.current(self), target.ownerID != bindingsOwner {
@@ -528,6 +530,7 @@ import HostBridge
         case "read_evidence", "read_work": "artifact"
         case "read_changes": "changes"
         case "read_performance": "performance"
+        case "read_session_pull_requests": "settings"
         case "read_dependencies": "dependencies"
         case "read_decisions": "decisions"
         case "read_workspace_sessions": "settings"

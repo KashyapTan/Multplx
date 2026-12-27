@@ -86,6 +86,9 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     var nativeRevision: UInt64?
     var usageRevision: UInt64?
     var promptSuggestionsEnabled: Bool?
+    @NativeList var sessionPullRequests: [SessionPullRequest] = []
+    var sessionPullRequestCount: Int?
+    var sessionPullRequestRevision: String?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -100,12 +103,15 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
         case usageRevision = "usage_revision"
         case promptSuggestionsEnabled = "prompt_suggestions_enabled"
+        case sessionPullRequests = "session_pull_requests"
+        case sessionPullRequestCount = "session_pull_request_count"
+        case sessionPullRequestRevision = "session_pull_request_revision"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
 
     func validate() throws {
-        guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory,
+        guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory, validSessionPullRequests,
               Set(agents.map(\.target.conversationID)).count == agents.count,
               Set(modelRequests.map(\.id)).count == modelRequests.count,
               modelRequests.allSatisfy(\.isWellFormed),
