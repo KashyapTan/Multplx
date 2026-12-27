@@ -10,6 +10,16 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, thread};
 
+mod image_data;
+mod markdown_images;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssistantText {
+    Delta,
+    Final,
+    Answer,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -59,6 +69,11 @@ pub(super) struct Dispatch {
     // Codex can abandon a delta stream when it consumes new guidance.
     #[serde(skip)]
     pub(super) partials: BTreeSet<String>,
+    // Only fresh assistant output can offer files. Never replay links on load.
+    #[serde(skip)]
+    pub(super) markdown: markdown_images::Pending,
+    #[serde(skip)]
+    pub(super) image_streams: image_data::Streams,
 }
 
 pub(super) struct Run {
@@ -136,6 +151,9 @@ impl Chat {
     }
 
     fn record_tool(&mut self, item: String, active: bool, text: String, status: &'static str) {
+        if active && let Some(run) = &mut self.execution {
+            run.markdown.clear();
+        }
         // ACP may publish several in-progress updates. Keep one
         // matching row and its original timestamp until settlement.
         if let Some(row) = self
@@ -201,10 +219,11 @@ impl Chat {
         {
             run.answered.append(&mut run.accepted);
         }
-        self.append(item, text, true);
+        self.append(item, text, AssistantText::Answer);
     }
 
-    fn append(&mut self, item: &str, text: String, replace: bool) {
+    fn append(&mut self, item: &str, text: String, part: AssistantText) {
+        let replace = part != AssistantText::Delta;
         let id = format!("{}:{item}", self.agent.target.execution_id);
         if self.agent.provider == "codex"
             && let Some(run) = &mut self.execution
@@ -216,15 +235,19 @@ impl Chat {
             }
         }
         let current = &mut self.agent.messages;
-        if let Some(existing) = current
+        let (row, start) = if let Some((row, existing)) = current
             .iter_mut()
+            .enumerate()
             .rev()
-            .find(|m| m.role == "assistant" && m.id == id)
+            .find(|(_, m)| m.role == "assistant" && m.id == id)
         {
             if replace {
                 existing.text = text;
+                (row, 0)
             } else {
+                let start = existing.text.len();
                 existing.text.push_str(&text);
+                (row, start)
             }
         } else {
             current.push(Message {
@@ -237,6 +260,22 @@ impl Chat {
                 role: "assistant".into(),
                 attachments: vec![],
             });
+            (current.len() - 1, 0)
+        };
+        if let Some(run) = &mut self.execution {
+            let start = run
+                .image_streams
+                .bound(row, &mut current[row].text, start, replace);
+            // Final includes commentary on phased streams. ACP sends chunks
+            // only, so its end_turn settles the accumulated assistant text.
+            let answer = match part {
+                AssistantText::Answer => true,
+                AssistantText::Final => self.agent.provider != "codex",
+                AssistantText::Delta => self.agent.provider == "cursor",
+            };
+            if answer {
+                run.markdown.note(row, start);
+            }
         }
     }
 }
@@ -1231,9 +1270,20 @@ impl Host {
                     {
                         return Ok(());
                     }
+                    if status == crate::providers::SteerStatus::Accepted {
+                        state.chat(&target)?.record()?.markdown.clear();
+                    }
                 }
-                Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
-                Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
+                Event::Delta { item, text } => {
+                    state
+                        .chat(&target)?
+                        .append(&item, text, AssistantText::Delta)
+                }
+                Event::Final { item, text } => {
+                    state
+                        .chat(&target)?
+                        .append(&item, text, AssistantText::Final)
+                }
                 Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
                 Event::Images { item, images } => {
                     let selected = images
@@ -1426,6 +1476,19 @@ impl Host {
                         End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
+                    let chat = &state.chats[cid];
+                    if outcome == Outcome::Completed
+                        && let Some(run) = &chat.execution
+                    {
+                        let paths = run
+                            .markdown
+                            .paths(&chat.agent.messages, &target.execution_id);
+                        if !paths.is_empty() {
+                            // As with mx_images, only the host can authorize a file.
+                            // Missing previews must not fail the answer or alter its links.
+                            let _ = self.show_output_files(&mut state, &target, &paths);
+                        }
+                    }
                     let chat = state.chat(&target)?;
                     if status == End::PermissionDenied {
                         chat.observe(TurnEvent::PermissionDenied)?;
@@ -1800,7 +1863,7 @@ fn accepted_guidance_preserves_the_turn_but_never_completes_abandoned_codex_delt
     let (mut state, target, process) = terminal_fixture(Outcome::Completed);
     let chat = state.chat(&target).unwrap();
     chat.agent.provider = "codex".into();
-    chat.append("abandoned", "old partial".into(), false);
+    chat.append("abandoned", "old partial".into(), AssistantText::Delta);
     for id in ["guide", "dropped", "unwritten"] {
         let msg = queue::Message {
             id: id.into(),
@@ -1816,8 +1879,8 @@ fn accepted_guidance_preserves_the_turn_but_never_completes_abandoned_codex_delt
     assert!(chat.steer_status("guide", Accepted));
     assert!(!chat.steer_status("guide", Rejected));
     assert!(chat.steer_status("dropped", Submitted));
-    chat.append("final", "new".into(), false);
-    chat.append("final", "new answer".into(), true);
+    chat.append("final", "new".into(), AssistantText::Delta);
+    chat.append("final", "new answer".into(), AssistantText::Final);
     chat.close_steers();
     state
         .finish(
@@ -1953,11 +2016,11 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
             actual_model: model.map(str::to_owned),
             ..Default::default()
         });
-        chat.append("item", "draft".into(), false);
+        chat.append("item", "draft".into(), AssistantText::Delta);
         let created = chat.agent.messages.last().unwrap().timestamp_ms;
         assert!(created.is_some_and(|ms| ms > 0 && ms <= now()));
-        chat.append("item", " more".into(), false);
-        chat.append("item", "final".into(), true);
+        chat.append("item", " more".into(), AssistantText::Delta);
+        chat.append("item", "final".into(), AssistantText::Final);
         assert_eq!(chat.agent.messages.last().unwrap().timestamp_ms, created);
     }
     let saved: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
@@ -1971,6 +2034,131 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
         [None, Some("first"), Some("second"), None]
     );
     assert!(rows[1..].iter().all(|m| m.text == "final"));
+}
+
+#[cfg(test)]
+#[test]
+fn markdown_delivery_only_considers_the_current_answer() {
+    let mut state = State::initial(&Lease {
+        root_id: "root".into(),
+        owner_id: "writer".into(),
+        epoch: 1,
+    });
+    let chat = state.chats.get_mut(MAIN).unwrap();
+    let paths = |chat: &Chat| {
+        chat.execution
+            .as_ref()
+            .unwrap()
+            .markdown
+            .paths(&chat.agent.messages, &chat.agent.target.execution_id)
+    };
+    chat.execution = Some(Dispatch::default());
+    chat.agent.provider = "codex".into();
+    chat.agent.target.execution_id = "run-1".into();
+    chat.append(
+        "progress",
+        "![sample](step.png)".into(),
+        AssistantText::Final,
+    );
+    chat.append(
+        "draft",
+        "![pending](draft.png)".into(),
+        AssistantText::Delta,
+    );
+    assert!(paths(chat).is_empty());
+    chat.final_answer("reply", "![result](answer.png)".into());
+    assert_eq!(paths(chat), [PathBuf::from("answer.png")]);
+    let restored: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
+    assert!(paths(&restored).is_empty());
+    chat.agent.target.execution_id = "run-10".into();
+    assert!(paths(chat).is_empty());
+
+    chat.execution = Some(Dispatch::default());
+    chat.agent.provider = "claude".into();
+    chat.append("block", "![draft](draft.png)".into(), AssistantText::Delta);
+    assert!(paths(chat).is_empty());
+    chat.append("block", "![final](new.png)".into(), AssistantText::Final);
+    chat.append("second", "![other](other.png)".into(), AssistantText::Final);
+    assert_eq!(paths(chat), ["new.png", "other.png"].map(PathBuf::from));
+    chat.agent.messages.last_mut().unwrap().role = "user".into();
+    assert_eq!(paths(chat), [PathBuf::from("new.png")]);
+    chat.append(
+        "block",
+        "x".repeat(256 * 1024) + "![big](too-big.png)",
+        AssistantText::Final,
+    );
+    assert!(paths(chat).is_empty());
+
+    chat.execution = Some(Dispatch::default());
+    chat.agent.target.execution_id = "run-2".into();
+    chat.agent.provider = "cursor".into();
+    chat.append(
+        "stream",
+        "![progress](internal.jpg)\n".into(),
+        AssistantText::Delta,
+    );
+    chat.record_tool("tool".into(), true, "![tool](tool.png)".into(), "sent");
+    chat.record_tool(
+        "tool".into(),
+        false,
+        "![tool](tool.png)".into(),
+        "completed",
+    );
+    chat.append("stream", "![output](".into(), AssistantText::Delta);
+    chat.append("stream", "final.gif)".into(), AssistantText::Delta);
+    assert_eq!(paths(chat), [PathBuf::from("final.gif")]);
+    assert_eq!(
+        chat.agent
+            .messages
+            .iter()
+            .find(|m| m.id == "run-2:stream")
+            .unwrap()
+            .text,
+        "![progress](internal.jpg)\n![output](final.gif)"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn large_image_data_stays_out_of_saved_assistant_text() {
+    let mut state = State::initial(&Lease {
+        root_id: "root".into(),
+        owner_id: "writer".into(),
+        epoch: 1,
+    });
+    let chat = state.chats.get_mut(MAIN).unwrap();
+    chat.execution = Some(Dispatch::default());
+    chat.agent.provider = "cursor".into();
+    chat.append(
+        "stream",
+        "![example](data:image/".into(),
+        AssistantText::Delta,
+    );
+    chat.append(
+        "stream",
+        "png;base64,".to_owned() + &"a".repeat(80_000),
+        AssistantText::Delta,
+    );
+    chat.append(
+        "stream",
+        "b".repeat(20_000) + ")\n![kept](ok.png)",
+        AssistantText::Delta,
+    );
+    let saved = serde_json::to_vec(chat).unwrap();
+    assert!(saved.len() < 20_000);
+    let restored: Chat = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        restored.agent.messages.last().unwrap().text,
+        "![example]([Large embedded image omitted])\n![kept](ok.png)"
+    );
+    assert_eq!(
+        chat.execution
+            .as_ref()
+            .unwrap()
+            .markdown
+            .paths(&chat.agent.messages, &chat.agent.target.execution_id,),
+        [PathBuf::from("ok.png")]
+    );
 }
 
 #[cfg(test)]
@@ -2061,7 +2249,7 @@ fn only_nonempty_final_answers_cover_earlier_turn_deliveries() {
         .unwrap()
         .accepted
         .insert("first".into(), target.clone());
-    chat.append("progress", "Commentary".into(), true);
+    chat.append("progress", "Commentary".into(), AssistantText::Final);
     chat.final_answer("empty", "  ".into());
     assert!(chat.record().unwrap().answered.is_empty());
     chat.final_answer("reply", "Answer".into());
