@@ -2,6 +2,33 @@
 //! alone is insufficient: cancellation can produce a success envelope.
 use super::*;
 
+// The CLI can emit several blocks for one charged message. Track the
+// verified message.id, not a block UUID, tool ID or user command UUID.
+#[derive(Default)]
+pub(super) struct UsageMessages {
+    ids: std::collections::BTreeSet<String>,
+    overflow: bool,
+}
+
+impl UsageMessages {
+    fn record(&mut self, frame: &Value, id: &str) {
+        if self.overflow || frame["isReplay"] == true || frame["isSynthetic"] == true {
+            return;
+        }
+        if self.ids.len() == 4096 && !self.ids.contains(id) {
+            // A partial list cannot represent the scope of the full result.
+            self.overflow = true;
+            self.ids.clear();
+            return;
+        }
+        self.ids.insert(id.to_owned());
+    }
+
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(self).ids.into_iter().collect()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Blocks {
     message: String,
@@ -154,8 +181,13 @@ impl Adapter {
                     text: String::new(),
                 }));
             }
+            let id = token(&m["id"])?;
+            if self.result.is_none() && (v["api_message_id"].is_null() || v["api_message_id"] == id)
+            {
+                self.usage_messages.record(v, id);
+            }
             self.stream = Blocks {
-                message: token(&m["id"])?.into(),
+                message: id.into(),
                 ..Blocks::default()
             };
             return Ok(out);
@@ -227,6 +259,9 @@ impl Adapter {
                 _ => return Err(Error::Policy),
             }
         }
+        if self.result.is_none() {
+            self.usage_messages.record(v, id);
+        }
         Ok(out)
     }
 
@@ -254,9 +289,29 @@ impl Adapter {
         self.result = Some(status);
         self.commands.await_settlement();
         let first = !self.usage_reported && self.config.resume.is_none();
-        let mut out = vec![event(UsageDetail::claude(v, &self.model, first)?)];
+        let mut usage = UsageDetail::claude(v, &self.model, first)?;
+        if let Event::Usage { detail, .. } = &mut usage {
+            detail.message_ids = self.usage_messages.take();
+        }
+        let mut out = vec![event(usage)];
         self.usage_reported = true;
         out.extend(self.finish()?);
         Ok(out)
     }
+}
+
+#[test]
+fn usage_detail_overflow_cannot_produce_a_partial_claim_or_leak_into_the_next_result() {
+    let mut ids = UsageMessages::default();
+    for i in 0..4096 {
+        ids.record(&Value::Null, &i.to_string());
+    }
+    ids.record(&Value::Null, "0");
+    assert_eq!(ids.ids.len(), 4096);
+    ids.record(&Value::Null, "over-limit");
+    ids.record(&Value::Null, "extra");
+    assert!(ids.take().is_empty());
+    ids.record(&json!({"isSynthetic":true}), "synthetic");
+    ids.record(&Value::Null, "new");
+    assert_eq!(ids.take(), ["new"]);
 }

@@ -1,4 +1,4 @@
-//! Only UTC day totals by provider enter durable history. Prices are computed
+//! Durable day totals retain bounded, one-way request matching keys. Prices are computed
 //! on the actual execution model before aggregation. The report contains no
 //! account, conversation, project, provider thread or model identifiers.
 use crate::{
@@ -13,6 +13,8 @@ use time::OffsetDateTime;
 
 const MAX_TOTAL: u64 = i64::MAX as u64 / 10_000;
 const NANOS: f64 = 1_000_000_000.;
+mod receipts;
+use receipts::Index;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::host) struct History(BTreeMap<i64, BTreeMap<String, Daily>>);
@@ -25,6 +27,8 @@ struct Daily {
     output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     breakdown: Option<Breakdown>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<Index>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -110,19 +114,27 @@ impl State {
             detail.cache_write = cache.map(|(_, w)| w);
             chat.usage_cache = current;
         }
+        let session = chat.agent.target.session_id.clone();
+        let current = [input, output];
         chat.agent.usage = Some(usage);
         let Some((input, output)) = delta else {
             return Ok(());
         };
         let model = dispatch.actual_model.clone();
-        if self.usage_history.add(
-            provider,
-            super::now() as i64,
-            model.as_deref(),
-            input,
-            output,
-            detail,
-        ) {
+        let at = super::now() as i64;
+        let messages = std::mem::take(&mut detail.message_ids);
+        if self
+            .usage_history
+            .add(provider, at, model.as_deref(), input, output, detail)
+        {
+            self.usage_history.bind(
+                provider,
+                at.div_euclid(86_400_000),
+                session.as_deref(),
+                &messages,
+                current,
+                [input, output],
+            );
             self.usage_revision = Some(self.usage_revision.unwrap_or_default().saturating_add(1));
         }
         Ok(())
@@ -191,6 +203,9 @@ impl History {
             .or_default()
             .entry(provider.into())
             .or_default();
+        if prior_total != 0 && row.index.is_none() && matches!(provider, "codex" | "claude") {
+            row.index.get_or_insert_with(Index::default).incomplete = true;
+        }
         row.input_tokens += input;
         row.output_tokens += output;
         let d = row.breakdown.get_or_insert_with(|| Breakdown {
@@ -227,7 +242,7 @@ impl History {
                 .contains(&nanos)
                 .then_some(nanos as u64)
         };
-        let amount = if let Some(n) = detail.reported_usd_nanos.filter(|n| *n > 0) {
+        let amount = if let Some(n) = detail.reported_usd_nanos {
             Some((&mut d.reported, n))
         } else if !detail.mixed_model {
             estimated().map(|n| (&mut d.estimated, n))
@@ -247,7 +262,11 @@ impl History {
     pub(in crate::host) fn include_in(&self, report: &mut Report) {
         for (day, rows) in &self.0 {
             for (id, usage) in rows {
-                report.include_activity(id, *day, usage.activity());
+                if usage.index.as_ref().is_none_or(|index| index.incomplete) {
+                    report.include_unindexed_activity(id, *day, usage.activity());
+                } else {
+                    report.include_activity(id, *day, usage.activity());
+                }
             }
         }
     }

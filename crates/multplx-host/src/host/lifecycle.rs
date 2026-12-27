@@ -99,10 +99,12 @@ impl Host {
                 .runs
                 .values()
                 .any(|r| r.target.conversation_id == target.conversation_id)
-            || self
-                .readers
-                .values()
-                .any(|r| r.conversation_id == target.conversation_id)
+            // Device history holds no conversation resources. Keep it registered
+            // for admission, draining and late-result checks across session changes.
+            || self.readers.iter().any(|(id, reader)| {
+                reader.conversation_id == target.conversation_id
+                    && self.read_classes.get(id) != Some(&inspection::ReadClass::Device)
+            })
             || chat.has_pending_effects()
             || matches!(state.tree.state(target)?, "retired" | "blocked")
             || (purpose != Purpose::Retire && state.tree.state(target)? == "cancelled")

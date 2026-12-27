@@ -564,4 +564,12 @@ macro_rules! private_debug {
         }
     )+};
 }
-private_debug!(Config, Input, Output, Event, ApprovedServer, McpStatus);
+private_debug!(
+    Config,
+    Input,
+    Output,
+    Event,
+    UsageDetail,
+    ApprovedServer,
+    McpStatus
+);

@@ -315,3 +315,52 @@ fn late_decline_settles_without_an_extra_result() {
         ]
     );
 }
+
+#[test]
+fn usage_detail_matches_only_the_current_result_and_retains_reported_zero() {
+    let (mut a, turn) = running();
+    let next = submit(&mut a, &turn, "follow-up");
+    let stream = |id: &str| {
+        json!({"type":"stream_event","api_message_id":id,
+        "event":{"type":"message_start","message":{"id":id,"model":MODEL}}})
+    };
+    let assistant = |id: &str| {
+        json!({"type":"assistant","message":{"id":id,"model":MODEL,
+        "content":[{"type":"text","text":"ok"}]}})
+    };
+    let batch = |a: &mut Adapter, id: &str| {
+        let mut done = result(id, "completed");
+        done["model_usage_since_last_result"] = json!({(MODEL):{
+            "inputTokens":20,"outputTokens":3,"cacheReadInputTokens":0,
+            "cacheCreationInputTokens":0,"costUSD":0}});
+        let out = frame(a, done).unwrap();
+        let [Output::Event(Event::Usage { detail, .. })] = out.as_slice() else {
+            panic!()
+        };
+        assert_eq!(detail.reported_usd_nanos, Some(0));
+        assert!(!format!("{detail:?}").contains("msg_"));
+        detail.message_ids.clone()
+    };
+
+    frame(&mut a, stream("msg_first")).unwrap();
+    frame(&mut a, assistant("msg_first")).unwrap();
+    frame(&mut a, assistant("msg_first")).unwrap();
+    frame(&mut a, stream("msg_stream")).unwrap();
+    let mut replay = assistant("msg_old");
+    replay["isReplay"] = json!(true);
+    frame(&mut a, replay).unwrap();
+    assert_eq!(batch(&mut a, &turn), ["msg_first", "msg_stream"]);
+
+    frame(&mut a, lifecycle(&turn, "completed")).unwrap();
+    frame(&mut a, json!({"type":"user","isReplay":true,"uuid":next})).unwrap();
+    frame(&mut a, lifecycle(&next, "started")).unwrap();
+    let mut init = system_init();
+    init["user_message_uuids"] = json!([next]);
+    frame(&mut a, init).unwrap();
+    frame(&mut a, assistant("msg_second")).unwrap();
+    assert_eq!(batch(&mut a, &next), ["msg_second"]);
+    assert_eq!(
+        frame(&mut a, lifecycle(&next, "completed")).unwrap(),
+        [ended(&turn, End::Completed)]
+    );
+}

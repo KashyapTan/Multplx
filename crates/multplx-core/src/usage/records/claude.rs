@@ -1,4 +1,5 @@
 use super::{Event, OffsetDateTime, Scan, Tokens, Value, count, measured_zero, short};
+use crate::usage::Binding;
 
 // Different streamed blocks can supply different high-water marks, including
 // the cache TTL split. Keep only pricing metadata alongside the merged event.
@@ -31,8 +32,9 @@ impl Scan {
             return None;
         }
         let key = format!("assistant:{message:?}:{request:?}");
-        let workspace = self.workspace(short(&row["sessionId"]));
-        self.assistant(at, &key, workspace, &msg["model"], usage)?;
+        let session = short(&row["sessionId"]);
+        let source = (self.workspace(session), self.binding(session, message));
+        self.assistant(at, &key, source, &msg["model"], usage)?;
         // Only advisor messages add usage beyond the executor's top-level
         // counts. Keep their own model and ordinal across stream updates.
         if let Some(iterations) = usage["iterations"].as_array() {
@@ -44,7 +46,7 @@ impl Scan {
                     self.assistant(
                         at,
                         &format!("{key}:advisor:{i}"),
-                        workspace,
+                        source,
                         &item["model"],
                         item,
                     )?;
@@ -58,7 +60,7 @@ impl Scan {
         &mut self,
         at: OffsetDateTime,
         key: &str,
-        workspace: Option<bool>,
+        (workspace, binding): (Option<bool>, Binding),
         model: &Value,
         usage: &Value,
     ) -> Option<()> {
@@ -88,6 +90,7 @@ impl Scan {
         let event = self.events.entry(key.to_owned()).or_insert(Event {
             at,
             workspace,
+            binding,
             has_tokens: false,
             tokens: Tokens::default(),
             estimated: None,
@@ -98,6 +101,7 @@ impl Scan {
         // A native session match in any copy avoids counting the same request
         // again via the workspace counters.
         event.workspace = event.workspace.max(workspace);
+        event.binding = event.binding.max(binding);
         let t = &mut event.tokens;
         t.input = t.input.max(input);
         t.output = t.output.max(output);

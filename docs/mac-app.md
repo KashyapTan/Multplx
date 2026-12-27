@@ -997,11 +997,16 @@ With the title focused, use the arrow keys to move, **Shift** and arrows to resi
 - **Usage** shows activity across chats for each connected provider.
   Choose **Today**, **7 days** or **30 days**, including the current UTC day.
   **Device usage** includes supported local CLI history by default and can span multiple accounts on this Mac.
+  History can be **Partial** when older CLI records cannot be matched reliably to workspace activity.
+  Missing counts do not mean zero.
   Device and account totals can overlap, so avoid adding them together.
   Expand a provider to check input, output, pricing and limits.
   Input includes cached tokens.
   API cost estimates exclude unpriced activity and can differ from actual charges.
-  [Account limits](#costs-and-limits) follow their own reset schedules.
+  While Multplx is active, the open widget automatically refreshes stale usage for eligible accounts.
+  These checks run separately from local history scans.
+  If a check fails, expand the provider and refresh its [account limits](#costs-and-limits).
+  Each limit follows its own reset schedule.
 - **Questions** lets you select questions and send the same answer to each.
   Check every recipient first.
   Use **Inbox → Approvals** for tool requests.

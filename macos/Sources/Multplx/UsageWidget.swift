@@ -64,6 +64,7 @@ import SwiftUI
         let target: NativeTarget
         let revision: UInt64?
         let reload: Int
+        var receipts: UsageWidgetHistory.Receipts = [:]
     }
 
     private var cache: UsageWidgetCache { context.workspace.usageCache.widget }
@@ -82,6 +83,7 @@ import SwiftUI
         let caption = scopes.count == 1 ? scopes.first ?? "" : ""
         let expiry = rows.compactMap(\.expiry).min()
         let request = Read(target: scope.target, revision: snapshot.usageRevision, reload: reload)
+        let device = Read(target: scope.target, revision: nil, reload: reload, receipts: history?.pending ?? [:])
         Group {
             if context.collapsed {
                 folded(rows)
@@ -113,8 +115,8 @@ import SwiftUI
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
-        // Token notifications are independent of chat selection. Never read
-        // the full CLI history for a stream update or a period change.
+        // Ordinary stream updates use the lightweight host summary.
+        // Only new receipts for pending CLI records need an earlier scan.
         .task(id: active ? request : nil) {
             guard active else { return }
             do {
@@ -128,19 +130,19 @@ import SwiftUI
                 if !Task.isCancelled { failed = true }
             }
         }
-        .task(id: active ? Read(target: scope.target, revision: nil, reload: reload) : nil) {
+        .task(id: active ? device : nil) {
             guard active else { return }
             do {
                 var retry = reload > 0 && scanFailed
                 while !Task.isCancelled {
-                    let scan = try await cache.historical(scope, host: host, retry: retry)
+                    let scan = try await cache.historical(scope, host: host, retry: retry, receipts: device.receipts)
                     retry = false
                     let result = scan.report
                     history = try UsageWidgetHistory(report: recent ?? result, day: scope.utcDay,
                                                      backfill: recent == nil ? nil : result)
                     earlier = result
                     scanFailed = false
-                    try await Task.sleep(until: scan.deadline, clock: .continuous)
+                    try await Task.sleep(until: scan.nextRead(for: device.receipts), clock: .continuous)
                 }
             } catch {
                 if !Task.isCancelled { scanFailed = true }
@@ -197,7 +199,8 @@ import SwiftUI
                     .font(.astra(size: wide ? 12 : 11, weight: .medium))
                     .foregroundStyle(AstraStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: context.size.width < 164 ? .infinity : max(72, context.size.width - 148), alignment: .leading)
+                    .frame(maxWidth: context.size.width < 164 ? .infinity : max(76, context.size.width - 140), alignment: .leading)
+                    .layoutPriority(1)
             }
             HStack(spacing: 2) {
                 ForEach(UsageWidgetPeriod.allCases) { option in

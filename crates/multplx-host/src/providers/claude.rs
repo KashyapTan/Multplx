@@ -64,6 +64,7 @@ pub struct Adapter {
     native: native::Native,
     usage_available: bool,
     usage_reported: bool,
+    usage_messages: stream::UsageMessages,
 }
 
 fn token(v: &Value) -> Result<&str, Error> {

@@ -13,24 +13,26 @@ import SwiftUI
     private var roomy: Bool { width >= 330 }
     private var large: Bool { expanded && width >= 420 }
     private var gap: CGFloat { dense ? 1 : roomy ? 7 : 2 }
+    private var bodyFont: Font { .astra(size: large ? 14 : roomy ? 13 : 11) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: gap) {
             Button { open.toggle() } label: {
                 VStack(alignment: .leading, spacing: gap) {
-                    header
                     if let activity = row.activity, let input = activity.input, let output = activity.output {
+                        if dense { compactHeader(activity) } else { header }
                         metrics(input: input, output: output, price: activity.price)
-                    } else if row.accountLabel == nil {
-                        Text(loading ? "Reading usage…" : "No token data")
-                            .foregroundStyle(AstraStyle.muted)
+                    } else {
+                        header
+                        if row.accountLabel == nil {
+                            Text(loading ? "Reading usage…" : "No token data")
+                                .foregroundStyle(AstraStyle.muted)
+                        }
                     }
                     if !dense || row.activity?.input == nil, let account = row.accountLabel {
                         Text(verbatim: account).monospacedDigit().foregroundStyle(AstraStyle.muted)
                     }
-                    if let limit = row.limit {
-                        if !dense || width < 155 || row.activity?.input == nil { limitLine(limit) }
-                    }
+                    if !dense || row.activity?.input == nil, let limit = row.limit { limitLine(limit) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -43,7 +45,7 @@ import SwiftUI
             .help(row.summary)
             if open { detail }
         }
-        .font(.astra(size: large ? 14 : roomy ? 13 : 11))
+        .font(bodyFont)
     }
 
     private var header: some View {
@@ -61,12 +63,12 @@ import SwiftUI
     }
 
     private var title: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: dense ? 4 : 5) {
             ProviderMark(provider: row.id, size: roomy ? 17 : 13)
             Text(row.id.displayName).font(.astra(size: large ? 17 : roomy ? 15 : 12, weight: .semibold))
                 .lineLimit(1).minimumScaleFactor(0.82)
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var chevron: some View {
@@ -81,28 +83,64 @@ import SwiftUI
             if row.activity?.partial == true {
                 Text("Partial").foregroundStyle(AstraStyle.muted)
             }
-            if dense, width >= 155, let price = row.activity?.price {
-                Text(verbatim: price).monospacedDigit()
+        }
+    }
+
+    // Reserve two lines for history and price. A quota is supplementary and
+    // always remains available in the disclosure and the spoken summary.
+    private func compactHeader(_ activity: UsageWidgetActivity) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if let limit = row.limit {
+                headline(activity, limit: compactLimit(limit))
+                if row.quota.status != .observed(false) {
+                    if let percent = row.quota.details?.percent {
+                        headline(activity, limit: "\(percent)% left")
+                    } else if let used = row.quota.windows.compactMap(\.used).first {
+                        headline(activity, limit: "\(used)% used")
+                    }
+                }
+            }
+            headline(activity, limit: nil)
+            VStack(alignment: .leading, spacing: gap) {
+                HStack(spacing: 3) { title; chevron }
+                if activity.partial { Text("Partial").foregroundStyle(AstraStyle.muted) }
+                if let price = activity.price { Text(verbatim: price).monospacedDigit() }
             }
         }
     }
 
-    @ViewBuilder private func metrics(input: Int, output: Int, price: String?) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: dense ? 6 : roomy ? 18 : 10) {
-                measure(input, label: roomy ? "input" : "in")
-                measure(output, label: roomy ? "output" : "out")
-                Spacer(minLength: 0)
-                if dense, width >= 155, let limit = row.limit {
-                    Text(verbatim: compactLimit(limit)).foregroundStyle(AstraStyle.muted).fixedSize()
-                } else if !dense || width < 155, let price { Text(verbatim: price).fixedSize() }
+    private func headline(_ activity: UsageWidgetActivity, limit: String?) -> some View {
+        HStack(spacing: width < 180 ? 3 : 5) {
+            title
+            if activity.partial { Text("Partial").font(.astra(.caption)).foregroundStyle(AstraStyle.muted).fixedSize() }
+            if let limit { Text(verbatim: limit).font(.astra(.caption)).foregroundStyle(AstraStyle.muted).fixedSize() }
+            if let price = activity.price { Text(verbatim: price).monospacedDigit().fixedSize() }
+            chevron
+        }
+    }
+
+    private func metrics(input: Int, output: Int, price: String?) -> some View {
+        let source = row.activity?.device == true && row.importedAt == nil ? "Device" : row.scope
+        let trailing = dense ? (showScope ? source : nil) : price
+        let subtitle = trailing.map {
+            Text(verbatim: $0)
+                .font(dense && width < 180 ? .astra(.caption) : bodyFont)
+                .foregroundStyle(dense ? AstraStyle.muted : AstraStyle.text)
+        }
+        let pair = HStack(spacing: dense ? 6 : roomy ? 18 : 10) {
+            measure(input, label: roomy ? "input" : "in")
+            measure(output, label: roomy ? "output" : "out")
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                pair.frame(maxWidth: .infinity, alignment: .leading)
+                subtitle
             }
+            VStack(alignment: .leading, spacing: gap) { pair; subtitle }
             VStack(alignment: .leading, spacing: gap) {
                 measure(input, label: "in")
                 measure(output, label: "out")
-                if dense, width >= 155, let limit = row.limit {
-                    Text(verbatim: limit).foregroundStyle(AstraStyle.muted)
-                } else if !dense || width < 155, let price { Text(verbatim: price) }
+                subtitle
             }
         }
         .monospacedDigit()
@@ -147,6 +185,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 6) {
             if let data = row.activity {
                 if let input = data.input, let output = data.output {
+                    if dense && showScope { Text(row.scope) }
                     Text("\(input.formatted()) input · \(output.formatted()) output")
                     let cached = data.amounts.cacheRead + data.amounts.cacheWrite
                     if cached > 0 { Text("Includes \(cached.formatted()) cached input tokens.") }

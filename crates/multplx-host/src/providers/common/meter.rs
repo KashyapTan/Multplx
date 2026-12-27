@@ -4,7 +4,7 @@ use super::{Error, Event, Value};
 
 /// Optional components of the same counters as Event::Usage. Input already
 /// includes both reads and writes. Codex reports cumulative thread counters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct UsageDetail {
     pub cached_input: Option<u64>,
     pub cache_write: Option<u64>,
@@ -13,6 +13,8 @@ pub struct UsageDetail {
     pub reported_usd_nanos: Option<u64>,
     /// A single negotiated model cannot price the result's aggregate.
     pub mixed_model: bool,
+    /// Ephemeral Claude correlation only. Never serialize, log or store these IDs.
+    pub message_ids: Vec<String>,
 }
 
 fn usd(value: &Value) -> Option<u64> {
@@ -94,6 +96,7 @@ impl UsageDetail {
                 cache_write_1h: long,
                 reported_usd_nanos: first.then(|| usd(&result["total_cost_usd"])).flatten(),
                 mixed_model,
+                message_ids: Vec::new(),
             },
         })
     }
@@ -130,6 +133,7 @@ impl UsageDetail {
                 cache_write_1h: long,
                 reported_usd_nanos: cost,
                 mixed_model: rows.keys().any(|id| id != model),
+                message_ids: Vec::new(),
             },
         })
     }

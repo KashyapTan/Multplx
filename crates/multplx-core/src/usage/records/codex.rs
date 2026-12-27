@@ -138,7 +138,8 @@ impl Session {
         {
             scan.events.remove(&legacy);
         }
-        if let Some((serial, current)) = cumulative(&p["thread_token_usage"]) {
+        let counter = cumulative(&p["thread_token_usage"]);
+        if let Some((serial, current)) = counter {
             self.cumulative = Some((serial, current));
             scan.suppress_snapshot(id, serial);
         }
@@ -146,9 +147,11 @@ impl Session {
             return Some(());
         }
         let workspace = scan.workspace(id);
+        let binding = scan.counter_binding(id, counter);
         let model = scan.records.codex_models.entry(key.clone()).or_default();
         scan.partial |= !model.merge(short(&p["model"]), &self.model);
         let event = scan.events.entry(key).or_insert(Event {
+            binding,
             at,
             workspace,
             tokens,
@@ -166,6 +169,7 @@ impl Session {
             }
         }
         event.at = event.at.min(at);
+        event.binding = event.binding.max(binding);
         event.estimated = event.tokens.estimate_at(
             "codex",
             model.name.as_deref().unwrap_or_default(),
@@ -277,7 +281,12 @@ impl Session {
             old.clone_from(&key);
         }
         let workspace = scan.workspace(self.id.as_deref());
+        let binding = scan.counter_binding(
+            self.id.as_deref(),
+            self.cumulative.filter(|_| total.is_object()),
+        );
         scan.events.entry(key).or_insert(Event {
+            binding,
             at,
             workspace,
             tokens,
@@ -291,6 +300,22 @@ impl Session {
 }
 
 impl Scan {
+    fn counter_binding(
+        &self,
+        thread: Option<&str>,
+        counter: Option<(u64, Tokens)>,
+    ) -> crate::usage::Binding {
+        if self.receipt.is_some()
+            && let Some((_, t)) = counter
+        {
+            // Native cumulative channels, including the cached part of input.
+            let key = format!("{}:{}", t.total() - t.output, t.output);
+            self.binding(thread, Some(&key))
+        } else {
+            Default::default()
+        }
+    }
+
     fn suppress_snapshot(&mut self, id: Option<&str>, serial: u64) {
         if let Some(id) = id
             && serial > 0

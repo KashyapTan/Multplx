@@ -48,31 +48,23 @@ struct UsageWidgetActivity {
     let readIncomplete: Bool
     let incompletePrice: Bool
 
-    init(_ source: UsageReport.Provider, since firstDay: String, updates: UsageReport.Provider?) {
+    init(_ source: UsageReport.Provider, since firstDay: String, updates: UsageReport.Provider?, awaitingJoin: Bool = false) {
         device = source.scope == "device"
         readIncomplete = source.readIncomplete == true || updates?.readIncomplete == true
-        partial = readIncomplete || source.status == "partial"
+        partial = readIncomplete || source.status == "partial" || awaitingJoin
         var totals = UsageAmounts()
         var unpriced = false
         let baseline = Dictionary(uniqueKeysWithValues: (source.workspaceDaily ?? []).map { ($0.date, $0) })
-        var covered = Set<String>()
         for day in source.daily where day.date >= firstDay {
-            if day.hasTokens ?? (day.totalTokens > 0 || day.tools == 0) { covered.insert(day.date) }
             totals.add(day, source: source)
             if day.totalTokens > 0 && day.estimatedUsd == nil && day.reportedUsd == nil { unpriced = true }
         }
-        // A device scan includes Multplx activity known at scan time. Only
-        // append the subsequent workspace increase, never two full totals.
-        if let updates {
+        // A log can be dated yesterday and its receipt today. Subtract
+        // the host baseline by receipt date, even without a displayed row
+        // on that date. A pending match must be joined by the host first.
+        if let updates, !awaitingJoin, source.workspaceDaily != nil {
             for current in updates.daily where current.date >= firstDay {
-                let day: UsageReport.Day
-                if covered.contains(current.date) {
-                    guard source.workspaceDaily != nil,
-                          let delta = current.increase(since: baseline[current.date]) else { continue }
-                    day = delta
-                } else {
-                    day = current
-                }
+                guard let day = current.increase(since: baseline[current.date]) else { continue }
                 totals.add(day, source: updates)
                 if day.totalTokens > 0 && day.estimatedUsd == nil && day.reportedUsd == nil { unpriced = true }
             }
@@ -113,6 +105,10 @@ struct UsageWidgetActivity {
 /// A scoped Cursor export is applied separately so clearing it restores this data.
 struct UsageWidgetHistory {
     private(set) var totals: [UsageWidgetPeriod: [ChatHarness: UsageWidgetActivity]] = [:]
+    // The affected rows, independent of period, generation time and any
+    // unrelated provider. An unchanged observation cannot trigger a loop.
+    typealias Receipts = [String: [UsageReport.Day]]
+    private(set) var pending: Receipts = [:]
     let generated: Date
 
     init(report: UsageReport, day: Int, backfill: UsageReport? = nil) throws {
@@ -124,18 +120,33 @@ struct UsageWidgetHistory {
         }
         generated = report.generatedAt
         let format = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
-        for period in UsageWidgetPeriod.allCases {
-            let first = generated.addingTimeInterval(-Double(period.rawValue - 1) * 86_400).formatted(format)
-            for provider in ChatHarness.allCases {
-                let current = report.providers.first { $0.id == provider.rawValue }
-                let scan = backfill?.providers.first { $0.id == provider.rawValue }
-                // A local-only scan (e.g. Cursor without CLI history)
-                // and the live summary cover the same workspace counters.
-                let newer = report.generatedAt >= (backfill?.generatedAt ?? .distantFuture)
-                let preferSummary = newer && scan?.scope != "device" && current?.hasTokens == true
-                guard let source = preferSummary ? current : scan ?? current else { continue }
-                let updates = newer && source.scope == "device" ? current : nil
-                totals[period, default: [:]][provider] = UsageWidgetActivity(source, since: first, updates: updates)
+        let newer = report.generatedAt >= (backfill?.generatedAt ?? .distantFuture)
+        for provider in ChatHarness.allCases {
+            let current = report.providers.first { $0.id == provider.rawValue }
+            let scan = backfill?.providers.first { $0.id == provider.rawValue }
+            // A local-only scan and the summary cover identical counters.
+            let preferSummary = newer && scan?.scope != "device" && current?.hasTokens == true
+            guard let source = preferSummary ? current : scan ?? current else { continue }
+            let updates = newer && source.scope == "device" ? current : nil
+            // The background reader can start later than a summary even
+            // though it captured the host baseline first. Check actual
+            // receipts independently of the report creation timestamps.
+            if let scan, scan.pendingReceipts == true, let current, current.hasTokens {
+                let baseline = Dictionary(uniqueKeysWithValues: (scan.workspaceDaily ?? []).map { ($0.date, $0) })
+                let changed = current.daily.filter { day in
+                    guard day.hasTokens ?? (day.totalTokens > 0 || day.tools == 0) else { return false }
+                    guard let previous = baseline[day.date] else { return true }
+                    if day.totalTokens != previous.totalTokens { return day.totalTokens > previous.totalTokens }
+                    guard let charge = day.reportedUsd else { return false }
+                    return previous.reportedUsd == nil || charge > (previous.reportedUsd ?? 0)
+                }
+                if !changed.isEmpty { pending[scan.id] = changed }
+            }
+            for period in UsageWidgetPeriod.allCases {
+                let first = generated.addingTimeInterval(-Double(period.rawValue - 1) * 86_400).formatted(format)
+                totals[period, default: [:]][provider] = UsageWidgetActivity(
+                    source, since: first, updates: updates, awaitingJoin: pending[source.id] != nil
+                )
             }
         }
     }
@@ -289,7 +300,8 @@ private extension UsageReport.Day {
             && (estimatedUsd ?? 0) >= (baseline.estimatedUsd ?? 0)
             && (reportedUsd ?? 0) >= (baseline.reportedUsd ?? 0)
         func amount(_ current: Double?, _ previous: Double?) -> Double? {
-            guard priced, missing < total, let current, current > (previous ?? 0) else { return nil }
+            guard priced, missing < total, let current,
+                  previous == nil || current > (previous ?? 0) else { return nil }
             return current - (previous ?? 0)
         }
         return Self(date: date, hasTokens: true, inputTokens: valid ? input - read - write : input,

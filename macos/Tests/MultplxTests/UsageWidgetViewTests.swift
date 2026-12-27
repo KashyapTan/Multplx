@@ -9,6 +9,8 @@ private actor UsageWidgetPeer: NativeHostTransport {
     private let resume = AsyncStream.makeStream(of: Void.self)
     private var paused = false
     private var binding = "private"
+    private var unmatched = false
+    func delayReceipt() { unmatched = true }
     private var stale = Set<String>()
     private(set) var limitReads = [String]()
 
@@ -83,7 +85,9 @@ private actor UsageWidgetPeer: NativeHostTransport {
                         "total_tokens": input + output, "unpriced_tokens": 0, "estimated_usd": amount]
             }
             return ["id": name, "source": "fixture", "scope": device ? "device" : "local", "status": "available",
-                    "has_tokens": true, "has_tools": false, "note": "", "limits": [], "daily": rows, "workspace_daily": rows]
+                    "has_tokens": true, "has_tools": false, "note": "", "limits": [], "daily": rows,
+                    "pending_receipts": device && unmatched && name == "codex",
+                    "workspace_daily": unmatched && name == "codex" ? [] : rows]
         }
         let value: [String: Any] = ["generated_at": now, "days": 30, "providers": providers]
         return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id, "value": value])
@@ -150,6 +154,40 @@ private actor UsageWidgetPeer: NativeHostTransport {
         let next = try #require(UsageCache.Scope(host: host, home: host.home))
         _ = try await cache.historical(next, host: host)
         #expect(await peer.reads == ["device_usage", "device_usage"])
+    }
+
+    @Test func onlyNewUnmatchedReceiptsCanAdvanceTheSharedDeviceDeadline() async throws {
+        let peer = UsageWidgetPeer(count: 2)
+        await peer.delayReceipt()
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        await host.refresh()
+        let scope = try #require(UsageCache.Scope(host: host, home: host.home))
+        let cache = UsageWidgetCache()
+        let first = try await cache.historical(scope, host: host)
+        let summary = try await UsageWidgetHistory.load(host: host, scope: scope)
+        let history = try UsageWidgetHistory(report: summary, day: scope.utcDay, backfill: first.report)
+        let key = history.pending
+        #expect(Set(key.keys) == ["codex"])
+        #expect(first.nextRead(for: [:]) == first.deadline)
+        #expect(first.nextRead(for: ["claude": []]) == first.deadline)
+        #expect(first.nextRead(for: key) == first.earliestJoin)
+        for _ in 0..<20 {
+            let reused = try await cache.historical(scope, host: host, receipts: key)
+            #expect(reused.deadline == first.deadline)
+        }
+        #expect(await peer.reads == ["device_usage", "usage_summary"])
+        let wake = first.earliestJoin
+        async let one = cache.historical(scope, host: host, receipts: key, asOf: wake)
+        async let two = cache.historical(scope, host: host, receipts: key, asOf: wake)
+        let (second, shared) = try await (one, two)
+        #expect(second.deadline == shared.deadline)
+        #expect(second.nextRead(for: key) == second.deadline)
+        #expect(second.attempts == 1)
+        #expect(await peer.reads == ["device_usage", "usage_summary", "device_usage"])
+        typealias Scan = UsageWidgetCache.Scan
+        #expect(Scan.interval(elapsed: .seconds(5), incomplete: false, attempts: 0) == .seconds(100))
+        #expect(Scan.interval(elapsed: .zero, incomplete: true, attempts: 0) == .seconds(120))
+        #expect(Scan.interval(elapsed: .zero, incomplete: false, attempts: 6) == .seconds(600))
     }
 
     @Test func changingAccountsFencesAnInFlightDeviceScan() async throws {

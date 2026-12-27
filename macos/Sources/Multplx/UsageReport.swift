@@ -17,9 +17,10 @@ struct UsageReport: Decodable, Sendable {
         let hasTools: Bool
         let daily: [Day]
         let workspaceDaily: [Day]?
+        let pendingReceipts: Bool?
         enum CodingKeys: String, CodingKey {
             case id, source, status, scope, note, plan, limits, daily
-            case workspaceDaily = "workspace_daily"
+            case workspaceDaily = "workspace_daily", pendingReceipts = "pending_receipts"
             case hasTokens = "has_tokens", hasTools = "has_tools", readIncomplete = "read_incomplete"
         }
 
@@ -46,7 +47,7 @@ struct UsageReport: Decodable, Sendable {
         }
     }
 
-    struct Day: Decodable, Sendable {
+    struct Day: Decodable, Sendable, Equatable {
         let date: String
         let hasTokens: Bool?
         let inputTokens: Int

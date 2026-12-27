@@ -6,6 +6,24 @@ import Foundation
     struct Scan {
         let report: UsageReport
         let deadline: ContinuousClock.Instant
+        let earliestJoin: ContinuousClock.Instant
+        let reconciled: UsageWidgetHistory.Receipts
+        let attempts: Int
+
+        // A cheap first join can run promptly. A slow scan consumes at
+        // most about 5% of the interval, and repeated unresolved matches
+        // back off to the ordinary ten-minute cadence.
+        static func interval(elapsed: Duration, incomplete: Bool, attempts: Int) -> Duration {
+            let delay = Duration.seconds(10 << min(attempts, 6))
+            return min(.seconds(600), max(incomplete ? .seconds(120) : delay, delay, elapsed * 20))
+        }
+
+        func nextRead(for receipts: UsageWidgetHistory.Receipts) -> ContinuousClock.Instant {
+            guard !receipts.isEmpty, receipts != reconciled,
+                  report.providers.contains(where: { $0.pendingReceipts == true && receipts[$0.id] != nil })
+            else { return deadline }
+            return earliestJoin
+        }
     }
 
     private struct Pending {
@@ -20,19 +38,31 @@ import Foundation
     private var checks = [ChatHarness: (UsageCache.Scope.Identity, ContinuousClock.Instant)]()
     private var dailySupport: UsageCache.Scope.Identity?
 
-    func historical(_ scope: UsageCache.Scope, host: NativeHostStore, retry: Bool = false) async throws -> Scan {
+    func historical(_ scope: UsageCache.Scope, host: NativeHostStore, retry: Bool = false,
+                    receipts: UsageWidgetHistory.Receipts = [:],
+                    asOf now: ContinuousClock.Instant = .now) async throws -> Scan {
         let identity = scope.identity
         guard identity == UsageCache.Scope(displaying: host, home: scope.home)?.identity else { throw NativeHostError.stale }
-        if let previous, previous.0 == identity, previous.1.deadline > .now { return previous.1 }
+        if let previous, previous.0 == identity, previous.1.nextRead(for: receipts) > now { return previous.1 }
         if !retry, let failed, failed.0 == identity, failed.1 > .now { throw NativeHostError.stale }
         let scan: Pending
         if let pending, pending.identity == identity {
             scan = pending
         } else {
             pending?.task.cancel()
+            let attempts: Int
+            if let previous, previous.0 == identity, previous.1.deadline > now, !receipts.isEmpty {
+                attempts = min(previous.1.attempts + 1, 6)
+            } else { attempts = 0 }
             previous = nil
             scan = Pending(identity: identity, task: Task {
-                try await Self.scan(identity: identity, host: host)
+                let start = ContinuousClock.now
+                let report = try await Self.scan(identity: identity, host: host)
+                let end = ContinuousClock.now
+                let incomplete = report.providers.contains { $0.pendingReceipts == true && $0.readIncomplete == true }
+                let interval = Scan.interval(elapsed: start.duration(to: end), incomplete: incomplete, attempts: attempts)
+                return Scan(report: report, deadline: end.advanced(by: .seconds(600)),
+                            earliestJoin: end.advanced(by: interval), reconciled: receipts, attempts: attempts)
             })
             pending = scan
         }
@@ -55,7 +85,7 @@ import Foundation
         return result
     }
 
-    private static func scan(identity: UsageCache.Scope.Identity, host: NativeHostStore) async throws -> Scan {
+    private static func scan(identity: UsageCache.Scope.Identity, host: NativeHostStore) async throws -> UsageReport {
         // One host slot, with a 20 second deadline. Only a read rejected
         // for admission or a changed target can be safely reissued.
         let delays = [1, 4, 16]
@@ -66,7 +96,7 @@ import Foundation
             do {
                 let report = try await UsageWidgetHistory.load(host: host, scope: scope, device: true)
                 try report.validate(days: 30)
-                return Scan(report: report, deadline: ContinuousClock.now.advanced(by: .seconds(600)))
+                return report
             } catch let failure as NativeHostError {
                 guard attempt < delays.count, ["busy", "stale_target"].contains(failure.code) else { throw failure }
                 try await Task.sleep(for: .seconds(delays[attempt]))

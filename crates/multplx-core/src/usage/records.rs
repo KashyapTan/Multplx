@@ -184,6 +184,7 @@ impl Scan {
 
     fn tool(&mut self, at: OffsetDateTime, id: &str) {
         self.events.entry(format!("tool:{id}")).or_insert(Event {
+            binding: Default::default(),
             workspace: None,
             at,
             tools: 1,
@@ -214,6 +215,7 @@ impl Scan {
             .count() as u64;
         let key = format!("{}:{}", at.unix_timestamp_nanos(), short(&row["id"])?);
         self.events.entry(key).or_insert(Event {
+            binding: Default::default(),
             workspace: None,
             at,
             tokens,
@@ -269,6 +271,7 @@ impl Scan {
         self.events.insert(
             index.to_string(),
             Event {
+                binding: Default::default(),
                 workspace: None,
                 at,
                 tokens,

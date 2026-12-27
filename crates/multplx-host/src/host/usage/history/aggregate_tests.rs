@@ -138,10 +138,10 @@ fn provider_results_are_additive_but_billing_and_estimates_are_disjoint() {
         ..Default::default()
     };
     for event in [
-        detail,
+        detail.clone(),
         UsageDetail {
             reported_usd_nanos: Some(150_000_000),
-            ..detail
+            ..detail.clone()
         },
         UsageDetail {
             mixed_model: true,
@@ -245,4 +245,65 @@ fn summary_is_read_only_and_does_not_confuse_missing_with_recorded_zero() {
     state.record_tokens(&t, "codex", 0, 0, detail(0)).unwrap();
     assert_eq!(day(&state)["has_tokens"], true);
     assert!(day(&state)["estimated_usd"].is_null());
+}
+
+#[test]
+fn receipt_keys_are_scoped_bounded_and_private_and_explicit_zero_survives_restart() {
+    let (mut state, target) = observed();
+    state.chat(&target).unwrap().agent.provider = "claude".into();
+    let mut usage = detail(20);
+    usage.reported_usd_nanos = Some(0);
+    usage.message_ids = vec!["private-message".into(), "second-message".into()];
+    state
+        .record_tokens(&target, "claude", 100, 10, usage)
+        .unwrap();
+    let saved = serde_json::to_string(&state.usage_history).unwrap();
+    for id in ["private-message", "private-session", "second-message"] {
+        assert!(!saved.contains(id));
+    }
+    let history: History = serde_json::from_str(&saved).unwrap();
+    let lookup = history.receipt_lookup();
+    let day = *history.0.keys().next().unwrap();
+    for message in ["private-message", "second-message"] {
+        assert_eq!(lookup("claude", "private-session", message), Some(day));
+        assert_eq!(lookup("claude", "other", message), None);
+        assert_eq!(lookup("codex", "private-session", message), None);
+    }
+    let summary = state.usage_summary(30).unwrap();
+    let row = &summary["providers"][1]["daily"][0];
+    assert_eq!(row["reported_usd"], 0.);
+    assert!(row["estimated_usd"].is_null());
+    assert!(!summary.to_string().contains("index"));
+}
+
+#[test]
+fn codex_receipts_cover_only_observed_cumulative_channels_on_the_receipt_day() {
+    let mut history = History::default();
+    for (day, counter, delta) in [
+        (10, [300, 30], [100, 10]),
+        (10, [400, 40], [100, 10]),
+        (11, [600, 60], [200, 20]),
+    ] {
+        assert!(history.add(
+            "codex",
+            day * 86_400_000,
+            None,
+            delta[0],
+            delta[1],
+            detail(0)
+        ));
+        history.bind("codex", day, Some("session"), &[], counter, delta);
+    }
+    let lookup = history.receipt_lookup();
+    for (key, expected) in [
+        ("200:20", None),
+        ("300:30", Some(10)),
+        ("400:40", Some(10)),
+        ("500:50", Some(11)),
+        ("600:60", Some(11)),
+        ("600:61", None),
+    ] {
+        assert_eq!(lookup("codex", "session", key), expected);
+        assert_eq!(lookup("codex", "another", key), None);
+    }
 }

@@ -2,6 +2,8 @@
 //! source records, paths, model identifiers or parse errors.
 mod ingest;
 mod rates;
+mod receipts;
+use receipts::{Binding, Join, MatchReceipt};
 
 #[doc(hidden)]
 pub fn history_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
@@ -50,6 +52,10 @@ struct Provider {
     workspace_daily: Option<Vec<Day>>,
     #[serde(skip)]
     external: BTreeMap<Date, Day>,
+    // A later host delta may already be in a cached CLI scan.
+    pending_receipts: bool,
+    #[serde(skip)]
+    join: Option<Join>,
 }
 
 #[derive(Serialize)]
@@ -97,6 +103,7 @@ impl Day {
     }
 
     fn add_external(&mut self, other: &Self) {
+        self.has_tokens |= other.has_tokens;
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cache_read_tokens += other.cache_read_tokens;
@@ -168,6 +175,15 @@ impl Report {
 
     /// Never add counters to a log covering the same activity.
     pub fn include_activity(&mut self, id: &str, day: i64, activity: Activity) {
+        self.include(id, day, activity, false);
+    }
+
+    /// Older stores and incomplete receipts cannot establish disjointness.
+    pub fn include_unindexed_activity(&mut self, id: &str, day: i64, activity: Activity) {
+        self.include(id, day, activity, true);
+    }
+
+    fn include(&mut self, id: &str, day: i64, activity: Activity, unindexed: bool) {
         let today = self.generated_at.div_euclid(86_400);
         if day > today || day <= today - i64::from(self.days) {
             return;
@@ -207,6 +223,12 @@ impl Report {
             unpriced_tokens: activity.unpriced,
             ..Day::default()
         };
+        if let Some(join) = &mut provider.join {
+            incoming.ambiguous = unindexed;
+            join.host.insert(at.date(), incoming);
+            provider.reconcile();
+            return;
+        }
         if let Some(workspace) = &mut provider.workspace_daily {
             // The same provider thread can appear in private and CLI profiles
             // and in live counters. Keep the fuller workspace observation.
@@ -221,7 +243,10 @@ impl Report {
                 if logged.total_tokens > total {
                     return;
                 }
-                if logged.total_tokens == total && logged.unpriced_tokens <= activity.unpriced {
+                if logged.total_tokens == total
+                    && logged.unpriced_tokens <= activity.unpriced
+                    && !(same && activity.reported_usd.is_some() && logged.reported_usd.is_none())
+                {
                     // The aggregate keeps richer log prices. Subsequent deltas
                     // must still subtract the host's own cache and price basis.
                     if same {
@@ -388,6 +413,34 @@ pub fn device_report(
     roots: impl Fn(&str) -> (Vec<(PathBuf, u64, u64)>, bool),
     workspace: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
 ) -> Report {
+    scan_device(days, now, roots, workspace, None)
+}
+
+/// Match only native provider identifiers from the same session. The callback
+/// returns the UTC epoch day of the host result, never a price or token count.
+pub fn device_report_with_receipts(
+    days: u16,
+    now: OffsetDateTime,
+    roots: impl Fn(&str) -> (Vec<(PathBuf, u64, u64)>, bool),
+    workspace: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    receipt: impl Fn(&str, &str, &str) -> Option<i64> + Send + Sync + 'static,
+) -> Report {
+    scan_device(
+        days,
+        now,
+        roots,
+        workspace,
+        Some(std::sync::Arc::new(receipt)),
+    )
+}
+
+fn scan_device(
+    days: u16,
+    now: OffsetDateTime,
+    roots: impl Fn(&str) -> (Vec<(PathBuf, u64, u64)>, bool),
+    workspace: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    receipt: Option<MatchReceipt>,
+) -> Report {
     let workspace: ThreadMatch = std::sync::Arc::new(workspace);
     let providers = ["codex", "claude", "cursor"]
         .into_iter()
@@ -395,6 +448,7 @@ pub fn device_report(
             let (homes, incomplete) = roots(id);
             let mut scan = Scan::new(id, days, now);
             scan.workspace = Some(workspace.clone());
+            scan.receipt = receipt.clone();
             scan.read_homes(&homes);
             scan.partial |= incomplete;
             // Log snapshots are never proof of the current account's quota.
@@ -413,6 +467,7 @@ pub fn device_report(
 struct Scan {
     records: records::RecordState,
     workspace: Option<ThreadMatch>,
+    receipt: Option<MatchReceipt>,
     id: &'static str,
     start: OffsetDateTime,
     now: OffsetDateTime,
@@ -441,6 +496,7 @@ impl Tokens {
 }
 
 struct Event {
+    binding: Binding,
     workspace: Option<bool>,
     at: OffsetDateTime,
     has_tokens: bool,
@@ -460,6 +516,7 @@ impl Scan {
             id,
             records: records::RecordState::default(),
             workspace: None,
+            receipt: None,
             start: (now.date() - time::Duration::days(i64::from(days) - 1))
                 .midnight()
                 .assume_utc(),
@@ -483,12 +540,16 @@ impl Scan {
         let mut daily = BTreeMap::<Date, Day>::new();
         let mut workspace = BTreeMap::<Date, Day>::new();
         let mut external = BTreeMap::<Date, Day>::new();
+        let mut join = self.receipt.as_ref().map(|_| Join::default());
         for e in std::mem::take(&mut self.events).into_values() {
             if !e.has_tokens && e.tools == 0 && e.reported.is_none() {
                 continue;
             }
             self.observe(e.at);
             let date = e.at.date();
+            if let Some(j) = &mut join {
+                j.record(&e);
+            }
             daily.entry(date).or_default().add(&e);
             if self.workspace.is_some() && e.has_tokens {
                 if e.workspace == Some(false) {
@@ -526,7 +587,7 @@ impl Scan {
         } else {
             "available"
         };
-        Provider {
+        let mut provider = Provider {
             id: self.id,
             scope: if !has_tokens {
                 "unavailable"
@@ -547,6 +608,12 @@ impl Scan {
             daily: dated(daily),
             workspace_daily: self.workspace.is_some().then(|| dated(workspace)),
             external,
+            pending_receipts: false,
+            join,
+        };
+        if provider.join.is_some() {
+            provider.reconcile();
         }
+        provider
     }
 }
