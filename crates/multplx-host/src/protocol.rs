@@ -77,6 +77,17 @@ pub enum Command {
         target: Target,
         before: String,
     },
+    /// App-only, ephemeral lookup. Never give a result the authority of a target.
+    SearchWorkspace {
+        target: Target,
+        query: PersonalText,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default = "events::default_page_size")]
+        limit: u16,
+        #[serde(default)]
+        selected: Option<SearchSelection>,
+    },
     /// Request.id is also the stable client message ID.
     Send {
         target: Target,
@@ -758,6 +769,7 @@ impl Command {
             Self::CreateWorkspaceSession { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
+            | Self::SearchWorkspace { target, .. }
             | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
             | Self::InspectEdit { target, .. }
@@ -1523,6 +1535,33 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::SearchWorkspace {
+                target,
+                query,
+                before,
+                limit,
+                selected,
+            } => {
+                if !target.is_main()
+                    || !(1..=40).contains(limit)
+                    || query.0.trim().is_empty()
+                    || query.0.len() > 256
+                    || query.0.chars().any(char::is_control)
+                    || (before.is_some() && selected.is_some())
+                {
+                    return Err("Choose a workspace and enter a short search phrase.".into());
+                }
+                if let Some(token) = before {
+                    identifier(token)?;
+                }
+                if let Some(pin) = selected {
+                    identifier(&pin.id)?;
+                    identifier(&pin.conversation_id)?;
+                    if let Some(id) = &pin.source_id {
+                        identifier(id)?;
+                    }
+                }
+            }
             Command::ReadWorkspaceSessions { target, before } => {
                 if !target.is_main() {
                     return Err("history requires the main conversation".into());

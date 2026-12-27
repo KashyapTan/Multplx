@@ -1088,3 +1088,5 @@ fn closed_coordinator_preserves_question_history_and_live_provider_decisions() {
     );
     assert_eq!(all(&mut host, &main).counts.approvals, 0);
 }
+
+mod search;

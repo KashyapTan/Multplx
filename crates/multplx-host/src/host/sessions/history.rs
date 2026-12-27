@@ -49,6 +49,27 @@ impl Snapshot {
     }
 }
 
+impl Chat {
+    pub(in crate::host) fn session_preview(&self) -> &str {
+        self.agent
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .map(|m| m.text.as_str())
+            .or_else(|| self.queue.first_direct_message())
+            .unwrap_or_default()
+    }
+
+    pub(in crate::host) fn session_title(&self) -> String {
+        self.session_preview()
+            .trim()
+            .chars()
+            .take(80)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    }
+}
+
 impl State {
     pub(in crate::host) fn session_page(&self, after: Option<&str>) -> Page {
         let selected = self.selected_session();
@@ -65,20 +86,7 @@ impl State {
         let mut sessions = BTreeMap::new();
         for &id in &ids {
             let chat = &self.chats[id];
-            let preview = chat
-                .agent
-                .messages
-                .iter()
-                .find(|m| m.role == "user")
-                .map(|m| m.text.as_str())
-                .or_else(|| chat.queue.first_direct_message())
-                .unwrap_or_default();
-            let title: String = preview
-                .trim()
-                .chars()
-                .take(80)
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
+            let title = chat.session_title();
             sessions.insert(
                 id,
                 WorkspaceSession {

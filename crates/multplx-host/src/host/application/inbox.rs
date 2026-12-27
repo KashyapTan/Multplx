@@ -306,6 +306,15 @@ impl ReviewEvent<'_> {
         self.pending.is_some()
     }
 
+    // Search can read the frozen display summary and disposition, never the
+    // private proposal, arguments, provider input or validation path.
+    pub(in crate::host) fn search_label(self) -> String {
+        let summary = self
+            .review
+            .map_or("Application change", |review| review.summary.as_str());
+        format!("{summary} · {}", self.status)
+    }
+
     pub(super) fn action(self, state: &State) -> ApplicationAction {
         let reason = match self.caller {
             Caller::Cli => "Local CLI changes require your approval.",
