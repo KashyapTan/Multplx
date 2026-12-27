@@ -431,6 +431,151 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testEverythingOpensAnEarlierWorkerReplyWithoutSendingOrMovingDrafts() async throws {
+        let app = try await launch(connectedChat: true)
+        try createTask("private note", name: "Writer", in: app)
+        selectWorker("Writer", in: app)
+        try received("private note", in: app)
+        send("Next paragraph", in: app, worker: true)
+        try received("Next paragraph", in: app)
+        draft("Writer draft", in: app, worker: true)
+        closeSheet(app)
+        draft("Original main draft", in: app)
+        let inputs = [assignment("private note", name: "Writer"), "private note", "Next paragraph"]
+        let before = try await observed(inputs)
+
+        let window = app.windows["Multplx"]
+        let editor = window.textViews["chat-composer"]
+        clickToolbarButton(window.buttons["workspace-new-session"])
+        button("workspace-session-create", app).click()
+        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 10), "Missing fresh session")
+        expect(editor, NSPredicate(format: "value == %@", ""))
+        draft("New main draft", in: app)
+
+        // Include the controlled reply's prefix so the request and later reply cannot satisfy the match.
+        let reply = "Received: private note"
+        find(app, name: reply)
+        XCTAssertTrue(button("orbit-search-agents", app).isSelected)
+        XCTAssertTrue(app.staticTexts["No matching agents"].existsOrWait(timeout: 5))
+        let everything = button("orbit-search-everything", app)
+        everything.click()
+        XCTAssertTrue(everything.isSelected)
+        let search = app.textFields["orbit-agent-search"]
+        XCTAssertEqual(search.value as? String, reply)
+        let hit = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "orbit-search-hit-", reply)).element
+        try requireSetup(hit.existsOrWait(timeout: 10) && hit.isHittable, "Missing earlier reply")
+        XCTAssertTrue((hit.value as? String)?.contains("Writer") == true)
+        reviewWindow(app, named: "Everything finds a reply from another session")
+        hit.click()
+        try requireSetup(search.waitForNonExistence(timeout: 10), "Search did not open the result")
+        transcript(app, recipient: "Writer")
+        XCTAssertTrue(message(reply, in: app).wait(for: \.isHittable, toEqual: true, timeout: 8))
+        expect(element("worker-composer", app), NSPredicate(format: "value == %@", "Writer draft"))
+        closeSheet(app)
+        expect(editor, NSPredicate(format: "value == %@", "Original main draft"))
+
+        clickToolbarButton(window.buttons["workspace-history"])
+        let original = button("history-row-main", app)
+        XCTAssertTrue(original.isSelected)
+        let newer = window.sheets.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND identifier != %@", "history-row-", original.identifier)).element
+        newer.click()
+        try requireSetup(original.waitForNonExistence(timeout: 10), "New session did not reopen")
+        expect(editor, NSPredicate(format: "value == %@", "New main draft"))
+        let after = try await observed(inputs)
+        let operations = ["thread/start", "thread/resume", "turn/start", "turn/interrupt"]
+        XCTAssertEqual(after.filter { operations.contains($0.name) }, before.filter { operations.contains($0.name) })
+    }
+
+    @MainActor @objc
+    func testHandoffCancelsThenReplacesOnlyTheWorkingChildAndInformsMain() async throws {
+        let app = try await launch(connectedChat: true, profile: "preferences")
+        primary(app)
+        let handoff = app.buttons["agent-handoff"]
+        XCTAssertFalse(handoff.exists)
+        closeSheet(app)
+        try createTask("wait", name: "Writer", in: app)
+        try await waitForEvent("input", count: 2)
+        let inputs = [assignment("wait", name: "Writer"), "wait"]
+        let before = try await observed(inputs)
+        let main = try XCTUnwrap(before.first { $0.name == "input" })
+        let worker = try XCTUnwrap(before.last { $0.name == "input" })
+        XCTAssertNotEqual(main.session, worker.session)
+        draft("Keep main draft", in: app)
+        let node = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "orbit-node-", "Writer,")).element
+        expect(node, NSPredicate(format: "label CONTAINS %@", "Working"))
+        reviewWindow(app, named: "Working child in the graph")
+        node.hover()
+        node.click()
+        transcript(app, recipient: "Writer")
+        let close = button("Close conversation", app)
+        try requireSetup(handoff.existsOrWait(timeout: 8) && handoff.isHittable, "Missing Handoff")
+        XCTAssertLessThanOrEqual(handoff.frame.maxX, close.frame.minX)
+        XCTAssertEqual(handoff.frame.midY, close.frame.midY, accuracy: 2)
+        handoff.click()
+        let confirm = button("handoff-confirm", app)
+        XCTAssertFalse(confirm.isEnabled)
+        XCTAssertFalse(app.buttons["models-choice-codex-fixture"].exists)
+        button("models-choice-codex-compact", app).click()
+        button("handoff-cancel", app).click()
+        try requireSetup(confirm.waitForNonExistence(timeout: 5), "Handoff remained open after Cancel")
+        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        let model = button("worker-composer-model", app)
+        XCTAssertEqual(model.value as? String, "fixture")
+        let cancelled = try await observed(inputs)
+        XCTAssertFalse(cancelled.contains {
+            $0.name == "turn/interrupt" || ($0.name == "terminal" && $0.turn == worker.turn)
+        })
+
+        handoff.click()
+        button("models-choice-codex-compact", app).click()
+        button("models-effort", app).click()
+        button("models-effort-low", app).click()
+        let direction = "Review the invoice first."
+        let note = element("handoff-note", app)
+        try requireSetup(note.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app), "Missing note")
+        note.click()
+        try requireSetup(ownsForeground(app), "Lost foreground before entering the note")
+        note.typeText(direction)
+        expect(note, NSPredicate(format: "value == %@", direction))
+        try requireSetup(confirm.isHittable && confirm.isEnabled && ownsForeground(app), "Cannot confirm Handoff")
+        reviewWindow(app, named: "Handoff with a model, effort and direction")
+        confirm.click()
+        try requireSetup(confirm.waitForNonExistence(timeout: 12), "Handoff did not finish")
+        expect(model, NSPredicate(format: "value == %@", "compact"))
+        expect(button("worker-composer-effort", app), NSPredicate(format: "value == %@", "Low"))
+        closeSheet(app)
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep main draft"))
+
+        // Two original turns, then one continuation and one notification, in either delivery order.
+        try await waitForEvent("terminal", count: 4)
+        let events = try await peer()
+        XCTAssertFalse(events.contains { $0.name == "turn/steer" })
+        XCTAssertEqual(events.filter { $0.name == "turn/interrupt" }.map(\.turn), [worker.turn])
+        let stopped = try XCTUnwrap(events.firstIndex { $0.name == "terminal" && $0.turn == worker.turn })
+        XCTAssertEqual(events[stopped].text, "interrupted")
+        let next = events.filter { $0.name == "input" }.dropFirst(2)
+        XCTAssertEqual(next.count, 2)
+        let report = try XCTUnwrap(next.first { $0.session == main.session })
+        XCTAssertTrue(report.text?.contains("compact") == true)
+        let continuation = try XCTUnwrap(next.first { $0.session != main.session })
+        XCTAssertNotEqual(continuation.session, worker.session)
+        XCTAssertTrue(continuation.text?.contains(direction) == true)
+        let start = try XCTUnwrap(events.firstIndex { $0.name == "thread/start" && $0.session == continuation.session })
+        XCTAssertGreaterThan(start, stopped)
+        let log = try await fixtureRequest("events")
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: log) as? [[String: Any]])
+        let choices = records.filter {
+            $0["event"] as? String == "selection" && $0["session"] as? String == continuation.session
+        }
+        XCTAssertEqual(choices.count, 1)
+        let selection = try XCTUnwrap(choices.first?["data"] as? [Any])
+        XCTAssertEqual(selection.prefix(2).compactMap { $0 as? String }, ["compact", "low"])
+    }
+
+    @MainActor @objc
     func testLegacyShortcutDefaultsCannotRestoreRemovedWorkspaceTools() async throws {
         let app = try await launch(extraArguments: ["-showTerminalShortcut", "YES", "-showBrowserShortcut", "YES"])
         assertWorkspaceActions(in: app)
