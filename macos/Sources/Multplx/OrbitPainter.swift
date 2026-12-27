@@ -228,7 +228,8 @@ enum OrbitPainter {
     // can quantize this final transform differently in different contexts.
     // Filter the original Survey miniature into the exact device footprint
     // with Lanczos, then composite that tile without a second interpolation.
-    private static func sample(_ context: CGContext, source: CGImage, rect: CGRect) -> (CGImage, CGRect)? {
+    private static func sample(_ context: CGContext, source: CGImage, rect: CGRect,
+                               light: Light?) -> (CGImage, CGRect)? {
         let box = rect.applying(context.ctm).integral
         guard box.width > 0, box.height > 0, box.width <= 512, box.height <= 512,
               source.bitsPerPixel == 32, source.bitsPerComponent == 8,
@@ -258,14 +259,48 @@ enum OrbitPainter {
         // before blending the filtered edge over the star field.
         var clipped = result
         guard error == kvImageNoError,
-              vImageClipToAlpha_RGBA8888(&result, &clipped, vImage_Flags(kvImageDoNotTile)) == kvImageNoError,
-              let image = bitmap.makeImage() else { return nil }
+              vImageClipToAlpha_RGBA8888(&result, &clipped, vImage_Flags(kvImageDoNotTile)) == kvImageNoError else { return nil }
+        // The filtered sprite already has its final alpha. Use it directly
+        // instead of building and clipping to another copy of the mask.
+        light?.draw(bitmap, offset: box.minX)
+        guard let image = bitmap.makeImage() else { return nil }
         return (image, box)
+    }
+
+    // A single soft band with transparent ends. Fade out before wrapping
+    // even when the camera rolls a long appendage past the nominal diameter.
+    static let lightPeriod = 2.4
+    @MainActor private struct Light {
+        private static let gradient = CGGradient(
+            colorSpace: CGColorSpaceCreateDeviceGray(),
+            colorComponents: [1, 0, 1, 0.03, 1, 0.13, 1, 0.30, 1, 0.42, 1, 0.30, 1, 0.13, 1, 0.03, 1, 0],
+            locations: nil, count: 9
+        )
+        let x, halfWidth, opacity: Double
+
+        init(seconds: Double, center: Double, diameter: Double) {
+            let phase = seconds.truncatingRemainder(dividingBy: lightPeriod) / lightPeriod
+            halfWidth = 0.4 * diameter
+            x = center + (phase - 0.5) * (diameter + 2 * halfWidth)
+            let fade = min(1, 8 * min(phase, 1 - phase))
+            opacity = fade * fade * (3 - 2 * fade)
+        }
+
+        func draw(_ context: CGContext, offset: Double = 0) {
+            guard opacity > 0, let gradient = Self.gradient else { return }
+            // Stay horizontal in display space even as the camera rolls.
+            let start = context.convertToUserSpace(CGPoint(x: x - offset - halfWidth, y: 0))
+            let end = context.convertToUserSpace(CGPoint(x: x - offset + halfWidth, y: 0))
+            context.setBlendMode(.sourceAtop)
+            if opacity < 1 { context.setAlpha(opacity) }
+            context.drawLinearGradient(gradient, start: start, end: end, options: [])
+        }
     }
 
     static func sprite(_ context: CGContext, point: OrbitScene.Projection, index: Int, camera: OrbitCamera,
                        highlighted: Bool, question: Bool, refinement: Refinement? = nil,
-                       turn: OrbitTurn.Frame? = nil, dark: Bool = true, staticTurn: Bool = false) {
+                       turn: OrbitTurn.Frame? = nil, dark: Bool = true, staticTurn: Bool = false,
+                       lightTime: Double? = nil) {
         let r = point.radius
         context.saveGState()
         context.translateBy(x: point.center.x, y: point.center.y)
@@ -293,7 +328,11 @@ enum OrbitPainter {
             context.scaleBy(x: 1, y: -1)
             let image: CGImage
             let target: CGRect
-            if index != 0, let sample = sample(context, source: source, rect: rect) {
+            var pendingLight = lightTime.map {
+                Light(seconds: $0, center: context.convertToDeviceSpace(CGPoint.zero).x, diameter: rect.width * scale)
+            }
+            if index != 0, let sample = sample(context, source: source, rect: rect, light: dark ? pendingLight : nil) {
+                if dark { pendingLight = nil }
                 context.concatenate(context.ctm.inverted())
                 context.interpolationQuality = .none
                 (image, target) = sample
@@ -306,11 +345,15 @@ enum OrbitPainter {
                 context.draw(source, in: rect)
                 context.draw(source, in: rect)
             }
-            if !dark && index != 0 {
+            if index > 0 && (!dark || pendingLight != nil) {
                 context.clip(to: target, mask: image)
-                context.setBlendMode(.difference)
-                context.setFillColor(gray: 0.98, alpha: 1)
-                context.fill(target)
+                if !dark {
+                    context.setBlendMode(.difference)
+                    context.setFillColor(gray: 0.98, alpha: 1)
+                    context.fill(target)
+                }
+                // In light appearance reuse the inversion mask after recoloring.
+                pendingLight?.draw(context)
             }
         } else {
             context.setFillColor(gray: 0.65, alpha: 1)

@@ -62,9 +62,9 @@ struct OrbitGraph: View {
     var body: some View {
         let model = GraphModel(snapshot, visibility: host?.graphVisibility.pending ?? [:])
         let scene = sceneCache.scene(model, filters: filters)
-        let working = hasLiveProjection && host?.hasLiveSnapshot == true
-            && snapshot.primary?.nativeAgent?.hasActiveTurn == true
-        OrbitCanvas(model: model, scene: scene, working: working, paused: paused || findAgent || !enabled,
+        let live = hasLiveProjection && host?.hasLiveSnapshot == true
+        let working = live && snapshot.primary?.nativeAgent?.hasActiveTurn == true
+        OrbitCanvas(model: model, scene: scene, live: live, working: working, paused: paused || findAgent || !enabled,
                     reduced: reduceMotion || systemReducedMotion || voiceOver,
                     focus: focus, resetSequence: resetSequence, open: onOpen)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -95,7 +95,7 @@ struct OrbitGraph: View {
 private struct OrbitCanvas: NSViewRepresentable {
     let model: GraphModel
     let scene: OrbitScene
-    let working, paused, reduced: Bool
+    let live, working, paused, reduced: Bool
     let focus: GraphFocusRequest?
     let resetSequence: Int
     let open: (GraphNode) -> Void
@@ -115,7 +115,7 @@ private struct OrbitCanvas: NSViewRepresentable {
         view.open = open
         view.update(model: model, scene: scene, paused: paused, reduced: reduced,
                     focus: focus, resetSequence: resetSequence, working: working, dark: scheme == .dark,
-                    increasedContrast: contrast == .increased)
+                    increasedContrast: contrast == .increased, live: live)
     }
 
     static func dismantleNSView(_ view: OrbitSurface, coordinator: ()) {
