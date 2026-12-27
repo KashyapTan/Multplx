@@ -33,10 +33,10 @@ fn lost_rows(snapshot: &Value, execution: &str) {
     assert_eq!(snapshot["questions"], json!([]));
 }
 
-fn deliveries(lab: &Lab, prompts: [&str; 2]) {
+fn deliveries(lab: &Lab, prompts: [&str; 2], tools: &[&str]) {
     assert_eq!(lab.inputs(), prompts);
     assert_eq!(events(lab, "peer-loss"), [Value::Null]);
-    assert_eq!(events(lab, "tool-pending"), ["lost-call"]);
+    assert_eq!(events(lab, "tool-pending"), tools);
     assert_eq!(events(lab, "terminal"), ["completed"]);
     let threads: Vec<_> = lab
         .events()
@@ -86,7 +86,11 @@ fn verified_exit_unlocks_the_chat_without_resubmission() {
     assert_eq!(host.accept(request), receipt);
     host.quit();
     lab.no_children();
-    deliveries(&lab, ["controlled lost tool", "after recovery"]);
+    deliveries(
+        &lab,
+        ["controlled lost tool", "after recovery"],
+        &["lost-call"],
+    );
 }
 
 #[test]
@@ -143,5 +147,44 @@ fn verified_exit_with_a_held_edit_requires_review() {
     );
     host.quit();
     lab.no_children();
-    deliveries(&lab, ["controlled held tool", "confirmed edit"]);
+    deliveries(
+        &lab,
+        ["controlled held tool", "confirmed edit"],
+        &["lost-call"],
+    );
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled providers"]
+fn verified_exit_before_turn_acknowledgement_never_replays_the_input() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    let start = host.read("snapshot");
+    let send = json!({"op":"send","id":"before-ack","mode":"queue",
+        "target":main_target(&start),"text":"controlled lost ack"});
+    let receipt = host.accept(send.clone());
+    let blocked = host.until(|s| agent(s, "main")["turn_verification"] == "exited_before_ack");
+    let old = main_target(&blocked);
+    assert_eq!(agent(&blocked, "main")["state"], "uncertain");
+    assert!(old["session_id"].is_string() && old["turn_id"].is_null());
+    assert_eq!(lab.inputs(), ["controlled lost ack"]);
+    host.reject(json!({"op":"resume","target":old}));
+    host.main(json!({"op":"reconcile"}));
+    let review = host.read("snapshot");
+    let current = agent(&review, "main");
+    assert_eq!(current["state"], "interrupted");
+    assert_eq!(current["paused"], true);
+    assert_eq!(current["queue"], json!([]));
+    assert!(current["target"]["session_id"].is_null());
+    assert_ne!(current["target"]["execution_id"], old["execution_id"]);
+    assert!(messages(&review).iter().any(|row| row["role"] == "user"
+        && row["id"] == "before-ack"
+        && row["status"] == "uncertain"));
+    assert_eq!(host.accept(send), receipt);
+    host.reject(json!({"op":"reconcile","target":old}));
+    host.main(json!({"op":"resume","account":codex(&review)["account"]}));
+    reply(&mut host, "new message");
+    host.quit();
+    lab.no_children();
+    deliveries(&lab, ["controlled lost ack", "new message"], &[]);
 }

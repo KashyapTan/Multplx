@@ -98,6 +98,43 @@ impl Peer {
         }
     }
 
+    // Never follow a path supplied in a message or write to a real checkout.
+    pub(super) fn local_images(&mut self) {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::OpenOptionsExt;
+        assert!(self.full && self.controls.join("local-images").is_file());
+        let root = self
+            .controls
+            .parent()
+            .unwrap()
+            .join("Workspace/artifacts/scratch");
+        assert_eq!(self.cwd, self.cwd.canonicalize().unwrap());
+        assert_eq!(self.cwd.parent(), Some(root.as_path()));
+        for (name, tint) in [
+            ("sample.png", [10, 20, 60]),
+            ("render.png", [40, 60, 0]),
+            ("context.png", [75, 10, 20]),
+        ] {
+            let bytes = library::images::png(128, 96, tint);
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(self.cwd.join(name))
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+            self.record(
+                "local-image",
+                json!(format!("{:x}", Sha256::digest(&bytes))),
+            );
+        }
+        self.tool(
+            "mx_images",
+            json!({"action":"show","images":[{"path":"sample.png"}]}),
+        );
+    }
+
     pub(super) fn lost_tool(&self) {
         self.begin_native("lost-call");
         self.record("tool-pending", json!("lost-call"));

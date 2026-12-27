@@ -1,4 +1,5 @@
 """Read-only stdio server for disposable private-host integration tests."""
+import base64
 import fcntl
 import json
 import os
@@ -98,4 +99,11 @@ for line in sys.stdin:
             crash.unlink()
             os._exit(23)  # Call observed, reply lost. Never retry implicitly.
         result = {"content": [{"type": "text", "text": value + "/" + key}], "isError": False}
+        image = script.with_suffix(".image")
+        if image.exists():
+            assert key == "sample"
+            result["content"].append({
+                "type": "image", "mimeType": "image/png",
+                "data": base64.b64encode(image.read_bytes()).decode("ascii"),
+            })
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)

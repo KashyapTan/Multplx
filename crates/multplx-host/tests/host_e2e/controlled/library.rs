@@ -18,6 +18,9 @@ mod conversation;
 #[path = "library/startup.rs"]
 mod startup;
 
+#[path = "../../fixtures/png.rs"]
+mod fixture;
+
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
 const VISIBLE: &str =
     "Inventory [guide-claude,guide-codex,guide-cursor] [lookup-claude,lookup-codex,lookup-cursor]";
@@ -593,6 +596,54 @@ fn denied_and_changed_while_pending_never_execute() {
     h.quit();
     lab.no_children();
     assert_eq!(events(&lab), listed.repeat(2));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh with pinned peers"]
+fn managed_image_result_is_referenced_then_shown_without_repeating_the_call() {
+    use sha2::{Digest, Sha256};
+
+    let lab = Lab::new();
+    seed(&lab);
+    let image = fixture::png(1024, 640, [45, 75, 0]);
+    assert!(image.len() > 1024 * 1024);
+    fs::write(lab.controls.join("lookup-codex.image"), &image).unwrap();
+    let mut host = lab.connected();
+    let view = scan(&mut host);
+    apply(&mut host, &[choice(item(&view, "lookup-codex"))]);
+    host.queue("library image lookup lookup-codex");
+    let main = answer(
+        &mut host,
+        "main",
+        &format!("{}-lookup-codex/sample", nonce(&lab)),
+    );
+    assert!(!main.to_string().contains("iVBORw0KGgo"));
+    let mut rows = main["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["images"].is_array());
+    let tool = rows.next().unwrap();
+    let shown = rows.next().unwrap();
+    assert!(rows.next().is_none());
+    assert_eq!(tool["role"], "system");
+    assert_eq!(shown["role"], "assistant");
+    assert_eq!(tool["images"], shown["images"]);
+    assert_eq!(shown["images"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        shown["images"][0]["sha256"],
+        format!("{:x}", Sha256::digest(&image))
+    );
+    assert_eq!(shown["images"][0]["size"], image.len());
+    host.queue("after managed result");
+    answer(&mut host, "main", "after managed result");
+    host.quit();
+    lab.no_children();
+    let calls = events(&lab)
+        .into_iter()
+        .filter(|e| e.contains(" call "))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["lookup-codex call sample"]);
 }
 
 #[test]

@@ -183,7 +183,8 @@ pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Opt
         );
         return Some(response["content"][0]["text"].as_str().unwrap().to_owned());
     }
-    if let Some(name) = stage.strip_prefix("lookup ") {
+    let preview = stage.strip_prefix("image lookup ");
+    if let Some(name) = preview.or_else(|| stage.strip_prefix("lookup ")) {
         let server = named(&view["servers"], name);
         let listing = call("mx_list_mcp_tools", json!({"id":server["id"]}));
         let tool = named(&listing["tools"], "lookup");
@@ -192,6 +193,21 @@ pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Opt
             json!({"id":server["id"],"tool":tool["name"],
             "schema_digest":tool["schema_digest"],"arguments":json!({"key":"sample"}).to_string()}),
         );
+        if preview.is_some() {
+            // The managed reply should include just text and a scoped image
+            // handle. Exercise it directly, without a second list or call.
+            assert_eq!(response["content"].as_array().unwrap().len(), 1);
+            assert_eq!(response["images"].as_array().unwrap().len(), 1);
+            assert!(!response.to_string().contains("iVBORw0KGgo"));
+            let image = &response["images"][0];
+            assert_eq!(image["mime"], "image/png");
+            assert!(image["size"].as_u64().unwrap() > 1024 * 1024);
+            let shown = call(
+                "mx_images",
+                json!({"action":"show","images":[{"id":image["id"]}]}),
+            );
+            assert_eq!(shown["status"], "shown");
+        }
         return Some(response["content"][0]["text"].as_str().unwrap().to_owned());
     }
     let names = |kind: &str| {

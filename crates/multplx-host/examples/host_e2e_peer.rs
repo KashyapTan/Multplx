@@ -714,6 +714,10 @@ impl Peer {
         if self.text == "no-ack" {
             return;
         }
+        if self.text == "controlled lost ack" {
+            self.record("peer-loss", Value::Null);
+            process::exit(1);
+        }
         let turn = json!({"id":self.turn,"status":"inProgress"});
         reply(id, json!({"turn":turn}));
         notify("turn/started", json!({"threadId":self.session,"turn":turn}));
@@ -732,6 +736,9 @@ impl Peer {
             "controlled lost tool" | "controlled held tool"
         ) {
             return self.lost_tool();
+        }
+        if self.text == "controlled local output" {
+            return self.local_images();
         }
         self.native_results();
         let mut sequence = 0;
@@ -1187,6 +1194,11 @@ impl Peer {
     }
 
     fn answer(&self) -> Value {
+        if self.text == "controlled local output" {
+            let text = "![Shown](sample.png)\n![New](render.png)\n[Open](context.png)\n```md\n![Ignored](context.png)\n```";
+            return json!({"id":format!("reply-{}",self.turn),"type":"agentMessage",
+                "phase":"final_answer","text":text});
+        }
         json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":format!("Received: {}", self.text)})
     }
 

@@ -197,7 +197,10 @@ fn main() {
             for (id, blocks) in
                 library::images::results(text, |name, data| trace.record(name, data))
             {
-                native_result(&trace, id, blocks);
+                native_result(&trace, id, blocks, false);
+            }
+            if text == "controlled native consent" {
+                native_result(&trace, "consent", vec![], true);
             }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
@@ -466,7 +469,7 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         .clone()
 }
 
-fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>) {
+fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>, mandatory: bool) {
     let name = "mcp__fixture-connector__lookup";
     let args = json!({"query":id});
     assistant(
@@ -474,14 +477,19 @@ fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>) {
         id,
         json!({"type":"tool_use","name":name,"id":id,"input":args}),
     );
-    let approved = control(
-        trace,
-        &format!("approve-{id}"),
-        json!({
-            "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args
-        }),
-    );
-    assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
+    let mut request = json!({
+        "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args
+    });
+    if mandatory {
+        request["decision_reason"] = json!("Independent provider check");
+    }
+    let approved = control(trace, &format!("approve-{id}"), request);
+    let denied = approved["behavior"] == "deny";
+    if mandatory {
+        assert!(denied);
+    } else {
+        assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
+    }
     trace.record("native-decision", approved["behavior"].clone());
     let content = blocks
         .into_iter()
@@ -497,7 +505,7 @@ fn native_result(trace: &Trace, id: &str, blocks: Vec<Value>) {
     frame(
         trace,
         json!({"type":"user","message":{"role":"user","content":[
-            {"type":"tool_result","tool_use_id":id,"is_error":false,"content":content}
+            {"type":"tool_result","tool_use_id":id,"is_error":denied,"content":content}
         ]}}),
     );
 }

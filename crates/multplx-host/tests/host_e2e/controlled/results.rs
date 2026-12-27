@@ -262,6 +262,12 @@ fn native_consent_remains_mandatory() {
             "native-decision",
             "decline",
         ),
+        (
+            "claude",
+            "mcp__fixture-connector__lookup",
+            "native-decision",
+            "deny",
+        ),
         ("cursor", "Sample lookup", "permission", "deny"),
     ] {
         let lab = Lab::new();
@@ -271,6 +277,8 @@ fn native_consent_remains_mandatory() {
         let done = host.idle();
         if provider == "codex" {
             tool(&done, "lookup", "declined");
+        } else if provider == "claude" {
+            tool(&done, "consent", "failed");
         }
         assert_eq!(events(&lab, event), [denial]);
         assert_eq!(lab.inputs(), ["controlled native consent"]);
@@ -287,6 +295,93 @@ fn read_only_denies_an_ordinary_native_operation() {
     let done = reply(&mut host, "controlled native lookup");
     tool(&done, "lookup", "declined");
     assert_eq!(events(&lab, "native-decision"), ["decline"]);
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled providers"]
+fn local_output_combines_explicit_results_and_markdown_without_duplicates() {
+    let lab = Lab::new();
+    lab.mark("local-images");
+    let mut host = lab.connected();
+    host.queue("controlled local output");
+    let snapshot = host.idle();
+    let hashes = events(&lab, "local-image");
+    assert_eq!(hashes.len(), 3);
+    let images = shown(&snapshot);
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0]["sha256"], hashes[0]);
+    assert_eq!(images[1]["sha256"], hashes[1]);
+    assert_ne!(images[0]["id"], images[1]["id"]);
+    for image in &images {
+        original(&mut host, main_target(&snapshot), image);
+    }
+    // Preserve the assistant's exact source, including the ordinary link
+    // and fenced example. Neither should authorize a third file import.
+    let text = "![Shown](sample.png)\n![New](render.png)\n[Open](context.png)\n```md\n![Ignored](context.png)\n```";
+    assert!(
+        messages(&snapshot)
+            .iter()
+            .any(|row| row["role"] == "assistant" && row["text"] == text)
+    );
+    assert!(!snapshot.to_string().contains(hashes[2].as_str().unwrap()));
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled providers"]
+fn scoped_native_calls_follow_the_grant_of_each_assignment() {
+    let lab = Lab::new();
+    let mut host = session(&lab, "codex", "full_access");
+    let item = |id: &str, role: &str| {
+        json!({
+            "id":id,"name":id,"role":role,"provider":"codex","model":"fixture",
+            "text":"controlled native lookup"
+        })
+    };
+    host.main(
+        json!({"op":"batch","items":[item("scope","coordinator"),item("reader","researcher")]}),
+    );
+    let complete = host.until(|s| {
+        ["scope", "reader"].iter().all(|id| {
+            find(s, id).is_some_and(|row| {
+                row["state"] == "idle"
+                    && row["preferences"]["permission"] == "full_access"
+                    && row["messages"].as_array().unwrap().iter().any(|m| {
+                        m["role"] == "assistant"
+                            && m["text"] == "Received: controlled native lookup"
+                    })
+            })
+        })
+    });
+    assert_eq!(complete["questions"], json!([]));
+    assert_eq!(events(&lab, "native-decision"), ["accept", "accept"]);
+    assert_eq!(
+        events(&lab, "native-status"),
+        ["generic@local", "generic@local"]
+    );
+
+    // The same operation in a newly restricted project worker needs a
+    // separate decision. Do not inherit the parent's or a sibling's answer.
+    host.main(json!({"op":"settings","action":{"kind":"save_permissions",
+        "expected":"full_access","permission":"workspace_edit"}}));
+    host.main(json!({"op":"add_project","path":project(&lab)}));
+    let mut worker = item("editor", "implementer");
+    worker["project_id"] = host.read("snapshot")["projects"][0]["id"].clone();
+    host.main(json!({"op":"batch","items":[worker]}));
+    accounts::decide(&mut host, "editor", "Workspace Edit", false);
+    let done = host.until(|s| agent(s, "editor")["state"] == "idle");
+    assert_eq!(
+        agent(&done, "editor")["preferences"]["permission"],
+        "workspace_edit"
+    );
+    assert_eq!(
+        events(&lab, "native-decision"),
+        ["accept", "accept", "decline"]
+    );
+    assert_eq!(lab.inputs(), ["controlled native lookup"; 3]);
     host.quit();
     lab.no_children();
 }
