@@ -771,6 +771,7 @@ fn legacy_tool_exit(host: &Host) -> (State, Target) {
         timestamp_ms: Some(123),
         actual_model: None,
         attachments: vec![],
+        images: vec![],
     });
     // Decode an old record without a typed provider failure.
     let saved = serde_json::to_value(state).unwrap();
