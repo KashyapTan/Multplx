@@ -131,6 +131,43 @@ import WebKit
         previews.close()
     }
 
+    @Test(arguments: [true, false])
+    func readingModeSurvivesABurstOfReplies(collapsed: Bool) async throws {
+        let source = "<h2>Deployment timeline</h2>"
+        let visual = ChatMessage(id: "visual", role: .assistant,
+                                 text: "~~~html-preview\n\(source)\n~~~", status: "completed")
+        func transcript(replies: Int) -> some View {
+            let updates = (0..<replies).map {
+                ChatMessage(id: "reply-\($0)", role: .assistant, text: "Update \($0)", status: "completed")
+            }
+            return ScrollView {
+                VStack(spacing: 12) {
+                    ChatMessageRows(messages: [visual] + updates, lazyHistorySpacing: 12) { _ in EmptyView() }
+                }
+            }.chatMessageSurface()
+        }
+        let view = HostedView(transcript(replies: 0), width: 540, height: 740)
+        defer { view.close() }
+        func card() -> CGRect? {
+            view.views(ChatMessageHitArea.Area.self).first { $0.action == nil }
+                .map { $0.convert($0.bounds, to: view.host) }
+        }
+        try await view.wait(for: "initial preview") { !view.views(WKWebView.self).isEmpty }
+        let frame = try #require(card())
+        try view.click(CGPoint(x: collapsed ? frame.minX + 18 : frame.maxX - 50, y: frame.minY + 18))
+        func selectedMode() -> Bool {
+            guard let bounds = card(), view.views(WKWebView.self).isEmpty else { return false }
+            return collapsed ? bounds.height < 50 : view.displayedText(source) != nil
+        }
+        try await view.wait(for: "chosen reading mode", until: selectedMode)
+        // Ten replies move the original past the six measured transcript rows.
+        view.host.rootView = transcript(replies: 10)
+        try await view.wait(for: "new replies") {
+            view.views(ChatMessageHitArea.Area.self).contains { $0.messageID == "reply-9" }
+        }
+        #expect(selectedMode())
+    }
+
     @Test func unsupportedDiagramFallsBackToExactSource() async throws {
         let source = "unknown-graph\n  A = B"
         let view = HostedView(InlineVisualization(language: "mermaid", source: source), width: 390, height: 310)

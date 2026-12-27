@@ -145,6 +145,9 @@ private struct VisualizationCard: View {
         .background(palette?.bubble.color ?? AstraStyle.card)
         .clipShape(outline)
         .overlay(outline.strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        // Keep only explicit reading choices when a recent reply moves
+        // into lazy history. Visibility still owns the embedded view.
+        .preference(key: ChatRowInteraction.self, value: collapsed || showSource)
         .onGeometryChange(for: Bool.self) { proxy in
             guard let viewport = proxy.bounds(of: .scrollView) else { return true }
             return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
