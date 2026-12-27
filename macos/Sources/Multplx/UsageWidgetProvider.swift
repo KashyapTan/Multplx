@@ -24,8 +24,7 @@ struct UsageQuotaGauge: View {
     private let labelPadding: CGFloat
     private let height: CGFloat
     private let fontSize: CGFloat
-    private let fontWeight: Font.Weight
-    private let labelOpacity: Double
+    private let increasedSize: CGFloat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -34,9 +33,8 @@ struct UsageQuotaGauge: View {
         label = "\(percent)%"
         labelPadding = 0
         height = tight ? 10 : roomy ? 13 : 11
-        fontSize = tight ? 8.5 : roomy ? 10 : 9.5
-        fontWeight = .medium
-        labelOpacity = 0.90
+        fontSize = tight ? 6.25 : roomy ? 7.5 : 7
+        increasedSize = tight ? 8.5 : roomy ? 10 : 9.5
     }
 
     init(fraction: Double, label: String, roomy: Bool, tight: Bool = false, labelPadding: CGFloat = 0) {
@@ -44,16 +42,16 @@ struct UsageQuotaGauge: View {
         self.label = label
         self.labelPadding = labelPadding
         height = tight ? 13 : roomy ? 18 : 15
-        fontSize = tight ? 9.5 : roomy ? 10.5 : 10
-        fontWeight = .medium
-        labelOpacity = 0.90
+        fontSize = tight ? 7 : roomy ? 7.75 : 7.5
+        increasedSize = tight ? 9.5 : roomy ? 10.5 : 10
     }
 
     var body: some View {
         let increased = contrast == .increased
         Text(verbatim: label)
-            .font(.astra(size: fontSize, weight: increased ? .semibold : fontWeight)).monospacedDigit()
-            .foregroundStyle(AstraStyle.text.opacity(increased ? 1 : labelOpacity))
+            .font(.astra(size: increased ? increasedSize : fontSize, weight: increased ? .semibold : .regular))
+            .monospacedDigit()
+            .foregroundStyle(AstraStyle.text.opacity(increased ? 1 : 0.75))
             .padding(.horizontal, labelPadding)
             .frame(minWidth: 44, maxWidth: .infinity)
             .frame(height: height)
@@ -65,7 +63,7 @@ struct UsageQuotaGauge: View {
                 }
             }
             // Raise the contrast between track and fill for softer labels.
-            .background(labelOpacity < 1 && !increased
+            .background(!increased
                         ? Color.black.opacity(scheme == .dark ? 0.25 : 0)
                         : AstraStyle.text.opacity(0.04))
             .background(AstraStyle.base)
