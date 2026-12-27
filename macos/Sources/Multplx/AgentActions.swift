@@ -127,7 +127,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
 
     static func available(for target: NativeTarget, in snapshot: NativeHostSnapshot) -> [Self] {
         guard !snapshot.readOnly, target.ownerID == snapshot.ownerID,
-              let agent = snapshot.agents.first(where: { $0.target == target }) else { return [] }
+              let agent = snapshot.agents.first(where: { $0.target == target }), !agent.handoffPending else { return [] }
         let worker = target.taskID != "main"
         if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }
         let session = sessionActions(agent, in: snapshot)

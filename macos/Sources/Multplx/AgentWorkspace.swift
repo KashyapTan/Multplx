@@ -46,7 +46,8 @@ struct AgentWorkspace: View {
     var body: some View {
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
-                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close) {
+                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
+                                    handoff: !scope.node.isRoot && !scope.readOnly && !scope.changed ? AgentHandoff(agent) : nil) {
                 options
             }
             Divider()

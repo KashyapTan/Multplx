@@ -51,6 +51,7 @@ private struct SessionActions: View {
 
     private var warning: String? {
         if let problem = controller.problem { return problem }
+        if agent.handoffPending { return "Handing off after the current turn stops…" }
         if let warning = agent.verificationWarning { return warning }
         if (agent.state == "stopping" && !agent.continuingCursorConversation) || (agent.isSettling && agent.paused) {
             return "Waiting for confirmation that this turn stopped."

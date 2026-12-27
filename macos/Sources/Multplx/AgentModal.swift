@@ -65,6 +65,9 @@ struct AgentModal: View {
                            tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent),
                            searchDetail: selection.searchDetail)
             .id(selection.id)
+            .onChange(of: scope.readOnly ? nil : agent.handoffID, initial: true) { _, marker in
+                if marker != nil { selection.adoptHandoff(current) }
+            }
         } else {
             standaloneInspector
         }

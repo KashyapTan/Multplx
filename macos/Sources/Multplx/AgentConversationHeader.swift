@@ -10,6 +10,7 @@ struct AgentConversationHeader<Options: View>: View {
     let destinations: [AgentWorkspaceTab]
     let editing: Bool
     let close: () -> Void
+    var handoff: AgentHandoff?
     @ViewBuilder let options: () -> Options
     @FocusState private var focusedTab: AgentWorkspaceTab?
 
@@ -42,6 +43,9 @@ struct AgentConversationHeader<Options: View>: View {
                     .padding(12).frame(width: 270).astraPanel()
                 }
                 Spacer(minLength: 0)
+                if let handoff, tab == .transcript {
+                    AgentHandoffButton(review: handoff)
+                }
                 WorkspaceToolbarButton(symbol: "x", label: "Close conversation", action: close)
                     .foregroundStyle(AstraStyle.muted)
                     .background(Circle().fill(AstraStyle.card))

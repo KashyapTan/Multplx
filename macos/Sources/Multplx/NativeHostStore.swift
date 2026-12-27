@@ -504,6 +504,13 @@ import HostBridge
                            decodeInBackground: false, stopping: target)
     }
 
+    /// Streaming output can also overtake a request to hand off the exact
+    /// live turn. The host validates both the source and destination before Stop.
+    func handoff(_ request: AgentHandoff.Request, id: String, active: Bool) async throws -> NativeReceipt {
+        try await dispatch("handoff", request, id: id, decodeInBackground: false,
+                           stopping: active ? request.target : nil)
+    }
+
     func request<Payload: Encodable & Sendable, Reply: Decodable & Sendable>(
         _ operation: String, _ payload: Payload, id: String = UUID().uuidString,
         decodeInBackground: Bool = false
@@ -547,7 +554,8 @@ import HostBridge
             throw problem ?? NativeHostError.stale
         }
         if let stopping {
-            guard operation == "stop", target == stopping, hasLiveSnapshot, connectionState == .connected,
+            guard operation == "stop" || (operation == "handoff" && agent.canHandoff && !agent.handoffPending),
+                  target == stopping, hasLiveSnapshot, connectionState == .connected,
                   !agent.archived, agent.state == "busy" || agent.state == "blocked",
                   !target.executionID.isEmpty, target.turnID?.isEmpty == false
             else { throw problem ?? NativeHostError.stale }

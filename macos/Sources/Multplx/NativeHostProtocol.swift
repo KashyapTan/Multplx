@@ -179,6 +179,11 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var canCompact: Bool = false
     var compactUnavailable: String?
     var compaction: NativeCompaction?
+    /// The receipt acknowledges the request. Only this projection proves a switch.
+    @NativeFlag var canHandoff: Bool = false
+    @NativeFlag var handoffPending: Bool = false
+    @NativeFlag var handoffAccountChanged: Bool = false
+    var handoffUnavailable, handoffID: String?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
     var preferences: NativePreferences?
@@ -197,6 +202,9 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case canSteer = "can_steer"
         case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
         case canCompact = "can_compact", compactUnavailable = "compact_unavailable", compaction
+        case canHandoff = "can_handoff", handoffPending = "handoff_pending"
+        case handoffUnavailable = "handoff_unavailable", handoffID = "handoff_id"
+        case handoffAccountChanged = "handoff_account_changed"
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"

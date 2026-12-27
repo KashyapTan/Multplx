@@ -5,7 +5,7 @@ import Observation
 /// chat drafts are owned by ChatController across graph, task and Chat views.
 @Observable final class GraphAgentSelection: Identifiable {
     let id = UUID()
-    let node: GraphNode
+    private(set) var node: GraphNode
     @ObservationIgnored var resumeVisit: ResumePointsVisit?
     var searchDetail: WorkspaceSearchDetail?
     var workspaceTab = AgentWorkspaceTab.transcript
@@ -14,9 +14,18 @@ import Observation
 
     init(node: GraphNode) { self.node = node }
 
+    // Advance the comparison point once per host-confirmed change. A later
+    // provider change cannot reuse a handoff already seen by this selection.
+    func adoptHandoff(_ current: GraphNode?) {
+        guard let current, current.id == node.id, let old = node.hostAgent,
+              current.hostAgent?.receivedHandoff(from: old) == true else { return }
+        node = current
+    }
+
     func matches(_ current: GraphNode?) -> Bool {
         guard let current, current.id == node.id else { return false }
         if let expected = node.hostAgent, let actual = current.hostAgent {
+            if expected.handoffID != actual.handoffID { return actual.receivedHandoff(from: expected) }
             return expected.target.belongsToAssignment(actual.target)
                 && expected.target.ownerID == actual.target.ownerID
                 && expected.target.epoch == actual.target.epoch
