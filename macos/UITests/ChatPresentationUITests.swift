@@ -129,16 +129,20 @@ final class ChatUITests: WorkspaceUITestCase {
             ("Designer", "<h1>Ready to ship</h1>", "Current status", "End of report.")
         ] {
             selectWorker(name, in: app)
+            let toggle = button("inline-visualization-toggle", app)
+            let conversation = agentWindow(app).scrollViews
+                .containing(.button, identifier: "inline-visualization-toggle").firstMatch
+            // A paragraph with an app-owned link exposes its visible words as a
+            // single accessible label. Ordinary prose is still a static text value.
             for phrase in [before, after] {
-                let text = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", phrase)).firstMatch
+                let text = conversation.descendants(matching: .any).matching(NSPredicate(
+                    format: "label CONTAINS %@ OR value CONTAINS %@", phrase, phrase)).firstMatch
                 XCTAssertTrue(text.existsOrWait(timeout: 5))
             }
             // Designer also sent a regular HTML code example. Only the explicit preview gets a card.
-            let toggle = button("inline-visualization-toggle", app)
             if name == "Designer" {
-                let transcript = app.scrollViews.containing(.any, identifier: "chat-message-details").firstMatch
-                if !toggle.isHittable { transcript.scroll(byDeltaX: 0, deltaY: 1600) }
-                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "<code>Example only</code>"))
+                if !toggle.isHittable { conversation.scroll(byDeltaX: 0, deltaY: 1600) }
+                XCTAssertTrue(conversation.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "<code>Example only</code>"))
                     .firstMatch.existsOrWait(timeout: 5))
             }
             XCTAssertEqual(app.buttons.matching(identifier: "inline-visualization-toggle").count, 1)

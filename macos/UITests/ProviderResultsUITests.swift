@@ -92,6 +92,11 @@ extension ChatUITests {
         app.launch()
 
         try received(request, in: app, timeout: 20)
+        // The completed image turn must not leave settings blocked until the
+        // next send. Check Home before navigating or refreshing the session.
+        for setting in ["chat-composer-model", "chat-composer-effort"] {
+            expect(button(setting, app), NSPredicate(format: "enabled == true"), timeout: 12)
+        }
         primary(app)
         try checkDeliveredImages(in: agentWindow(app))
         try openDeliveredImage(1, in: app)
@@ -109,6 +114,11 @@ extension ChatUITests {
         viewer.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: 8, dy: margin.y - bounds.minY)).click()
         try requireViewerClosed(app)
+        for setting in ["chat-composer-model", "chat-composer-effort"] {
+            XCTAssertTrue(button(setting, app).isEnabled, setting)
+        }
+        let inspected = try await observed([request])
+        XCTAssertEqual(inspected.filter { $0.name == "image-bytes" }.count, 1)
         let followUp = "after reopening images"
         send(followUp, in: app)
         try received(followUp, in: app)
