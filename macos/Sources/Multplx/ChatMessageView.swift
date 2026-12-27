@@ -58,6 +58,10 @@ extension ChatMessage {
     }
 
     var answerPreview: AttributedString {
+        if allowsVisualizations,
+           let label = ChatVisualization.label(for: text.drop(while: \.isWhitespace).prefix { !$0.isNewline }) {
+            return AttributedString(label)
+        }
         let preview = promptPreview
         guard let block = ChatMarkdownBlock.parse(preview).first, !block.text.characters.isEmpty else {
             return AttributedString(preview)
@@ -69,6 +73,9 @@ extension ChatMessage {
     var homeAnswerPreview: AttributedString {
         let source = text.drop(while: \.isWhitespace)
         guard let newline = source.firstIndex(where: \.isNewline) else { return answerPreview }
+        if allowsVisualizations, let label = ChatVisualization.label(for: source[..<newline]) {
+            return AttributedString(label)
+        }
         let body = source[newline...].drop(while: \.isWhitespace)
         guard !body.isEmpty,
               let heading = ChatMarkdownBlock.parse(String(source[..<newline])).first,
@@ -76,12 +83,18 @@ extension ChatMessage {
         guard heading.isShortHeading else { return heading.text + AttributedString("…") }
 
         let line = body.prefix { !$0.isNewline }
-        guard let answer = ChatMarkdownBlock.parse(String(line)).first, !answer.text.characters.isEmpty else {
-            return answerPreview
+        let answer: AttributedString
+        if allowsVisualizations, let label = ChatVisualization.label(for: line) {
+            answer = AttributedString(label)
+        } else {
+            guard let first = ChatMarkdownBlock.parse(String(line)).first, !first.text.characters.isEmpty else {
+                return answerPreview
+            }
+            answer = first.text
         }
         var result = heading.text
         result += AttributedString(heading.text.characters.last == ":" ? " " : " · ")
-        result += answer.text
+        result += answer
         if body[line.endIndex...].contains(where: { !$0.isWhitespace }) { result += AttributedString("…") }
         return result
     }
@@ -291,11 +304,14 @@ struct ChatMessageView<Actions: View>: View {
                 .padding(.trailing, inset)
                 .background(surface, in: RoundedRectangle(cornerRadius: 10))
             } else {
-                messageText {
+                let blocks = compact ? nil : message.visualizationBlocks
+                messageText(visuals: blocks != nil) {
                     if compact {
                         compactAnswer
                     } else if group.hasAnswer {
-                        ChatMarkdown(source: message.text, size: size, palette: palette).equatable()
+                        ChatMarkdown(source: message.text, size: size, palette: palette,
+                                     preparedBlocks: blocks, pasteboardName: blocks == nil ? nil : pasteboard.name)
+                            .equatable()
                     } else {
                         Text(verbatim: message.promptPreview).font(.astra(size: size))
                     }
@@ -314,11 +330,12 @@ struct ChatMessageView<Actions: View>: View {
     }
 
     /// Keep the click target on the message, separate from prompt expansion.
-    private func messageText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    @ViewBuilder private func messageText<Content: View>(visuals: Bool = false,
+                                                        @ViewBuilder content: () -> Content) -> some View {
         let panel = ChatMessageDetails(group: group, assistant: assistant, pasteboard: pasteboard,
                                        openConversation: openConversation, close: { active.wrappedValue = nil },
                                        actions: actions)
-        return content()
+        let target = content()
             .foregroundStyle(palette?.text.color ?? Color.primary)
             .tint(palette?.text.color ?? Color.accentColor)
             .textSelection(.enabled)
@@ -332,20 +349,33 @@ struct ChatMessageView<Actions: View>: View {
                 if let lastLink, Date.now.timeIntervalSince(lastLink) < NSEvent.doubleClickInterval { return }
                 toggle()
             })
-            .focusable()
-            .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { toggle() }
-            .accessibilityLabel(Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text))
-            .accessibilityValue(details ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("chat-message-details")
-            .help(details ? "Hide message details" : "Show message details and actions")
-            .accessibilityHint(isUser ? "Show or hide message details and actions"
-                : "Reply from \(assistant). Show or hide message details and actions")
             .anchorPreference(key: ChatTrayAnchor.self, value: .bounds) { bounds in
                 details ? .init(id: message.id, bounds: bounds, trailing: isUser, body: AnyView(panel)) : nil
             }
+        if visuals {
+            // Let VoiceOver enter the card controls instead of announcing
+            // the whole source as one button. A standalone card shields
+            // pointer clicks, so retain a separate way to open the tray.
+            let title = details ? "Hide message details" : "Show message details"
+            target
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Reply from \(assistant)")
+                .accessibilityAction(named: Text(title)) { toggle() }
+                .contextMenu { Button(title) { toggle() } }
+        } else {
+            target
+                .focusable()
+                .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { toggle() }
+                .accessibilityLabel(Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text))
+                .accessibilityValue(details ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("chat-message-details")
+                .help(details ? "Hide message details" : "Show message details and actions")
+                .accessibilityHint(isUser ? "Show or hide message details and actions"
+                    : "Reply from \(assistant). Show or hide message details and actions")
+        }
     }
 
     @ViewBuilder private var status: some View {

@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Foundation supplies block boundaries and inline styles. SwiftUI Text only
 /// renders the inline styles, so retain the surrounding list and block layout.
-struct ChatMarkdownBlock: Identifiable {
+struct ChatMarkdownBlock: Identifiable, Equatable {
     enum Kind: Equatable {
-        case prose, heading(Int), code, divider, table
+        case prose, heading(Int), code, divider, table, visualization(ChatVisualization)
     }
 
     let id: Int
@@ -16,13 +16,16 @@ struct ChatMarkdownBlock: Identifiable {
     var quote = false
     var rows: [[AttributedString]] = []
 
-    static func parse(_ source: String) -> [Self] {
-        guard let document = try? AttributedString(markdown: source), !document.characters.isEmpty else {
+    static func parse(_ source: String, renderVisualizations: Bool = false) -> [Self] {
+        let previews = renderVisualizations && source.utf8.count <= ChatVisualization.messageLimit
+        let options = AttributedString.MarkdownParsingOptions(appliesSourcePositionAttributes: previews)
+        guard let document = try? AttributedString(markdown: source, options: options), !document.characters.isEmpty else {
             return [Self(id: 0, text: AttributedString(source))]
         }
         var blocks: [Self] = []
         var previousItem: Int?
         var previousTable: Int?
+        var previewCount = 0
         for (intent, range) in document.runs[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] {
             var content = AttributedString(document[range])
             content[AttributeScopes.FoundationAttributes.PresentationIntentAttribute.self] = nil
@@ -32,7 +35,16 @@ struct ChatMarkdownBlock: Identifiable {
             for part in intent?.components ?? [] {
                 switch part.kind {
                 case .header(let level): block.kind = .heading(level)
-                case .codeBlock: block.kind = .code
+                case .codeBlock:
+                    if previews, previewCount < ChatVisualization.maximumCount, intent?.components.count == 1,
+                       let position = content[AttributeScopes.FoundationAttributes.MarkdownSourcePositionAttribute.self],
+                       let range = Range(position, in: source),
+                       let preview = ChatVisualization(fence: source[range]) {
+                        block.kind = .visualization(preview)
+                        previewCount += 1
+                    } else {
+                        block.kind = .code
+                    }
                 case .thematicBreak: block.kind = .divider
                 case .blockQuote: block.quote = true
                 case .listItem(let ordinal):
@@ -104,10 +116,12 @@ struct ChatMarkdown: View, Equatable {
     let source: String
     let size: CGFloat
     var palette: ChatPalette? = nil
+    var preparedBlocks: [ChatMarkdownBlock]?
+    var pasteboardName: NSPasteboard.Name?
 
     var body: some View {
         VStack(alignment: .leading, spacing: size * 0.80) {
-            ForEach(ChatMarkdownBlock.parse(source)) { block in
+            ForEach(preparedBlocks ?? ChatMarkdownBlock.parse(source)) { block in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     if block.indent > 0 {
                         Text(verbatim: block.marker ?? "").foregroundStyle(palette?.text.color ?? Color.secondary)
@@ -142,6 +156,9 @@ struct ChatMarkdown: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(palette?.bubble.color ?? Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        case .visualization(let preview):
+            InlineVisualization(language: preview.language, source: preview.source,
+                                pasteboard: pasteboardName.map { NSPasteboard(name: $0) } ?? .general)
         case .divider:
             Divider()
         case .table:

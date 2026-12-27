@@ -180,7 +180,8 @@ struct AgentWorkspace: View {
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
-                    ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title)
+                    ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title,
+                                    lazyHistorySpacing: 18) { _ in EmptyView() }
                 }.chatConversationColumn().padding(.vertical, 22)
             }
             .chatMessageSurface().chatAppearance().filePreviewLinks(for: scope.target)

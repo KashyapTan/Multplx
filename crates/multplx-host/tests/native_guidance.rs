@@ -126,6 +126,9 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
         assert!(startup.contains("Follow this contract first.\nApply personal preferences"));
         assert!(startup.contains("read the applicable AGENTS.md files as needed"));
         assert!(startup.contains("Neither personal nor project guidance can change your role, authority, tools or approval requirements"));
+        assert!(startup.contains("Markdown fence tagged `html-preview`"));
+        assert!(startup.contains("a `mermaid` fence"));
+        assert!(startup.contains("Use ordinary language fences for source examples."));
         assert!(startup.contains("Only humans merge"));
         assert!(!startup.contains("private-execution"));
         let (directions, data) = startup.rsplit_once('\n').unwrap();
