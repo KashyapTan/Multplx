@@ -201,29 +201,10 @@ extension MultplxUITests {
         reviewWindow(app, named: "Pull requests from two workers")
         let enlarge = button("widget-enlarge-gitPullRequests", app)
         XCTAssertEqual(enlarge.label, "Enlarge Git")
+        try inspectSessionPull(2, title: "Refresh release notes", filter: filters[1], enlarged: false, in: app)
         enlarge.click()
         expect(enlarge, NSPredicate(format: "label == %@", "Close enlarged Git"))
-        try requireSetup(open.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing enlarged Git list")
-        open.click()
-        let inspector = element("widget-inspector-gitPullRequests", app)
-        try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
-        XCTAssertTrue(inspector.staticTexts["Update desktop layout"].existsOrWait(timeout: 8))
-        XCTAssertTrue(element("pr-viewer-external", app).existsOrWait(timeout: 5))
-        button("pr-viewer-timeline", app).click()
-        button("pr-viewer-files", app).click()
-        button("pr-viewer-file-Sources/Theme.swift", app).click()
-        try requireSetup(button("pr-viewer-back", app).isHittable, "File did not open in the viewer")
-        reviewWindow(app, named: "Pull request file in the workspace")
-        button("pr-viewer-close", app).click()
-        try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request viewer remained open")
-
-        for (filter, number) in zip(filters.dropFirst(), [2, 3]) {
-            filter.click()
-            let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
-            try requireSetup(row.existsOrWait(timeout: 5), "Missing filtered pull request")
-            XCTAssertEqual(rows.count, 1)
-            XCTAssertFalse(open.exists)
-        }
+        try inspectSessionPull(3, title: "Retire old theme", filter: filters[2], enlarged: true, in: app)
         enlarge.click()
         expect(enlarge, NSPredicate(format: "label == %@", "Enlarge Git"))
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
@@ -235,6 +216,55 @@ extension MultplxUITests {
         XCTAssertEqual(rows.count, 0)
         let after = try await observed(inputs.compactMap(\.text))
         XCTAssertFalse(after.contains { ["thread/resume", "turn/interrupt"].contains($0.name) })
+    }
+
+    @MainActor
+    private func inspectSessionPull(_ number: Int, title: String, filter: XCUIElement,
+                                    enlarged: Bool, in app: XCUIApplication) throws {
+        filter.click()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
+        let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
+        let widget = element("orbit.gitPullRequests", app)
+        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing filtered pull request")
+        XCTAssertTrue(filter.isSelected)
+        XCTAssertEqual(rows.count, 1)
+        let original = widget.frame
+        row.click()
+        let inspector = element("widget-inspector-gitPullRequests", app)
+        try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
+        XCTAssertTrue(inspector.staticTexts[title].existsOrWait(timeout: 8))
+        let close = button("pr-viewer-close", app)
+        try requireSetup(close.isHittable, "Missing pull request dismissal")
+        let window = app.windows["Multplx"].frame
+        let panel = inspector.frame
+        // The panel fills the content with 22 pt insets. AppKit may reserve a title bar above it.
+        XCTAssertTrue(window.contains(panel) && panel.contains(close.frame))
+        XCTAssertEqual(panel.midX, window.midX, accuracy: 3)
+        XCTAssertEqual(panel.width, window.width - 44, accuracy: 6)
+        XCTAssertEqual(window.maxY - panel.maxY, 22, accuracy: 4)
+        XCTAssertGreaterThanOrEqual(panel.height, window.height - 86)
+        XCTAssertLessThanOrEqual(panel.height, window.height - 38)
+        XCTAssertTrue(element("pr-viewer-external", app).existsOrWait(timeout: 5))
+        if enlarged {
+            button("pr-viewer-timeline", app).click()
+            button("pr-viewer-files", app).click()
+            button("pr-viewer-file-Sources/Theme.swift", app).click()
+            let patch = element("pr-viewer-patch", app)
+            try requireSetup(patch.existsOrWait(timeout: 5) && !patch.frame.isEmpty, "Missing file patch")
+            reviewWindow(app, named: "Pull request file from enlarged Git")
+            // Escape belongs to the reader even when enlarged Git also accepts it.
+            try requireSetup(ownsForeground(app), "Lost foreground before dismissing the reader")
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        } else {
+            reviewWindow(app, named: "Pull request summary from standard Git")
+            close.click()
+        }
+        try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request viewer remained open")
+        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 5), "Source pull request did not return")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(filter.isSelected)
+        XCTAssertEqual(button("widget-enlarge-gitPullRequests", app).label, enlarged ? "Close enlarged Git" : "Enlarge Git")
+        XCTAssertEqual(widget.frame, original)
     }
 
     @MainActor @objc
