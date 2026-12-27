@@ -302,13 +302,20 @@ struct ModelEditorLayoutTests {
             !view.widgetElements().contains { $0.id == "models-effort" }
         }
         let options = editor.providerOptions
+        let expectedIDs: [String] = options.flatMap { provider in
+            let prefix = provider.id.rawValue + "-"
+            return provider.models.map { prefix + $0 }
+        }
         let sizes: [CGSize] = [.init(width: 780, height: 540), .init(width: 540, height: 346), .init(width: 320, height: 208)]
         for size in sizes {
             let layout = ModelCatalogLayout(options: options, search: "", preferred: size)
             let pages = layout.pages(in: size)
             #expect(pages.count > 1)
-            let ids = pages.flatMap { $0 }.flatMap { row in row.items.map { row.provider.rawValue + "-" + $0.id } }
-            #expect(ids == options.flatMap { provider in provider.models.map { provider.id.rawValue + "-" + $0 } })
+            let ids: [String] = pages.flatMap { $0 }.flatMap { row in
+                let prefix = row.provider.rawValue + "-"
+                return row.items.map { prefix + $0.id }
+            }
+            #expect(ids == expectedIDs)
             let search = ModelCatalogLayout(options: options, search: "model-119", preferred: size)
             let filtered = search.pages(in: size)
             #expect(filtered.count == 1 && filtered.first?.first?.items.map(\.id) == ["regional/model-119"])
