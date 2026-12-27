@@ -1577,9 +1577,7 @@ impl Request {
                 if let Some(pin) = selected {
                     identifier(&pin.id)?;
                     identifier(&pin.conversation_id)?;
-                    if let Some(id) = &pin.source_id {
-                        identifier(id)?;
-                    }
+                    identifier(&pin.source_id)?;
                 }
             }
             Command::ReadWorkspaceSessions { target, before } => {

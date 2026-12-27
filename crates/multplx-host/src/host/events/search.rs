@@ -1,6 +1,7 @@
 //! Ephemeral lookup in the owner's retained graph. Search never reads provider
 //! files, drafts, raw tool data or execution inputs. Neither queries nor results
 //! are written back to the store. A result is an address, never a send target.
+mod paging;
 use super::*;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
@@ -200,7 +201,7 @@ impl State {
             });
         // These are the original public Inbox facts, not relay copies or
         // provider prompts. An ordinary saved answer is a human decision.
-        let source = pin.and_then(|p| p.source_id.as_deref());
+        let source = pin.map(|p| p.source_id.as_str());
         let facts = source
             .is_none()
             .then(|| self.tree.facts())
@@ -312,24 +313,6 @@ impl State {
             .chain(reviews)
     }
 
-    fn search_records<'a>(
-        &'a self,
-        pin: Option<&'a SearchSelection>,
-    ) -> impl Iterator<Item = Record<'a>> + 'a {
-        let chats: Vec<_> = match pin {
-            Some(p) => self.chats.get(&p.conversation_id).into_iter().collect(),
-            None => self.chats.values().collect(),
-        };
-        let messages = chats.into_iter().flat_map(|chat| {
-            chat.agent
-                .messages
-                .iter()
-                .rev()
-                .filter_map(move |m| message_record(chat, m))
-        });
-        self.metadata_records(pin).chain(messages)
-    }
-
     pub(super) fn search_workspace(
         &self,
         target: &Target,
@@ -351,7 +334,7 @@ impl State {
             return Err(stale());
         }
         // Never interpret the user's query as a pattern or expose it in a
-        // continuation. Stable offsets apply to one committed image only.
+        // continuation. A source address belongs to this home and phrase.
         let pattern = RegexBuilder::new(&regex::escape(query))
             .case_insensitive(true)
             .build()
@@ -362,26 +345,10 @@ impl State {
                 &target.owner_id,
                 &target.home_id,
                 &target.conversation_id,
-                &cursor.to_string(),
                 query,
             ],
         );
-        let start = match before {
-            None => 0,
-            Some(token) => token
-                .strip_prefix(&page_key)
-                .and_then(|n| n.parse::<usize>().ok())
-                .filter(|n| *n > 0)
-                .ok_or_else(stale)?,
-        };
-        let mut records = self
-            .search_records(selected)
-            .enumerate()
-            .skip(start)
-            .peekable();
-        if start != 0 && records.peek().is_none() {
-            return Err(stale());
-        }
+        let records = self.search_records(selected, before, &page_key)?;
         let projects = self.projects.list();
         let mut rows = Vec::new();
         let mut next_before = None;
@@ -389,19 +356,19 @@ impl State {
         let mut bytes = 0;
         let mut partial = false;
         let mut titles = BTreeMap::<&str, String>::new();
-        for (offset, row) in records {
-            if let Some(pin) = selected {
-                if row.origin.conversation_id != pin.conversation_id
-                    || pin.source_id.as_deref().is_some_and(|id| id != row.source)
-                {
-                    continue;
-                }
-            } else if rows.len() == limit as usize
-                || offset - start >= SCAN_ROWS
-                || bytes >= SCAN_BYTES
+        for (offset, slot) in records.enumerate() {
+            if selected.is_none()
+                && (rows.len() == limit as usize || offset >= SCAN_ROWS || bytes >= SCAN_BYTES)
             {
-                next_before = Some(format!("{page_key}{offset}"));
+                next_before = Some(slot.continuation(&page_key));
                 break;
+            }
+            let Some(row) = slot.record() else { continue };
+            if let Some(pin) = selected
+                && (row.origin.conversation_id != pin.conversation_id
+                    || pin.source_id != row.source)
+            {
+                continue;
             }
             bytes += row.text.len();
             let Some(found) = pattern.find(&row.text) else {
@@ -483,17 +450,16 @@ impl State {
                 "prefix": prefix, "matched": matched, "suffix": suffix,
             });
             if selected.is_some() {
-                if detail.is_some()
-                    || (row.kind == "message"
-                        && chat
-                            .agent
-                            .messages
-                            .iter()
-                            .map(|m| &m.id)
-                            .chain(chat.queue.direct_pending().map(|m| &m.id))
-                            .filter(|id| id.as_str() == row.source)
-                            .nth(1)
-                            .is_some())
+                if row.kind == "message"
+                    && chat
+                        .agent
+                        .messages
+                        .iter()
+                        .map(|m| &m.id)
+                        .chain(chat.queue.direct_pending().map(|m| &m.id))
+                        .filter(|id| id.as_str() == row.source)
+                        .nth(1)
+                        .is_some()
                 {
                     return Err(stale());
                 }
@@ -503,6 +469,7 @@ impl State {
                     "hit": hit, "target": subject, "text": text, "truncated": text != row.text,
                     "related_text": self.related_text(&row),
                 }));
+                break;
             } else {
                 rows.push(hit);
             }

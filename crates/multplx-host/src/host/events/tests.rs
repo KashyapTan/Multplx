@@ -23,7 +23,7 @@ fn open(tmp: &TempDir) -> Host {
     host
 }
 
-fn fixture() -> (TempDir, Host, Target, Target, Target) {
+pub(super) fn fixture() -> (TempDir, Host, Target, Target, Target) {
     let tmp = TempDir::new().unwrap();
     let mut host = open(&tmp);
     let mut state = host.store.state().clone();

@@ -214,6 +214,9 @@ fn beyond_the_session_directory_and_clipped_transcript_only_the_exact_source_ope
 #[test]
 fn no_empty_search_or_unscoped_invocation_and_bounded_discovery_even_on_a_miss() {
     let (_tmp, mut host, main, _, child) = fixture();
+    let unpinned = json!({"v":VERSION,"op":"search_workspace","id":"invalid","target":main,"query":"hello",
+        "selected":{"id":"hit","conversation_id":child.conversation_id}});
+    assert!(Request::decode(&serde_json::to_vec(&unpinned).unwrap()).is_err());
     for (target, query, limit) in [
         (&main, "  ", 40),
         (&main, "x", 0),
@@ -255,7 +258,7 @@ fn no_empty_search_or_unscoped_invocation_and_bounded_discovery_even_on_a_miss()
             .contains("🕊orange📦")
     );
     host.store.commit(state).unwrap();
-    assert!(host.handle(&next).is_err());
+    assert_eq!(lookup(&mut host, &next)["rows"], next_page["rows"]);
 }
 
 #[test]
@@ -448,4 +451,76 @@ fn paused_queue_exposes_only_confirmed_composer_sends_and_never_releases_them() 
     let selected = lookup(&mut host, &search(&main, "Held", select(&rows[0])));
     assert_eq!(selected["selected"]["text"], "Held direct followup");
     assert_eq!(host.store.state().chats[MAIN].queue, queue);
+}
+
+#[test]
+fn older_history_survives_streaming_appends_and_metadata_changes_without_repeating_hits() {
+    let (_tmp, mut host, main, parent, child) = fixture();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&child).unwrap();
+    for i in 0..76 {
+        chat.agent
+            .messages
+            .push(message(&format!("m-{i}"), "assistant", "Record sample"));
+    }
+    host.store.commit(state.clone()).unwrap();
+    let mut page = lookup(&mut host, &search(&main, "sample", json!({"limit":24})));
+    let mut results = Vec::new();
+    for round in 0..4 {
+        let rows = page["rows"].as_array().unwrap();
+        results.extend(
+            rows.iter()
+                .map(|row| row["source_id"].as_str().unwrap().to_owned()),
+        );
+        if round == 3 {
+            break;
+        }
+        state.chat(&child).unwrap().agent.messages.push(message(
+            &format!("delta-{round}"),
+            "assistant",
+            "Record sample",
+        ));
+        state.chat(&parent).unwrap().agent.messages.push(message(
+            &format!("elsewhere-{round}"),
+            "assistant",
+            "Active stream",
+        ));
+        state
+            .tree
+            .report(
+                &parent,
+                &format!("note-{round}"),
+                "working",
+                "New status",
+                None,
+            )
+            .unwrap();
+        host.store.commit(state.clone()).unwrap();
+        let token = page["next_before"].as_str().unwrap();
+        assert!(!token.contains("sample"));
+        assert!(
+            host.handle(&search(&main, "different", json!({"before":token})))
+                .is_err()
+        );
+        page = lookup(
+            &mut host,
+            &search(&main, "sample", json!({"before":token, "limit":24})),
+        );
+    }
+    assert!(page["next_before"].is_null());
+    assert_eq!(
+        results,
+        (0..76).rev().map(|i| format!("m-{i}")).collect::<Vec<_>>()
+    );
+    let initial = lookup(&mut host, &search(&main, "Check", json!({"limit":1})));
+    let next = search(&main, "Check", json!({"before":initial["next_before"]}));
+    let prior = lookup(&mut host, &next)["rows"].clone();
+    state
+        .chat(&parent)
+        .unwrap()
+        .agent
+        .messages
+        .push(message("stream", "assistant", "Unrelated"));
+    host.store.commit(state).unwrap();
+    assert_eq!(lookup(&mut host, &next)["rows"], prior);
 }

@@ -40,8 +40,7 @@ pub struct EventSelection {
 #[serde(deny_unknown_fields)]
 pub struct SearchSelection {
     pub id: String,
-    #[serde(default)]
-    pub source_id: Option<String>,
+    pub source_id: String,
     pub conversation_id: String,
 }
 
