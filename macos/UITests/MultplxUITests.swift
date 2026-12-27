@@ -196,38 +196,29 @@ final class MultplxUITests: WorkspaceUITestCase {
         XCTAssertTrue(unrelated.waitForNonExistence(timeout: 5))
         XCTAssertTrue(checkout.existsOrWait(timeout: 5))
         XCTAssertTrue(checkout.label.contains(checkoutTitle))
-        app.buttons["Clear search"].click()
-        XCTAssertTrue(unrelated.existsOrWait(timeout: 5))
-
         app.buttons["Browse artifacts"].click()
         let brief = app.buttons["artifact-result-/artifact/data/checkout/brief.md"]
         XCTAssertTrue(brief.existsOrWait(timeout: 5))
         brief.click()
-        let contents = app.staticTexts.matching(NSPredicate(
+        let reader = try filePreview(in: app)
+        let contents = reader.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@", "Keep the current purchase flow usable while introducing explicit invoice payment."
         )).firstMatch
         XCTAssertTrue(contents.existsOrWait(timeout: 5))
-        let workspace = app.windows["Multplx"]
-        // The parent Tasks sheet also contains the preview's controls. Scope
-        // to its nested reader and keep the query valid in both viewing modes.
-        let tasks = workspace.sheets.firstMatch
-        let reader = tasks.sheets.containing(.button, identifier: "Close preview").element
-        try requireSetup(reader.existsOrWait(timeout: 5), "Missing artifact preview")
         try requirePathControl("Copy artifact path", in: reader)
         assertDetailsHidden(["/sample/Commerce/", "/artifact/data/"], in: reader)
-        let previewSize = reader.frame.size
-        let bounds = workspace.frame.size
-        XCTAssertTrue((0.70...0.90).contains(previewSize.width / bounds.width))
-        XCTAssertTrue((0.70...0.90).contains(previewSize.height / bounds.height))
-        reader.buttons["View source"].click()
-        let raw = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "# Checkout task")).firstMatch
-        XCTAssertTrue(raw.existsOrWait(timeout: 4))
-        XCTAssertEqual(reader.frame.size, previewSize)
-        XCTAssertTrue(reader.buttons["Done"].isHittable)
-        reader.buttons["Done"].click()
+        let frame = reader.frame
+        reader.buttons["file-preview-source"].click()
+        expect(element("file-preview-text", app), NSPredicate(format: "value CONTAINS %@", "# Checkout task"))
+        XCTAssertEqual(reader.frame, frame)
+        reader.buttons["file-preview-close"].click()
         try requireSetup(reader.waitForNonExistence(timeout: 5), "Preview remained open")
-        XCTAssertTrue(tasks.exists)
+        expect(search, NSPredicate(format: "value == %@", "Accepted brief"))
+        XCTAssertTrue(checkout.existsOrWait(timeout: 5))
+        XCTAssertFalse(unrelated.exists)
         XCTAssertFalse(contents.exists)
+        app.buttons["Clear search"].click()
+        XCTAssertTrue(unrelated.existsOrWait(timeout: 5))
 
         app.buttons["task-project-picker"].click()
         let studio = app.buttons["task-project-studio"]
@@ -1128,6 +1119,23 @@ class WorkspaceUITestCase: XCTestCase {
     }
 
     private let caseDirectory = "mx-ui-" + UUID().uuidString
+
+    @MainActor
+    func filePreview(in app: XCUIApplication, attachment: Bool = false) throws -> XCUIElement {
+        let window = app.windows["Multplx"]
+        let reader = element("file-preview", app)
+        let close = reader.buttons[attachment ? "attachment-preview-close" : "file-preview-close"]
+        try requireSetup(close.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing full-window reader")
+        let panel = reader.frame
+        // The content reaches all four edges except the native title bar.
+        XCTAssertEqual(panel.minX, window.frame.minX, accuracy: 3)
+        XCTAssertEqual(panel.maxX, window.frame.maxX, accuracy: 3)
+        XCTAssertEqual(panel.maxY, window.frame.maxY, accuracy: 3)
+        XCTAssertEqual(panel.minY, window.frame.minY, accuracy: 42)
+        XCTAssertTrue(panel.contains(close.frame))
+        XCTAssertTrue(ownsForeground(app))
+        return reader
+    }
 
     @MainActor
     func requirePathControl(_ label: String, in container: XCUIElement,

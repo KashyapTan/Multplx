@@ -1362,11 +1362,11 @@ extension MultplxUITests {
         try requireSetup(artifact.isHittable && panel.frame.contains(artifact.frame) && ownsForeground(app),
                          "Leaf report is outside the active files pane")
         artifact.click()
-        let reader = app.windows["Multplx"].sheets.containing(.button, identifier: "Close preview").element
+        let reader = try filePreview(in: app)
         let report = NSPredicate(format: "value CONTAINS %@", "Verified leaf report")
-        try requireSetup(reader.staticTexts.matching(report).firstMatch.existsOrWait(timeout: 8),
+        try requireSetup(reader.descendants(matching: .any).matching(report).firstMatch.existsOrWait(timeout: 8),
                          "Missing verified leaf report in preview")
-        reader.buttons["Done"].click()
+        reader.buttons["file-preview-close"].click()
         try requireSetup(reader.waitForNonExistence(timeout: 5), "Leaf preview remained open")
         XCTAssertTrue(app.staticTexts.matching(report).firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(artifact.existsOrWait(timeout: 5))
