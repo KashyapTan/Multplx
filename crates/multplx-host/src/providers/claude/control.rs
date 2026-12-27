@@ -511,7 +511,7 @@ impl Adapter {
             let approved = tool.decision.unwrap_or_else(|| {
                 tool.called || self.full_access() && self.file_tools().contains(&tool.name.as_str())
             });
-            if approved && self.live_images(v) {
+            if approved && self.live_images(v, "user") {
                 activity.claude_images(block);
             }
             out.push(event(Event::Tool {

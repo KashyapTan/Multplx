@@ -37,10 +37,12 @@ pub(super) struct Blocks {
 }
 
 impl Adapter {
-    pub(super) fn live_images(&self, frame: &Value) -> bool {
+    pub(super) fn live_images(&self, frame: &Value, role: &str) -> bool {
         self.result.is_none()
             && self.interrupt.is_none()
-            && ["isReplay", "is_replay", "isSynthetic", "isMeta"]
+            && frame.get("turn_id").is_none_or(|id| id == &self.turn)
+            && frame["message"].get("role").is_none_or(|r| r == role)
+            && ["isReplay", "is_replay", "isSynthetic", "isMeta", "aborted"]
                 .iter()
                 .all(|flag| matches!(frame.get(flag), None | Some(Value::Bool(false))))
     }
@@ -247,6 +249,9 @@ impl Adapter {
         let mut out = vec![];
         let blocks = m["content"].as_array().ok_or(Error::Protocol)?;
         let mut images_seen = false;
+        // A replay may still explain the conversation, but neither its
+        // native blocks nor its Markdown may offer files from this turn.
+        let live = self.live_images(v, "assistant");
         for (i, b) in blocks.iter().enumerate() {
             match token(&b["type"])? {
                 "text" => {
@@ -257,14 +262,15 @@ impl Adapter {
                         None
                     }
                     .unwrap_or_else(|| format!("{}-{i}", token(&v["uuid"]).unwrap_or(id)));
-                    let text = b["text"].as_str().ok_or(Error::Protocol)?;
-                    out.push(event(Event::Final {
-                        item,
-                        text: text.into(),
+                    let text = b["text"].as_str().ok_or(Error::Protocol)?.to_owned();
+                    out.push(event(if live {
+                        Event::Final { item, text }
+                    } else {
+                        Event::DisplayOnly { item, text }
                     }));
                 }
                 "image" => {
-                    if !images_seen && self.live_images(v) {
+                    if !images_seen && live {
                         let item = format!("{}-{i}", token(&v["uuid"]).unwrap_or(id));
                         out.extend(Event::assistant_images(item, blocks).map(event));
                         images_seen = true;
@@ -353,6 +359,7 @@ mod image_tests {
             (3, json!({"status":"failed"}), 0),
             (4, json!({}), 0), // declined
             (5, json!({}), 0), // no consent in a restricted session
+            (6, json!({}), 0), // contradictory role
         ] {
             let id = format!("tool-{index}");
             adapter
@@ -366,7 +373,10 @@ mod image_tests {
             block["type"] = json!("tool_result");
             block["tool_use_id"] = json!(id);
             block["content"] = json!([image()]);
-            let message = json!({"message":{"content":[block,image()]}});
+            let mut message = json!({"type":"user","message":{"content":[block,image()]}});
+            if index == 6 {
+                message["message"]["role"] = json!("assistant");
+            }
             let events = adapter.user(&message).unwrap();
             assert!(
                 matches!(&events[..],[Output::Event(Event::Tool{active:false, activity,..})]
@@ -374,7 +384,7 @@ mod image_tests {
             );
             assert_eq!(adapter.user(&message).err(), Some(Error::Stale));
         }
-        let mut message = json!({"uuid":"reply","message":{"id":"message","model":"fixture","content":[
+        let message = json!({"uuid":"reply","message":{"id":"message","model":"fixture","content":[
             {"type":"text","text":"Result"},image(),{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}
         ]}});
         let events = adapter.assistant(&message).unwrap();
@@ -382,13 +392,49 @@ mod image_tests {
             matches!(&events[..],[Output::Event(Event::Final{..}),Output::Event(Event::Images{item,images})]
             if item=="reply-1" && images.len()==2)
         );
-        for flag in ["isSynthetic", "isReplay"] {
-            message[flag] = json!(true);
-            assert!(matches!(
-                &adapter.assistant(&message).unwrap()[..],
-                [Output::Event(Event::Final { .. })]
-            ));
-            message[flag] = json!(false);
+    }
+
+    #[test]
+    fn replay_or_mismatched_frames_show_text_but_cannot_offer_images() {
+        let mut adapter = Adapter {
+            model: "fixture".into(),
+            turn: "active".into(),
+            ..Default::default()
+        };
+        let markdown = "![old](chart.png)";
+        let live = json!({"type":"assistant","uuid":"reply","turn_id":"active","message":{
+            "role":"assistant","id":"msg","model":"fixture","content":[
+                {"type":"text","text":markdown}, image()
+            ]
+        }});
+        assert!(matches!(
+            &adapter.assistant(&live).unwrap()[..],
+            [
+                Output::Event(Event::Final { .. }),
+                Output::Event(Event::Images { .. })
+            ]
+        ));
+        for flag in [
+            "isSynthetic",
+            "isReplay",
+            "is_replay",
+            "isMeta",
+            "aborted",
+            "turn_id",
+            "role",
+        ] {
+            let mut frame = live.clone();
+            match flag {
+                "role" => frame["message"]["role"] = json!("user"),
+                "turn_id" => frame[flag] = json!("previous"),
+                _ => frame[flag] = json!(true),
+            }
+            assert!(
+                matches!(&adapter.assistant(&frame).unwrap()[..], [
+                Output::Event(Event::DisplayOnly{item, text})
+            ] if item=="reply-0" && text==markdown),
+                "{flag}"
+            );
         }
     }
 }
