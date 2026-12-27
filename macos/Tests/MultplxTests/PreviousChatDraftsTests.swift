@@ -17,7 +17,7 @@ struct PreviousChatDraftsTests {
         let files = ChatAttachmentStore(home: home)
         func attachment(_ name: String) throws -> ChatAttachment {
             let source = root.appending(path: name)
-            try Data(name.utf8).write(to: source)
+            try Data("Contents of \(name)".utf8).write(to: source)
             return try files.importAttachment(.file(source))
         }
 
@@ -49,24 +49,56 @@ struct PreviousChatDraftsTests {
         try #require(files.validated(note) && files.validated(file))
         current.draft.text = "New assignment only"
 
+        let previews = FilePreviewNavigation()
         let view = HostedView(ChatQueueComposer(controller: chat, agent: revised, canSend: chat.canSend(revised),
                                                 onDraftStateChanged: { _ in })
+            .filePreviewLayer(previews, store: PortfolioStore(host: host), host: host, scale: 1)
             .environment(host).environment(\.accessibilityEnabled, true), width: 650, height: 380)
         defer { view.close() }
         let editor = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" })
         #expect(editor.string == "New assignment only")
         try await view.pressWidget("Review previous drafts")
-        try await view.wait(for: "previous assignment sheet") { view.window.attachedSheet != nil }
-        let sheet = try #require(view.window.attachedSheet)
-        sheet.ignoresMouseEvents = true
-        sheet.alphaValue = 0
-        let review = PreviousDraftSheet(window: sheet)
-        for text in [earlier.draft.text, note.name, item.text, file.name] {
-            try await view.wait(for: "previous input “\(text)”") { review.shows(text) }
+
+        let notePreview = "Preview notes.txt"
+        let filePreview = "Preview report.txt"
+        func reviewSheet() async throws -> PreviousDraftSheet {
+            try await view.wait(for: "previous assignment sheet") { view.window.attachedSheet != nil }
+            let sheet = try #require(view.window.attachedSheet)
+            sheet.ignoresMouseEvents = true
+            sheet.alphaValue = 0
+            let review = PreviousDraftSheet(window: sheet)
+            for text in [earlier.draft.text, item.text] {
+                try await view.wait(for: "previous input “\(text)”") { review.shows(text) }
+            }
+            for title in [notePreview, filePreview] {
+                try await view.wait(for: title) {
+                    guard let frame = review.button(title)?.accessibilityFrame?() else { return false }
+                    return !frame.isEmpty && frame.intersects(sheet.frame)
+                }
+            }
+            #expect(!review.shows(current.draft.text))
+            #expect(review.button("Remove failed message") == nil)
+            #expect(await peer.inspections.isEmpty)
+            return review
         }
-        #expect(!review.shows(current.draft.text))
-        #expect(review.button("Remove failed message") == nil)
-        #expect(await peer.inspections.isEmpty)
+
+        // Exercise both the unsent input and the unconfirmed delivery. A
+        // native sheet left attached would cover the window's file viewer.
+        let initial = try await reviewSheet()
+        let selected = saved ? file : note
+        let preview = try #require(initial.button(saved ? filePreview : notePreview))
+        try #require(preview.accessibilityPerformPress?() == true)
+        try await view.wait(for: "staged \(selected.name) displayed above review") {
+            view.window.attachedSheet == nil && view.views(NSTextView.self).contains {
+                $0.window === view.window && !$0.isHiddenOrHasHiddenAncestor
+                    && $0.accessibilityIdentifier() == "file-preview-text" && $0.string == "Contents of \(selected.name)"
+            }
+        }
+        #expect(previews.current?.request.attachment == selected)
+        try await view.pressWidget("Close preview")
+        let review = try await reviewSheet()
+        #expect(!previews.isPresented && prior.draft.attachments == [note] && prior.deliveries == [item])
+        #expect(editor.string == "New assignment only" && current.draft.attachments.isEmpty)
 
         func press(_ label: String) async throws {
             if label != "Done" { review.revealActions() }
@@ -81,6 +113,7 @@ struct PreviousChatDraftsTests {
             try await press("Check delivery")
             try await view.wait(for: "retained active submission") { prior.deliveries.first?.state == .accepted }
             #expect(review.shows(item.text) && files.validated(file))
+            #expect(review.button(filePreview) != nil)
             #expect(review.button("Remove failed message") == nil)
             await peer.inspect("saved", state: "settled")
             try await press("Check delivery")
@@ -90,12 +123,14 @@ struct PreviousChatDraftsTests {
             try await view.wait(for: "only the inspected message failed") { prior.deliveries.first?.state == .failed }
             #expect(prior.deliveries.map(\.id) == [item.id])
             #expect(review.shows(item.text) && files.validated(file))
+            #expect(review.button(filePreview) != nil)
             try await press("Remove failed message")
         }
         try await view.wait(for: "resolved message removed from the sheet") {
-            prior.deliveries.isEmpty && !review.shows(item.text) && !review.shows(file.name)
+            prior.deliveries.isEmpty && !review.shows(item.text)
+                && !review.shows(file.name) && !review.shows(filePreview)
         }
-        #expect(review.shows(earlier.draft.text) && review.shows(note.name))
+        #expect(review.shows(earlier.draft.text) && review.button(notePreview) != nil)
         try await press("Done")
         try await view.wait(for: "returned to current composer") { view.window.attachedSheet == nil }
         #expect(editor.string == "New assignment only")
