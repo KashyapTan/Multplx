@@ -2,6 +2,7 @@
 //! tool identifiers, arguments, results, paths or command text as labels.
 use crate::pull_requests::CreatedPull;
 use serde_json::Value;
+mod images;
 mod integration;
 pub(crate) use integration::Integration;
 
