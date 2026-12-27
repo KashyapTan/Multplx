@@ -106,6 +106,9 @@ struct WorkspaceSearchResults: View {
             } else if search.rows.isEmpty && search.problem == nil && !search.loading {
                 notice("No matches in saved sessions.")
             }
+            if let message = search.selectionNotice {
+                Text(verbatim: message).foregroundStyle(AstraStyle.muted).padding(.horizontal, 8)
+            }
             if let problem = search.problem {
                 HStack {
                     Text(verbatim: problem).foregroundStyle(AstraStyle.muted)

@@ -4,37 +4,40 @@ extension Workspace {
     /// Load directory metadata only as far as necessary for a reviewed result.
     /// This keeps the usual owner, draft, write and receipt guards intact.
     func openSearchHit(_ hit: WorkspaceSearchHit, from source: NativeTarget, query: String) async throws {
-        guard !demo, findingAgent, sheet == nil, searchDestination == nil,
+        let presentation = finderID
+        func active() -> Bool { findingAgent && sheet == nil && finderID == presentation && !Task.isCancelled }
+        guard !demo, active(), searchDestination?.finder != presentation,
               let state = await host.readySnapshot(for: source), state.main?.target == source,
               state.workspaceSessionID == source.conversationID, state.validSessionDirectory,
-              findingAgent, sheet == nil else { throw NativeHostError.stale }
-        searchDestination = hit.sessionID
-        defer { searchDestination = nil }
+              active() else { throw NativeHostError.stale }
+        searchDestination = (presentation, hit.sessionID)
+        defer { if searchDestination?.finder == presentation { searchDestination = nil } }
         if hit.sessionID != state.workspaceSessionID {
             var pages = WorkspaceSessionPages()
             while !state.workspaceSessions.contains(where: { $0.id == hit.sessionID }),
                   !pages.older(in: state).contains(where: { $0.id == hit.sessionID }) {
-                guard findingAgent, sheet == nil, pages.hasMore(in: state) else { throw NativeHostError.stale }
+                guard active(), pages.hasMore(in: state) else { throw NativeHostError.stale }
                 pages = try await pages.loadingEarlier(host: host, reviewed: state)
             }
-            guard findingAgent, sheet == nil,
+            guard active(),
                   let intent = WorkspaceSessionIntent(from: state, selecting: hit.sessionID, pages: pages)
             else { throw NativeHostError.stale }
-            try await chat.workspaceSelection.perform(intent, host: host, chat: chat)
+            try await chat.workspaceSelection.perform(intent, host: host, chat: chat, stillWanted: active)
         }
-        guard findingAgent, sheet == nil, let arrived = host.snapshot,
+        guard active(), let arrived = host.snapshot,
               arrived.homeID == state.homeID, arrived.ownerID == state.ownerID,
               arrived.workspaceSessionID == hit.sessionID, let main = arrived.main?.target
         else { throw NativeHostError.stale }
         let page = try await WorkspaceSearchPage.read(host: host, target: main, query: query,
                                                        limit: 1, selecting: hit)
+        guard active() else { throw NativeHostError.stale }
         if page.cursor > (host.snapshot?.cursor ?? 0) { await host.refresh() }
         guard let detail = page.selected, detail.hit == hit, page.rows.isEmpty,
               detail.target.conversationID == hit.conversationID, detail.text.contains(hit.matched),
               let current = await host.readySnapshot(for: detail.target),
               current.main?.target == main, current.cursor >= page.cursor,
               current.workspaceSessionID == hit.sessionID, current.homeID == state.homeID,
-              displayedSessionID == hit.sessionID, findingAgent, sheet == nil, !store.isStale,
+              displayedSessionID == hit.sessionID, active(), !store.isStale,
               let agent = current.agents.first(where: { $0.target == detail.target }),
               chat.agent(for: detail.target) == agent else { throw NativeHostError.stale }
 

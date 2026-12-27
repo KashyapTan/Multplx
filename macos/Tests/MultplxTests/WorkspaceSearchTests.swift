@@ -45,7 +45,7 @@ private actor SearchPeer: NativeHostTransport {
               projectName: "Field notes", timestampMs: 1_797_271_460_000,
               prefix: "Check the ", matched: "release", suffix: " checklist.")
     ]
-    enum Condition { case current, delayed, clipped, wrongOwner, stale, duplicate, paged, repeating }
+    enum Condition { case current, delayed, delayedHistory, clipped, wrongOwner, stale, duplicate, paged, repeating }
     private let condition: Condition
     private(set) var operations = [String]()
     private var state: NativeHostSnapshot
@@ -119,6 +119,7 @@ private actor SearchPeer: NativeHostTransport {
                                            partial: condition == .paged, selected: detail)
             return try encoder.encode(Response(id: id, type: "settings", value: page))
         case "read_workspace_sessions":
+            if condition == .delayedHistory { try await Task.sleep(for: .milliseconds(240)) }
             try #require(input.before == "older")
             let page = WorkspaceSessionPages.Page(ownerID: state.ownerID, workspaceSessionID: Self.recent.id,
                                                   cursor: state.cursor, workspaceSessions: [Self.old], workspaceSessionsBefore: nil)
@@ -257,7 +258,43 @@ private actor SearchPeer: NativeHostTransport {
                 await search.find("release", host: workspace.host, debounce: false)
                 await search.open(SearchPeer.hits[0], in: workspace)
                 #expect(workspace.sheet == nil && workspace.findingAgent)
-                #expect(search.problem != nil && !search.opening && !search.loading)
+                #expect(!search.opening && !search.loading)
+                if condition == .stale || condition == .duplicate {
+                    #expect(search.selectionNotice?.contains("Switched sessions") == true)
+                    #expect(workspace.displayedSessionID == "main")
+                    await search.open(SearchPeer.hits[1], in: workspace)
+                    #expect(workspace.sheet?.agent?.searchDetail?.hit == SearchPeer.hits[1])
+                } else {
+                    #expect(search.problem != nil)
+                }
+            }
+        }
+    }
+
+    @Test func reopeningSearchInvalidatesEarlierDirectoryAndSourceReads() async throws {
+        for condition in [SearchPeer.Condition.delayedHistory, .delayed] {
+            try await withWorkspace(condition) { workspace, peer in
+                let first = WorkspaceSearch()
+                await first.find("release", host: workspace.host, debounce: false)
+                let prior = Task { await first.open(SearchPeer.hits[0], in: workspace) }
+                let deadline = ContinuousClock.now + .seconds(3)
+                while true {
+                    let calls = await peer.operations
+                    if condition == .delayedHistory ? calls.last == "read_workspace_sessions"
+                        : calls.filter({ $0 == "search_workspace" }).count == 2 { break }
+                    try #require(ContinuousClock.now < deadline)
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                workspace.findingAgent = false
+                workspace.findingAgent = true
+                await prior.value
+                #expect(workspace.sheet == nil && workspace.findingAgent)
+                #expect(workspace.displayedSessionID == (condition == .delayedHistory ? "recent" : "main"))
+                #expect(first.problem == nil && first.selectionNotice == nil)
+                let next = WorkspaceSearch()
+                await next.find("release", host: workspace.host, debounce: false)
+                await next.open(SearchPeer.hits[1], in: workspace)
+                #expect(workspace.sheet?.agent?.searchDetail?.hit == SearchPeer.hits[1])
             }
         }
     }

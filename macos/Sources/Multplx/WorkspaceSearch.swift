@@ -94,9 +94,15 @@ struct WorkspaceSearchPage: Codable, Sendable {
     private(set) var partial = false
     private(set) var more: String?
     private(set) var problem: String?
+    private(set) var selectionNotice: String?
 
     func find(_ phrase: String, host: NativeHostStore?, debounce: Bool = true) async {
         guard !opening else { return }
+        await replace(phrase, host: host, debounce: debounce)
+    }
+
+    private func replace(_ phrase: String, host: NativeHostStore?, debounce: Bool) async {
+        selectionNotice = nil
         request = UUID()
         query = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
         source = host?.snapshot?.main?.target
@@ -157,14 +163,30 @@ struct WorkspaceSearchPage: Codable, Sendable {
 
     func open(_ hit: WorkspaceSearchHit, in workspace: Workspace) async {
         guard !opening, let source, rows.contains(hit), workspace.findingAgent else { return }
+        let presentation = workspace.finderID
         opening = true
         defer { opening = false }
         do {
             try await workspace.openSearchHit(hit, from: source, query: query)
         } catch {
-            let reason = (error as? ChatFailure)?.localizedDescription ?? "This result changed. Search again."
-            if workspace.findingAgent { problem = reason }
-            else if workspace.sheet == nil { workspace.navigationProblem = reason }
+            guard workspace.findingAgent, workspace.finderID == presentation else { return }
+            if workspace.host.snapshot?.main?.target != source {
+                // A confirmed switch precedes the exact read. If that read
+                // fails, never leave the list bound to the previous target.
+                guard let current = workspace.host.snapshot?.main?.target,
+                      current.homeID == source.homeID, current.ownerID == source.ownerID else {
+                    self.source = nil
+                    rows = []
+                    more = nil
+                    problem = "The workspace changed. Search again."
+                    return
+                }
+                await replace(query, host: workspace.host, debounce: false)
+                selectionNotice = current.conversationID == source.conversationID
+                    ? "This result changed." : "Switched sessions. This result is unavailable."
+            } else {
+                problem = (error as? ChatFailure)?.localizedDescription ?? "This result changed. Search again."
+            }
         }
     }
 }

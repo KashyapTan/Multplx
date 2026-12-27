@@ -94,10 +94,14 @@ extension PortfolioSnapshot {
     var filter = TaskFilter()
     var history = false
     @ObservationIgnored let overlayFocus = WorkspaceOverlayFocus()
-    @ObservationIgnored var searchDestination: String?
+    @ObservationIgnored private(set) var finderID = UUID()
+    @ObservationIgnored var searchDestination: (finder: UUID, session: String)?
     var findingAgent = false {
         willSet {
-            if newValue && !findingAgent && sheet == nil { overlayFocus.remember() }
+            if newValue && !findingAgent {
+                finderID = UUID()
+                if sheet == nil { overlayFocus.remember() }
+            }
         }
     }
     var orbitFilters = OrbitFilters() {

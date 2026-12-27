@@ -347,7 +347,11 @@ struct OrbitFinder: View {
 
     private func choose(_ hit: WorkspaceSearchHit) {
         guard let workspace, everything, search.query == phrase else { return }
-        Task { await search.open(hit, in: workspace) }
+        let presentation = workspace.finderID
+        Task {
+            guard workspace.finderID == presentation else { return }
+            await search.open(hit, in: workspace)
+        }
     }
 
     private func more(movingFrom id: String? = nil) {
@@ -380,7 +384,9 @@ struct OrbitFinder: View {
                 .accessibilityIdentifier("orbit-agent-search")
                 // AppKit can resign the field when a segment is activated.
                 // Reacquire only on an explicit scope change, never on typing.
-                .background(WorkspaceSearchFocus().id(everything).allowsHitTesting(false))
+                .background {
+                    if !search.opening { WorkspaceSearchFocus().id(everything).allowsHitTesting(false) }
+                }
                 .onSubmit {
                     if everything {
                         if let hit = Self.result(in: search.rows, selected: selectedID) { choose(hit) }
