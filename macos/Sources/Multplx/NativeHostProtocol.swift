@@ -146,6 +146,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     @NativeList var queue: [NativeQueueItem] = []
     @NativeList var messages: [NativeMessage] = []
+    @NativeList var savedImages: [ChatImage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
@@ -190,7 +191,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
-        case reportedContext = "context_window"
+        case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
@@ -252,11 +253,12 @@ struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
 struct NativeMessage: Codable, Equatable, Sendable, Identifiable {
     let id, role, text, status: String
     @NativeList var attachments: [String] = []
+    @NativeList var images: [ChatImage] = []
     var timestampMs: UInt64?
     var actualModel: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, status, attachments
+        case id, role, text, status, attachments, images
         case timestampMs = "timestamp_ms", actualModel = "actual_model"
     }
 }
@@ -443,6 +445,15 @@ struct NativeProject: Codable, Equatable, Sendable, Identifiable {
 private extension KeyedDecodingContainer {
     func decode<T>(_ type: NativeList<T>.Type, forKey key: Key) throws -> NativeList<T> {
         try NativeList(wrappedValue: decodeIfPresent([T].self, forKey: key) ?? [])
+    }
+
+    // Media is optional display data. A malformed reference must never
+    // prevent a conversation, its controls or the next valid image loading.
+    func decode(_ type: NativeList<ChatImage>.Type, forKey key: Key) -> NativeList<ChatImage> {
+        let records = try? decode([ChatImage.Record].self, forKey: key)
+        var seen = Set<String>()
+        let images = (records ?? []).compactMap(\.image).filter { $0.isValid && seen.insert($0.id).inserted }
+        return NativeList(wrappedValue: images)
     }
 
     func decode(_ type: NativeFlag.Type, forKey key: Key) throws -> NativeFlag {

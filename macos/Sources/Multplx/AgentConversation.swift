@@ -71,7 +71,7 @@ extension NativeAgent {
         let candidates = messages.filter { $0.id == messageID }
         guard candidates.count == 1, let answer = candidates.first,
               answer.id.utf8.elementsEqual(messageID.utf8), answer.role == "assistant", answer.status == "completed",
-              !answer.text.isEmpty || !answer.attachments.isEmpty else { return false }
+              !answer.text.isEmpty || !answer.attachments.isEmpty || !answer.images.isEmpty else { return false }
         return transcript.hasUniqueAnchor(messageID, role: .assistant)
     }
 }

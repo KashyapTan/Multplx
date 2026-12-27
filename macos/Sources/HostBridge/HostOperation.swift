@@ -68,7 +68,7 @@ public struct HostOperation: Sendable {
         }
         switch name {
         case "health", "hello", "snapshot", "read_events", "read_evidence", "read_work", "read_changes",
-             "read_session_pull_requests",
+             "read_session_pull_requests", "read_chat_image",
              "read_performance", "read_dependencies", "read_decisions", "read_workspace_sessions", "search_workspace", "inspect_batch", "update.status",
              "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.review_mcp",
              "settings.read_mcp", "settings.library_read_local", "settings.library_preview_edit_local",

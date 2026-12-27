@@ -10,11 +10,15 @@ import HostBridge
     let toolDiscovery = LibraryDiscovery()
     let pullRequestPages = SessionPullRequestPages()
     let graphVisibility = AgentGraphVisibility()
+    @ObservationIgnored private(set) var chatImages = ChatImageLoader()
     let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
     private(set) var snapshot: NativeHostSnapshot? {
         didSet {
+            if oldValue?.ownerID != snapshot?.ownerID || oldValue?.workspaceSessionID != snapshot?.workspaceSessionID {
+                chatImages = ChatImageLoader()
+            }
             // Keep controls which only need liveness off the broad snapshot
             // dependency. Re-evaluate once at publication, not per button.
             let projection: HostControlState
@@ -62,7 +66,9 @@ import HostBridge
     private var connected = false { didSet { traceReadiness() } }
     private var revalidating = false { didSet { traceReadiness() } }
     private let cache: NativeHostCache?
-    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var generation = UUID() {
+        didSet { chatImages = ChatImageLoader() }
+    }
     @ObservationIgnored private var conversationRecovery = ConversationRecovery()
     @ObservationIgnored private var bindingsOwner: String?
     @ObservationIgnored private var pendingConnection: ConnectionCheck?
@@ -534,6 +540,7 @@ import HostBridge
         let data = try NativeRequest(id: id, operation: operation, payload: payload).bytes()
         let readType: String? = switch operation {
         case "read_events": "events"
+        case "read_chat_image": "chat_image"
         case "read_evidence", "read_work": "artifact"
         case "read_changes": "changes"
         case "read_performance": "performance"
@@ -581,7 +588,7 @@ import HostBridge
         let requestedAt = ContinuousClock.now
         let session = generation
         do {
-            (frame, response) = try await exchange(data, id: id)
+            (frame, response) = try await exchange(data, id: id, backgroundFrame: readType == "chat_image")
         } catch {
             if (error as? NativeHostError)?.code == "not_sent" {
                 if shutdown { draining = false; invalidate(NativeHostError.disconnected) }
@@ -614,7 +621,7 @@ import HostBridge
         let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
         let expectedType = readType ?? "receipt"
         let decoded: Reply?
-        if decodeInBackground && (settingsRead || readType == "settings") {
+        if decodeInBackground && (settingsRead || reading) {
             decoded = await Task.detached(priority: .userInitiated) {
                 try? JSONDecoder().decode(Reply.self, from: response)
             }.value
@@ -647,10 +654,10 @@ import HostBridge
         "completed", "cancelled", "unavailable", "queued", "waiting"
     ]
 
-    private func exchange(_ data: Data, id: String) async throws -> (NativeFrame, Data) {
+    private func exchange(_ data: Data, id: String, backgroundFrame: Bool = false) async throws -> (NativeFrame, Data) {
         let start = ContinuousClock.now
         do {
-            let (frame, response) = try await receive(data, id: id)
+            let (frame, response) = try await receive(data, id: id, backgroundFrame: backgroundFrame)
             if frame.type == "error", let code = frame.code {
                 record(operationPolicy(data), id, NativeHostError(code: code, message: "", retryable: frame.retryable ?? false),
                        stage: "request", start: start)
@@ -664,7 +671,7 @@ import HostBridge
         }
     }
 
-    private func receive(_ data: Data, id: String) async throws -> (NativeFrame, Data) {
+    private func receive(_ data: Data, id: String, backgroundFrame: Bool) async throws -> (NativeFrame, Data) {
         let nonce = generation
         let reply = try await transport.exchange(data, id: id) { [weak self] change in
             Task { @MainActor [weak self] in
@@ -691,8 +698,13 @@ import HostBridge
                 }
             }
         }
+        let frame: NativeFrame
+        if backgroundFrame {
+            frame = try await Task.detached(priority: .userInitiated) { try NativeFrame.decode(reply) }.value
+        } else {
+            frame = try NativeFrame.decode(reply)
+        }
         guard nonce == generation else { throw NativeHostError.disconnected }
-        let frame = try NativeFrame.decode(reply)
         guard frame.id == id else { throw NativeHostError.invalidFrame }
         if frame.type == "error", frame.code == nil || frame.message == nil { throw NativeHostError.invalidFrame }
         return (frame, reply)

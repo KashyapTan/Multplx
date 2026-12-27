@@ -133,6 +133,12 @@ private struct PortfolioInput: Equatable {
             }
             return .text(text)
         }
+        if let item = artifact.chatImage {
+            guard host.currentChatImage(item)?.image.saved == true else { throw PortfolioError.artifactUnavailable }
+            let original = try await host.chatImageOriginal(item)
+            guard snapshot?.artifacts.contains(artifact) == true else { throw PortfolioError.artifactUnavailable }
+            return .image(original.pixels)
+        }
         guard let target = artifact.nativeTarget, let source = artifact.evidenceTarget,
               let id = artifact.evidenceID, let current = host.snapshot,
               current.evidence.contains(where: { $0.id == id && $0.target == source && $0.verified }) else {

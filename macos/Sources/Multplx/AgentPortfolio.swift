@@ -184,6 +184,10 @@ extension PortfolioSnapshot {
                     unavailable.append(file)
                 }
             }
+            // Chat images are saved files, never verified task evidence.
+            let images = agent.savedImageArtifacts
+            files.append(contentsOf: images)
+            artifacts.append(contentsOf: images)
             let decisions = (questions[target.conversationID] ?? []).filter { $0.target.belongsToAssignment(target) }
             guard Set(decisions.map(\.id)).count == decisions.count else { throw PortfolioError.invalidSnapshot }
             let decisionRows = decisions.map { question in
