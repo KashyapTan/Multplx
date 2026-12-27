@@ -48,7 +48,7 @@ enum ChatImageFixture {
     }
 }
 
-private actor ChatImagePeer: NativeHostTransport {
+actor ChatImagePeer: NativeHostTransport {
     struct Request: Decodable {
         let op: String
         let target: NativeTarget?
