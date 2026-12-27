@@ -18,6 +18,7 @@ mod usage;
 pub(crate) use profile::{check_cli_launch, profile_pin, supports_cli_login, use_cli_profile};
 mod steer;
 mod stream;
+mod suggestion;
 
 type Reply = Result<Vec<Output>, Error>;
 
@@ -52,6 +53,7 @@ pub struct Adapter {
     interrupt_confirmed: bool,
     result: Option<End>,
     commands: steer::Commands,
+    suggestion: suggestion::State,
     compact: compact::State,
     initialized: bool,
     mcp: Mcp,
@@ -192,6 +194,7 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         return Err(Error::Policy);
     }
     Ok(Adapter {
+        suggestion: suggestion::State::new(config),
         config: config.clone(),
         session: session_id(config.resume.as_deref())?,
         model,
@@ -200,6 +203,19 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
+        self.suggestion = suggestion::State::default();
+        Vec::new()
+    }
+
+    fn awaiting_suggestion(&self) -> bool {
+        self.suggestion.waiting
+    }
+
+    fn trailing_suggestion(&mut self, frame: &Value) -> Vec<Event> {
+        self.suggestion_trailer(frame)
+    }
+
     fn can_steer(&self) -> bool {
         self.phase == Phase::Running
             && self.initialized
@@ -249,6 +265,9 @@ impl AdapterProtocol for Adapter {
             "--system-prompt-snapshot",
             "off",
         ];
+        if self.suggestion.enabled {
+            args.push("--prompt-suggestions");
+        }
         // Print mode trusts the current project without an interactive prompt.
         // Only the explicit full-access grant can activate project hooks.
         if !self.config.probe && !self.full_access() {
@@ -570,6 +589,7 @@ impl Adapter {
             profile::managed::effective(r, &expected, self.full_access())?;
             self.checks.settings(r, &expected);
         }
+        self.suggestion.settings(r);
         self.native.settings(r);
         self.phase = Phase::Hooks;
         Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])

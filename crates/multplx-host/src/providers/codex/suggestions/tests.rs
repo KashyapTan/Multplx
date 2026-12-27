@@ -1,0 +1,352 @@
+use super::*;
+
+fn start(enabled: bool, direct: bool, prompt: &str) -> Adapter {
+    let mut a = new(&Config {
+        provider: "codex".into(),
+        version: "0.174.0".into(),
+        cwd: "/project".into(),
+        home: "/provider".into(),
+        model: Some("fixture".into()),
+        native_command_message: direct.then(|| "message".into()),
+        prompt_suggestions: enabled,
+        ..Default::default()
+    })
+    .unwrap();
+    a.session = "session".into();
+    a.phase = Phase::Ready;
+    let out = a
+        .handle(Input::Start {
+            id: "message".into(),
+            text: prompt.into(),
+        })
+        .unwrap();
+    assert!(matches!(out.as_slice(), [Output::Send(v)] if v["method"]=="turn/start"));
+    let turn = json!({"id":"t","status":"inProgress"});
+    assert!(
+        a.handle(Input::Frame(json!({"id":1,"result":{"turn":turn}})))
+            .unwrap()
+            .is_empty()
+    );
+    let out = a
+        .notify("turn/started", &json!({"threadId":"session","turn":turn}))
+        .unwrap();
+    assert!(matches!(
+        out.as_slice(),
+        [Output::Event(Event::Started { .. })]
+    ));
+    a
+}
+
+fn receipt(a: &mut Adapter, client: &str) {
+    a.notify(
+        "item/completed",
+        &json!({"threadId":"session","turnId":"t",
+            "item":{"type":"userMessage","id":"u","clientId":client}}),
+    )
+    .unwrap();
+}
+
+fn delta(a: &mut Adapter) -> Vec<Output> {
+    a.notify(
+        "item/agentMessage/delta",
+        &json!({"threadId":"session","turnId":"t",
+        "itemId":"assistant","delta":"Checking the plan."}),
+    )
+    .unwrap()
+}
+
+fn answer(a: &mut Adapter) -> Vec<Output> {
+    let item = format!("final-{}", a.finals.len());
+    a.notify(
+        "item/completed",
+        &json!({"threadId":"session","turnId":"t",
+        "item":{"type":"agentMessage","id":item,"text":"Checking the plan."}}),
+    )
+    .unwrap()
+}
+
+fn sampling() -> Adapter {
+    let mut a = start(true, true, "Review the plan.");
+    receipt(&mut a, "message");
+    assert_eq!(delta(&mut a).len(), 1);
+    let out = answer(&mut a);
+    assert!(
+        matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
+        if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
+            "allowInProgressTurn":true,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":PROMPT}}))
+    );
+    assert_eq!(answer(&mut a).len(), 1);
+    a
+}
+
+fn reply() -> Value {
+    json!({"id":2,"result":{"sourceTurnId":"t","responseId":"r","inputTokens":220,
+        "cachedInputTokens":50,"outputTokens":24,"text":"Check the next step."}})
+}
+
+#[test]
+fn only_one_authorized_warm_sample_and_no_extra_turn() {
+    let mut a = sampling();
+    let out = a.handle(Input::Frame(reply())).unwrap();
+    assert!(matches!(out.as_slice(), [Output::Event(Event::SampleUsage{
+        turn,response,model:Some(model),input:220,output:24,cached_input:Some(50)}),
+        Output::Event(Event::PromptSuggestion{turn:source,text})]
+        if turn=="t" && response=="r" && model=="fixture" && source=="t" && text=="Check the next step."));
+    assert!(a.handle(Input::Frame(reply())).unwrap().is_empty());
+    assert_eq!(answer(&mut a).len(), 1);
+    assert!(a.can_steer() && a.waiting.is_empty());
+}
+
+#[test]
+fn no_request_on_cold_automated_or_unauthorized_turns() {
+    for (on, direct, source, client) in [
+        (false, true, "Question", "message"),
+        (true, false, "Question", "message"),
+        (true, true, "Question", "another"),
+        (true, true, "   ", "message"),
+    ] {
+        let mut a = start(on, direct, source);
+        assert_eq!(answer(&mut a).len(), 1);
+        receipt(&mut a, client);
+        assert_eq!(answer(&mut a).len(), 1);
+    }
+    let mut a = start(true, true, "Question");
+    receipt(&mut a, "message");
+    assert!(a.cancel_prompt_suggestion().is_empty());
+    assert_eq!(answer(&mut a).len(), 1);
+}
+
+#[test]
+fn optional_errors_stale_ids_and_bad_envelopes_do_not_retry_or_poison_source() {
+    for frame in [
+        json!({"id":2,"error":{"code":-32601,"message":"unavailable"}}),
+        json!({"id":2,"error":{"code":-32600,"message":"source already ended"}}),
+        json!({"id":2,"error":{"code":429}}),
+        json!({"id":2,"result":{"sourceTurnId":"wrong","responseId":"r","text":"wrong","inputTokens":20,"outputTokens":1}}),
+        json!({"id":2,"result":false}),
+        json!({"id":2,"result":reply()["result"],"error":{}}),
+    ] {
+        let mut a = sampling();
+        assert!(a.handle(Input::Frame(frame)).unwrap().is_empty());
+        assert!(a.handle(Input::Frame(reply())).unwrap().is_empty());
+        assert_eq!(answer(&mut a).len(), 1);
+        assert!(a.can_steer());
+    }
+    let mut a = sampling();
+    assert!(matches!(
+        a.handle(Input::Frame(json!({"id":22,"result":{}}))),
+        Err(Error::Stale)
+    ));
+}
+
+#[test]
+fn discarded_text_is_still_metered_but_missing_counters_are_never_invented() {
+    for value in [
+        Value::Null,
+        json!(""),
+        json!("/command"),
+        json!("a\nb"),
+        json!("long ".repeat(20)),
+    ] {
+        let mut a = sampling();
+        let mut frame = reply();
+        frame["result"]["text"] = value;
+        let out = a.handle(Input::Frame(frame)).unwrap();
+        assert!(matches!(
+            out.as_slice(),
+            [Output::Event(Event::SampleUsage { .. })]
+        ));
+    }
+    let mut a = sampling();
+    let mut frame = reply();
+    frame["result"]["inputTokens"] = Value::Null;
+    assert!(matches!(
+        a.handle(Input::Frame(frame)).unwrap().as_slice(),
+        [Output::Event(Event::PromptSuggestion { .. })]
+    ));
+}
+
+#[test]
+fn cancellation_and_timeout_retire_only_the_sample() {
+    for manual in [true, false] {
+        let mut a = sampling();
+        let out = if manual {
+            a.cancel_prompt_suggestion()
+        } else {
+            a.active_tick(Instant::now() + Duration::from_secs(10))
+                .unwrap()
+        };
+        assert!(
+            matches!(out.as_slice(),[Output::Send(v)] if *v==json!({"id":3,"method":"thread/sample/cancel","params":{"requestId":2}}))
+        );
+        assert!(a.cancel_prompt_suggestion().is_empty());
+        assert!(
+            a.handle(Input::Frame(json!({"id":3,"result":{}})))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            a.handle(Input::Frame(reply())).unwrap().as_slice(),
+            [Output::Event(Event::SampleUsage { .. })]
+        ));
+        assert!(a.can_steer());
+    }
+}
+
+#[test]
+fn steer_and_interrupt_prevent_stale_offers() {
+    for input in [
+        Input::Steer {
+            session: "session".into(),
+            turn: "t".into(),
+            id: "n".into(),
+            text: "New scope".into(),
+            attachments: vec![],
+        },
+        Input::Interrupt {
+            session: "session".into(),
+            turn: "t".into(),
+        },
+    ] {
+        let mut a = sampling();
+        let out = a.handle(input).unwrap();
+        assert!(
+            matches!(out.first(),Some(Output::Send(v)) if v["method"]=="turn/steer" || v["method"]=="turn/interrupt")
+        );
+        assert!(matches!(out.last(),Some(Output::Send(v)) if v["method"]=="thread/sample/cancel"));
+        assert!(matches!(
+            a.handle(Input::Frame(reply())).unwrap().as_slice(),
+            [Output::Event(Event::SampleUsage { .. })]
+        ));
+    }
+}
+
+fn ended() -> Adapter {
+    let mut a = sampling();
+    let out = a
+        .notify(
+            "turn/completed",
+            &json!({"threadId":"session","turn":{"id":"t","status":"completed"}}),
+        )
+        .unwrap();
+    assert!(matches!(out.as_slice(),[Output::Send(read)] if read["method"]=="thread/read"));
+    let events = a
+        .session_response(Rpc::Background, &json!({"data":[],"nextCursor":null}))
+        .unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [Output::Event(Event::Ended {
+            status: End::Completed,
+            ..
+        })]
+    ));
+    assert!(a.awaiting_suggestion());
+    a
+}
+
+#[test]
+fn verified_completion_precedes_optional_read_only_tail() {
+    let mut a = ended();
+    assert!(matches!(a.trailing_suggestion(&reply()).as_slice(),[
+        Event::SampleUsage{turn,..},Event::PromptSuggestion{turn:hint,..}] if turn=="t" && hint=="t"));
+    assert!(!a.awaiting_suggestion());
+    assert!(a.trailing_suggestion(&reply()).is_empty());
+}
+
+#[test]
+fn malformed_or_crossed_trailer_never_authorizes_output() {
+    for frame in [
+        json!({"method":"turn/started","params":{"threadId":"another"}}),
+        json!({"id":2,"method":"item/tool/call","result":reply()["result"]}),
+        json!({"id":12,"result":reply()["result"]}),
+        json!({"id":2,"error":{"code":-32603}}),
+    ] {
+        let mut a = ended();
+        assert!(a.trailing_suggestion(&frame).is_empty());
+        assert!(!a.awaiting_suggestion());
+        assert!(a.trailing_suggestion(&reply()).is_empty());
+    }
+}
+
+#[test]
+fn tools_deltas_and_whitespace_do_not_start_a_sample() {
+    let mut a = start(true, true, "Question");
+    receipt(&mut a, "message");
+    assert_eq!(delta(&mut a).len(), 1);
+    let out = a
+        .notify(
+            "item/completed",
+            &json!({"threadId":"session","turnId":"t",
+        "item":{"type":"agentMessage","id":"spacer","text":" "}}),
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    a.tools.insert("id".into(), "webSearch".into());
+    assert_eq!(answer(&mut a).len(), 1);
+    a.tools.clear();
+    assert_eq!(a.next, 1);
+    assert_eq!(answer(&mut a).len(), 2);
+    assert_eq!(answer(&mut a).len(), 1);
+    assert_eq!(a.next, 2);
+}
+
+#[test]
+fn ordinary_references_allowed_but_real_skills_and_attachments_skipped() {
+    for input in [
+        "/tmp/example.txt looks wrong",
+        "$15 budget",
+        "!important in CSS",
+    ] {
+        let mut a = start(true, true, input);
+        receipt(&mut a, "message");
+        assert_eq!(answer(&mut a).len(), 2);
+    }
+    for kind in ["skill", "image", "text"] {
+        let mut a = start(true, true, " ");
+        a.arm_suggestion(
+            "message",
+            &[json!({"type":"text","text":"$skill"}), json!({"type":kind})],
+        );
+        receipt(&mut a, "message");
+        assert_eq!(answer(&mut a).len(), 1);
+    }
+}
+
+#[test]
+fn generated_skill_invocations_are_metered_but_never_offered_as_drafts() {
+    for (text, allowed) in [
+        ("  $review the patch", false),
+        ("$review-extra the patch", true),
+        ("$15 budget", true),
+        ("Use $review here", true),
+    ] {
+        let mut a = sampling();
+        a.skills
+            .insert("review".into(), Some("/review/SKILL.md".into()));
+        let mut frame = reply();
+        frame["result"]["text"] = json!(text);
+        let out = a.handle(Input::Frame(frame)).unwrap();
+        assert!(matches!(
+            out.first(),
+            Some(Output::Event(Event::SampleUsage { .. }))
+        ));
+        assert_eq!(out.len(), if allowed { 2 } else { 1 });
+        assert_eq!(
+            matches!(
+                out.get(1),
+                Some(Output::Event(Event::PromptSuggestion { .. }))
+            ),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn revoked_unsent_sample_never_grants_an_accounting_or_cancellation_id() {
+    let mut a = sampling();
+    a.discard_unsent_sample();
+    assert!(a.cancel_prompt_suggestion().is_empty());
+    assert!(a.sample_reply(2, &reply()).is_none());
+    assert!(!a.awaiting_suggestion());
+    assert!(a.sample().is_none());
+}

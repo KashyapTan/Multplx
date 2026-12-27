@@ -11,6 +11,8 @@ mod authority;
 mod compact;
 #[path = "claude/steer.rs"]
 mod steer;
+#[path = "claude/suggestions.rs"]
+mod suggestions;
 
 const MODEL: &str = "claude-sonnet-4-6";
 const SESSION: &str = "1d2d6934-b046-4cac-80a3-d734682c14bf";

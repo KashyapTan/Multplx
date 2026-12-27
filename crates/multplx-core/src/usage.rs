@@ -46,6 +46,9 @@ struct Provider {
     has_tokens: bool,
     limits: Vec<Limit>,
     daily: Vec<Day>,
+    /// Diagnostic subset of daily. Samples are not additional UI rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sample_daily: Vec<SampleDay>,
     /// The part of each device day already accounted for when applying
     /// later in-memory deltas. Never add these rows to the daily totals.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +59,18 @@ struct Provider {
     pending_receipts: bool,
     #[serde(skip)]
     join: Option<Join>,
+}
+
+#[derive(Serialize)]
+struct SampleDay {
+    date: String,
+    responses: u64,
+    total_input_tokens: u64,
+    known_cached_input_tokens: u64,
+    input_without_cache_detail: u64,
+    output_tokens: u64,
+    estimated_usd: Option<f64>,
+    unpriced_tokens: u64,
 }
 
 #[derive(Serialize)]
@@ -154,6 +169,43 @@ pub struct Activity {
     pub unpriced: u64,
 }
 
+impl Provider {
+    fn note_workspace_usage(&mut self) {
+        self.has_tokens = true;
+        if self.scope != "device" {
+            self.scope = "local";
+        }
+        self.status = "partial";
+        self.note = "Includes tokens observed by Multplx. Earlier activity may be missing.".into();
+    }
+}
+
+impl Activity {
+    fn to_day(&self, date: String) -> Option<Day> {
+        let input = self
+            .input
+            .checked_sub(self.cache_read)?
+            .checked_sub(self.cache_write)?;
+        let total = self
+            .input
+            .checked_add(self.output)
+            .filter(|n| *n <= i64::MAX as u64 / 10_000 && self.unpriced <= *n)?;
+        Some(Day {
+            date,
+            has_tokens: true,
+            input_tokens: input,
+            output_tokens: self.output,
+            cache_read_tokens: self.cache_read,
+            cache_write_tokens: self.cache_write,
+            total_tokens: total,
+            estimated_usd: self.estimated_usd,
+            reported_usd: self.reported_usd,
+            unpriced_tokens: self.unpriced,
+            ..Day::default()
+        })
+    }
+}
+
 impl Report {
     /// A bounded in-memory summary for frequently refreshed views. No logs,
     /// provider profiles or account credentials are opened here.
@@ -171,6 +223,51 @@ impl Report {
             generated_at: now.unix_timestamp(),
             providers,
         }
+    }
+
+    /// Codex thread/sample is outside the rollout and cumulative counters.
+    /// Include one aggregate per day after ordinary workspace reconciliation.
+    pub fn include_samples(
+        &mut self,
+        day: i64,
+        activity: Activity,
+        responses: u64,
+        unknown_cache: u64,
+    ) {
+        let today = self.generated_at.div_euclid(86_400);
+        if responses == 0 || day > today || day <= today - i64::from(self.days) {
+            return;
+        }
+        let Some(provider) = self.providers.iter_mut().find(|p| p.id == "codex") else {
+            return;
+        };
+        let Ok(at) = OffsetDateTime::from_unix_timestamp(day * 86_400) else {
+            return;
+        };
+        let date = at.date().to_string();
+        let Some(sample) = activity.to_day(date.clone()) else {
+            return;
+        };
+        if unknown_cache > sample.input_tokens
+            || provider.sample_daily.iter().any(|d| d.date == date)
+        {
+            return;
+        }
+        day_mut(&mut provider.daily, &date).add_external(&sample);
+        if let Some(baseline) = &mut provider.workspace_daily {
+            day_mut(baseline, &date).add_external(&sample);
+        }
+        provider.sample_daily.push(SampleDay {
+            date,
+            responses,
+            total_input_tokens: activity.input,
+            known_cached_input_tokens: activity.cache_read,
+            input_without_cache_detail: unknown_cache,
+            output_tokens: activity.output,
+            estimated_usd: activity.estimated_usd,
+            unpriced_tokens: activity.unpriced,
+        });
+        provider.note_workspace_usage();
     }
 
     /// Never add counters to a log covering the same activity.
@@ -194,35 +291,12 @@ impl Report {
         let Ok(at) = OffsetDateTime::from_unix_timestamp(day * 86_400) else {
             return;
         };
-        let Some(input) = activity
-            .input
-            .checked_sub(activity.cache_read)
-            .and_then(|n| n.checked_sub(activity.cache_write))
-        else {
-            return;
-        };
-        let Some(total) = activity
-            .input
-            .checked_add(activity.output)
-            .filter(|n| *n <= i64::MAX as u64 / 10_000 && activity.unpriced <= *n)
-        else {
-            return;
-        };
         let date = at.date().to_string();
-        let row = day_mut(&mut provider.daily, &date);
-        let mut incoming = Day {
-            date: date.clone(),
-            has_tokens: true,
-            input_tokens: input,
-            output_tokens: activity.output,
-            cache_read_tokens: activity.cache_read,
-            cache_write_tokens: activity.cache_write,
-            total_tokens: total,
-            estimated_usd: activity.estimated_usd,
-            reported_usd: activity.reported_usd,
-            unpriced_tokens: activity.unpriced,
-            ..Day::default()
+        let Some(mut incoming) = activity.to_day(date.clone()) else {
+            return;
         };
+        let total = incoming.total_tokens;
+        let row = day_mut(&mut provider.daily, &date);
         if let Some(join) = &mut provider.join {
             incoming.ambiguous = unindexed;
             join.host.insert(at.date(), incoming);
@@ -284,13 +358,7 @@ impl Report {
         }
         incoming.tools = row.tools;
         *row = incoming;
-        provider.has_tokens = true;
-        if provider.scope != "device" {
-            provider.scope = "local";
-        }
-        provider.status = "partial";
-        provider.note =
-            "Includes tokens observed by Multplx. Earlier activity may be missing.".into();
+        provider.note_workspace_usage();
     }
 
     pub fn text(&self) -> String {
@@ -606,6 +674,7 @@ impl Scan {
             has_tokens,
             limits: self.limits,
             daily: dated(daily),
+            sample_daily: Vec::new(),
             workspace_daily: self.workspace.is_some().then(|| dated(workspace)),
             external,
             pending_receipts: false,

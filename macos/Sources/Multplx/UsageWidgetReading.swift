@@ -99,7 +99,7 @@ struct UsageWidgetActivity {
     }
 }
 
-/// Process bounded daily aggregates once on receipt, never on a layout pass.
+/// Compute daily totals once when the bounded report arrives, never during layout.
 /// A scoped Cursor export is applied separately so clearing it restores this data.
 struct UsageWidgetHistory {
     private(set) var totals: [UsageWidgetPeriod: [ChatHarness: UsageWidgetActivity]] = [:]

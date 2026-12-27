@@ -1,0 +1,91 @@
+import SwiftUI
+
+/// A rendered suggestion is bound to the exact live target and provider.
+struct ComposerPromptSuggestion: Equatable {
+    /// A completed turn loses its turn ID. Keep dismissal for that execution
+    /// but always compare the full rendered target when handling an input.
+    struct Execution: Equatable {
+        private let scope: ChatActionScope
+        private let session: String?
+        private let execution: String
+
+        init(_ target: NativeTarget) {
+            scope = ChatActionScope(target)
+            session = target.sessionID
+            execution = target.executionID
+        }
+    }
+
+    let target: NativeTarget
+    let text: String
+    private let token: String
+    private let account, source, version, connection: String?
+    private let workspaceSession: String?
+
+    init?(agent: NativeAgent, snapshot: NativeHostSnapshot) {
+        guard snapshot.promptSuggestionsEnabled == true, !snapshot.readOnly,
+              let suggestion = agent.promptSuggestion, !suggestion.id.isEmpty,
+              let current = snapshot.settingsAgent(agent.target),
+              current.promptSuggestion == suggestion, current.provider == agent.provider,
+              current.role == agent.role, current.projectID == agent.projectID,
+              current.preferences == agent.preferences, current.actualModel == agent.actualModel,
+              current.requestedModel == agent.requestedModel, current.target.sessionID?.isEmpty == false,
+              !current.target.executionID.isEmpty, Self.eligible(current),
+              !current.paused, !current.archived, current.queue.isEmpty,
+              current.pendingApplicationApproval != true, current.needsSessionRecovery != true,
+              !snapshot.questions.contains(where: { $0.target == current.target }),
+              !snapshot.modelRequests.contains(where: { $0.target == current.target }),
+              let provider = snapshot.providers.first(where: { $0.id == current.provider }),
+              ProviderAccount(provider).status == .connected,
+              Self.isDisplayable(suggestion.text) else { return nil }
+        target = current.target
+        token = suggestion.id
+        text = suggestion.text
+        account = provider.account
+        source = provider.authSource
+        version = provider.version
+        connection = provider.connectID
+        workspaceSession = snapshot.workspaceSessionID
+    }
+
+    private static func eligible(_ agent: NativeAgent) -> Bool {
+        switch agent.state {
+        // While streaming, the sent user message counts as a pending effect.
+        case "busy": agent.target.turnID?.isEmpty == false
+        case "idle", "completed": agent.target.turnID == nil && agent.hasPendingEffects != true
+        default: false
+        }
+    }
+
+    // Reject malformed hints instead of silently changing what Tab would insert.
+    static func isDisplayable(_ text: String) -> Bool {
+        text.utf8.count <= 1024 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !text.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || (0x2028...0x202E).contains($0.value)
+                    || (0x2066...0x2069).contains($0.value)
+            }
+    }
+
+    var help: String { "Suggested prompt — " + text + "\nPress Tab to insert or Escape to dismiss." }
+}
+
+/// Overlay only. The ghost contributes neither editor content nor a new focus stop.
+struct ComposerPromptHint: View {
+    let suggestion: ComposerPromptSuggestion
+    let size: CGFloat
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: suggestion.text).font(.astra(size: size)).lineLimit(1)
+            Text("Tab").font(.astra(size: max(9, size - 3), weight: .medium))
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.55)))
+                .fixedSize()
+        }
+        .foregroundStyle(.primary.opacity(contrast == .increased ? 0.9 : 0.54))
+        .padding(.top, ComposerMetrics.verticalTextInset)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

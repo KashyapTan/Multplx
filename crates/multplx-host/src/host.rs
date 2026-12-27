@@ -44,6 +44,7 @@ mod sessions;
 mod setup;
 mod skills;
 mod steering;
+mod suggestions;
 mod transport;
 mod trust;
 mod updates;
@@ -62,6 +63,8 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prompt_suggestions_enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     workspace_approval: BTreeMap<String, String>,
     #[serde(default)]
@@ -197,6 +200,7 @@ impl State {
     fn initial(lease: &Lease) -> Self {
         let chat = Self::new_main(lease);
         Self {
+            prompt_suggestions_enabled: false,
             workspace_approval: BTreeMap::new(),
             application: application::Configuration::new_workspace(),
             native: Default::default(),
@@ -259,6 +263,7 @@ impl State {
             project_profile_overlap: None,
             needs_session_recovery: false,
             follow_up_message_id: None,
+            prompt_suggestion: None,
             can_compact: false,
             compact_unavailable: None,
             compaction: None,
@@ -340,6 +345,7 @@ impl From<String> for Fault {
 impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
+        agent.prompt_suggestion = None;
         agent.has_pending_effects = Some(self.has_pending_effects());
         let live = self.active_guidance_target();
         self.project_compaction(state, &mut agent);
@@ -507,6 +513,7 @@ impl Chat {
 }
 
 struct Host {
+    suggestions: suggestions::Offers,
     previews: BTreeMap<String, setup::Account>,
     signed_out: std::collections::BTreeSet<String>,
     last_failure: BTreeMap<String, diagnostics::Failure>,
@@ -594,6 +601,7 @@ impl Host {
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            suggestions: Default::default(),
             previews: BTreeMap::new(),
             signed_out: Default::default(),
             last_failure: BTreeMap::new(),
@@ -677,6 +685,7 @@ impl Host {
         let history = include_history.then(|| state.session_page(None));
         self.decorate_bridge_prompts(&mut questions);
         let mut snapshot = Snapshot {
+            prompt_suggestions_enabled: include_history && state.prompt_suggestions_enabled,
             workspace_session_id: Some(session.to_owned()),
             workspace_sessions: vec![],
             workspace_sessions_before: None,
@@ -708,12 +717,25 @@ impl Host {
         self.project_preferences(&mut snapshot);
         if let Some(page) = history {
             page.install(&mut snapshot);
+            self.suggestions.project(state, &mut snapshot);
+            self.project_suggestion_reads(&mut snapshot);
         }
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
         while let Ok(bytes) = serde_json::to_vec(&snapshot)
             && bytes.len() > MAX_FRAME_BYTES - 4096
         {
+            // Optional guidance cannot displace transcript rows or controls.
+            if snapshot
+                .agents
+                .iter()
+                .any(|a| a.prompt_suggestion.is_some())
+            {
+                for agent in &mut snapshot.agents {
+                    agent.prompt_suggestion = None;
+                }
+                continue;
+            }
             if snapshot.shrink_session_page(bytes.len() - (MAX_FRAME_BYTES - 4096)) {
                 continue;
             }
@@ -740,7 +762,12 @@ impl Host {
     }
 
     fn handle(&mut self, req: &Request) -> Result<Reply, Fault> {
-        self.handle_approved(req, req, None)
+        let previous = self.store.cursor();
+        let result = self.handle_approved(req, req, None);
+        if previous != self.store.cursor() {
+            self.prune_suggestions();
+        }
+        result
     }
 
     // A confirmed proposal and its effect share a request identity and one
@@ -1301,6 +1328,24 @@ impl Host {
                 });
             }
             Command::Settings {
+                action: SettingsAction::SetPromptSuggestions { enabled, expected },
+                ..
+            } => {
+                if !main {
+                    return Err(Fault(
+                        "invalid_request",
+                        "Use the main conversation.".into(),
+                    ));
+                }
+                if next.prompt_suggestions_enabled != *expected {
+                    return Err(Fault(
+                        "conflict",
+                        "Prompt suggestions changed. Refresh settings.".into(),
+                    ));
+                }
+                next.prompt_suggestions_enabled = *enabled;
+            }
+            Command::Settings {
                 action: SettingsAction::SaveConcurrency { expected, limit },
                 ..
             } if main => {
@@ -1489,6 +1534,9 @@ impl Host {
                 Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
             } else { e.into() }
         })?;
+        if matches!(req.command, Command::Send { .. }) {
+            self.clear_suggestion(target);
+        }
         if let Command::Disconnect { provider, .. } = &req.command {
             self.diagnostics.remove(provider);
             self.previews.remove(provider);

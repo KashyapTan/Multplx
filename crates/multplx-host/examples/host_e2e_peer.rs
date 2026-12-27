@@ -11,6 +11,9 @@ mod catalog;
 #[path = "host_e2e/compact.rs"]
 mod compact;
 
+#[path = "host_e2e/suggestions.rs"]
+mod suggestions;
+
 #[path = "host_e2e/cli.rs"]
 mod cli;
 
@@ -53,6 +56,8 @@ struct Peer {
     call: Option<String>,
     history: Vec<Value>,
     script: Vec<Value>,
+    sample: Option<suggestions::Sample>,
+    late_sample: Option<(std::time::Instant, Value)>,
 }
 
 impl Peer {
@@ -599,6 +604,11 @@ impl Peer {
                 }
                 return self.start(id, p);
             }
+            "thread/sample" => return self.sample_request(id, p),
+            "thread/sample/cancel" => {
+                assert!(p["requestId"].is_u64());
+                json!({})
+            }
             "thread/compact/start" => return self.compact(id, p),
             "turn/steer" => {
                 assert!(self.loaded && !self.text.is_empty());
@@ -805,6 +815,8 @@ impl Peer {
                     "availableDecisions":["accept",negative]}})
                 );
             }
+            "suggestion fixture" | "Measure suggestions." => self.offer_sample(p),
+            _ if self.controls.join("prompt-suggestions").exists() => self.offer_sample(p),
             _ => self.finish("completed"),
         }
     }
@@ -1031,6 +1043,17 @@ impl Peer {
     }
 
     fn progress(&mut self) {
+        if self
+            .late_sample
+            .as_ref()
+            .is_some_and(|(due, _)| std::time::Instant::now() >= *due)
+        {
+            let (_, id) = self.late_sample.take().unwrap();
+            self.sample_reply(&id);
+        }
+        if self.sample.is_some() {
+            return self.sample_progress();
+        }
         if self.waiting == Some("hold-compact") {
             if !self.controls.join("hold-compact").exists() {
                 self.waiting = None;
@@ -1076,24 +1099,18 @@ impl Peer {
         }
     }
 
+    fn answer(&self) -> Value {
+        json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":format!("Received: {}", self.text)})
+    }
+
     fn finish(&mut self, status: &str) {
+        let streaming = self.sample.take().is_some();
         let mut items = Vec::new();
         if status == "completed" {
-            let text = format!("Received: {}", self.text);
-            let item =
-                json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":text});
-            notify(
-                "item/started",
-                json!({"threadId":self.session,"turnId":self.turn,
-                "item":{"id":item["id"],"type":"agentMessage","text":""}}),
-            );
-            if !self.stream(&item["id"], &text) {
+            let item = self.answer();
+            if !streaming && !self.stream_answer(&item) {
                 return;
             }
-            notify(
-                "item/completed",
-                json!({"threadId":self.session,"turnId":self.turn,"item":item}),
-            );
             items.push(item);
         }
         self.history.insert(
@@ -1141,6 +1158,8 @@ fn main() {
         call: None,
         history: Vec::new(),
         script: Vec::new(),
+        sample: None,
+        late_sample: None,
     };
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {

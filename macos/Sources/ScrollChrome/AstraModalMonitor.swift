@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// An active text editor may have an inline suggestion above its modal.
+@MainActor package protocol AstraInlineDismissal: AnyObject {
+    func dismissInlineSuggestion() -> Bool
+}
+
 /// A presentation opts in with its own safe cancel path. Never infer a button
 /// from its position, title, default key equivalent or the window's responder.
 @MainActor
@@ -116,6 +121,8 @@ package final class AstraModalMonitor {
                 return popover.menuKey?(event) ?? false
             }
             guard event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return false }
+            if popover == nil, !event.isARepeat,
+               (owner.firstResponder as? AstraInlineDismissal)?.dismissInlineSuggestion() == true { return true }
             let kind: Kind = NSApp.modalWindow === owner ? .application : .overlay
             guard let layer = popover ?? lastLayer(in: owner, kind: kind),
                   layer.handlesEscape, layer.popoverWindow?.attachedSheet == nil else { return false }

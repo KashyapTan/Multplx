@@ -263,6 +263,7 @@ struct SettingsRegistry {
         .init(.chat, "chat.busy", "When busy", "Current conversation", "queue steer follow up guidance interrupt"),
         .init(.chat, "chat.permissions", "Permissions for current conversation", "Permissions", "access read only workspace edit full access sandbox approvals chat limit"),
         .init(.chat, "chat.defaults", "Permissions for new sessions", "Permissions", "access read only workspace edit full access sandbox approvals global workspace defaults all providers"),
+        .init(.chat, "chat.suggestions", "Prompt suggestions", "Workspace", "follow up autocomplete tab composer"),
         .init(.appearance, "appearance.size", "Text size", "Text & colors", "reset font typography smaller larger"),
         .init(.appearance, "appearance.text", "Text color", "Text & colors", "colour font contrast"),
         .init(.appearance, "appearance.background", "Background", "Text & colors", "color colour contrast"),

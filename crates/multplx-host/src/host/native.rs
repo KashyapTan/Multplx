@@ -585,6 +585,28 @@ impl Inventory {
         current
     }
 
+    // Claude's optional flag is fixed before launch. Only an assigned
+    // command can consume a leading slash. Ordinary paths are still text.
+    pub(super) fn invokes_claude_skill(&self, config: &Config, chat: &Chat) -> bool {
+        if config.provider != "claude" || config.native_capabilities.is_empty() {
+            return false;
+        }
+        let Some(name) = chat
+            .queue
+            .active()
+            .and_then(|a| a.message.text.strip_prefix('/'))
+            .and_then(|s| s.split(char::is_whitespace).next())
+        else {
+            return false;
+        };
+        self.assignments.values().any(|s| {
+            s.provider == "claude"
+                && s.item.kind == "skill"
+                && s.item.name == name
+                && config.native_capabilities.contains(&s.item.id)
+        })
+    }
+
     pub(super) fn configure(&self, config: &mut Config, agent: &Agent, account: &setup::Account) {
         config.native_capabilities.clear();
         config.native_disabled.clear();

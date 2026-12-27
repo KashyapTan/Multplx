@@ -1,0 +1,179 @@
+//! One optional, independently metered sample per direct user turn. No
+//! transcript write, model override, fallback generation or delay to answer delivery.
+use super::*;
+use std::time::{Duration, Instant};
+
+const PROMPT: &str = "Predict one natural follow-up the user might type, in their language and style. Reply in 2–6 words on one line, or stay silent if unclear. No tools or explanation.";
+
+#[derive(Default)]
+pub(super) struct Suggestion {
+    client: Option<String>,
+    confirmed: bool,
+    request: Option<u64>,
+    deadline: Option<Instant>,
+    cancel: Option<u64>,
+    answered: bool,
+}
+
+impl Adapter {
+    pub(super) fn arm_suggestion(&mut self, id: &str, input: &[Value]) {
+        if self.config.prompt_suggestions
+            && self.config.native_command_message.as_deref() == Some(id)
+            && !self.config.probe
+            && !self.config.verify_checkpoint
+            && !self.model.is_empty()
+            // Expanded native skills and attachments add separate input
+            // items. Punctuation alone does not make a prompt a command.
+            && let [message] = input
+            && message["type"] == "text"
+            && message["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+        {
+            self.suggestion.client = Some(id.to_owned());
+        }
+    }
+
+    pub(super) fn confirm_message(&mut self, item: &Value) -> Option<Output> {
+        let expected = self.suggestion.client.as_deref()?;
+        if self.suggestion.confirmed || item["clientId"] != expected {
+            return self.retire_sample();
+        }
+        self.suggestion.confirmed = true;
+        None
+    }
+
+    pub(super) fn sample(&mut self) -> Option<Output> {
+        // turn/started can predate the stored input. Partial assistant text
+        // is also absent from a sample until the message item completes.
+        if self.phase != Phase::Active
+            || !self.suggestion.confirmed
+            || self.suggestion.client.is_none()
+            || self.suggestion.request.is_some()
+            || !self.settled()
+            || !self.steer_ids.is_empty()
+            || self.compaction.is_some()
+        {
+            return None;
+        }
+        self.next += 1;
+        self.suggestion.request = Some(self.next);
+        self.suggestion.deadline = Some(Instant::now() + Duration::from_secs(8));
+        Some(Output::Send(
+            json!({"id":self.next,"method":"thread/sample","params":{
+                "threadId":self.session,"expectedTurnId":self.turn,"allowInProgressTurn":true,
+                "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":PROMPT
+            }}),
+        ))
+    }
+
+    pub(super) fn expire_sample(&mut self, now: Instant) -> Option<Output> {
+        if self.suggestion.deadline.is_some_and(|end| now >= end) {
+            return self.retire_sample();
+        }
+        None
+    }
+
+    pub(super) fn retire_sample(&mut self) -> Option<Output> {
+        self.suggestion.client = None;
+        self.suggestion.deadline.take()?;
+        let request = self.suggestion.request?;
+        self.next += 1;
+        self.suggestion.cancel = Some(self.next);
+        Some(Output::Send(
+            json!({"id":self.next,"method":"thread/sample/cancel",
+            "params":{"requestId":request}}),
+        ))
+    }
+
+    pub(super) fn pending_tail(&self) -> bool {
+        self.phase == Phase::Done
+            && self.end == Some(End::Completed)
+            && self
+                .suggestion
+                .deadline
+                .is_some_and(|end| Instant::now() < end)
+    }
+
+    pub(super) fn sample_tail(&mut self, frame: &Value) -> Vec<Event> {
+        if !self.pending_tail() {
+            return Vec::new();
+        }
+        let Some(id) = frame["id"]
+            .as_u64()
+            .filter(|id| frame.get("method").is_none() && Some(*id) == self.suggestion.request)
+        else {
+            // Never process server requests or an unrelated session change
+            // after the normal execution is sealed.
+            self.suggestion.deadline = None;
+            return Vec::new();
+        };
+        self.sample_reply(id, frame)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|o| match o {
+                Output::Event(e) => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn sample_reply(&mut self, id: u64, frame: &Value) -> Option<Vec<Output>> {
+        // Keep both IDs reserved for late cancellation, racing success and
+        // duplicate replies. Never relax matching for ordinary requests.
+        if self.suggestion.cancel == Some(id) {
+            return Some(Vec::new());
+        }
+        if self.suggestion.request != Some(id) {
+            return None;
+        }
+        let mut out = Vec::new();
+        if std::mem::replace(&mut self.suggestion.answered, true) {
+            return Some(out);
+        }
+        let fresh = self
+            .suggestion
+            .deadline
+            .take()
+            .is_some_and(|end| Instant::now() < end);
+        let result = &frame["result"];
+        if frame.get("error").is_some()
+            || frame.get("params").is_some()
+            || result["sourceTurnId"] != self.turn
+        {
+            return Some(out);
+        }
+        let Ok(response) = key(&result["responseId"]) else {
+            return Some(out);
+        };
+        // Samples are not part of thread/tokenUsage/updated. Even unusable
+        // text can have a billable response, including after cancellation.
+        if let (Some(input), Some(output)) = (
+            result["inputTokens"].as_u64(),
+            result["outputTokens"].as_u64(),
+        ) && input.checked_add(output).is_some()
+        {
+            out.push(event(Event::SampleUsage {
+                turn: self.turn.clone(),
+                response,
+                model: Some(self.model.clone()),
+                input,
+                output,
+                cached_input: result["cachedInputTokens"].as_u64().filter(|n| *n <= input),
+            }));
+        }
+        if fresh
+            && (self.phase == Phase::Active
+                || matches!(self.phase, Phase::Settling | Phase::Done)
+                    && self.end == Some(End::Completed))
+            && self.settled()
+            && let Some(text) = result["text"].as_str()
+            && self.assigned_skill(text).is_none()
+            && let Some(offer) = prompt_suggestion(&self.turn, text)
+        {
+            out.push(offer);
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests;

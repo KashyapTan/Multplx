@@ -100,6 +100,13 @@ struct ChatSettings: View {
                                 .settingsTarget("chat.defaults")
                         }
                     }
+                    if let reviewed = PromptSuggestionPreference(host.snapshot) {
+                        SettingsGroup("Workspace") {
+                            PromptSuggestionSettings(host: host, reviewed: reviewed)
+                                .id(reviewed.target)
+                                .settingsTarget("chat.suggestions")
+                        }
+                    }
                 }
             }
         }

@@ -263,6 +263,21 @@ Once you or the parent accept a result and nothing is pending, the agent leaves 
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
 
+### Prompt suggestions
+
+In **Settings → Chat**, turn on **Prompt suggestions** under **Workspace** (off by default).
+After you send a text message from Home or an agent’s chat, Codex or Claude Code may suggest a follow-up in the empty composer.
+Multplx skips skill commands and messages with attachments.
+Claude Code can skip suggestions in new sessions or when its own settings disable them.
+Cursor does not support prompt suggestions in Multplx.
+
+In the composer, press Tab to insert the suggestion as an editable draft without sending it.
+Press Escape, start typing or paste text to dismiss it.
+
+Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
+Cached input can still incur charges, so savings are not guaranteed.
+The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
+
 ### Start or revisit a session
 
 Choose **New session → Start new session** on Home to start with just the orchestrator, an empty Chat and a fresh Timeline.

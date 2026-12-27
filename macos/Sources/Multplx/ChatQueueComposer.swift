@@ -123,6 +123,17 @@ struct ChatQueueComposer: View {
                     return canSend
                 },
                 retainedDraft: message, recipient: agent, compact: compact,
+                canSuggest: {
+                    guard !editing, drafts.edit == nil, !drafts.managing, drafts.draft === message,
+                          canSend, let agent else { return false }
+                    // The current turn keeps its accepted delivery until its user
+                    // row settles. A local follow-up must still hide the offer.
+                    return drafts.deliveries.allSatisfy { delivery in
+                        delivery.state == .accepted && agent.state == "busy" && agent.messages.contains {
+                            $0.id == delivery.id && $0.role == "user" && $0.status == "sent"
+                        }
+                    }
+                },
                 settingsWritable: !compact || (stopTarget != nil && stopTarget == agent?.target), onQueue: onQueue,
                 onCheckDelivery: {
                     if let target = agent?.target { controller.checkDraftDelivery(message, for: target) }

@@ -20,6 +20,7 @@ mod shell;
 pub use shell::ShellPolicy;
 mod setup;
 mod stream;
+mod suggestions;
 mod usage;
 
 pub const MAX_EXCLUSIONS: usize = 256;
@@ -151,6 +152,7 @@ pub struct Adapter {
     next: u64,
     waiting: BTreeMap<u64, Rpc>,
     compaction: Option<compact::Progress>,
+    suggestion: suggestions::Suggestion,
     steers: BTreeMap<u64, Option<String>>,
     steer_ids: BTreeSet<String>,
     login: Option<String>,
@@ -194,6 +196,7 @@ pub fn new(config: &Config) -> Result<Adapter> {
         next: 0,
         waiting: BTreeMap::new(),
         compaction: None,
+        suggestion: Default::default(),
         steers: BTreeMap::new(),
         steer_ids: BTreeSet::new(),
         login: None,
@@ -235,6 +238,28 @@ pub fn new(config: &Config) -> Result<Adapter> {
 }
 
 impl AdapterProtocol for Adapter {
+    fn discard_unsent_sample(&mut self) {
+        self.config.prompt_suggestions = false;
+        self.suggestion = Default::default();
+    }
+
+    fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
+        self.config.prompt_suggestions = false;
+        self.retire_sample().into_iter().collect()
+    }
+
+    fn awaiting_suggestion(&self) -> bool {
+        self.pending_tail()
+    }
+
+    fn trailing_suggestion(&mut self, frame: &Value) -> Vec<Event> {
+        self.sample_tail(frame)
+    }
+
+    fn active_tick(&mut self, now: std::time::Instant) -> Outputs {
+        Ok(self.expire_sample(now).into_iter().collect())
+    }
+
     fn can_steer(&self) -> bool {
         self.phase == Phase::Active && self.compaction.is_none()
     }
@@ -305,10 +330,10 @@ impl AdapterProtocol for Adapter {
                     && turn == self.turn =>
             {
                 self.phase = Phase::Stopping;
-                Ok(vec![self.request(
-                    Rpc::Interrupt,
-                    json!({"threadId":session,"turnId":turn}),
-                )])
+                let mut out =
+                    vec![self.request(Rpc::Interrupt, json!({"threadId":session,"turnId":turn}))];
+                out.extend(self.retire_sample());
+                Ok(out)
             }
             Input::ToolResult { id, result, error } => self.tool_reply(&id, result, error),
             Input::AnswerPrompt { id, text } if self.phase == Phase::Active => {
@@ -398,11 +423,18 @@ impl Adapter {
                 if self.compaction.is_some() {
                     return Err(Error::Policy);
                 }
-                return self.server_request(id, method, &frame["params"]);
+                let mut out = self.server_request(id, method, &frame["params"])?;
+                if !self.settled() {
+                    out.extend(self.retire_sample());
+                }
+                return Ok(out);
             }
             return self.notify(method, &frame["params"]);
         }
         let id = frame["id"].as_u64().ok_or(Error::Protocol)?;
+        if let Some(out) = self.sample_reply(id, &frame) {
+            return Ok(out);
+        }
         if self.discovery.expired.remove(&id).is_some() {
             if frame.get("params").is_some()
                 || frame.get("result").is_some() == frame.get("error").is_some()

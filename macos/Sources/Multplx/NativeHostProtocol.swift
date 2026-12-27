@@ -85,6 +85,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     var applicationRevision: UInt64?
     var nativeRevision: UInt64?
     var usageRevision: UInt64?
+    var promptSuggestionsEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -98,6 +99,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case workspaceBackgroundPendingCount = "workspace_background_pending_count"
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
         case usageRevision = "usage_revision"
+        case promptSuggestionsEnabled = "prompt_suggestions_enabled"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
@@ -117,15 +119,31 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Ephemeral provider output for one conversation. Never a message or delivery.
+struct NativePromptSuggestion: Codable, Equatable, Sendable, Identifiable {
+    let id, text: String
+}
+
 struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var id: String { target.conversationID }
     let target: NativeTarget
-    let name, role, provider, state: String
+    let name, role, provider: String
+    private(set) var state: String
+
+    mutating func prepareForOfflineCache() {
+        promptSuggestion = nil
+        if turnVerification == "awaiting_exit" {
+            turnVerification = "unverified"
+            if state == "idle", target.turnID != nil { state = "uncertain" }
+        }
+    }
+
     @NativeList var queue: [NativeQueueItem] = []
     @NativeList var messages: [NativeMessage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
+    var promptSuggestion: NativePromptSuggestion?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
     /// Completion of this revision only. Older hosts may not report a time.
@@ -162,6 +180,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case reportedContext = "context_window"
+        case promptSuggestion = "prompt_suggestion"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"

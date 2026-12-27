@@ -13,6 +13,9 @@ mod claude_compact;
 #[path = "controlled/compact.rs"]
 mod compact;
 
+#[path = "controlled/prompt_suggestions.rs"]
+mod prompt_suggestions;
+
 #[path = "controlled/workflow.rs"]
 mod workflow;
 

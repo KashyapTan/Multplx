@@ -307,3 +307,189 @@ fn codex_receipts_cover_only_observed_cumulative_channels_on_the_receipt_day() {
         assert_eq!(lookup("codex", "another", key), None);
     }
 }
+
+#[test]
+fn sample_usage_is_a_private_subset_without_moving_thread_or_context_counters() {
+    use crate::protocol::ContextWindow;
+    use multplx_core::usage::device_report_with_receipts;
+    use std::{fs, os::unix::fs::MetadataExt};
+    use time::format_description::well_known::Rfc3339;
+
+    let (mut state, target) = observed();
+    let chat = state.chat(&target).unwrap();
+    chat.agent.target.turn_id = Some("source".into());
+    let target = chat.agent.target.clone();
+    let context = ContextWindow {
+        used_tokens: 120,
+        capacity_tokens: 4000,
+    };
+    chat.agent.context_window = Some(context);
+    // Ordinary total 122, one separate sample 244, then another 366
+    // ordinary tokens. Only the ordinary requests are in native history.
+    state
+        .record_tokens(&target, "codex", 110, 12, detail(25))
+        .unwrap();
+    let ordinary = state.chats[MAIN].agent.usage.clone();
+    let sample = |state: &mut State, response: &str| {
+        state.record_sample(
+            &target,
+            "source",
+            response,
+            Some("gpt-5.4"),
+            [220, 24],
+            Some(50),
+        )
+    };
+    assert!(sample(&mut state, "private-response"));
+    assert!(!sample(&mut state, "private-response"));
+    assert!(!sample(&mut state, "unexpected-second-response"));
+    assert_eq!(state.usage_revision, Some(2));
+    assert_eq!(state.chats[MAIN].agent.usage, ordinary);
+    assert_eq!(state.chats[MAIN].usage_cache, Some((25, 0)));
+    assert_eq!(state.chats[MAIN].agent.context_window, Some(context));
+    state
+        .record_tokens(&target, "codex", 440, 48, detail(100))
+        .unwrap();
+    assert_eq!(state.usage_revision, Some(3));
+
+    let serialized = serde_json::to_string(&state.usage_history).unwrap();
+    for secret in ["private-response", "source", "gpt-5.4", "private-session"] {
+        assert!(!serialized.contains(secret));
+    }
+    let history: History = serde_json::from_str(&serialized).unwrap();
+    let summary = state.usage_summary(30).unwrap();
+    let codex = &summary["providers"][0];
+    assert_eq!(codex["daily"][0]["total_tokens"], 732);
+    assert_eq!(codex["daily"][0]["cache_read_tokens"], 150);
+    assert!((codex["daily"][0]["estimated_usd"].as_f64().unwrap() - 0.0023925).abs() < 1e-12);
+    let sample = &codex["sample_daily"][0];
+    assert_eq!(sample["responses"], 1);
+    assert_eq!(sample["total_input_tokens"], 220);
+    assert_eq!(sample["known_cached_input_tokens"], 50);
+    assert_eq!(sample["output_tokens"], 24);
+    assert_eq!(sample["estimated_usd"], 0.0007975);
+    assert_eq!(sample["unpriced_tokens"], 0);
+    assert!(summary["providers"][1].get("sample_daily").is_none());
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let meta = fs::metadata(&root).unwrap();
+    fs::create_dir(root.join("sessions")).unwrap();
+    let now = OffsetDateTime::now_utc();
+    let at = now.format(&Rfc3339).unwrap();
+    let mut logs = vec![
+        json!({"type":"session_meta","payload":{"id":"private-session"}}),
+        json!({"type":"turn_context","payload":{"model":"gpt-5.4"}}),
+    ];
+    for (i, o, r, cumulative_i, cumulative_o, cumulative_r) in
+        [(110, 12, 25, 110, 12, 25), (330, 36, 75, 440, 48, 100)]
+    {
+        logs.push(
+            json!({"type":"token_usage_record","timestamp":at,"payload":{
+                "thread_id":"private-session","response_id":format!("ordinary-{i}"),
+                "usage":{"input_tokens":i,"output_tokens":o,"cached_input_tokens":r},
+                "thread_token_usage":{"input_tokens":cumulative_i,"output_tokens":cumulative_o,
+                "cached_input_tokens":cumulative_r}
+            }}),
+        );
+    }
+    fs::write(
+        root.join("sessions/test.jsonl"),
+        logs.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let mut report = device_report_with_receipts(
+        30,
+        now,
+        |id| {
+            if id == "codex" {
+                (vec![(root.clone(), meta.dev(), meta.ino())], false)
+            } else {
+                (vec![], false)
+            }
+        },
+        |_, session| session == "private-session",
+        history.receipt_lookup(),
+    );
+    history.include_in(&mut report);
+    let device = serde_json::to_value(report).unwrap();
+    let provider = &device["providers"][0];
+    assert_eq!(provider["scope"], "device");
+    assert_eq!(provider["pending_receipts"], false);
+    assert_eq!(provider["read_incomplete"], false);
+    assert_eq!(provider["daily"], codex["daily"]);
+    assert_eq!(provider["workspace_daily"], codex["daily"]);
+    assert_eq!(provider["sample_daily"], codex["sample_daily"]);
+}
+
+#[test]
+fn sample_usage_missing_prices_do_not_invent_cache_hits_or_charges() {
+    let (mut state, target) = observed();
+    assert!(!state.record_sample(&target, "source", "r", None, [12, 3], None));
+    for (turn, model, cache) in [
+        ("a", None, Some(7)),
+        ("b", Some("gpt-5.4"), None),
+        ("c", Some("gpt-5.4"), Some(13)),
+    ] {
+        let chat = state.chats.get_mut(MAIN).unwrap();
+        chat.agent.target.turn_id = Some(turn.into());
+        chat.execution = Some(Dispatch {
+            submitted: true,
+            ..Default::default()
+        });
+        let target = chat.agent.target.clone();
+        assert!(!state.record_sample(&target, "stale", "r", model, [12, 3], cache));
+        assert!(!state.record_sample(&target, turn, "", model, [12, 3], cache));
+        assert!(!state.record_sample(&target, turn, "r", model, [u64::MAX, 3], cache));
+        assert!(state.record_sample(&target, turn, &format!("r-{turn}"), model, [12, 3], cache));
+    }
+    assert_eq!(state.usage_revision, Some(3));
+    assert!(state.chats[MAIN].agent.usage.is_none());
+    let summary = state.usage_summary(30).unwrap();
+    let codex = &summary["providers"][0];
+    let sample = &codex["sample_daily"][0];
+    assert_eq!(sample["responses"], 3);
+    assert_eq!(sample["known_cached_input_tokens"], 7);
+    assert_eq!(sample["input_without_cache_detail"], 24);
+    assert_eq!(sample["unpriced_tokens"], 45);
+    assert!(sample["estimated_usd"].is_null());
+    assert_eq!(codex["daily"][0]["total_tokens"], 45);
+    assert!(codex["daily"][0]["estimated_usd"].is_null());
+}
+
+#[test]
+fn sample_usage_allows_only_the_completed_turn_tail_until_retirement() {
+    use crate::queue::Outcome;
+    let (mut state, target) = observed();
+    let chat = state.chat(&target).unwrap();
+    chat.agent.target.turn_id = Some("source".into());
+    let target = chat.agent.target.clone();
+    let sample = |state: &mut State| {
+        state.record_sample(
+            &target,
+            "source",
+            "response",
+            Some("gpt-5.4"),
+            [220, 24],
+            Some(50),
+        )
+    };
+    for outcome in [Outcome::Interrupted, Outcome::Failed, Outcome::Completed] {
+        state
+            .chat(&target)
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .terminal = Some(outcome);
+        assert_eq!(sample(&mut state), outcome == Outcome::Completed);
+    }
+    assert!(!sample(&mut state));
+    state.chat(&target).unwrap().execution = None;
+    assert!(!sample(&mut state));
+    assert_eq!(state.usage_revision, Some(1));
+    assert_eq!(day(&state)["total_tokens"], 244);
+}

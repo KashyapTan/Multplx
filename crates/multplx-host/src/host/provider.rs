@@ -39,6 +39,8 @@ pub(super) struct Dispatch {
     pub(super) submitted: bool,
     #[serde(skip)]
     pub(super) new_session: bool,
+    #[serde(skip)]
+    pub(super) sample_recorded: bool,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
     pub(super) failure: Option<String>,
@@ -54,6 +56,8 @@ pub(super) struct Dispatch {
 }
 
 pub(super) struct Run {
+    pub prompt_suggestions: bool,
+    pub suggestion_cancelled: bool,
     pub started: Instant,
     pub target: Target,
     pub provider: String,
@@ -585,6 +589,7 @@ impl Host {
         let cursor_profile = crate::upgrade::CursorProfile::capture(&config, worktree.as_ref());
         let started = Instant::now();
         let catalog = probe.as_ref().and_then(|p| p.catalog.clone());
+        let prompt_suggestions = config.prompt_suggestions;
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -621,6 +626,8 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                prompt_suggestions,
+                suggestion_cancelled: false,
                 started,
                 target,
                 provider,
@@ -876,6 +883,8 @@ impl Host {
             chat.launch_account(state).map_err(str::to_owned)?,
         );
         config.native_command_message = chat.native_command_message();
+        config.prompt_suggestions =
+            state.prompt_suggestions_for(chat) && !state.native.invokes_claude_skill(&config, chat);
         if chat.compacting() {
             config.instructions.clear();
             config.native_command_message = None;
@@ -888,6 +897,12 @@ impl Host {
     }
 
     fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
+        // Hints do not change the transcript, the receipt journal or the
+        // execution lifetime. A stale hint must never abort a later run.
+        if let Observation::Event(Event::PromptSuggestion { turn, text }) = observation {
+            self.prompt_suggestion(id, &turn, text);
+            return Ok(());
+        }
         self.store.verify()?;
         if self.upgrade_run(id) {
             return self.upgrade_event(id, observation);
@@ -1191,6 +1206,32 @@ impl Host {
                         chat.agent.context_window = window;
                     }
                 }
+                Event::SampleUsage {
+                    turn,
+                    response,
+                    model,
+                    input,
+                    output,
+                    cached_input,
+                } => {
+                    // Charge a genuine sample once, even if subsequent input
+                    // or a setting change already dismissed the hint.
+                    if !run.prompt_suggestions
+                        || run.provider != "codex"
+                        || target.turn_id.as_ref() != Some(&turn)
+                        || target.session_id.is_none()
+                        || !state.record_sample(
+                            &target,
+                            &turn,
+                            &response,
+                            model.as_deref(),
+                            [input, output],
+                            cached_input,
+                        )
+                    {
+                        return Ok(());
+                    }
+                }
                 Event::Usage {
                     input,
                     output,
@@ -1381,6 +1422,7 @@ impl Host {
     }
 
     pub(super) fn pump(&mut self) -> Result<(), Fault> {
+        let before = self.store.cursor();
         self.expire_change_reads(Instant::now())?;
         // Adjacent text chunks often arrive together. A single commit keeps
         // input responsive while preserving order across calls and turn edges.
@@ -1418,6 +1460,15 @@ impl Host {
             self.update(last)?;
         }
         self.timers()?;
+        // A hint can arrive in its own frame, between usage and the next
+        // delta. Advance the snapshot cursor only if no other event did.
+        // Hints never enter State, and an optional refresh cannot fail a run.
+        if std::mem::take(&mut self.suggestions.refresh) && before == self.store.cursor() {
+            let _ = self.store.commit(self.store.state().clone());
+        }
+        if before != self.store.cursor() {
+            self.prune_suggestions();
+        }
         if self.schedule && !self.quitting {
             self.dispatch()?;
         }
@@ -1451,6 +1502,7 @@ impl Host {
 
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
+        self.prune_suggestions();
         self.drain_library()?;
         let mut next = self.store.state().clone();
         next.fence()?;

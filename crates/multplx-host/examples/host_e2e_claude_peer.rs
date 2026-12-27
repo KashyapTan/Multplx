@@ -213,10 +213,28 @@ fn main() {
                 use_tool(&trace, "Read", json!({"file_path":"fixture.txt"}), true, 2);
             }
             assistant(&trace, "reply", json!({"type":"text","text":answer}));
+            let fixture = text.contains("suggestion fixture") || text == "Measure Claude usage.";
+            let enabled = args.iter().any(|arg| arg == "--prompt-suggestions");
+            if fixture {
+                trace.record("suggestions_enabled", json!(enabled));
+            }
+            let before = text == "suggestion fixture before";
+            if enabled && before {
+                suggest(&trace);
+            }
             if text == "Measure Claude usage." {
                 measured_turn(&trace);
             } else {
                 finish(&trace, false, None);
+            }
+            if enabled && fixture && !before && text != "suggestion fixture absent" {
+                let delay = if text == "suggestion fixture late" {
+                    3000
+                } else {
+                    120
+                };
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                suggest(&trace);
             }
             continue;
         }
@@ -319,6 +337,15 @@ fn main() {
 fn frame(trace: &Trace, mut value: Value) {
     value["session_id"] = json!(trace.session);
     println!("{value}");
+}
+
+fn suggest(trace: &Trace) {
+    frame(
+        trace,
+        json!({"type":"prompt_suggestion","suggestion":"Review the pending changes",
+        "uuid":format!("hint-{}", trace.turn)}),
+    );
+    trace.record("prompt_suggestion", Value::Null);
 }
 
 fn lifecycle(trace: &Trace, state: &str) {

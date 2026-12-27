@@ -1,0 +1,346 @@
+//! Public app wire and disposable peers only.
+use super::*;
+
+const SAMPLE: &str = "Which checks should I run next?";
+const CLAUDE: &str = "Review the pending changes";
+
+fn change(enabled: bool) -> Value {
+    json!({"op":"settings","action":{"kind":"set_prompt_suggestions","enabled":enabled,"expected":!enabled}})
+}
+
+fn toggle(h: &mut Host, enabled: bool) -> Value {
+    assert_eq!(h.main(change(enabled))["status"], "saved");
+    let snapshot = h.read("snapshot");
+    assert_eq!(snapshot["prompt_suggestions_enabled"], enabled);
+    snapshot
+}
+
+fn settled_main(h: &mut Host) -> Value {
+    h.until(|s| {
+        agent(s, "main")["state"] == "idle"
+            && agent(s, "main")["queue"] == json!([])
+            && main_target(s)["turn_id"].is_null()
+    })
+}
+
+fn optional_read(h: &mut Host) -> Value {
+    let snapshot = h.until(|s| agent(s, "main")["turn_verification"] == "awaiting_exit");
+    let a = agent(&snapshot, "main");
+    assert_eq!(a["state"], "idle");
+    assert!(a["reason"].is_null());
+    assert!(a["target"]["turn_id"].is_string());
+    assert_eq!(a["has_pending_effects"], true);
+    assert_ne!(a["can_steer"], true);
+    assert_ne!(a["can_compact"], true);
+    assert!(offer(&snapshot).is_null());
+    snapshot
+}
+
+fn offer(snapshot: &Value) -> &Value {
+    &agent(snapshot, "main")["prompt_suggestion"]
+}
+
+fn count(lab: &Lab, event: &str) -> usize {
+    lab.events()
+        .iter()
+        .filter(|row| row["event"] == event)
+        .count()
+}
+
+fn release(lab: &Lab, marker: &str) {
+    fs::remove_file(lab.controls.join(marker)).unwrap();
+}
+
+fn private(lab: &Lab, snapshot: &Value, text: &str) {
+    assert_eq!(snapshot.to_string().matches(text).count(), 1);
+    let image = fs::read_to_string(lab.path.join("Workspace/host.state")).unwrap();
+    assert!(!image.contains(text));
+    assert!(!image.contains("\"prompt_suggestion\""));
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn opted_in_codex_offer_is_live_stable_private_and_metered_once() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], false);
+    h.queue("suggestion fixture");
+    assert!(offer(&settled_main(&mut h)).is_null());
+    assert_eq!(count(&lab, "thread/sample"), 0);
+    let enabled = toggle(&mut h, true);
+    let mut stale = change(true);
+    stale["target"] = main_target(&enabled).clone();
+    assert_eq!(h.reject(stale)["code"], "conflict");
+
+    lab.mark("hold-suggestion-end");
+    h.queue("suggestion fixture");
+    let live = h.until(|s| offer(s)["text"] == SAMPLE);
+    assert_eq!(agent(&live, "main")["state"], "busy");
+    assert!(main_target(&live)["turn_id"].is_string());
+    assert!(offer(&live)["id"].is_string());
+    private(&lab, &live, SAMPLE);
+    assert_eq!(offer(&h.read("snapshot")), offer(&live));
+    release(&lab, "hold-suggestion-end");
+    let settled = settled_main(&mut h);
+    assert_eq!(offer(&settled), offer(&live));
+    private(&lab, &settled, SAMPLE);
+    assert_eq!(count(&lab, "turn/start"), 2);
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    assert_eq!(count(&lab, "turn/interrupt"), 0);
+    let report = extensions::read(&mut h, json!({"kind":"usage_summary","days":30}));
+    let sample = &report["providers"][0]["sample_daily"][0];
+    assert_eq!(sample["responses"], 1);
+    assert_eq!(sample["total_input_tokens"], 220);
+    assert_eq!(sample["known_cached_input_tokens"], 50);
+    assert_eq!(sample["output_tokens"], 24);
+    assert!(!report.to_string().contains(SAMPLE));
+    h.quit();
+    lab.no_children();
+    let mut resumed = lab.launch();
+    let restored = resumed.read("hello");
+    assert_eq!(restored["prompt_suggestions_enabled"], true);
+    assert!(offer(&restored).is_null());
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    resumed.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn turning_off_cancels_a_pending_offer_and_never_resurrects_one() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    lab.mark("hold-suggestion");
+    h.queue("suggestion fixture");
+    h.until(|_| count(&lab, "thread/sample") == 1);
+    assert!(offer(&toggle(&mut h, false)).is_null());
+    toggle(&mut h, true);
+    release(&lab, "hold-suggestion");
+    assert!(offer(&settled_main(&mut h)).is_null());
+    assert_eq!(count(&lab, "sample-replied"), 1);
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    let report = extensions::read(&mut h, json!({"kind":"usage_summary","days":30}));
+    assert_eq!(report["providers"][0]["sample_daily"][0]["responses"], 1);
+
+    h.queue("suggestion fixture");
+    let offered = settled_main(&mut h);
+    assert_eq!(offer(&offered)["text"], SAMPLE);
+    assert!(offer(&toggle(&mut h, false)).is_null());
+    assert!(offer(&toggle(&mut h, true)).is_null());
+    assert_eq!(count(&lab, "thread/sample"), 2);
+    assert_eq!(count(&lab, "turn/interrupt"), 0);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn delegated_work_never_samples_direct_worker_messages_can() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    h.main(batch("suggestion fixture"));
+    let idle = h.until(|s| {
+        find(s, "leaf").is_some_and(|a| {
+            a["state"] == "idle" && a["target"]["session_id"].is_string() && a["queue"] == json!([])
+        })
+    });
+    assert_eq!(count(&lab, "thread/sample"), 0);
+    let mut unauthorized = change(false);
+    unauthorized["target"] = agent(&idle, "leaf")["target"].clone();
+    h.reject(unauthorized);
+    h.accept(json!({"op":"send","mode":"queue","text":"suggestion fixture","target":agent(&idle,"leaf")["target"]}));
+    let worker = h.until(|s| {
+        agent(s, "leaf")["prompt_suggestion"]["text"] == SAMPLE
+            && agent(s, "leaf")["state"] == "idle"
+    });
+    assert!(offer(&worker).is_null());
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    private(&lab, &worker, SAMPLE);
+    let fresh = sessions::create(&mut h, &worker);
+    assert!(offer(&fresh).is_null());
+    h.accept(
+        json!({"op":"select_workspace_session","target":main_target(&fresh),
+        "expected_workspace_session_id":fresh["workspace_session_id"],
+        "workspace_session_id":worker["workspace_session_id"]}),
+    );
+    assert!(agent(&h.read("snapshot"), "leaf")["prompt_suggestion"].is_null());
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn new_input_disarms_a_live_offer_without_stopping_the_source_turn() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    lab.mark("hold-suggestion-end");
+    h.queue("suggestion fixture");
+    let live = h.until(|s| offer(s)["text"] == SAMPLE);
+    h.main(json!({"op":"send","mode":"steer","text":"One more check."}));
+    let steered = h.read("snapshot");
+    assert_eq!(main_target(&live), main_target(&steered));
+    assert!(offer(&steered).is_null());
+    release(&lab, "hold-suggestion-end");
+    assert!(offer(&settled_main(&mut h)).is_null());
+    assert_eq!(count(&lab, "turn/start"), 1);
+    assert_eq!(count(&lab, "turn/steer"), 1);
+    assert_eq!(count(&lab, "turn/interrupt"), 0);
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns() {
+    let lab = Lab::new();
+    let mut h = accounts::adopt(&lab, "claude");
+    let setup = accounts::verified(&mut h, &lab, "claude");
+    h.accept(accounts::select(&setup, "claude"));
+    h.queue("suggestion fixture");
+    assert!(offer(&settled_main(&mut h)).is_null());
+    toggle(&mut h, true);
+    let mut previous = Value::Null;
+    for text in ["suggestion fixture before", "suggestion fixture"] {
+        h.queue(text);
+        let settled = settled_main(&mut h);
+        assert_eq!(offer(&settled)["text"], CLAUDE);
+        assert_ne!(offer(&settled)["id"], previous);
+        previous = offer(&settled)["id"].clone();
+        private(&lab, &settled, CLAUDE);
+    }
+    h.queue("suggestion fixture late");
+    optional_read(&mut h);
+    h.queue("continue");
+    assert!(offer(&settled_main(&mut h)).is_null());
+    assert_eq!(
+        lab.inputs(),
+        [
+            "suggestion fixture",
+            "suggestion fixture before",
+            "suggestion fixture",
+            "suggestion fixture late",
+            "continue"
+        ]
+    );
+    let opt_ins: Vec<_> = lab
+        .events()
+        .iter()
+        .filter(|row| row["event"] == "suggestions_enabled")
+        .map(|row| row["data"].as_bool().unwrap())
+        .collect();
+    assert_eq!(opt_ins, [false, true, true, true]);
+    assert_eq!(count(&lab, "thread/sample"), 0);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn codex_late_metered_reply_and_missing_reply_preserve_the_ordinary_answer() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    lab.mark("measured-suggestion");
+    h.queue("suggestion fixture");
+    let active = optional_read(&mut h);
+    assert_eq!(count(&lab, "sample-replied"), 0);
+    h.reject(json!({"op":"compact","target":main_target(&active)}));
+    let settled = settled_main(&mut h);
+    assert_eq!(offer(&settled)["text"], SAMPLE);
+    let trace = lab.events();
+    assert!(
+        trace.iter().position(|e| e["event"] == "terminal").unwrap()
+            < trace
+                .iter()
+                .position(|e| e["event"] == "sample-replied")
+                .unwrap()
+    );
+    let report = extensions::read(&mut h, json!({"kind":"usage_summary","days":30}));
+    assert_eq!(report["providers"][0]["sample_daily"][0]["responses"], 1);
+    release(&lab, "measured-suggestion");
+    lab.mark("omit-suggestion");
+    h.queue("suggestion fixture");
+    let absent = settled_main(&mut h);
+    assert!(offer(&absent).is_null());
+    assert_eq!(
+        agent(&absent, "main")["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["text"],
+        "Received: suggestion fixture"
+    );
+    assert_eq!(count(&lab, "turn/start"), 2);
+    assert_eq!(count(&lab, "thread/sample"), 2);
+    assert_eq!(count(&lab, "turn/interrupt"), 0);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn queued_input_preempts_a_late_sample_without_releasing_the_previous_turn_early() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    lab.mark("measured-suggestion");
+    h.queue("suggestion fixture");
+    let pending = optional_read(&mut h);
+    let original = main_target(&pending);
+    h.accept(json!({"op":"send","target":original,"mode":"queue","text":"continue"}));
+    let settled = settled_main(&mut h);
+    assert_eq!(main_target(&settled)["session_id"], original["session_id"]);
+    assert_ne!(
+        main_target(&settled)["execution_id"],
+        original["execution_id"]
+    );
+    assert!(offer(&settled).is_null());
+    assert_eq!(
+        count(&lab, "sample-replied"),
+        0,
+        "optional wait blocked the next turn"
+    );
+    assert_eq!(count(&lab, "turn/interrupt"), 0);
+    assert_eq!(count(&lab, "thread/sample"), 1);
+    let order: Vec<_> = lab
+        .events()
+        .iter()
+        .filter_map(|row| {
+            let kind = row["event"].as_str()?;
+            matches!(kind, "input" | "terminal").then(|| kind.to_owned())
+        })
+        .collect();
+    assert_eq!(order, ["input", "terminal", "input", "terminal"]);
+    assert_eq!(lab.inputs(), ["suggestion fixture", "continue"]);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn explicit_stop_of_an_active_turn_with_a_sample_never_becomes_idle() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    toggle(&mut h, true);
+    lab.mark("hold-suggestion");
+    h.queue("suggestion fixture");
+    let live =
+        h.until(|s| agent(s, "main")["state"] == "busy" && count(&lab, "thread/sample") == 1);
+    h.accept(json!({"op":"stop","target":main_target(&live)}));
+    let stopped = h.until(|s| {
+        let a = agent(s, "main");
+        assert_ne!(a["state"], "idle");
+        assert!(offer(s).is_null());
+        a["state"] == "interrupted" && a["paused"] == true
+    });
+    assert!(main_target(&stopped)["turn_id"].is_null());
+    assert_eq!(count(&lab, "turn/interrupt"), 1);
+    assert_eq!(count(&lab, "turn/start"), 1);
+    assert_eq!(count(&lab, "sample-replied"), 0);
+    h.quit();
+    lab.no_children();
+}

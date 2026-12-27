@@ -401,6 +401,8 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                prompt_suggestions: false,
+                suggestion_cancelled: true,
                 started,
                 target,
                 provider: r.provider.clone(),

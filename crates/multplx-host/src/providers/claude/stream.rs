@@ -39,6 +39,10 @@ pub(super) struct Blocks {
 impl Adapter {
     pub(super) fn frame(&mut self, v: Value) -> Reply {
         let kind = token(&v["type"])?;
+        if kind == "prompt_suggestion" {
+            self.hold_suggestion(&v);
+            return Ok(vec![]);
+        }
         if let Some(id) = v.get("session_id")
             && !self.config.probe
             && id != &self.session

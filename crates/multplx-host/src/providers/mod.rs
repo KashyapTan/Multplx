@@ -215,6 +215,8 @@ struct Route {
     steers: Option<HashSet<String>>,
     can_interrupt_and_follow_up: bool,
     follow_up_images: bool,
+    suggestion_cancelled: bool,
+    awaiting_suggestion: bool,
     interrupt: Option<Target>,
     permits: HashSet<Permit>,
     target: Target,
@@ -328,6 +330,8 @@ impl Execution {
             steers: None,
             can_interrupt_and_follow_up: false,
             follow_up_images: false,
+            suggestion_cancelled: false,
+            awaiting_suggestion: false,
             permits: HashSet::from([Permit::Shutdown]),
             target: target.clone(),
             bytes: 0,
@@ -382,6 +386,22 @@ impl Execution {
                     .and_then(|()| worker.connect(&mut driver, binding, probe, discovery));
                 if let Err(err) = result {
                     (worker.callback)(Observation::Failure(err));
+                } else {
+                    let trailer = driver.trailing_suggestion(|| {
+                        !matches!(worker.receiver.try_recv(), Err(TryRecvError::Empty))
+                            || !worker
+                                .route
+                                .lock()
+                                .is_ok_and(|route| !route.suggestion_cancelled)
+                    });
+                    for event in trailer {
+                        if worker.publish(Observation::Event(event)).is_err() {
+                            break;
+                        }
+                    }
+                }
+                if let Ok(mut route) = worker.route.lock() {
+                    route.awaiting_suggestion = false;
                 }
                 match driver.stop() {
                     Ok(exit) => {
@@ -394,6 +414,21 @@ impl Execution {
             })
             .map_err(|_| Error::Transport)?;
         Ok(Self { route, sender })
+    }
+
+    /// Presentation only. Until guard exit is verified the execution
+    /// retains its original identity and all custody restrictions.
+    pub(crate) fn awaiting_prompt_suggestion(&self) -> bool {
+        self.route
+            .lock()
+            .is_ok_and(|route| route.awaiting_suggestion)
+    }
+
+    /// One-way opt-out for this execution only. Never wait on provider I/O.
+    pub(crate) fn cancel_prompt_suggestion(&self) {
+        if let Ok(mut route) = self.route.lock() {
+            route.suggestion_cancelled = true;
+        }
     }
 
     pub(crate) fn can_steer(&self, target: &Target) -> bool {
@@ -503,6 +538,11 @@ impl Worker {
         {
             let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
             let grant = match &result {
+                Observation::Event(Event::PromptSuggestion { .. })
+                    if route.suggestion_cancelled =>
+                {
+                    return Ok(());
+                }
                 Observation::Launched(_) => Some(Permit::Open),
                 Observation::Event(Event::SignedOut) => {
                     route.permits.remove(&Permit::CancelLogin);
@@ -673,6 +713,7 @@ impl Worker {
     }
 
     fn run_turn(&self, driver: &mut Driver, mut binding: ExecutionBinding) -> Result<(), Error> {
+        let mut suggestion_cancelled = !driver.suggestions_enabled();
         let mut custody = Custody::bind(binding.clone(), driver);
         let mut ticket = custody.ticket(&binding.target).map_err(|_| Error::Stale)?;
         let mut deadline = Some(Instant::now() + HANDSHAKE);
@@ -695,9 +736,25 @@ impl Worker {
                 None => (Action::Observe, None),
             };
             let events = custody
-                .dispatch(&ticket, Some(&binding), action, |driver| match input {
-                    Some(input) => driver.input(input),
-                    None => driver.poll(READ_SLICE),
+                .dispatch(&ticket, Some(&binding), action, |driver| {
+                    if !suggestion_cancelled
+                        && self
+                            .route
+                            .lock()
+                            .map_err(|_| Error::Uncertain)?
+                            .suggestion_cancelled
+                    {
+                        suggestion_cancelled = true;
+                        let mut events = driver.cancel_prompt_suggestion()?;
+                        if let Some(input) = input {
+                            events.extend(driver.input(input)?);
+                        }
+                        return Ok::<_, Error>(events);
+                    }
+                    match input {
+                        Some(input) => driver.input(input),
+                        None => driver.poll(READ_SLICE),
+                    }
                 })
                 .map_err(|_| Error::Stale)??;
             for event in events {
@@ -725,6 +782,23 @@ impl Worker {
                     route.can_interrupt_and_follow_up = !live && fallback;
                     route.follow_up_images = fallback && images;
                     deadline = None;
+                }
+                if !suggestion_cancelled
+                    && matches!(
+                        event,
+                        Event::Ended {
+                            status: End::Completed,
+                            ..
+                        }
+                    )
+                    && custody
+                        .dispatch(&ticket, Some(&binding), Action::Observe, |driver| {
+                            driver.awaiting_prompt_suggestion()
+                        })
+                        .map_err(|_| Error::Stale)?
+                {
+                    let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
+                    route.awaiting_suggestion = !route.suggestion_cancelled;
                 }
                 self.publish(Observation::Event(event))?;
                 if done {

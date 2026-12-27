@@ -419,6 +419,10 @@ impl std::fmt::Debug for PersonalText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    SetPromptSuggestions {
+        enabled: bool,
+        expected: bool,
+    },
     Application {
         request: Box<crate::application::Request>,
     },
@@ -954,6 +958,8 @@ pub struct WorkspaceSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub prompt_suggestions_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1066,8 +1072,25 @@ pub enum CompactionStatus {
     Unconfirmed,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSuggestion {
+    pub id: String,
+    pub text: String,
+}
+
+impl std::fmt::Debug for PromptSuggestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptSuggestion")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    /// Ephemeral, populated only on the client-facing snapshot clone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<PromptSuggestion>,
     pub target: Target,
     pub name: String,
     pub role: String,

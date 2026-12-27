@@ -50,6 +50,8 @@ struct ComposerBackdrop: View {
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
     var sending = false
     var changingSettings = false
+    // Shared by Home and Chat, deliberately excluded from the draft archive.
+    var dismissedPrompt: ComposerPromptSuggestion.Execution?
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
@@ -104,6 +106,7 @@ struct MessageComposer: View {
     var retainedDraft: MessageDraft? = nil
     var recipient: NativeAgent? = nil
     var compact = false
+    var canSuggest: () -> Bool = { false }
     var settingsWritable = true
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCancel: (() -> Void)? = nil
@@ -317,16 +320,43 @@ struct MessageComposer: View {
         }
     }
 
+    private var prompt: ComposerPromptSuggestion? {
+        guard visible, isEnabled, settingsWritable, modelEditor == nil, !tools.open, onCancel == nil,
+              !content.hasContent, !content.unconfirmed, !content.busy, !content.changingSettings,
+              content.error == nil, let recipient, recipient.promptSuggestion != nil, canSuggest(),
+              let host, host.isReady, let snapshot = host.snapshot,
+              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot),
+              content.dismissedPrompt != ComposerPromptSuggestion.Execution(hint.target), canSend(hint.text, []) else { return nil }
+        return hint
+    }
+
+    private func editDraft(_ text: String) {
+        // A new edit declines this turn's offer, even if it arrives after the
+        // edit and the user then clears the field. Leave composition to the IME.
+        if let recipient, editorControl.view?.hasMarkedText() != true, text != draft {
+            content.dismissedPrompt = ComposerPromptSuggestion.Execution(recipient.target)
+        }
+        draft = text
+    }
+
     private var editor: some View {
-        ComposerTextInput(text: Binding(get: { draft }, set: { draft = $0 }), focused: $focused, control: editorControl,
+        let rendered = prompt
+        return ComposerTextInput(text: Binding(get: { draft }, set: { editDraft($0) }), focused: $focused, control: editorControl,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
                           onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
                           onToken: { if recipient != nil { tools.update($0) } },
-                          onCompletion: { tools.handle($0, select: select) })
+                          onCompletion: { tools.handle($0, select: select) },
+                          suggestion: rendered, consume: {
+                              guard let rendered, rendered == prompt else { return false }
+                              content.dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target)
+                              return true
+                          })
             .overlay(alignment: .topLeading) {
-                if draft.isEmpty {
+                if let rendered {
+                    ComposerPromptHint(suggestion: rendered, size: textSize)
+                } else if draft.isEmpty {
                     Text(inputHint)
                         .font(.astra(size: textSize))
                         .foregroundStyle(ComposerMetrics.hintColor(scheme))
@@ -732,6 +762,8 @@ private struct ComposerTextInput: NSViewRepresentable {
     let expands: Bool
     let onToken: (ComposerToken?) -> Void
     let onCompletion: (Selector) -> Bool
+    let suggestion: ComposerPromptSuggestion?
+    let consume: () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -780,6 +812,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
         editor.onStop = onStop
+        editor.setAccessibilityHelp(suggestion?.help)
         editor.setAccessibilityLabel(placeholder)
         if editor.isEditable != context.environment.isEnabled {
             editor.isEditable = context.environment.isEnabled
@@ -857,6 +890,10 @@ private struct ComposerTextInput: NSViewRepresentable {
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
             if parent.onCompletion(command) { return true }
+            if command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.cancelOperation(_:)),
+               let editor = textView as? Editor, editor.handlePrompt(insert: command == #selector(NSResponder.insertTab(_:))) {
+                return true
+            }
             if command == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
                 onEscape()
                 return true
@@ -873,7 +910,29 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
     }
 
-    private final class Editor: NSTextView {
+    private final class Editor: NSTextView, AstraInlineDismissal {
+        func dismissInlineSuggestion() -> Bool { handlePrompt(insert: false) }
+
+        func handlePrompt(insert: Bool) -> Bool {
+            guard isEditable, string.isEmpty, !hasMarkedText(), !isHiddenOrHasHiddenAncestor,
+                  let window, window.firstResponder === self, window.attachedSheet == nil,
+                  !AstraModalMonitor.hasPopover(in: window), let coordinator = delegate as? Coordinator,
+                  let suggestion = coordinator.parent.suggestion else { return false }
+            if let event = NSApp.currentEvent, event.type == .keyDown {
+                guard event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty,
+                      !event.isARepeat else { return false }
+            }
+            guard coordinator.parent.consume() else { return false }
+            if insert {
+                // A single plain-text edit preserves undo and never executes Return.
+                breakUndoCoalescing()
+                insertText(suggestion.text, replacementRange: NSRange(location: 0, length: 0))
+                setSelectedRange(NSRange(location: string.utf16.count, length: 0))
+                breakUndoCoalescing()
+            }
+            return true
+        }
+
         // A successful submit starts a fresh undo history without touching
         // any other editor sharing this window.
         private let history = UndoManager()

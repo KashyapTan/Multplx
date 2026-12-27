@@ -158,13 +158,7 @@ impl Provider {
         self.daily = dated(days);
         self.read_incomplete |= incomplete;
         if !j.host.is_empty() {
-            self.has_tokens = true;
-            if self.scope != "device" {
-                self.scope = "local";
-            }
-            self.status = "partial";
-            self.note =
-                "Includes tokens observed by Multplx. Earlier activity may be missing.".into();
+            self.note_workspace_usage();
         }
     }
 }

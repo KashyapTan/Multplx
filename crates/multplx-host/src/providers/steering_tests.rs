@@ -15,6 +15,8 @@ fn stop_overtakes_pending_guidance_and_only_exact_live_turn_has_a_steering_route
         steers: None,
         can_interrupt_and_follow_up: false,
         follow_up_images: false,
+        suggestion_cancelled: false,
+        awaiting_suggestion: false,
         permits: HashSet::from([Permit::Interrupt, Permit::Shutdown]),
         target: target.clone(),
         bytes: 0,
@@ -41,6 +43,13 @@ fn stop_overtakes_pending_guidance_and_only_exact_live_turn_has_a_steering_route
     execution.send(&target, guidance("one")).unwrap();
     assert_eq!(execution.send(&target, guidance("one")), Err(Error::Stale));
     assert_eq!(execution.send(&target, guidance("two")), Err(Error::Busy));
+    let sample = || driver::SamplePermit(execution.route.clone());
+    assert!(sample().authorize("turn"));
+    assert!(!sample().authorize("wrong"));
+    let in_flight = sample();
+    execution.cancel_prompt_suggestion();
+    assert!(!in_flight.authorize("turn"));
+    assert!(execution.can_steer(&target));
     execution.send(&target, Control::Interrupt).unwrap();
     assert!(!execution.can_steer(&target));
     assert!(matches!(
@@ -56,5 +65,30 @@ fn stop_overtakes_pending_guidance_and_only_exact_live_turn_has_a_steering_route
         execution.send(&target, Control::Interrupt),
         Err(Error::Stale)
     );
+    assert!(events.try_recv().is_err());
+
+    // A trailer can race the cancellation. Drop its draft at publication,
+    // while still retaining a provider-reported usage receipt.
+    execution.cancel_prompt_suggestion();
+    worker
+        .publish(Observation::Event(Event::PromptSuggestion {
+            turn: "turn".into(),
+            text: "Draft".into(),
+        }))
+        .unwrap();
+    worker
+        .publish(Observation::Event(Event::SampleUsage {
+            turn: "turn".into(),
+            response: "result".into(),
+            model: None,
+            input: 7,
+            output: 1,
+            cached_input: None,
+        }))
+        .unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Observation::Event(Event::SampleUsage { .. }))
+    ));
     assert!(events.try_recv().is_err());
 }

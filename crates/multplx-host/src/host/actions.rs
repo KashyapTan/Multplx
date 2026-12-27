@@ -365,6 +365,7 @@ impl State {
                 project_profile_overlap: None,
                 needs_session_recovery: false,
                 follow_up_message_id: None,
+                prompt_suggestion: None,
                 can_compact: false,
                 compact_unavailable: None,
                 compaction: None,

@@ -303,9 +303,14 @@ impl Adapter {
         if self.compact.active() {
             return self.compact_finished(status);
         }
-        Ok(vec![event(Event::Ended {
+        let mut out = Vec::new();
+        if let Some(candidate) = self.complete_suggestion(status) {
+            out.push(candidate);
+        }
+        out.push(event(Event::Ended {
             turn: self.turn.clone(),
             status,
-        })])
+        }));
+        Ok(out)
     }
 }

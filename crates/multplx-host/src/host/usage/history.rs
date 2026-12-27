@@ -14,7 +14,9 @@ use time::OffsetDateTime;
 const MAX_TOTAL: u64 = i64::MAX as u64 / 10_000;
 const NANOS: f64 = 1_000_000_000.;
 mod receipts;
+mod samples;
 use receipts::Index;
+use samples::{SAMPLE, SampleCounts};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::host) struct History(BTreeMap<i64, BTreeMap<String, Daily>>);
@@ -29,6 +31,8 @@ struct Daily {
     breakdown: Option<Breakdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     index: Option<Index>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    samples: Option<SampleCounts>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -216,6 +220,13 @@ impl History {
             .cached_input
             .zip(detail.cache_write)
             .filter(|(read, write)| read.checked_add(*write).is_some_and(|n| n <= input));
+        if provider == SAMPLE {
+            let counts = row.samples.get_or_insert_with(SampleCounts::default);
+            counts.responses = counts.responses.saturating_add(1);
+            if cache.is_none() {
+                counts.unknown_cache += input;
+            }
+        }
         if let Some((read, write)) = cache {
             d.read += read;
             d.write += write;
@@ -232,7 +243,11 @@ impl History {
                 long
             };
             let usd = estimate_usd_at(
-                provider,
+                if provider == SAMPLE {
+                    "codex"
+                } else {
+                    provider
+                },
                 model?,
                 at,
                 [input - read - write, output, read, write, long],
@@ -262,11 +277,28 @@ impl History {
     pub(in crate::host) fn include_in(&self, report: &mut Report) {
         for (day, rows) in &self.0 {
             for (id, usage) in rows {
+                if id == SAMPLE {
+                    continue;
+                }
                 if usage.index.as_ref().is_none_or(|index| index.incomplete) {
                     report.include_unindexed_activity(id, *day, usage.activity());
                 } else {
                     report.include_activity(id, *day, usage.activity());
                 }
+            }
+        }
+        // Keep samples separate from the log/turn receipt join. They do
+        // not appear in the rollout and must not move its high-water mark.
+        for (day, rows) in &self.0 {
+            if let Some(row) = rows.get(SAMPLE)
+                && let Some(counts) = &row.samples
+            {
+                report.include_samples(
+                    *day,
+                    row.activity(),
+                    counts.responses,
+                    counts.unknown_cache,
+                );
             }
         }
     }
