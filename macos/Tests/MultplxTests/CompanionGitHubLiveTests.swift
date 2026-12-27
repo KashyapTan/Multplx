@@ -496,3 +496,72 @@ extension CompanionGitHubLiveTests {
         await inspector.value
     }
 }
+
+extension CompanionGitHubLiveTests {
+    @Test func unfocusedStateChangesKeepSettingsCurrentWithoutRefreshingOldChecks() async throws {
+        let session = try LiveSession()
+        defer { session.close() }
+        let (reader, peer, time, pull) = (session.reader, session.peer, session.time, session.first)
+        try await session.connect()
+        let full = Array(viewer().prefix(7)) + [metadata(1)]
+        await peer.append(full)
+        reader.refresh(pull)
+        await reader.operation?.value
+        let old = try #require(reader.snapshot(pull))
+        #expect(old.state == "Open" && old.checks == ["Mac · success"])
+        await peer.append(verified + [metadata(1, state: .closed, title: "Closed unchanged head")])
+        let widget = Task { await reader.observe(pulls: [pull], active: true) }
+        try await session.eventually { reader.sessionSummary(pull)?.state == .closed && time.delay != nil }
+        let closed = try #require(reader.snapshot(pull))
+        #expect(closed.key == old.key && closed.state == "Closed" && closed.title == "Closed unchanged head")
+        #expect(closed.observed == old.observed && closed.checks == old.checks)
+        #expect(reader.stale.contains(pull) && reader.sessionIssue(pull) == nil)
+        await peer.append(verified + [metadata(1, state: .merged)])
+        try time.advance()
+        try await session.eventually { reader.snapshot(pull)?.state == "Merged" && time.delay != nil }
+        #expect(reader.stale.contains(pull))
+        await peer.append(verified + [metadata(1, sha: base, title: "New head")])
+        try time.advance()
+        try await session.eventually { reader.snapshot(pull)?.key.sha == base }
+        let new = try #require(reader.snapshot(pull))
+        #expect(new.state == "Open" && new.checks.isEmpty && new.statuses.isEmpty && new.reviews.isEmpty)
+        #expect(new.observed == old.observed && !new.warnings.isEmpty && reader.stale.contains(pull))
+        await peer.append(full)
+        reader.refresh(pull)
+        await reader.operation?.value
+        #expect(reader.sessionSummary(pull)?.sha == head && reader.snapshot(pull)?.checks == old.checks)
+        #expect(!reader.stale.contains(pull))
+        widget.cancel()
+        await widget.value
+    }
+
+    @Test func unansweredRowsTakePriorityOverFailedBatchesAndRetriesShareTheBudget() async throws {
+        let session = try LiveSession()
+        defer { session.close() }
+        let (reader, peer, time) = (session.reader, session.peer, session.time)
+        try await session.connect()
+        let pulls = (1...24).compactMap { GitHubPull("tools/common#\($0)", site: session.app.site) }
+        await peer.append([reply("", 503), reply("", 503)] + verified + (17...24).map { metadata($0) })
+        let widget = Task { await reader.observe(pulls: pulls, active: true) }
+        try await session.eventually { reader.sessionIssue(pulls[0]) == .offline && time.delay == 1 }
+        try time.advance()
+        try await session.eventually { reader.sessionIssue(pulls[8]) == .offline && time.delay == 1 }
+        // A slow connection has brought the first 16 rows past their retry
+        // times. All eight unseen rows still need their first attempt first.
+        time.now = time.now.addingTimeInterval(120)
+        await peer.append([reply("", 503)])
+        try time.advance()
+        try await session.eventually { reader.sessionSummary(pulls[23]) != nil && time.delay == 1 }
+        #expect(reader.sessionSummary(pulls[16]) != nil)
+        #expect(await peer.requests.suffix(8).map { $0.url?.path } == (17...24).map { "/repos/tools/common/pulls/\($0)" })
+        await peer.append([reply("", 503)])
+        try time.advance()
+        try await session.eventually { time.delay == 1 }
+        try time.advance()
+        try await session.eventually { time.delay != nil }
+        #expect(time.delay == 94)
+        #expect(await peer.responses.isEmpty)
+        widget.cancel()
+        await widget.value
+    }
+}

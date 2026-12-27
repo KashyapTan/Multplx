@@ -205,10 +205,8 @@ extension GitHubAPI {
         let summary = last.summary(pull)
         let body = Self.preview(last.body ?? "", bytes: 128 * 1024)
         if body.clipped { warnings.append("Description truncated") }
-        let snapshot = GitHubSnapshot(key: .init(account: account, pull: pull, sha: sha), title: summary.title,
-                                      state: summary.stateLabel, source: summary.source, destination: summary.destination,
-                                      updated: summary.updated, checks: checks, statuses: statuses, reviews: reviews,
-                                      warnings: warnings, observed: summary.observed)
+        let snapshot = summary.snapshot(account: account, checks: checks, statuses: statuses,
+                                        reviews: reviews, warnings: warnings)
         return GitHubPullDetails(summary: summary, snapshot: snapshot, body: body.text, files: files, comments: comments)
     }
 }

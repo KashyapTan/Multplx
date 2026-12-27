@@ -126,13 +126,10 @@ final class GitHubSessionPulls {
     func record(_ summary: GitHubPullSummary, details value: GitHubPullDetails? = nil) {
         let pull = summary.pull
         let now = clock.now()
-        if let old = summaries[pull] {
-            if old.state != summary.state { changed[pull] = now }
-            if old.sha != summary.sha || old.updated != summary.updated || old.stateLabel != summary.stateLabel
-                || old.title != summary.title || old.destination != summary.destination || old.source != summary.source {
-                details[pull] = nil
-                inspected[pull] = nil
-            }
+        if let old = summaries[pull], old.state != summary.state { changed[pull] = now }
+        if let cached = details[pull], !summary.matches(cached.snapshot) {
+            details[pull] = nil
+            inspected[pull] = nil
         }
         if let value {
             // Keep heavyweight patches only for visible inspectors and the most recent result.
@@ -173,19 +170,20 @@ final class GitHubSessionPulls {
     }
 
     private func due(_ pull: GitHubPull, focused: Bool, count: Int, now: Date) -> (date: Date, details: Bool) {
+        let size = focused ? 1 : count
         if let failure = errors[pull], let checked = checked[pull] {
-            let retry: Date
+            let delay: TimeInterval
             switch failure {
-            case .rate(let until): retry = until
-            case .moved: retry = checked.addingTimeInterval(3)
-            case .offline: retry = checked.addingTimeInterval(30)
-            default: retry = checked.addingTimeInterval(120)
+            case .rate(let until): delay = until.timeIntervalSince(checked)
+            case .moved: delay = 3
+            case .offline: delay = 30
+            default: delay = 120
             }
-            return (retry, focused)
+            return (checked.addingTimeInterval(max(delay, TimeInterval(size) * 4)), focused)
         }
         let summaryDate: Date
         if let value = summaries[pull], let last = checked[pull] {
-            let interval = Self.interval(value, changed: changed[pull], count: focused ? 1 : count, now: now)
+            let interval = Self.interval(value, changed: changed[pull], count: size, now: now)
             summaryDate = last.addingTimeInterval(interval)
         } else { summaryDate = .distantPast }
         let detailDate = inspected[pull]?.addingTimeInterval(60) ?? .distantPast
@@ -220,10 +218,16 @@ final class GitHubSessionPulls {
             }
             return
         }
-        let group = due.lazy.filter { pull, item in
-            !item.details && item.date <= now && pull.site == first.site && pull.repo == first.repo
-        }.map(\.0)
-        let batch = Batch(pulls: plan.details ? [first] : Array(group.prefix(GitHubAPI.summaryLimit)), focused: plan.details)
+        // Keep the oldest due item in its batch even when earlier rows in the
+        // list have become eligible for a retry while another read was busy.
+        var group = [first]
+        if !plan.details {
+            let peers = due.filter { pull, item in
+                pull != first && !item.details && item.date <= now && pull.site == first.site && pull.repo == first.repo
+            }.sorted { $0.1.date < $1.1.date }
+            group += peers.prefix(GitHubAPI.summaryLimit - 1).map(\.0)
+        }
+        let batch = Batch(pulls: group, focused: plan.details)
         current = batch
         nextBatch = now.addingTimeInterval(1)
         reader.readSession(batch)

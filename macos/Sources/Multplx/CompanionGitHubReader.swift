@@ -540,12 +540,15 @@ final class CompanionGitHubReader {
         let requestedSession = session
         start(pullSession: requestedSession) { [self] in
             let token = try await accessToken(connection.account, api, repo: pull.repo)
-            let result = try await api.read(pull, account: connection.account, identity: connection.identity, token: token)
+            let value = try await api.details(pull, account: connection.account, identity: connection.identity,
+                                              token: token, viewer: false)
+            let result = value.snapshot
             try Task.checkCancellation()
             guard session == requestedSession, self.connection == connection, result.key.account == connection.account,
                   !connection.account.registration.usesCLI || allowed.contains(where: {
                       $0.site == pull.site && $0.name == pull.repo
                   }) else { return }
+            if live.summaries[pull] != nil { live.record(value.summary) }
             store(result)
         }
     }
@@ -589,10 +592,7 @@ final class CompanionGitHubReader {
                     guard current() else { return }
                     for (pull, result) in results {
                         switch result {
-                        case .success(let summary):
-                            if let cached = snapshot(pull), cached.key.sha != summary.sha { discard(pull) }
-                            live.record(summary)
-                            stale.remove(pull)
+                        case .success(let summary): reconcile(summary)
                         case .failure(let failure):
                             sessionFailure(pull, failure)
                         }
@@ -606,6 +606,24 @@ final class CompanionGitHubReader {
                 if [.signIn, .privileges, .cliMissing].contains(failure) { throw failure }
             }
         }
+    }
+
+    /// A status refresh must not leave Settings showing a different PR state,
+    /// or make old checks look newly verified. Preserve the last full check
+    /// time so an existing watch can refresh on its original schedule.
+    private func reconcile(_ summary: GitHubPullSummary) {
+        let pull = summary.pull
+        live.record(summary)
+        guard let cached = snapshot(pull) else { stale.remove(pull); return }
+        guard !summary.matches(cached) else { return }
+        let sameHead = cached.key.sha == summary.sha
+        if !sameHead { discard(pull) }
+        let current = summary.snapshot(account: cached.key.account, checks: sameHead ? cached.checks : [],
+                                       statuses: sameHead ? cached.statuses : [], reviews: sameHead ? cached.reviews : [],
+                                       warnings: sameHead ? cached.warnings : ["Refresh to check this new commit."],
+                                       checked: cached.observed)
+        cache[current.key] = current
+        stale.insert(pull)
     }
 
     private func sessionFailure(_ pull: GitHubPull, _ failure: GitHubError) {
