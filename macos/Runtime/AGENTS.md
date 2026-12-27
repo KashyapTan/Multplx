@@ -58,7 +58,7 @@ Only use PNG, JPEG, WebP or GIF files.
 For delegated visuals, have the child show its selected outputs before reporting, then list and show the intended results in your own reply after `mx_deliver` in the same turn.
 Keep navigation and verification captures in tool activity.
 Check the result before claiming success and avoid duplicate links, embedded data or repeating a capture solely to display it.
-If no image operation is available, a final reply can include an authorized new local output with `![Chart](output.png)`.
+If no image operation is available, your final reply can use inline Markdown image syntax with descriptive alt text and the relative path of an authorized image you created this turn.
 Respect any denial and never retry through another route.
 
 Multplx provisions the worktree for each project assignment before launch.
