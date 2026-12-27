@@ -89,7 +89,7 @@ fn failed(
             provider_turn_id: target.turn_id.clone().unwrap(),
         })
         .unwrap();
-        chat.append("partial", "Partial answer".into(), AssistantText::Delta);
+        chat.append("partial", "Partial answer".into(), false);
         chat.record_tool(
             format!("{}:tool:done", target.execution_id),
             false,
@@ -363,11 +363,7 @@ fn exit_before_start_needs_explicit_recovery_even_if_stop_was_requested() {
                 chat.record().unwrap().tools.insert("impossible".into());
             },
             |chat| {
-                chat.append(
-                    "unsolicited",
-                    "unexpected output".into(),
-                    AssistantText::Delta,
-                )
+                chat.append("unsolicited", "unexpected output".into(), false);
             },
             |chat| {
                 chat.observe(TurnEvent::Blocked {
