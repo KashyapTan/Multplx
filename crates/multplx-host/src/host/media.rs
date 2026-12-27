@@ -48,6 +48,20 @@ impl State {
         Ok(chat)
     }
 
+    /// Native assistant blocks, local output files and explicit selections
+    /// must respect the same publication boundary. Intermediate tool results
+    /// may still settle after Stop or while a separate decision is pending.
+    pub(super) fn image_run(&self, actor: &Target) -> Result<&provider::Dispatch, String> {
+        let chat = self.image_turn(actor)?;
+        if chat.agent.archived || chat.queue.paused() || chat.queue.state() != "busy" {
+            return Err(CHANGED.into());
+        }
+        chat.execution
+            .as_ref()
+            .filter(|run| !run.prelaunch && run.completion.is_none())
+            .ok_or_else(|| CHANGED.into())
+    }
+
     pub(super) fn turn_images(&self, target: &Target) -> Result<Vec<ChatImage>, String> {
         let chat = self.image_turn(target)?;
         let mut seen = BTreeSet::new();
@@ -67,7 +81,7 @@ impl State {
         actor: &Target,
         child: &Target,
     ) -> Result<Vec<ChatImage>, String> {
-        let run = self.image_turn(actor)?.execution.as_ref().ok_or(CHANGED)?;
+        let run = self.image_run(actor)?;
         let evidence = self.tree.completion(child)?.ok_or(CHANGED)?;
         let chat = self.chats.get(&child.conversation_id).ok_or(CHANGED)?;
         if &chat.agent.target != child
@@ -206,6 +220,7 @@ impl State {
         item: Option<&str>,
         selections: Vec<Selection>,
     ) -> Result<Vec<ChatImage>, String> {
+        self.image_run(target)?;
         let images = self.prepare_images(home, target, selections)?;
         let chat = self.chat(target)?;
         let mut additions = images.clone();

@@ -1313,6 +1313,9 @@ impl Host {
                 }
                 Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
                 Event::Images { item, images } => {
+                    if state.image_run(&target).is_err() {
+                        return Ok(());
+                    }
                     let selected = images
                         .into_iter()
                         .map(crate::media::Selection::Import)

@@ -494,3 +494,110 @@ fn saved_images_remain_discoverable_after_snapshot_clipping() {
         matches!(read(&mut host,&target,&image,0),Reply::ChatImage{ image_id,.. } if image_id==image.id)
     );
 }
+
+#[test]
+fn provider_images_cannot_bypass_stop_or_a_saved_completion_report() {
+    let temp = TempDir::new().unwrap();
+    let host = open(&temp);
+    let (mut state, target) = live(&host);
+    let captured = capture(&host, &mut state, &target, vec![payload(3)]).remove(0);
+    let assert_closed = |mut closed: State| {
+        let before = serde_json::to_value(&closed).unwrap();
+        assert!(
+            closed
+                .present_images(
+                    &host.home,
+                    &target,
+                    Some("reply"),
+                    vec![Selection::Import(payload(4))]
+                )
+                .is_err()
+        );
+        assert!(
+            closed
+                .show_images(
+                    &host.home,
+                    &target,
+                    vec![Selection::Existing(captured.id.clone())]
+                )
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&closed).unwrap(), before);
+    };
+    let mut reported = state.clone();
+    reported
+        .chat(&target)
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .completion = Some(
+        serde_json::from_value(
+            serde_json::json!({"id":"done","text":"Completed","evidence":"record"}),
+        )
+        .unwrap(),
+    );
+    assert_closed(reported);
+    let mut stopped = state.clone();
+    stopped
+        .chat(&target)
+        .unwrap()
+        .queue
+        .apply(
+            "stop",
+            QueueCommand::Stop {
+                turn_id: target.turn_id.clone(),
+            },
+        )
+        .unwrap();
+    assert_closed(stopped);
+    let mut paused = state.clone();
+    paused.chat(&target).unwrap().queue.hold_after_compaction();
+    assert_closed(paused);
+    for event in [
+        TurnEvent::Blocked {
+            reason: "Review".into(),
+        },
+        TurnEvent::Uncertain {
+            reason: "Exit".into(),
+        },
+    ] {
+        let mut closed = state.clone();
+        let queue = &mut closed.chat(&target).unwrap().queue;
+        let id = queue.active().unwrap().turn_id.clone();
+        queue.observe(&id, event).unwrap();
+        assert_closed(closed);
+    }
+    assert_eq!(
+        fs::read_dir(host.home.join("artifacts/chat-images"))
+            .unwrap()
+            .count(),
+        1
+    );
+    for seed in [3, 4, 3] {
+        state
+            .present_images(
+                &host.home,
+                &target,
+                Some("reply"),
+                vec![Selection::Import(payload(seed))],
+            )
+            .unwrap();
+        let row = state
+            .chat(&target)
+            .unwrap()
+            .agent
+            .messages
+            .last_mut()
+            .unwrap();
+        assert_eq!(row.role, "assistant");
+        if row.images.len() == 1 {
+            row.text = "These two views".into();
+        }
+        assert_eq!(row.text, "These two views");
+    }
+    let rows = &state.chats[MAIN].agent.messages;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].images.len(), 2);
+    assert_eq!(rows[1].images[0], captured);
+}
