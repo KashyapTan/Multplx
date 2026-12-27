@@ -45,7 +45,11 @@ private func receivedInput(after timestamp: TimeInterval) -> Bool {
                   owner.attachedSheet == nil, !receivedInput(after: timestamp) else { return }
             // A nested modal monitor may already have restored this view.
             if owner.firstResponder !== previous {
-                guard owner.firstResponder == nil || owner.firstResponder === owner else { return }
+                // AppKit can park focus on the root hosting view when a
+                // preview disappears. Let the original editor resume there.
+                let current = owner.firstResponder
+                let atRoot = current === owner.contentView && (previous as? NSTextView)?.isEditable == true
+                guard current == nil || current === owner || atRoot else { return }
                 owner.makeFirstResponder(previous)
             }
             if let selection { (previous as? OrbitSurface)?.restoreKeyboardSelection(selection) }
