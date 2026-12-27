@@ -54,7 +54,7 @@ fn message_links(rows: &mut Mentions, chat: &Chat, row: &Message, order: usize) 
             continue;
         }
         let message = (row.id.len() <= 256
-            && !crate::settings::sensitive(&row.id)
+            && !crate::pull_requests::sensitive(&row.id)
             && row
                 .id
                 .bytes()
@@ -182,7 +182,7 @@ impl Index {
                 message_id: source.message,
             })
             .collect();
-        if rows != self.rows {
+        if self.revision.is_empty() || rows != self.rows {
             self.revision = digest(&("session-pulls/v1", owner, session, &rows));
             self.rows = rows;
         }
@@ -231,10 +231,10 @@ impl Host {
 
     pub(super) fn describe_session_pulls(&self, snapshot: &mut Snapshot) {
         let index = self.selected_pulls();
-        if !index.rows.is_empty() {
-            snapshot.session_pull_request_count = Some(index.rows.len());
-            snapshot.session_pull_request_revision = Some(index.revision.clone());
-        }
+        // An authoritative empty index must not trigger legacy re-parsing of
+        // partial assistant text or system activity on the app side.
+        snapshot.session_pull_request_count = Some(index.rows.len());
+        snapshot.session_pull_request_revision = Some(index.revision.clone());
     }
 
     pub(super) fn fill_session_pulls(&self, snapshot: &mut Snapshot, room: usize) {

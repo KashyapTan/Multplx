@@ -33,6 +33,36 @@ fn valid_site(host: &str) -> bool {
         && (!host.ends_with(".ghe.com") || host.split('.').count() == 3)
 }
 
+fn starts_reference(prefix: &str) -> bool {
+    fn boundary(text: &str) -> bool {
+        text.chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "([<{\"'\u{60}*~“‘|".contains(c))
+    }
+
+    // Accept a delivery field such as pr=URL or pr_url=URL without treating
+    // arbitrary query strings and redirect parameters as a second source.
+    boundary(prefix)
+        || prefix.strip_suffix(['=', ':']).is_some_and(|key| {
+            ["pr", "pr_url", "pull_request", "pull_request_url"]
+                .iter()
+                .any(|label| {
+                    key.split_at_checked(key.len().saturating_sub(label.len()))
+                        .is_some_and(|(before, token)| {
+                            token.eq_ignore_ascii_case(label) && boundary(before)
+                        })
+                })
+        })
+}
+
+pub(crate) fn sensitive(value: &str) -> bool {
+    crate::settings::sensitive(value)
+        || crate::library::skills::sensitive(value)
+        || ["ghu_", "gho_", "ghs_", "ghr_"]
+            .iter()
+            .any(|prefix| value.contains(prefix))
+}
+
 pub(crate) fn links(text: &str) -> impl Iterator<Item = (String, usize)> + '_ {
     let candidates = if text.contains('#') || text.contains("/pull/") {
         text
@@ -43,12 +73,9 @@ pub(crate) fn links(text: &str) -> impl Iterator<Item = (String, usize)> + '_ {
         .captures_iter(candidates)
         .filter_map(move |parts| {
             let span = parts.get(0)?;
-            if text[..span.start()]
-                .chars()
-                .next_back()
-                .is_some_and(|c| !c.is_whitespace() && !"([<{\"'\u{60}*~“‘".contains(c))
+            if !starts_reference(&text[..span.start()])
                 || text[span.end()..].chars().next().is_some_and(|c| {
-                    !c.is_whitespace() && !"/#?)]}>\"'\u{60}*~.,;:!?…”’".contains(c)
+                    !c.is_whitespace() && !"/#?)]}>\"'\u{60}*~.,;:!?…”’|".contains(c)
                 })
             {
                 return None;
@@ -66,12 +93,7 @@ pub(crate) fn links(text: &str) -> impl Iterator<Item = (String, usize)> + '_ {
             }
             let repo = format!("{}/{}", &parts[2], &parts[3]).to_ascii_lowercase();
             let url = format!("https://{host}/{repo}/pull/{}", &parts[5]);
-            if crate::settings::sensitive(&url)
-                || crate::library::skills::sensitive(&url)
-                || ["ghu_", "gho_", "ghs_", "ghr_"]
-                    .iter()
-                    .any(|prefix| repo.contains(prefix))
-            {
+            if sensitive(&url) {
                 return None;
             }
             Some((url, span.end()))
@@ -138,6 +160,9 @@ impl CreatedPull {
         }
         fn fields(data: &Value) -> Option<CreatedPull> {
             let url = data["html_url"].as_str().or_else(|| data["url"].as_str())?;
+            if url.len() > 1024 {
+                return None;
+            }
             if let Some(api) = url.strip_prefix("https://api.github.com/repos/") {
                 let (repo, number) = api.split_once("/pulls/")?;
                 return CreatedPull::exact(&format!("https://github.com/{repo}/pull/{number}"));

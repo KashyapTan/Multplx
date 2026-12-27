@@ -77,7 +77,14 @@ fn session_pulls_follow_nested_history_archives_and_late_events_only_in_their_se
     );
     assert!(host.handle(&page_request(&main, &revision, 5)).is_err());
     let next = sessions::create(&mut host, &main);
-    assert!(host.snapshot().session_pull_requests.is_empty());
+    let empty = host.snapshot();
+    assert!(empty.session_pull_requests.is_empty());
+    assert_eq!(empty.session_pull_request_count, Some(0));
+    assert!(
+        empty
+            .session_pull_request_revision
+            .is_some_and(|rev| !rev.is_empty())
+    );
     assert!(host.handle(&page_request(&main, &revision, 0)).is_err());
     assert!(host.handle(&page_request(&next, &revision, 0)).is_err());
 
@@ -238,7 +245,10 @@ fn session_pulls_follow_stream_replacement_and_omit_incomplete_numbers() {
     chat.execution = Some(run);
     chat.agent.messages.push(row);
     host.store.commit(state).unwrap();
-    assert!(host.snapshot().session_pull_requests.is_empty());
+    let partial = host.snapshot();
+    assert_eq!(partial.session_pull_request_count, Some(0));
+    assert!(partial.session_pull_requests.is_empty());
+    assert!(host.snapshot_for(MAIN).session_pull_request_count.is_none());
     let mut state = host.store.state().clone();
     state.chat(&main).unwrap().agent.messages[0]
         .text

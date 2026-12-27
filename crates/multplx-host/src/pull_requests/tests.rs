@@ -16,6 +16,18 @@ fn public_links_are_normalized_and_inert() {
             "https://git.example.test/team_1/my-repo/pull/31",
         ]
     );
+    for token in [
+        "pr=https://github.com/org/repo/pull/19",
+        "Merged PR_URL=https://github.com/org/repo/pull/19",
+        "PR:https://github.com/org/repo/pull/19",
+        "|https://github.com/org/repo/pull/19|",
+        "|pull_request_url=Org/Repo#19|",
+    ] {
+        assert_eq!(
+            links(token).next().unwrap().0,
+            "https://github.com/org/repo/pull/19"
+        );
+    }
     for invalid in [
         "ghp_credentials/org#5",
         "https://ghp_token@github.com/org/project/pull/41",
@@ -32,6 +44,8 @@ fn public_links_are_normalized_and_inert() {
         "https://xn--bcher-kva.example/org/project/pull/41",
         "https://github.com/org/ghu_fixture/pull/41",
         "https://redirect.test/?target=https://github.com/org/project/pull/41",
+        "https://redirect.test/?pr=https://github.com/org/project/pull/41",
+        "api_key=https://github.com/org/project/pull/41",
         "https://github.com/org/project/pull/41x",
         "https://github.com/org/project/pull/41-branch",
         "https://github.com/org/project/pull/041",
