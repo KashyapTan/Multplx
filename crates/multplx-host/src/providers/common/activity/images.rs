@@ -112,12 +112,14 @@ impl ToolActivity {
             "dynamicToolCall" if item["success"] == true => {
                 let mut batch = Batch::default();
                 for block in item["contentItems"].as_array().into_iter().flatten() {
-                    if block["type"] == "inputImage" {
-                        batch.add(block["imageUrl"].as_str().and_then(data_url));
+                    if block["type"] != "inputImage" {
+                        continue;
                     }
                     if batch.images.len() == MAX_IMAGES || batch.bytes() == MAX_BATCH_BYTES {
+                        batch.omitted = true;
                         break;
                     }
+                    batch.add(block["imageUrl"].as_str().and_then(data_url));
                 }
                 self.images = batch.images;
                 self.omitted_images = batch.omitted;
@@ -260,13 +262,22 @@ impl AcpImages {
 impl Event {
     /// Native assistant output is already a deliverable. An empty list
     /// lets the host report an unavailable image without failing the turn.
-    pub(in crate::providers) fn assistant_images(item: String, blocks: &[Value]) -> Option<Self> {
+    pub(in crate::providers) fn assistant_images(
+        item: String,
+        blocks: &[Value],
+    ) -> impl Iterator<Item = Self> {
         let mut batch = Batch::default();
         batch.blocks(blocks);
-        (batch.omitted || !batch.images.is_empty()).then_some(Self::Images {
+        // Keep valid siblings. The host deduplicates this warning per turn.
+        let warning = batch.omitted.then(|| Self::Images {
+            item: item.clone(),
+            images: vec![],
+        });
+        let retained = (!batch.images.is_empty()).then_some(Self::Images {
             item,
             images: batch.images,
-        })
+        });
+        retained.into_iter().chain(warning)
     }
 }
 
@@ -426,6 +437,29 @@ mod tests {
             assert!(activity.text().ends_with(" · Image unavailable"));
             assert!(!activity.text().contains("PRIVATE"));
         }
+    }
+
+    #[test]
+    fn partial_images_warn_once_and_keep_the_valid_payload() {
+        let blocks = [
+            png(0),
+            json!({"type":"image","mimeType":"image/png","data":""}),
+            png(1),
+        ];
+        let events: Vec<_> = Event::assistant_images("item".into(), &blocks).collect();
+        assert!(
+            matches!(&events[..], [Event::Images{images:kept,..},Event::Images{images:warning,..}] if kept.len()==2 && warning.is_empty())
+        );
+        let content:Vec<_> = (0..=MAX_IMAGES).map(|i| json!({
+            "type":"inputImage","imageUrl":format!("data:image/png;base64,{}",png(i as u8)["data"].as_str().unwrap())
+        })).collect();
+        let item = json!({"status":"completed","success":true,"contentItems":content});
+        let mut activity = ToolActivity::codex("dynamicToolCall", &item);
+        activity.codex_images("dynamicToolCall", &item);
+        assert_eq!(activity.images.len(), MAX_IMAGES);
+        assert!(activity.text().ends_with(" · Some images unavailable"));
+        activity.images.clear();
+        assert_eq!(activity.text(), "Workspace tool · Image unavailable");
     }
 
     #[test]

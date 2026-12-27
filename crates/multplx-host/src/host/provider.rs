@@ -1457,13 +1457,19 @@ impl Host {
                 Event::Tool {
                     id,
                     active,
-                    activity,
+                    mut activity,
                     ..
                 } => {
                     let text = activity.text();
                     let captured =
                         (!active && activity.status == "completed" && !activity.images.is_empty())
-                            .then(|| state.capture_images(&self.home, &target, activity.images));
+                            .then(|| {
+                                state.capture_images(
+                                    &self.home,
+                                    &target,
+                                    std::mem::take(&mut activity.images),
+                                )
+                            });
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
                     chat.record_tool(item.clone(), active, text, activity.status);
@@ -1477,7 +1483,10 @@ impl Host {
                     {
                         match captured {
                             Ok(images) => row.images = images,
-                            Err(_) => row.text.push_str(" · Image unavailable"),
+                            Err(_) => {
+                                activity.omitted_images = true;
+                                row.text = activity.text();
+                            }
                         }
                     }
                     let tools = &mut chat.record()?.tools;

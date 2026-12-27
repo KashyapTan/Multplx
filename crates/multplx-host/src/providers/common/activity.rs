@@ -14,7 +14,7 @@ pub struct ToolActivity {
     exit: Option<i32>,
     pub(crate) integration: Option<Box<Integration>>,
     pub(crate) images: Vec<crate::media::ImagePayload>,
-    omitted_images: bool,
+    pub(crate) omitted_images: bool,
     pub(crate) created_pull: Option<CreatedPull>,
 }
 
@@ -24,8 +24,12 @@ impl ToolActivity {
             Some(code) => format!("{} · exit {code}", self.label),
             None => self.label.into(),
         };
-        if self.status == "completed" && self.omitted_images && self.images.is_empty() {
-            text.push_str(" · Image unavailable");
+        if self.status == "completed" && self.omitted_images {
+            text.push_str(if self.images.is_empty() {
+                " · Image unavailable"
+            } else {
+                " · Some images unavailable"
+            });
         }
         text
     }

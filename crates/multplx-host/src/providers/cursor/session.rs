@@ -348,7 +348,8 @@ impl Adapter {
                         text: block["text"].as_str().ok_or(Error::Protocol)?.to_owned(),
                     }),
                     Some("image" | "resource" | "resource_link") if !self.cancelling => {
-                        Event::assistant_images(item, std::slice::from_ref(block))
+                        // A single ACP block yields an image or a warning.
+                        Event::assistant_images(item, std::slice::from_ref(block)).next()
                     }
                     Some("image" | "resource" | "resource_link") => None,
                     _ => return Err(Error::Unsupported),
