@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor protocol MediaViewerSource: AnyObject {
     func currentChatImage(_ item: ChatImageItem) -> ChatImageItem?
     func chatImageOriginal(_ item: ChatImageItem) async throws -> ChatImageOriginal
+    func canSaveChatImage(_ item: ChatImageItem) -> Bool
     func saveChatImage(_ item: ChatImageItem) async throws
 }
 
@@ -22,6 +23,8 @@ struct MediaViewer: View {
 }
 
 @MainActor @Observable final class MediaGallery {
+    static let readOnlyHint = "This conversation is read-only. You can still copy or download the image."
+
     let items: [ChatImageItem]
     private(set) var index: Int
     private(set) var token = UUID()
@@ -95,6 +98,10 @@ struct MediaViewer: View {
         // click to that new target between rendering and starting the write.
         guard source.currentChatImage(selected) == item else {
             notice = "The conversation changed. Check the image and try again."
+            return
+        }
+        guard source.canSaveChatImage(item) else {
+            notice = Self.readOnlyHint
             return
         }
         saving = true
@@ -197,6 +204,7 @@ struct MediaViewerPanel: View {
 
     private func actions(for item: ChatImageItem, using source: any MediaViewerSource) -> some View {
         let saved = item.image.saved || gallery.saved.contains(item.id)
+        let readOnly = !saved && !source.canSaveChatImage(item)
         return HStack(spacing: 4) {
             WorkspaceToolbarButton(symbol: "copy", label: "Copy image") {
                 gallery.copy(using: source, to: pasteboard())
@@ -210,10 +218,12 @@ struct MediaViewerPanel: View {
             }
             .accessibilityIdentifier("media-viewer-download")
             WorkspaceToolbarButton(symbol: saved ? "check" : "file-plus",
-                                   label: saved ? "Saved as artifact" : "Save as artifact") {
+                                   label: saved ? "Saved as artifact" : "Save as artifact",
+                                   help: readOnly ? MediaGallery.readOnlyHint : nil) {
                 Task { await gallery.saveArtifact(item, using: source) }
             }
-            .disabled(saved)
+            .disabled(saved || readOnly)
+            .accessibilityHint(readOnly ? MediaGallery.readOnlyHint : "")
             .accessibilityIdentifier("media-viewer-artifact")
         }
         .disabled(gallery.saving)

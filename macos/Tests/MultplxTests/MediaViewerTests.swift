@@ -11,6 +11,7 @@ struct MediaViewerTests {
         let payload: ChatImageOriginal
         let items: [ChatImageItem]
         var available = true
+        var writable = true
         var fail = false
         var reads = [String]()
         var saves = [String]()
@@ -65,6 +66,8 @@ struct MediaViewerTests {
             if fail { throw CancellationError() }
             return payload
         }
+
+        func canSaveChatImage(_ item: ChatImageItem) -> Bool { available && writable && !item.image.saved }
 
         func saveChatImage(_ item: ChatImageItem) async throws {
             saves.append(item.id)
@@ -125,6 +128,10 @@ struct MediaViewerTests {
         }
         #expect(!FileManager.default.fileExists(atPath: changed.path))
         await gallery.saveArtifact(source.items[0], using: source)
+        source.available = true
+        source.writable = false
+        await gallery.saveArtifact(source.items[0], using: source)
+        #expect(gallery.notice == MediaGallery.readOnlyHint)
         #expect(source.saves.isEmpty)
     }
 
@@ -221,12 +228,17 @@ struct MediaViewerTests {
         try await view.wait(for: "smaller image") { canvas()?.geometry?.zoom == 1 }
         try await view.pressWidget("Fit to window")
         try await view.wait(for: "refitted image") { canvas()?.geometry == initial }
+        source.writable = false
+        try await view.wait(for: "read-only artifact action") {
+            view.widgetElements().contains { $0.label == "Save as artifact" && !$0.isEnabled }
+        }
         try await view.pressWidget("Copy image")
         #expect(board.data(forType: .png) == source.payload.data)
         try await view.pressWidget("Download original")
-        try await view.wait(for: "saved original") {
-            (try? Data(contentsOf: file)) == source.payload.data &&
-                view.widgetElements().contains { $0.label == "Save as artifact" && $0.isEnabled }
+        try await view.wait(for: "saved original") { (try? Data(contentsOf: file)) == source.payload.data }
+        source.writable = true
+        try await view.wait(for: "writable artifact action") {
+            view.widgetElements().contains { $0.label == "Save as artifact" && $0.isEnabled }
         }
         try await view.pressWidget("Save as artifact")
         try await view.wait(for: "artifact confirmation") {
