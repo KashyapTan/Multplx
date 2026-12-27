@@ -192,7 +192,7 @@ impl State {
                 json!({"id":tools::image_handle(target, image),"mime":image.mime,"size":image.size})
             }).collect());
             output.value["image_hint"] = json!(
-                "Use mx_images with action show and the requested image IDs only for user-facing results. Leave intermediate images in tool activity."
+                "Use the image delivery action show with only the requested image IDs. Keep intermediate images in tool activity."
             );
         }
         // Still enforce the inline limit if the descriptor schema grows.

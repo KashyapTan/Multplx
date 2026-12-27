@@ -511,7 +511,12 @@ fn captured_library_images_stay_in_activity_and_return_only_this_turns_handle() 
         output.value["images"],
         json!([{"id":handle,"mime":"image/png","size":image.size}])
     );
-    assert!(output.value["image_hint"].is_string());
+    assert!(
+        output.value["image_hint"]
+            .as_str()
+            .unwrap()
+            .contains("show")
+    );
     assert!(output.images.is_empty());
     let reply = output.value.to_string();
     for private in [PIXEL, &image.id, &image.sha256] {
