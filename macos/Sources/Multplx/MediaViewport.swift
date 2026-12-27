@@ -6,9 +6,11 @@ struct MediaTransform: Equatable {
     var zoom: CGFloat?
     var offset: CGSize = .zero
 
-    func layout(pixels: CGSize, viewport: CGSize, displayScale: CGFloat) -> MediaLayout? {
-        guard [pixels.width, pixels.height, viewport.width, viewport.height, displayScale]
-            .allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+    func layout(pixels: CGSize, viewport canvas: CGSize, displayScale: CGFloat,
+                sideInset: CGFloat = 0) -> MediaLayout? {
+        guard [pixels.width, pixels.height, canvas.width, canvas.height, displayScale]
+            .allSatisfy({ $0.isFinite && $0 > 0 }), sideInset >= 0, canvas.width > 2 * sideInset else { return nil }
+        let viewport = CGRect(origin: .zero, size: canvas).insetBy(dx: sideInset, dy: 0)
         let fit = min(viewport.width / pixels.width, viewport.height / pixels.height) * displayScale
         // Limit automatic enlargement for tiny icons. The user can inspect
         // individual pixels at higher zoom or jump to 1:1 on a Retina screen.
@@ -22,7 +24,7 @@ struct MediaTransform: Equatable {
             guard room < 0 else { return centered }
             return max(room, min(0, centered + shift))
         }
-        let point = CGPoint(x: origin(offset.width, viewport.width - size.width),
+        let point = CGPoint(x: viewport.minX + origin(offset.width, viewport.width - size.width),
                             y: origin(offset.height, viewport.height - size.height))
         return MediaLayout(viewport: viewport, rect: CGRect(origin: point, size: size),
                            minimum: minimum, zoom: scale)
@@ -31,21 +33,22 @@ struct MediaTransform: Equatable {
 
 struct MediaLayout: Equatable {
     static let maximum: CGFloat = 16
-    let viewport: CGSize
+    let viewport: CGRect
     let rect: CGRect
     let minimum: CGFloat
     let zoom: CGFloat
+    var visibleImage: CGRect { viewport.intersection(rect) }
     var canPan: Bool { rect.width > viewport.width || rect.height > viewport.height }
     var percent: String { String(format: "%.0f%%", zoom * 100) }
 
     func pan(by move: CGSize) -> MediaTransform {
-        MediaTransform(zoom: zoom, offset: CGSize(width: rect.midX - viewport.width / 2 + move.width,
-                                                 height: rect.midY - viewport.height / 2 + move.height))
+        MediaTransform(zoom: zoom, offset: CGSize(width: rect.midX - viewport.midX + move.width,
+                                                 height: rect.midY - viewport.midY + move.height))
     }
 
     func magnify(to requested: CGFloat, at anchor: CGPoint? = nil) -> MediaTransform {
         let next = min(Self.maximum, max(minimum, requested))
-        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let center = CGPoint(x: viewport.midX, y: viewport.midY)
         let focus = anchor ?? center
         let ratio = next / zoom
         return MediaTransform(zoom: next, offset: CGSize(
@@ -83,10 +86,14 @@ struct MediaViewport<Navigation: View>: View {
     @State private var transform = MediaTransform()
 
     var body: some View {
+        // Keep the side margins inside the same native gesture surface as
+        // the image. A drag can cross either edge without becoming a tap.
+        let inset: CGFloat = 16
         GeometryReader { proxy in
             let size = CGSize(width: proxy.size.width, height: proxy.size.height - 48)
             let pixels = CGSize(width: image.width, height: image.height)
-            if let layout = transform.layout(pixels: pixels, viewport: size, displayScale: displayScale) {
+            if let layout = transform.layout(pixels: pixels, viewport: size, displayScale: displayScale,
+                                             sideInset: inset) {
                 VStack(spacing: 8) {
                     MediaCanvas(image: image, name: name, identifier: identifier, layout: layout,
                                 close: close, transform: $transform)
@@ -128,7 +135,7 @@ struct MediaViewport<Navigation: View>: View {
                 }
             }
         }
-        .padding(16)
+        .padding(.vertical, inset)
     }
 }
 
@@ -173,14 +180,14 @@ final class MediaCanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext, let image, let geometry else { return }
-        context.clip(to: bounds)
+        context.clip(to: geometry.viewport)
         context.interpolationQuality = geometry.zoom == 1 || geometry.zoom >= 3 ? .none : .high
         context.draw(image, in: geometry.rect)
     }
 
     override func resetCursorRects() {
         if let geometry, geometry.canPan {
-            addCursorRect(bounds.intersection(geometry.rect), cursor: .openHand)
+            addCursorRect(geometry.visibleImage, cursor: .openHand)
         }
     }
 
@@ -189,7 +196,7 @@ final class MediaCanvasView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let geometry else { return }
         let location = point(event)
-        backdrop = !geometry.rect.contains(location)
+        backdrop = !geometry.visibleImage.contains(location)
         press = backdrop ? nil : (location, geometry)
     }
 
@@ -204,7 +211,7 @@ final class MediaCanvasView: NSView {
     override func mouseUp(with event: NSEvent) {
         defer { press = nil; backdrop = false }
         let location = point(event)
-        if backdrop, bounds.contains(location), geometry?.rect.contains(location) == false { onBackdrop?() }
+        if backdrop, bounds.contains(location), geometry?.visibleImage.contains(location) == false { onBackdrop?() }
     }
 
     override func scrollWheel(with event: NSEvent) {

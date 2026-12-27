@@ -300,21 +300,38 @@ struct MediaViewerTests {
         try await view.pressWidget("Retry")
         try await view.wait(for: "retried load") { canvas()?.geometry == initial }
         try await view.pressWidget("Next image")
-        try await view.wait(for: "next image") { source.reads.last == source.items[1].id && canvas() != nil }
+        try await view.wait(for: "next image") {
+            source.reads.last == source.items[1].id && canvas()?.geometry == initial
+        }
 
+        let surface = try #require(canvas())
+        let viewport = surface.convert(initial.viewport, to: view.host)
+        let image = surface.convert(initial.rect, to: view.host)
+        // Exercise both the outer gutter and the blank area inside the fitted viewport.
+        let edge = CGPoint(x: viewport.minX / 2, y: center.y)
+        let letterbox = CGPoint(x: (viewport.minX + image.minX) / 2, y: center.y)
+        try #require(!viewport.contains(edge) && viewport.contains(letterbox))
+        try #require(image.contains(center) && !image.contains(letterbox))
         try view.clickMessage(center)
         try view.clickMessage(center, draggingTo: CGPoint(x: 20, y: 245))
+        for margin in [edge, letterbox] {
+            #expect(view.host.hitTest(margin) === surface)
+            try view.clickMessage(center, draggingTo: margin)
+            try view.clickMessage(margin, draggingTo: center)
+        }
         #expect(closes == 0)
-        try view.clickMessage(CGPoint(x: 8, y: 245))
+        try view.clickMessage(edge)
         try await view.wait(for: "backdrop dismissal") { closes == 1 }
+        try view.clickMessage(letterbox)
+        try await view.wait(for: "letterbox dismissal") { closes == 2 }
         try await view.pressWidget("Close image")
-        try await view.wait(for: "button dismissal") { closes == 2 }
+        try await view.wait(for: "button dismissal") { closes == 3 }
         let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
             context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
             isARepeat: false, keyCode: 53))
         #expect(AstraModalMonitor.route(escape))
-        #expect(closes == 3)
+        #expect(closes == 4)
         source.available = false
         try await view.wait(for: "stale image cleared") {
             canvas() == nil && !view.widgetElements().contains { $0.label == "Copy image" }
