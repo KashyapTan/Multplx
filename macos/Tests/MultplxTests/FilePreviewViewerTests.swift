@@ -1,0 +1,206 @@
+import ScrollChrome
+import SwiftUI
+import Testing
+import WebKit
+@testable import Multplx
+
+@MainActor
+struct FilePreviewViewerTests {
+    private func document(_ name: String, text: String? = nil) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let file = root.appending(path: name)
+        try text?.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    @Test func linkedTextPreservesUnicodeAndRevealsSourceLine() async throws {
+        let lines = (1...150).map { "Message \($0) 🪶\t✓" }
+        let contents = lines.joined(separator: "\r\n")
+        let file = try document("Change log.md", text: contents)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let view = HostedView(FilePreviewViewer(request: .init(target: file.absoluteString + "#L140"),
+                                                store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true), width: 780, height: 480)
+        defer { view.close() }
+        try await view.wait(for: "linked line visible") {
+            view.views(NSTextView.self).first?.enclosingScrollView?.documentVisibleRect.minY ?? 0 > 0
+        }
+        let text = try #require(view.views(NSTextView.self).first)
+        #expect(text.string.utf8.elementsEqual(contents.utf8))
+        #expect(!text.isEditable && text.isSelectable && !text.isAutomaticLinkDetectionEnabled)
+        let range = try #require(FilePreviewText.lineRange(140, in: contents))
+        #expect((contents as NSString).substring(with: range) == lines[139])
+        #expect(text.textStorage?.attribute(.backgroundColor, at: range.location, effectiveRange: nil) != nil)
+        #expect(FilePreviewText.lineRange(0, in: contents) == nil)
+        #expect(FilePreviewText.lineRange(Int.max, in: contents) == nil)
+        try await view.clickButton("Preview")
+        try await view.wait(for: "rendered Markdown") { view.views(NSTextView.self).allSatisfy { $0.string != contents } }
+        #expect(try String(contentsOf: file, encoding: .utf8) == contents)
+    }
+
+    @Test func missingFileCanBeRetriedAndEscapeClosesTheViewer() async throws {
+        let file = try document("Overview.txt")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        var closes = 0
+        var backs = 0
+        let view = HostedView(FilePreviewViewer(request: .init(target: file.path), store: PortfolioStore(preview: true),
+                                                back: { backs += 1 }, close: { closes += 1 })
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "specific error") { view.displayedText(FilePreviewFailure.missing.localizedDescription) != nil }
+        #expect(view.displayedText { $0.contains(file.deletingLastPathComponent().path) } == nil)
+        let prose = "# A literal heading\nSome text, including [links](file:///private)."
+        try prose.write(to: file, atomically: true, encoding: .utf8)
+        try await view.clickButton("Try again")
+        try await view.wait(for: "plain text") { view.views(NSTextView.self).first?.string == prose }
+        let editor = try #require(view.views(NSTextView.self).first)
+        #expect(!editor.isEditable && !editor.isRichText && !editor.importsGraphics)
+        #expect(editor.font?.isFixedPitch == false)
+        try await view.clickButton("Go back")
+        try await view.clickButton("Close preview")
+        #expect(backs == 1 && closes == 1)
+        let escape = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: view.window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        #expect(AstraModalMonitor.route(escape))
+        #expect(backs == 1 && closes == 2)
+    }
+
+    @Test func unresolvedDestinationsDoNotOfferAnInertRetry() async throws {
+        for request in [FilePreviewRequest(target: "relative/file.md"), .init(target: "data:text/plain,example"),
+                        .init(attachment: ChatAttachment(reference: "opaque-reference"))] {
+            let view = HostedView(FilePreviewViewer(request: request, store: PortfolioStore(preview: true), close: {})
+                .environment(\.accessibilityEnabled, true))
+            defer { view.close() }
+            try await view.wait(for: "reason") { view.widgetElements().contains { $0.id == "file-preview-error" } }
+            #expect(!view.widgetElements().contains { $0.id == "file-preview-retry" })
+        }
+    }
+
+    @Test func nativeReceiptsKeepChecksAndLimitationsVisibleAlongsideFileLinks() async throws {
+        let receipt = """
+        Report.html
+        <style>body{display:none}</style>
+
+        Reported checks
+        failed
+
+        Limitations
+        offline only
+
+        [Report](/tmp/report.html)
+        """
+        let view = HostedView(FilePreviewReceipt(text: receipt).environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "literal receipt") {
+            view.displayedText { value in
+                value.contains("<style>body{display:none}</style>") && value.contains("Reported checks\nfailed")
+                    && value.contains("Limitations\noffline only") && value.contains("Report")
+            } != nil
+        }
+        #expect(view.views(WKWebView.self).isEmpty)
+    }
+
+    @Test func inMemoryDiagramsKeepTheirOriginalSourceAndUseTheWindow() async throws {
+        let svg = #"<svg width="100%" viewBox="0 0 200 80"><text x="10" y="48">Diagram</text></svg>"#
+        let source = "flowchart LR\n  First --> Last"
+        let request = FilePreviewRequest(inlineHTML: svg, name: "Diagram", source: source)
+        let view = HostedView(FilePreviewViewer(request: request, store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true), width: 942, height: 587)
+        defer { view.close() }
+        try await view.wait(for: "diagram rendered") {
+            view.views(WKWebView.self).first?.estimatedProgress == 1
+        }
+        let web = try #require(view.views(WKWebView.self).first)
+        #expect(web.configuration.websiteDataStore.isPersistent == false)
+        #expect(web.configuration.defaultWebpagePreferences.allowsContentJavaScript == false)
+        #expect(web.configuration.userContentController.userScripts.isEmpty)
+        #expect(web.uiDelegate is ArtifactHTML.Coordinator)
+        #expect(web.bounds.width == view.host.bounds.width)
+        #expect(web.bounds.height > view.host.bounds.height * 0.90)
+        #expect(!view.widgetElements().contains { $0.id == "copy-path" })
+        try await view.clickButton("View source")
+        try await view.wait(for: "diagram source") { view.views(NSTextView.self).first?.string == source }
+        #expect(view.views(WKWebView.self).isEmpty)
+    }
+
+    @Test func standaloneVectorUsesTheStaticSandboxAndKeepsItsExactSource() async throws {
+        let svg = """
+        <svg viewBox="0 0 100 80" xmlns="http://www.w3.org/2000/svg">
+          <rect width="100" height="80" fill="#218a47"/>
+          <script>document.querySelector('rect').setAttribute('fill', 'red')</script>
+        </svg>
+        """
+        let file = try document("Graphic.svg", text: svg)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let view = HostedView(FilePreviewViewer(request: .init(target: file.path),
+                                                store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.wait(for: "SVG rendered") { view.views(WKWebView.self).first?.estimatedProgress == 1 }
+        let web = try #require(view.views(WKWebView.self).first)
+        let snapshot = try await web.takeSnapshot(configuration: nil)
+        let image = try #require(snapshot.tiffRepresentation)
+        let rep = try #require(NSBitmapImageRep(data: image))
+        let color = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        #expect(color.greenComponent > color.redComponent + 0.2)
+        try await view.clickButton("View source")
+        try await view.wait(for: "original SVG") { view.views(NSTextView.self).first?.string == svg }
+    }
+
+    @Test func scriptOnlyPageFallsBackToSource() async throws {
+        let html = "<!doctype html><div id='root'></div><script>document.body.innerHTML='unsafe'</script>"
+        let view = HostedView(FilePreviewViewer(request: .init(inlineHTML: html),
+                                                store: PortfolioStore(preview: true), close: {}))
+        defer { view.close() }
+        try await view.wait(for: "source for script-only page") { view.views(NSTextView.self).first?.string == html }
+        #expect(view.views(WKWebView.self).isEmpty)
+    }
+
+    @Test func pdfPagesAreBoundedBitmapsWithPagingAndZoom() async throws {
+        let data = NSMutableData()
+        let consumer = try #require(CGDataConsumer(data: data))
+        var box = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+        for gray in [CGFloat(0.2), 0.8] {
+            context.beginPDFPage(nil)
+            context.setFillColor(gray: gray, alpha: 1)
+            context.fill(box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        guard case .rendered(let image, let count) = FilePreviewPDF.render(data as Data, page: 2) else {
+            Issue.record("Page 2 failed to render")
+            return
+        }
+        #expect(count == 2)
+        #expect(image.width == 3072 && image.height == 2048)
+        guard case .invalid = FilePreviewPDF.render(data as Data, page: 3) else {
+            Issue.record("Invalid page accepted")
+            return
+        }
+        let file = try document("Test.pdf")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try (data as Data).write(to: file)
+        let view = HostedView(FilePreviewViewer(request: .init(target: file.path),
+                                                store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.clickButton("Next page")
+        try await view.wait(for: "second page") {
+            view.widgetElements().contains { $0.label == "Previous page" && $0.isEnabled }
+        }
+        try await view.clickButton("Zoom in")
+        try await view.clickButton("Zoom out")
+        try await view.clickButton("Zoom in")
+        try await view.clickButton("Fit to window")
+        try await view.clickButton("Previous page")
+        try await view.wait(for: "first page") {
+            view.widgetElements().contains { $0.label == "Next page" && $0.isEnabled }
+        }
+        #expect(view.views(WKWebView.self).isEmpty)
+    }
+}
