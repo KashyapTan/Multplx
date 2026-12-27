@@ -252,6 +252,20 @@ extension AgentHandoffTests {
         let close = try #require(header.first { $0.label == "Close conversation" }?.frame)
         #expect(icon.maxX <= close.minX && close.minX - icon.maxX < 18)
         #expect(AstraResources.icon("handoff") != nil)
+        let hit = WorkspaceSearchHit(id: "earlier", sessionID: "main", conversationID: source.id, sourceID: "old",
+                                     kind: "message", speaker: source.name, agentName: source.name,
+                                     sessionTitle: "Orders", projectName: nil, timestampMs: nil,
+                                     prefix: "Earlier ", matched: "invoice", suffix: "")
+        selection.searchDetail = WorkspaceSearchDetail(hit: hit, target: source.target,
+                                                        text: hit.snippet, truncated: false)
+        try await view.wait(for: "read-only result") {
+            view.widgetElements().contains { $0.label == "Show chat" }
+        }
+        #expect(!view.widgetElements().contains { $0.id == "agent-handoff" })
+        try await view.pressWidget("Show chat")
+        try await view.wait(for: "live chat with handoff") {
+            visible("opus") && view.widgetElements().contains { $0.id == "agent-handoff" }
+        }
         selection.workspaceTab = .timeline
         try await view.wait(for: "no handoff outside chat") { !view.widgetElements().contains { $0.id == "agent-handoff" } }
         selection.workspaceTab = .transcript

@@ -37,6 +37,12 @@ struct AgentWorkspace: View {
     private var current: Bool { scope.matches(host.snapshot) && host.home.path == scope.snapshot.home }
     private var writable: Bool { current && !scope.readOnly && host.hasLiveSnapshot }
     private var canControl: Bool { writable && scope.canControlConversation(in: host.snapshot) }
+    private var displayedSource: WorkspaceSearchDetail? {
+        guard let searchDetail, !dismissedSearchDetail, tab == searchDetail.tab, current,
+              searchDetail.target.belongsToAssignment(scope.target) else { return nil }
+        return searchDetail
+    }
+
     private var editing: Bool {
         guard tab == .transcript, canControl else { return false }
         let drafts = controller.drafts.drafts(for: scope.target)
@@ -44,10 +50,13 @@ struct AgentWorkspace: View {
     }
 
     var body: some View {
+        let source = displayedSource
+        // A clipped message occupies the Chat tab but is a read-only record.
+        let allowsHandoff = source == nil && !scope.node.isRoot && !scope.readOnly && !scope.changed
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
                                     destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
-                                    handoff: !scope.node.isRoot && !scope.readOnly && !scope.changed ? AgentHandoff(agent) : nil) {
+                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil) {
                 options
             }
             Divider()
@@ -68,9 +77,8 @@ struct AgentWorkspace: View {
             } else if !writable {
                 notice("Read only. Check the assignment and workspace connection to make changes.")
             }
-            if let searchDetail, !dismissedSearchDetail, tab == searchDetail.tab, current,
-               searchDetail.target.belongsToAssignment(scope.target) {
-                WorkspaceSearchSource(detail: searchDetail) { dismissedSearchDetail = true }
+            if let source {
+                WorkspaceSearchSource(detail: source) { dismissedSearchDetail = true }
             } else if tab == .transcript {
                 transcript
             } else {
