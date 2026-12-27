@@ -123,26 +123,34 @@ extension NativeHostStore {
         reading = Task { [weak self, weak host] in
             guard let self, let host else { return }
             defer { if !Task.isCancelled { reading = nil } }
-            var rows = loaded
-            var seen = Set(rows.map(\.pull))
+            var seen = Set(loaded.map(\.pull))
             let conversations = Set(snapshot.agents.map(\.id))
-            while rows.count < next.count {
+            var retries = 0
+            while loaded.count < next.count {
                 guard !Task.isCancelled, host.hasLiveSnapshot, host.snapshot?.main?.target == main,
                       host.snapshot.flatMap(Scope.init) == next else { return }
-                let request = Request(target: main, revision: next.revision, offset: rows.count)
-                guard let reply: Reply = try? await host.request("read_session_pull_requests", request,
-                                                                 decodeInBackground: true) else { return }
+                let request = Request(target: main, revision: next.revision, offset: loaded.count)
+                let reply: Reply
+                do {
+                    reply = try await host.request("read_session_pull_requests", request, decodeInBackground: true)
+                } catch let error as NativeHostError where error.operationOnly && retries < 2 {
+                    // No new cursor is guaranteed for a quiet graph. Retry only
+                    // this local read, checking the exact selection each time.
+                    retries += 1
+                    try? await Task.sleep(for: .milliseconds(200 * retries))
+                    continue
+                } catch { return }
                 let page = reply.value
                 guard !Task.isCancelled, host.hasLiveSnapshot, host.snapshot?.main?.target == main,
                       host.snapshot.flatMap(Scope.init) == next,
                       page.home_id == next.home, page.owner_id == next.owner, page.workspace_session_id == next.session,
-                      page.revision == next.revision, page.offset == rows.count, page.count == next.count,
-                      !page.rows.isEmpty, page.rows.count <= next.count - rows.count,
+                      page.revision == next.revision, page.offset == loaded.count, page.count == next.count,
+                      !page.rows.isEmpty, page.rows.count <= next.count - loaded.count,
                       page.rows.allSatisfy({ conversations.contains($0.conversationID) && seen.insert($0.pull).inserted })
                 else { return }
-                rows += page.rows
+                loaded += page.rows
+                retries = 0
             }
-            loaded = rows
         }
     }
 }

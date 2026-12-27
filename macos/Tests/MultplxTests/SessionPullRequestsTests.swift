@@ -3,6 +3,10 @@ import HostBridge
 import Testing
 @testable import Multplx
 
+enum PullPageFault: CaseIterable, Sendable {
+    case none, wrongSession, overloadedOnce, alwaysTimeout
+}
+
 private actor PullPagePeer: NativeHostTransport {
     private struct Request: Decodable {
         let op: String
@@ -26,13 +30,13 @@ private actor PullPagePeer: NativeHostTransport {
 
     var snapshot: NativeHostSnapshot
     let rows: [SessionPullRequest]
-    let stale: Bool
+    let fault: PullPageFault
     private(set) var reads = [Int]()
 
-    init(_ snapshot: NativeHostSnapshot, rows: [SessionPullRequest], stale: Bool) {
+    init(_ snapshot: NativeHostSnapshot, rows: [SessionPullRequest], fault: PullPageFault) {
         self.snapshot = snapshot
         self.rows = rows
-        self.stale = stale
+        self.fault = fault
     }
 
     func project(_ next: NativeHostSnapshot) { snapshot = next }
@@ -48,8 +52,12 @@ private actor PullPagePeer: NativeHostTransport {
               let revision = request.revision, revision == snapshot.sessionPullRequestRevision,
               let session = snapshot.workspaceSessionID else { throw NativeHostError.invalidFrame }
         reads.append(offset)
+        if offset == 2 {
+            if fault == .overloadedOnce && reads.count == 2 { throw NativeHostError.overloaded }
+            if fault == .alwaysTimeout { throw NativeHostError.timedOut }
+        }
         let page = Page(home_id: snapshot.homeID, owner_id: snapshot.ownerID,
-                        workspace_session_id: stale ? "other" : session, revision: revision,
+                        workspace_session_id: fault == .wrongSession ? "other" : session, revision: revision,
                         offset: offset, count: rows.count, rows: [rows[offset]])
         return try JSONEncoder().encode(Envelope(id: id, type: "settings", value: page))
     }
@@ -81,8 +89,8 @@ private actor PullPagePeer: NativeHostTransport {
         #expect(HostOperation("read_session_pull_requests", ordinary: 10).readOnly)
     }
 
-    @Test(arguments: [false, true])
-    func readsOverflowOnlyForTheMatchingLiveGraph(stale: Bool) async throws {
+    @Test(arguments: PullPageFault.allCases)
+    func readsOverflowOnlyForTheMatchingLiveGraph(fault: PullPageFault) async throws {
         let main = ChatFixture.agent()
         var archived = ChatFixture.agent("archived")
         archived.archived = true
@@ -97,15 +105,21 @@ private actor PullPagePeer: NativeHostTransport {
         projection.sessionPullRequests = [rows[0]]
         projection.sessionPullRequestRevision = "page"
         projection.sessionPullRequestCount = rows.count
-        let peer = PullPagePeer(projection, rows: rows, stale: stale)
+        let peer = PullPagePeer(projection, rows: rows, fault: fault)
         let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let host = NativeHostStore(home: home, transport: peer)
         await host.refresh()
         await host.pullRequestPages.reading?.value
         #expect(host.hasLiveSnapshot)
-        #expect(host.sessionPullRequests == (stale ? [rows[0]] : rows))
-        #expect(host.sessionPullRequestsTruncated == stale)
-        #expect(await peer.reads == (stale ? [1] : [1, 2]))
+        let expected: ([Int], Int) = switch fault {
+        case .none: ([1, 2], 3)
+        case .wrongSession: ([1], 1)
+        case .overloadedOnce: ([1, 2, 2], 3)
+        case .alwaysTimeout: ([1, 2, 2, 2], 2)
+        }
+        #expect(host.sessionPullRequests == Array(rows.prefix(expected.1)))
+        #expect(host.sessionPullRequestsTruncated == (expected.1 < rows.count))
+        #expect(await peer.reads == expected.0)
 
         var next = ChatFixture.projection([main], cursor: projection.cursor + 1)
         next.workspaceSessionID = main.id
