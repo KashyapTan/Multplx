@@ -244,12 +244,18 @@ pub enum Event {
         item: String,
         text: String,
     },
+    /// A live completed text block, including Codex with no supplied phase.
     Final {
         item: String,
         text: String,
     },
+    /// Preserve commentary, unrecognized phases and non-live text in the
+    /// transcript without treating any of it as a file delivery or answer.
+    DisplayOnly {
+        item: String,
+        text: String,
+    },
     /// A completed Codex agentMessage explicitly marked final_answer.
-    /// Final alone also covers commentary and unknown phases.
     FinalAnswer {
         item: String,
         text: String,

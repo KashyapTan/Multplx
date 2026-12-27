@@ -404,8 +404,10 @@ impl Adapter {
                 let has_answer = !text.trim().is_empty();
                 let answer = if v["phase"] == "final_answer" {
                     Event::FinalAnswer { item: id, text }
-                } else {
+                } else if v["phase"].is_null() {
                     Event::Final { item: id, text }
+                } else {
+                    Event::DisplayOnly { item: id, text }
                 };
                 let mut out = vec![event(answer)];
                 if has_answer {

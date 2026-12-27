@@ -6,16 +6,23 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(in crate::host) struct Pending {
     // Indices into the live transcript, never serialized or rebuilt from history.
     // A chunked answer may reuse a row across tools. Keep its first new byte.
     rows: Vec<(usize, usize)>,
+    // Never an answer receipt. Only eligible as the last message on success.
+    pub(super) unphased: Option<usize>,
 }
 
 impl Pending {
     pub(super) fn clear(&mut self) {
         self.rows.clear();
+        self.unphased = None;
+    }
+
+    pub(super) fn revoke(&mut self, row: usize) {
+        self.rows.retain(|(index, _)| *index != row);
     }
 
     pub(super) fn note(&mut self, row: usize, start: usize) {
@@ -29,7 +36,11 @@ impl Pending {
     pub(super) fn paths(&self, messages: &[Message], execution: &str) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let mut remaining = MAX_MARKDOWN_BYTES;
-        for &(index, from) in &self.rows {
+        let last = self
+            .unphased
+            .filter(|_| self.rows.is_empty())
+            .map(|row| (row, 0));
+        for (index, from) in self.rows.iter().copied().chain(last) {
             let Some(row) = messages.get(index) else {
                 continue;
             };

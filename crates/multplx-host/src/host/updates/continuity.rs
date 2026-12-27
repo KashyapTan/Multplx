@@ -432,6 +432,7 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                markdown: Default::default(),
                 prompt_suggestions: false,
                 suggestion_cancelled: true,
                 started,

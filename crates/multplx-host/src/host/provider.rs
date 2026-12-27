@@ -17,6 +17,7 @@ mod markdown_images;
 enum AssistantText {
     Delta,
     Final,
+    DisplayOnly,
     Answer,
 }
 
@@ -71,14 +72,13 @@ pub(super) struct Dispatch {
     // Codex can abandon a delta stream when it consumes new guidance.
     #[serde(skip)]
     pub(super) partials: BTreeSet<String>,
-    // Only fresh assistant output can offer files. Never replay links on load.
-    #[serde(skip)]
-    pub(super) markdown: markdown_images::Pending,
     #[serde(skip)]
     pub(super) image_streams: image_data::Streams,
 }
 
 pub(super) struct Run {
+    // This capability expires with the live run, even across a restart.
+    pub(super) markdown: markdown_images::Pending,
     pub prompt_suggestions: bool,
     pub suggestion_cancelled: bool,
     pub started: Instant,
@@ -102,6 +102,32 @@ pub(super) enum Update {
     Library(String, Result<crate::library::mcp::Output, String>),
     Setup(setup::Finished),
     Inspection(String, bool, Result<Reply, String>),
+}
+
+impl markdown_images::Pending {
+    fn record(&mut self, chat: &mut Chat, part: AssistantText, item: &str, text: String) {
+        let (row, start) = if part == AssistantText::Answer {
+            chat.final_answer(item, text)
+        } else {
+            chat.append(item, text, part != AssistantText::Delta)
+        };
+        // A phase-less Codex message is eligible only if nothing follows it.
+        // ACP emits chunks only. Other streams must finalize their text.
+        self.unphased = None;
+        match part {
+            AssistantText::Final if chat.agent.provider == "codex" => self.unphased = Some(row),
+            AssistantText::Delta if chat.agent.provider != "cursor" => self.revoke(row),
+            AssistantText::DisplayOnly => self.revoke(row),
+            _ => self.note(row, start),
+        }
+    }
+
+    fn completed(&self, chat: &Chat, outcome: Outcome) -> Vec<PathBuf> {
+        if outcome != Outcome::Completed {
+            return vec![];
+        }
+        self.paths(&chat.agent.messages, &chat.agent.target.execution_id)
+    }
 }
 
 impl Chat {
@@ -153,9 +179,6 @@ impl Chat {
     }
 
     fn record_tool(&mut self, item: String, active: bool, text: String, status: &'static str) {
-        if active && let Some(run) = &mut self.execution {
-            run.markdown.clear();
-        }
         // ACP may publish several in-progress updates. Keep one
         // matching row and its original timestamp until settlement.
         if let Some(row) = self
@@ -228,17 +251,16 @@ impl Chat {
         Ok(())
     }
 
-    fn final_answer(&mut self, item: &str, text: String) {
+    fn final_answer(&mut self, item: &str, text: String) -> (usize, usize) {
         if !text.trim().is_empty()
             && let Some(run) = &mut self.execution
         {
             run.answered.append(&mut run.accepted);
         }
-        self.append(item, text, AssistantText::Answer);
+        self.append(item, text, true)
     }
 
-    fn append(&mut self, item: &str, text: String, part: AssistantText) {
-        let replace = part != AssistantText::Delta;
+    fn append(&mut self, item: &str, text: String, replace: bool) -> (usize, usize) {
         let id = format!("{}:{item}", self.agent.target.execution_id);
         if self.agent.provider == "codex"
             && let Some(run) = &mut self.execution
@@ -277,21 +299,11 @@ impl Chat {
             });
             (current.len() - 1, 0)
         };
-        if let Some(run) = &mut self.execution {
-            let start = run
-                .image_streams
-                .bound(row, &mut current[row].text, start, replace);
-            // Final includes commentary on phased streams. ACP sends chunks
-            // only, so its end_turn settles the accumulated assistant text.
-            let answer = match part {
-                AssistantText::Answer => true,
-                AssistantText::Final => self.agent.provider != "codex",
-                AssistantText::Delta => self.agent.provider == "cursor",
-            };
-            if answer {
-                run.markdown.note(row, start);
-            }
-        }
+        let start = self.execution.as_mut().map_or(start, |run| {
+            run.image_streams
+                .bound(row, &mut current[row].text, start, replace)
+        });
+        (row, start)
     }
 }
 
@@ -718,6 +730,7 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                markdown: Default::default(),
                 prompt_suggestions,
                 suggestion_cancelled: false,
                 started,
@@ -1022,7 +1035,7 @@ impl Host {
         if matches!(observation, Observation::Event(Event::Ready { .. })) {
             self.recheck()?;
         }
-        let Some(run) = self.runs.get(id) else {
+        let Some(run) = self.runs.get_mut(id) else {
             return Ok(());
         };
         if run.probe.is_some() {
@@ -1036,6 +1049,7 @@ impl Host {
             args,
         }) = observation
         {
+            run.markdown.clear();
             let (result, error) = match self.call(&target, &call, &name, args) {
                 Ok(Some(value)) => (value, false),
                 Ok(None) => return Ok(()),
@@ -1298,20 +1312,27 @@ impl Host {
                         return Ok(());
                     }
                     if status == crate::providers::SteerStatus::Accepted {
-                        state.chat(&target)?.record()?.markdown.clear();
+                        run.markdown.clear();
                     }
                 }
                 Event::Delta { item, text } => {
-                    state
-                        .chat(&target)?
-                        .append(&item, text, AssistantText::Delta)
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Delta, &item, text)
                 }
                 Event::Final { item, text } => {
-                    state
-                        .chat(&target)?
-                        .append(&item, text, AssistantText::Final)
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Final, &item, text)
                 }
-                Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
+                Event::DisplayOnly { item, text } => run.markdown.record(
+                    state.chat(&target)?,
+                    AssistantText::DisplayOnly,
+                    &item,
+                    text,
+                ),
+                Event::FinalAnswer { item, text } => {
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Answer, &item, text)
+                }
                 Event::Images { item, images } => {
                     if state.image_run(&target).is_err() {
                         return Ok(());
@@ -1413,6 +1434,7 @@ impl Host {
                     summary,
                     reason,
                 } => {
+                    run.markdown.clear();
                     let prompt = Question {
                         id,
                         target: target.clone(),
@@ -1460,6 +1482,7 @@ impl Host {
                     mut activity,
                     ..
                 } => {
+                    run.markdown.clear();
                     let text = activity.text();
                     let captured =
                         (!active && activity.status == "completed" && !activity.images.is_empty())
@@ -1515,18 +1538,11 @@ impl Host {
                         End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
-                    let chat = &state.chats[cid];
-                    if outcome == Outcome::Completed
-                        && let Some(run) = &chat.execution
-                    {
-                        let paths = run
-                            .markdown
-                            .paths(&chat.agent.messages, &target.execution_id);
-                        if !paths.is_empty() {
-                            // As with mx_images, only the host can authorize a file.
-                            // Missing previews must not fail the answer or alter its links.
-                            let _ = self.show_output_files(&mut state, &target, &paths);
-                        }
+                    let paths = run.markdown.completed(&state.chats[cid], outcome);
+                    if !paths.is_empty() {
+                        // As with mx_images, only the host can authorize a file.
+                        // Missing previews must not fail the answer or alter its links.
+                        let _ = self.show_output_files(&mut state, &target, &paths);
                     }
                     let chat = state.chat(&target)?;
                     if status == End::PermissionDenied {
@@ -1908,7 +1924,7 @@ fn accepted_guidance_preserves_the_turn_but_never_completes_abandoned_codex_delt
     let (mut state, target, process) = terminal_fixture(Outcome::Completed);
     let chat = state.chat(&target).unwrap();
     chat.agent.provider = "codex".into();
-    chat.append("abandoned", "old partial".into(), AssistantText::Delta);
+    chat.append("abandoned", "old partial".into(), false);
     for id in ["guide", "dropped", "unwritten"] {
         let msg = queue::Message {
             id: id.into(),
@@ -1924,8 +1940,8 @@ fn accepted_guidance_preserves_the_turn_but_never_completes_abandoned_codex_delt
     assert!(chat.steer_status("guide", Accepted));
     assert!(!chat.steer_status("guide", Rejected));
     assert!(chat.steer_status("dropped", Submitted));
-    chat.append("final", "new".into(), AssistantText::Delta);
-    chat.append("final", "new answer".into(), AssistantText::Final);
+    chat.append("final", "new".into(), false);
+    chat.append("final", "new answer".into(), true);
     chat.close_steers();
     state
         .finish(
@@ -2061,11 +2077,11 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
             actual_model: model.map(str::to_owned),
             ..Default::default()
         });
-        chat.append("item", "draft".into(), AssistantText::Delta);
+        chat.append("item", "draft".into(), false);
         let created = chat.agent.messages.last().unwrap().timestamp_ms;
         assert!(created.is_some_and(|ms| ms > 0 && ms <= now()));
-        chat.append("item", " more".into(), AssistantText::Delta);
-        chat.append("item", "final".into(), AssistantText::Final);
+        chat.append("item", " more".into(), false);
+        chat.append("item", "final".into(), true);
         assert_eq!(chat.agent.messages.last().unwrap().timestamp_ms, created);
     }
     let saved: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
@@ -2082,66 +2098,76 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
 }
 
 #[cfg(test)]
-#[test]
-fn markdown_delivery_only_considers_the_current_answer() {
+fn markdown_fixture(provider: &str) -> (Chat, markdown_images::Pending) {
     let mut state = State::initial(&Lease {
         root_id: "root".into(),
         owner_id: "writer".into(),
         epoch: 1,
     });
-    let chat = state.chats.get_mut(MAIN).unwrap();
-    let paths = |chat: &Chat| {
-        chat.execution
-            .as_ref()
-            .unwrap()
-            .markdown
-            .paths(&chat.agent.messages, &chat.agent.target.execution_id)
-    };
+    let mut chat = state.chats.remove(MAIN).unwrap();
     chat.execution = Some(Dispatch::default());
-    chat.agent.provider = "codex".into();
+    chat.agent.provider = provider.into();
     chat.agent.target.execution_id = "run-1".into();
-    chat.append(
+    (chat, Default::default())
+}
+
+#[test]
+fn markdown_delivery_only_considers_the_current_answer() {
+    use AssistantText::*;
+    use Outcome::Completed;
+    let (mut chat, mut images) = markdown_fixture("codex");
+    images.record(
+        &mut chat,
+        DisplayOnly,
         "progress",
         "![sample](step.png)".into(),
-        AssistantText::Final,
     );
-    chat.append(
-        "draft",
-        "![pending](draft.png)".into(),
-        AssistantText::Delta,
+    images.record(&mut chat, Delta, "draft", "![pending](draft.png)".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Answer, "reply", "![result](answer.png)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("answer.png")]
     );
-    assert!(paths(chat).is_empty());
-    chat.final_answer("reply", "![result](answer.png)".into());
-    assert_eq!(paths(chat), [PathBuf::from("answer.png")]);
-    let restored: Chat = serde_json::from_slice(&serde_json::to_vec(chat).unwrap()).unwrap();
-    assert!(paths(&restored).is_empty());
+    let restored: Chat = serde_json::from_slice(&serde_json::to_vec(&chat).unwrap()).unwrap();
+    assert!(
+        markdown_images::Pending::default()
+            .completed(&restored, Completed)
+            .is_empty()
+    );
     chat.agent.target.execution_id = "run-10".into();
-    assert!(paths(chat).is_empty());
+    assert!(images.completed(&chat, Completed).is_empty());
 
-    chat.execution = Some(Dispatch::default());
-    chat.agent.provider = "claude".into();
-    chat.append("block", "![draft](draft.png)".into(), AssistantText::Delta);
-    assert!(paths(chat).is_empty());
-    chat.append("block", "![final](new.png)".into(), AssistantText::Final);
-    chat.append("second", "![other](other.png)".into(), AssistantText::Final);
-    assert_eq!(paths(chat), ["new.png", "other.png"].map(PathBuf::from));
+    let (mut chat, mut images) = markdown_fixture("claude");
+    images.record(&mut chat, Delta, "block", "![draft](draft.png)".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "block", "![final](new.png)".into());
+    images.record(&mut chat, Final, "second", "![other](other.png)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        ["new.png", "other.png"].map(PathBuf::from)
+    );
     chat.agent.messages.last_mut().unwrap().role = "user".into();
-    assert_eq!(paths(chat), [PathBuf::from("new.png")]);
-    chat.append(
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("new.png")]
+    );
+    images.record(
+        &mut chat,
+        Final,
         "block",
         "x".repeat(256 * 1024) + "![big](too-big.png)",
-        AssistantText::Final,
     );
-    assert!(paths(chat).is_empty());
+    assert!(images.completed(&chat, Completed).is_empty());
 
-    chat.execution = Some(Dispatch::default());
-    chat.agent.target.execution_id = "run-2".into();
-    chat.agent.provider = "cursor".into();
-    chat.append(
+    let (mut chat, mut images) = markdown_fixture("cursor");
+    images.record(
+        &mut chat,
+        Delta,
         "stream",
         "![progress](internal.jpg)\n".into(),
-        AssistantText::Delta,
     );
+    images.clear();
     chat.record_tool("tool".into(), true, "![tool](tool.png)".into(), "sent");
     chat.record_tool(
         "tool".into(),
@@ -2149,47 +2175,88 @@ fn markdown_delivery_only_considers_the_current_answer() {
         "![tool](tool.png)".into(),
         "completed",
     );
-    chat.append("stream", "![output](".into(), AssistantText::Delta);
-    chat.append("stream", "final.gif)".into(), AssistantText::Delta);
-    assert_eq!(paths(chat), [PathBuf::from("final.gif")]);
+    images.record(&mut chat, Delta, "stream", "![output](".into());
+    images.record(&mut chat, Delta, "stream", "final.gif)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("final.gif")]
+    );
     assert_eq!(
         chat.agent
             .messages
             .iter()
-            .find(|m| m.id == "run-2:stream")
+            .find(|m| m.id == "run-1:stream")
             .unwrap()
             .text,
         "![progress](internal.jpg)\n![output](final.gif)"
     );
 }
 
-#[cfg(test)]
+#[test]
+fn unphased_codex_delivery_requires_terminal_position_and_success_without_answer_proof() {
+    use AssistantText::*;
+    use Outcome::*;
+    let (mut chat, mut images) = markdown_fixture("codex");
+    let source = chat.agent.target.clone();
+    chat.record()
+        .unwrap()
+        .accepted
+        .insert("notice".into(), source);
+    let link = "![plot](plot.png)";
+    images.record(&mut chat, Final, "first", link.into());
+    for interrupted in [Failed, Interrupted] {
+        assert!(images.completed(&chat, interrupted).is_empty());
+    }
+    images.record(&mut chat, DisplayOnly, "comment", link.into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-tool", link.into());
+    images.clear();
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-delta", link.into());
+    images.record(&mut chat, Delta, "draft", link.into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-text", link.into());
+    images.record(&mut chat, Final, "text", "Done".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "answer", link.into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("plot.png")]
+    );
+    let run = chat.record().unwrap();
+    assert!(run.answered.is_empty());
+    assert!(run.accepted.contains_key("notice"));
+}
+
+#[test]
+fn a_non_live_replacement_keeps_display_text_but_revokes_its_delivery() {
+    use AssistantText::*;
+    let (mut chat, mut images) = markdown_fixture("claude");
+    images.record(&mut chat, Final, "one", "![live](new.png)".into());
+    images.record(&mut chat, DisplayOnly, "one", "![old](old.png)".into());
+    images.record(
+        &mut chat,
+        DisplayOnly,
+        "two",
+        "![replayed](other.png)".into(),
+    );
+    assert_eq!(chat.agent.messages.len(), 2);
+    assert_eq!(chat.agent.messages[0].id, "run-1:one");
+    assert_eq!(chat.agent.messages[0].text, "![old](old.png)");
+    assert!(images.completed(&chat, Outcome::Completed).is_empty());
+}
+
 #[test]
 fn large_image_data_stays_out_of_saved_assistant_text() {
-    let mut state = State::initial(&Lease {
-        root_id: "root".into(),
-        owner_id: "writer".into(),
-        epoch: 1,
-    });
-    let chat = state.chats.get_mut(MAIN).unwrap();
-    chat.execution = Some(Dispatch::default());
-    chat.agent.provider = "cursor".into();
-    chat.append(
-        "stream",
+    let (mut chat, mut images) = markdown_fixture("cursor");
+    for text in [
         "![example](data:image/".into(),
-        AssistantText::Delta,
-    );
-    chat.append(
-        "stream",
         "png;base64,".to_owned() + &"a".repeat(80_000),
-        AssistantText::Delta,
-    );
-    chat.append(
-        "stream",
         "b".repeat(20_000) + ")\n![kept](ok.png)",
-        AssistantText::Delta,
-    );
-    let saved = serde_json::to_vec(chat).unwrap();
+    ] {
+        images.record(&mut chat, AssistantText::Delta, "stream", text);
+    }
+    let saved = serde_json::to_vec(&chat).unwrap();
     assert!(saved.len() < 20_000);
     let restored: Chat = serde_json::from_slice(&saved).unwrap();
     assert_eq!(
@@ -2197,11 +2264,7 @@ fn large_image_data_stays_out_of_saved_assistant_text() {
         "![example]([Large embedded image omitted])\n![kept](ok.png)"
     );
     assert_eq!(
-        chat.execution
-            .as_ref()
-            .unwrap()
-            .markdown
-            .paths(&chat.agent.messages, &chat.agent.target.execution_id,),
+        images.completed(&chat, Outcome::Completed),
         [PathBuf::from("ok.png")]
     );
 }
@@ -2294,7 +2357,7 @@ fn only_nonempty_final_answers_cover_earlier_turn_deliveries() {
         .unwrap()
         .accepted
         .insert("first".into(), target.clone());
-    chat.append("progress", "Commentary".into(), AssistantText::Final);
+    chat.append("progress", "Commentary".into(), true);
     chat.final_answer("empty", "  ".into());
     assert!(chat.record().unwrap().answered.is_empty());
     chat.final_answer("reply", "Answer".into());

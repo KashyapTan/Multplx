@@ -1663,6 +1663,8 @@ fn only_an_explicit_completed_final_answer_carries_answer_proof() {
         json!("commentary"),
         json!("partial_answer"),
         json!("future"),
+        json!(false),
+        json!({"name":"final_answer"}),
         json!("final_answer"),
     ]
     .into_iter()
@@ -1673,8 +1675,10 @@ fn only_an_explicit_completed_final_answer_carries_answer_proof() {
         let text = "same text".to_owned();
         let expected = if phase == "final_answer" {
             Event::FinalAnswer { item, text }
-        } else {
+        } else if phase.is_null() {
             Event::Final { item, text }
+        } else {
+            Event::DisplayOnly { item, text }
         };
         assert_eq!(peer.events.last(), Some(&expected));
     }
