@@ -34,6 +34,9 @@ mod continuity;
 #[path = "controlled/handoff.rs"]
 mod handoff;
 
+#[path = "controlled/results.rs"]
+mod results;
+
 #[path = "controlled/history.rs"]
 mod history;
 

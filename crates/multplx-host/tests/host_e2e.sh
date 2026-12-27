@@ -109,7 +109,12 @@ else
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
       /^test controlled::handoff::.* ok$/ { handoffs++ }
+      /^test controlled::results::(codex|claude|cursor)_large_results .* ok$/ { results++ }
+      /^test controlled::results::native_consent_remains_mandatory .* ok$/ { mandatory = 1 }
+      /^test controlled::results::read_only_denies_an_ordinary_native_operation .* ok$/ { restrictive = 1 }
+      /^test controlled::results::recovery::verified_exit_.* ok$/ { interrupted++ }
       END {
+        if (!(results == 3 && mandatory && restrictive && interrupted == 2)) exit 1
         if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1

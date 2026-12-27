@@ -46,6 +46,7 @@ pub fn check_tools(tools: &Value) {
         "mx_read_skill",
         "mx_list_mcp_tools",
         "mx_call_mcp",
+        "mx_images",
     ] {
         assert!(
             tools
