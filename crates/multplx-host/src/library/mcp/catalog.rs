@@ -27,27 +27,30 @@ pub(super) fn frame(request: &Value) -> usize {
     }
 }
 
-// Large schema descriptions need wire space. Bound structural expansion
-// before building a Value tree from untrusted arrays and maps.
-pub(super) fn decode(bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > FRAME {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut nodes = 0;
-        for &b in bytes {
-            if escaped {
-                escaped = false;
-            } else if b == b'"' {
-                quoted = !quoted;
-            } else if quoted {
-                escaped = b == b'\\';
-            } else if matches!(b, b':' | b',' | b'[' | b'{') {
-                nodes += 1;
-                if nodes > 256 * 1024 {
-                    return Err(TOO_LARGE.into());
-                }
-            }
+// Large schema descriptions and media need wire space. Bound structural
+// expansion before building a Value tree from untrusted arrays and maps.
+pub(super) const MAX_NODES: usize = 256 * 1024;
+
+pub(super) fn remaining_nodes(bytes: &[u8], mut left: usize) -> Option<usize> {
+    let mut quoted = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if escaped {
+            escaped = false;
+        } else if b == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            escaped = b == b'\\';
+        } else if matches!(b, b':' | b',' | b'[' | b'{') {
+            left = left.checked_sub(1)?;
         }
+    }
+    Some(left)
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > FRAME && remaining_nodes(bytes, MAX_NODES).is_none() {
+        return Err(TOO_LARGE.into());
     }
     serde_json::from_slice(bytes).map_err(|_| INVALID.into())
 }

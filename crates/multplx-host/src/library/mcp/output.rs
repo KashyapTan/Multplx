@@ -6,7 +6,10 @@ use super::{
 };
 use crate::media::ImagePayload;
 use crate::providers::ToolActivity;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as _, SeqAccess, Visitor},
+};
 use serde_json::{Value, json, value::RawValue};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -126,6 +129,40 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValu
     <&RawValue>::deserialize(d).map(Some)
 }
 
+// A dense metadata object in one block must not hide an unrelated image.
+// The RawValue already validated the complete array. Retry only the local
+// projection and charge every retained block to the original aggregate cap.
+struct FittingBlocks;
+
+impl<'de> Visitor<'de> for FittingBlocks {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array of MCP content blocks")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut left = catalog::MAX_NODES;
+        let mut blocks = Vec::new();
+        while let Some(block) = seq.next_element::<&RawValue>()? {
+            let raw = block.get();
+            if !raw.starts_with('{') {
+                return Err(A::Error::custom(INVALID));
+            }
+            // Count the opening array bracket or separating comma too.
+            let Some(remaining) = left
+                .checked_sub(1)
+                .and_then(|n| catalog::remaining_nodes(raw.as_bytes(), n))
+            else {
+                continue;
+            };
+            left = remaining;
+            blocks.push(serde_json::from_str(raw).map_err(A::Error::custom)?);
+        }
+        Ok(Value::Array(blocks))
+    }
+}
+
 fn large_call(bytes: &[u8], id: u64) -> Result<Output, String> {
     let raw = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
     let rpc: Envelope = serde_json::from_str(raw).map_err(|_| INVALID)?;
@@ -140,7 +177,9 @@ fn large_call(bytes: &[u8], id: u64) -> Result<Output, String> {
         Ok(blocks) => blocks,
         Err(e) if e == TOO_LARGE => {
             packet.omitted = true;
-            json!([])
+            serde_json::Deserializer::from_str(result.content.get())
+                .deserialize_seq(FittingBlocks)
+                .map_err(|_| INVALID)?
         }
         Err(e) => return Err(e),
     };

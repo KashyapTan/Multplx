@@ -224,3 +224,28 @@ fn a_bad_image_warns_without_promoting_links_or_hiding_valid_siblings() {
         );
     }
 }
+
+#[test]
+fn dense_metadata_omits_only_the_over_budget_block_and_keeps_small_siblings() {
+    let mut content = large_result()["content"].take();
+    content.as_array_mut().unwrap().insert(
+        1,
+        json!({
+            "type":"text", "text":"oversized block",
+            "_meta":{"rows":vec![0_u8; 300_000]}
+        }),
+    );
+    let packet = json!({"jsonrpc":"2.0","id":8,"result":{"content":content}});
+    let output = received(&packet).unwrap();
+    assert_eq!(output.images.len(), 2);
+    assert_eq!(output.value["isError"], false);
+    assert!(output.omitted && output.value["warning"].is_string());
+    assert_eq!(
+        output.value["content"],
+        json!([
+            {"type":"text","text":"first"},
+            {"type":"text","text":"last"}
+        ])
+    );
+    assert!(output.value.to_string().len() < 512);
+}
