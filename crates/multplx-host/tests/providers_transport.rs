@@ -107,7 +107,7 @@ for line in sys.stdin:
         count=3 if scenario=="large-next" else 2
         previous=["turn-1","adjacent","turn-2"][min(index,2)]
         if scenario=="long-history":
-            count=4096
+            count=5000
             previous="ordinary-"+str(index)
             items=[dict(type="agentMessage",id="reply",text="A normal message")]
         elif scenario=="oversized-history":
@@ -657,7 +657,7 @@ fn long_history_reaches_the_last_cursor_and_unreadable_history_is_recoverable() 
     let mut long = fixture.launch("long");
     long.active();
     eprintln!(
-        "Two verified history passes over 4,096 turns in {:?}",
+        "Two verified history passes over 5,000 turns in {:?}",
         started.elapsed()
     );
     assert!(matches!(
@@ -668,7 +668,7 @@ fn long_history_reaches_the_last_cursor_and_unreadable_history_is_recoverable() 
         }
     ));
     long.exited();
-    assert_eq!(fixture.log().matches("thread/turns/list").count(), 8192);
+    assert_eq!(fixture.log().matches("thread/turns/list").count(), 10000);
 
     fs::write(&scenario, "oversized-history").unwrap();
     let mut blocked = fixture.launch("blocked");

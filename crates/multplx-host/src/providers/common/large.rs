@@ -76,7 +76,7 @@ impl<'a> Fields<'a> {
     fn payload(&mut self, budget: &mut Budget, name: &str, kind: Display) -> Result<()> {
         if let Some(raw) = self.get(name) {
             budget.removed += raw.get().len();
-            let value = if budget.history {
+            let value = if budget.purpose != Purpose::Live {
                 Value::Null
             } else {
                 budget.display.project(raw, kind)?
@@ -94,7 +94,7 @@ impl<'a> Fields<'a> {
             } else {
                 budget.metadata += raw.get().len();
                 if budget.metadata > MAX_FRAME_BYTES {
-                    return Err(Error::Oversize);
+                    return Err(budget.overflow());
                 }
                 parse(raw)?
             };
@@ -104,19 +104,37 @@ impl<'a> Fields<'a> {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum Purpose {
+    #[default]
+    Live,
+    Echo,
+    Replay,
+}
+
 #[derive(Default)]
 struct Budget {
     metadata: usize,
     removed: usize,
-    history: bool,
+    purpose: Purpose,
     display: display::Budget,
 }
 
 impl Budget {
+    // Only a read of the matching saved session can offer replacement.
+    // A repeated live turn completion must keep its usual failure semantics.
+    fn overflow(&self) -> Error {
+        if self.purpose == Purpose::Replay {
+            Error::ResumeOversize
+        } else {
+            Error::Oversize
+        }
+    }
+
     fn finish(mut self, frame: Fields<'_>, len: usize) -> Result<Value> {
         // Padding, unrelated metadata and controls still face the IPC limit.
         if self.removed == 0 || len.saturating_sub(self.removed) > MAX_FRAME_BYTES {
-            return Err(Error::Oversize);
+            return Err(self.overflow());
         }
         frame.finish(&mut self)
     }
@@ -188,14 +206,16 @@ pub(crate) fn cursor(bytes: &[u8], replay: Option<&str>) -> Result<Value> {
         if params.required::<&str>("sessionId")? != session {
             return Err(Error::Stale);
         }
-        budget.history = true;
+        budget.purpose = Purpose::Replay;
     }
     match update.required::<&str>("sessionUpdate")? {
         "tool_call" | "tool_call_update" => {
             update.payload(&mut budget, "content", Display::Content)?;
             update.payload(&mut budget, "rawOutput", Display::Result)?;
         }
-        "agent_message_chunk" | "user_message_chunk" | "agent_thought_chunk" if budget.history => {
+        "agent_message_chunk" | "user_message_chunk" | "agent_thought_chunk"
+            if budget.purpose == Purpose::Replay =>
+        {
             update.payload(&mut budget, "content", Display::Omit)?;
         }
         "agent_message_chunk" => {
@@ -212,13 +232,7 @@ pub(crate) fn cursor(bytes: &[u8], replay: Option<&str>) -> Result<Value> {
     }
     params.set("update", update.finish(&mut budget)?);
     root.set("params", params.finish(&mut budget)?);
-    budget.finish(root, bytes.len()).map_err(|e| {
-        if replay.is_some() {
-            Error::ResumeOversize
-        } else {
-            e
-        }
-    })
+    budget.finish(root, bytes.len())
 }
 
 fn codex_item(budget: &mut Budget, raw: &RawValue) -> Result<Value> {
@@ -230,7 +244,7 @@ fn codex_item(budget: &mut Budget, raw: &RawValue) -> Result<Value> {
         }
         "imageGeneration" => item.payload(budget, "result", Display::Image)?,
         "dynamicToolCall" => item.payload(budget, "contentItems", Display::Content)?,
-        "userMessage" if budget.history => {
+        "userMessage" if budget.purpose != Purpose::Live => {
             let parts: Rows<128> = item.required("content")?;
             let mut content = Vec::new();
             for part in parts.0 {
@@ -272,7 +286,7 @@ pub(crate) fn codex(bytes: &[u8]) -> Result<Value> {
         }
         "turn/completed" => {
             // These repeat already settled items, never deliver them twice.
-            budget.history = true;
+            budget.purpose = Purpose::Echo;
             params.set("turn", codex_turn(&mut budget, params.required("turn")?)?);
         }
         "rawResponseItem/completed" => {
@@ -313,7 +327,7 @@ pub(crate) fn history(bytes: &[u8], expected: u64) -> Result<(Value, &str)> {
         return Err(Error::Oversize);
     }
     let mut budget = Budget {
-        history: true,
+        purpose: Purpose::Replay,
         ..Budget::default()
     };
     let mut result: Fields = root.required("result")?;
@@ -327,9 +341,7 @@ pub(crate) fn history(bytes: &[u8], expected: u64) -> Result<(Value, &str)> {
         .map_err(|_| Error::ResumeOversize)?;
     result.set("data", Value::Array(projected));
     root.set("result", result.finish(&mut budget)?);
-    let frame = budget
-        .finish(root, bytes.len())
-        .map_err(|_| Error::ResumeOversize)?;
+    let frame = budget.finish(root, bytes.len())?;
     Ok((frame, data.get()))
 }
 

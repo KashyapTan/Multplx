@@ -216,3 +216,28 @@ fn historical_acp_chunks_are_scoped_and_cannot_become_live_output() {
     assert!(historical["params"]["update"]["content"].is_null());
     assert_eq!(cursor(br#"{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{"sessionId":"saved"}}"#,Some("saved")), Err(Error::Oversize));
 }
+
+#[test]
+fn metadata_limits_offer_recovery_only_for_the_matching_saved_session() {
+    let bytes = acp(json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
+        "rawInput":{"payload":"x".repeat(MAX_FRAME_BYTES)},"content":[]}));
+    assert_eq!(cursor(&bytes, Some("saved")), Err(Error::ResumeOversize));
+    assert_eq!(cursor(&bytes, None), Err(Error::Oversize));
+    assert_eq!(cursor(&bytes, Some("wrong")), Err(Error::Stale));
+
+    let turns = json!([{"id":"previous","items":[{"type":"functionCallOutput",
+        "output":[{"type":"input_image","image_url":"A".repeat(MAX_FRAME_BYTES)}]}]}]);
+    let page = |metadata| {
+        serde_json::to_vec(&json!({"id":42,"result":{
+            "data":turns, "nextCursor":null,"metadata":metadata
+        }}))
+        .unwrap()
+    };
+    let bytes = page("x".repeat(MAX_FRAME_BYTES));
+    assert_eq!(history(&bytes, 42), Err(Error::ResumeOversize));
+    assert_eq!(history(&bytes, 43), Err(Error::Oversize));
+    let bytes = page(String::new());
+    let (compact, original) = history(&bytes, 42).unwrap();
+    assert!(compact["result"]["data"][0]["items"][0]["output"].is_null());
+    assert!(original.len() > MAX_FRAME_BYTES);
+}

@@ -4,12 +4,18 @@
 use super::*;
 use std::path::Path;
 
+// Keep the original full-turn budget (4,096 pages of eight turns), even
+// when each page carries just one turn. Empty pages remain independently bounded.
+const MAX_TURNS: usize = 4096 * 8;
+const MAX_EMPTY_PAGES: usize = 4096;
+
 #[derive(Default)]
 pub(super) struct History {
     loaded: bool,
     before: Option<[u8; 32]>,
     digest: Sha256,
-    cursors: BTreeSet<String>,
+    cursors: BTreeSet<[u8; 32]>,
+    empty_pages: usize,
     turns: BTreeSet<String>,
 }
 
@@ -25,7 +31,11 @@ impl History {
     // 0.174.0 does not implement thread/items/list. Request the full item
     // representation, never summaries, with each page of turns instead.
     fn page(&mut self, v: &Value) -> Result<Option<String>> {
-        for turn in v["data"].as_array().ok_or(Error::Resume)? {
+        let turns = v["data"].as_array().ok_or(Error::Resume)?;
+        if self.turns.len() + turns.len() > MAX_TURNS {
+            return Err(Error::Resume);
+        }
+        for turn in turns {
             if turn["itemsView"] != "full"
                 || turn.get("completedAt") == Some(&Value::Null)
                 || !matches!(
@@ -58,9 +68,12 @@ impl History {
             Some(Value::Null) if !self.turns.is_empty() => Ok(None),
             Some(Value::String(cursor))
                 if !cursor.is_empty()
-                    && self.cursors.len() < 4096
-                    && self.cursors.insert(cursor.clone()) =>
+                    && (!turns.is_empty() || self.empty_pages < MAX_EMPTY_PAGES)
+                    // The opaque cursor can itself be large. Retain only a
+                    // fixed-size fingerprint to detect repeated cursors.
+                    && self.cursors.insert(Sha256::digest(cursor.as_bytes()).into()) =>
             {
+                self.empty_pages += usize::from(turns.is_empty());
                 Ok(Some(cursor.clone()))
             }
             _ => Err(Error::Resume),
@@ -360,6 +373,7 @@ impl Adapter {
                     } else {
                         self.history.before = Some(digest);
                         self.history.cursors.clear();
+                        self.history.empty_pages = 0;
                         self.history.turns.clear();
                     }
                     self.check_thread(Rpc::Queue)
@@ -398,5 +412,33 @@ impl Adapter {
             _ => return Err(Error::Protocol),
         };
         Ok(vec![next])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_history_capacity_does_not_allow_empty_or_repeating_cursor_loops() {
+        let mut replay = History::default();
+        let page = json!({"data":[],"nextCursor":"next"});
+        assert_eq!(replay.page(&page), Ok(Some("next".into())));
+        assert_eq!(replay.page(&page), Err(Error::Resume));
+        replay.empty_pages = MAX_EMPTY_PAGES;
+        assert_eq!(
+            replay.page(&json!({"data":[],"nextCursor":"other"})),
+            Err(Error::Resume)
+        );
+
+        let mut page = json!({"data":[{"id":"turn","status":"completed","itemsView":"full","items":[]}],"nextCursor":null});
+        for n in 0..MAX_TURNS {
+            page["data"][0]["id"] = Value::String(n.to_string());
+            page["nextCursor"] = Value::String(n.to_string());
+            assert_eq!(replay.page(&page), Ok(Some(n.to_string())));
+        }
+        page["data"][0]["id"] = json!("one-too-many");
+        page["nextCursor"] = Value::Null;
+        assert_eq!(replay.page(&page), Err(Error::Resume));
     }
 }
