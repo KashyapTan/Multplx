@@ -64,6 +64,34 @@ struct GitPullRequestViewerTests {
         try await view.wait(for: "original view") { visible() == labels([1, 4, 5]) }
     }
 
+    @Test func visibleRowsResolveAndLoseAccessWithoutReselectingOpen() async throws {
+        let source = ReadingSource()
+        let known = try [row(1, .open), row(2, .merged), row(3, .closed)]
+        let loading = known.map {
+            GitPullRequestRow(id: $0.id, agent: $0.agent, summary: nil, stale: false, issue: nil, loading: true)
+        }
+        source.rows = loading
+        let view = HostedView(ReadingList(source: source).environment(\.accessibilityEnabled, true),
+                              width: 198, height: 152)
+        defer { view.close() }
+        let id = "widget-pr-" + known[0].id.label
+        func firstValue() -> String? {
+            view.widgetElements(scanVisibleContent: true).first { $0.id == id }?.value
+        }
+        try await view.wait(for: "pending row") { firstValue() == "Checking status, Nested worker" }
+        source.rows = known
+        try await view.wait(for: "title and status update in the current filter") {
+            firstValue() == "Open, Review workspace 1, Nested worker"
+        }
+        for label in ["Open", "Merged", "Closed"] {
+            #expect(view.widgetElements().contains { $0.label == label && $0.value == "1" })
+        }
+        source.rows = try [row(1, nil), row(2, nil), row(3, nil)]
+        try await view.wait(for: "revoked access removes the previous title") {
+            firstValue() == "Status unavailable, Nested worker"
+        }
+    }
+
     @Test(arguments: [CGFloat(420), 1280])
     func readerUsesWindowSpaceWithLiteralDiscussionAndReadOnlyDiff(width: CGFloat) async throws {
         let row = try row(17, .open)
@@ -128,4 +156,14 @@ struct GitPullRequestViewerTests {
 
 @MainActor @Observable private final class ReadingSource {
     var details: GitHubPullDetails?
+    var rows: [GitPullRequestRow] = []
+}
+
+private struct ReadingList: View {
+    let source: ReadingSource
+
+    var body: some View {
+        GitPullRequestList(rows: source.rows, partial: false, size: CGSize(width: 198, height: 152),
+                           canRefresh: true, showGit: {}, settings: {}, refresh: {}, open: { _ in })
+    }
 }

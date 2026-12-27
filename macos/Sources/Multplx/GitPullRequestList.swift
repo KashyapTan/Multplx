@@ -134,10 +134,16 @@ struct GitPullRequestList: View {
                         Text(emptyMessage).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
                     }
-                    ForEach(verified) { row in button(row) }
-                    if !pending.isEmpty {
-                        if !verified.isEmpty { Divider().padding(.vertical, 4) }
-                        ForEach(pending) { row in button(row) }
+                    // Keep each pull in one ForEach as it resolves. Moving a
+                    // stable ID between two lazy groups can retain the pending
+                    // button (and its accessibility value) after verification.
+                    ForEach(verified + pending) { row in
+                        VStack(spacing: 1) {
+                            if !verified.isEmpty && row.id == pending.first?.id {
+                                Divider().padding(.vertical, 4)
+                            }
+                            button(row)
+                        }
                     }
                     if partial { Text("Some links are unavailable.").font(.astra(.caption)).foregroundStyle(.secondary) }
                     if size.width < 160 {
