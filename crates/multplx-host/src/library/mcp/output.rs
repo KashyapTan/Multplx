@@ -23,7 +23,7 @@ impl Reservation {
         loop {
             budget.check()?;
             if RESERVED
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                     (used + CALL_FRAME <= IN_FLIGHT).then_some(used + CALL_FRAME)
                 })
                 .is_ok()
@@ -175,7 +175,9 @@ pub(super) fn invoke(
             budget.check()?;
             let mut private = secrets.to_vec();
             private.extend(session.private_values());
-            let output = tool_result(result, &private)?;
+            private.sort_unstable();
+            private.dedup();
+            let output = tool_result(result, &private, budget)?;
             // A private original outlives this call. Confirm its source is
             // still approved after a potentially slow service response.
             if !output.images.is_empty() {
@@ -187,7 +189,11 @@ pub(super) fn invoke(
         .map_err(|e| format!("{e} The call may have run. Check the service before retrying."))
 }
 
-pub(super) fn tool_result(mut result: Output, secrets: &[&String]) -> Result<Output, String> {
+pub(super) fn tool_result(
+    mut result: Output,
+    secrets: &[&String],
+    budget: &Budget,
+) -> Result<Output, String> {
     if !secrets.is_empty() {
         result = result.checked(secrets, CALL_FRAME)?;
     }
@@ -200,9 +206,12 @@ pub(super) fn tool_result(mut result: Output, secrets: &[&String]) -> Result<Out
         .map_or(Some(false), Value::as_bool)
         .ok_or(INVALID)?;
     let (images, skipped) = ToolActivity::mcp_images(value);
-    for secret in secrets.iter().flat_map(|s| secret_parts(s)) {
-        if images.iter().any(|image| image.contains(secret.as_bytes())) {
-            return Err(super::WITHHELD.into());
+    for image in &images {
+        for secret in secrets.iter().flat_map(|s| secret_parts(s)) {
+            budget.check()?;
+            if image.contains(secret.as_bytes()) {
+                return Err(super::WITHHELD.into());
+            }
         }
     }
     // Reserve space for host-authenticated image handles, guidance and a

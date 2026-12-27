@@ -103,7 +103,11 @@ fn peer(listener: &TcpListener, call: Option<&str>) {
                 if call == Some("disconnect") {
                     return;
                 }
-                json!({"content":[{"type":"text","text":call.unwrap()}]})
+                if call == Some("large") {
+                    results::large_result()
+                } else {
+                    json!({"content":[{"type":"text","text":call.unwrap()}]})
+                }
             }
             _ => unreachable!(),
         };
@@ -120,6 +124,7 @@ fn explicit_sse_uses_one_stream_per_operation_and_preserves_tool_policy() {
     let worker = std::thread::spawn(move || {
         peer(&listener, None);
         peer(&listener, Some("success"));
+        peer(&listener, Some("large"));
         peer(&listener, Some("private-fixture"));
         peer(&listener, Some("disconnect"));
         listener
@@ -132,6 +137,19 @@ fn explicit_sse_uses_one_stream_per_operation_and_preserves_tool_policy() {
     let request = Some(("read", &args, digest));
     let result = run_test(&tmp, &server, request).unwrap();
     assert_eq!(result["content"][0]["text"], "success");
+    let large = invoke(
+        tmp.path(),
+        ("id", "rev", None),
+        &server,
+        Request::Call("read", &args, digest),
+        &|| false,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(large.images.len(), 2);
+    assert!(!large.omitted);
+    assert_eq!(large.value["content"][0]["text"], "first");
+    assert!(large.value.to_string().len() < 256);
     let error = run_test(&tmp, &server, request).unwrap_err();
     assert!(error.contains("withheld"));
     assert!(!error.contains("private-fixture"));

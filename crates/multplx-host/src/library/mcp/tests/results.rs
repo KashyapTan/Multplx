@@ -7,7 +7,7 @@ fn image(extra: &[u8]) -> Value {
     json!({"type":"image","mimeType":"image/png","data":base64(&bytes)})
 }
 
-fn large_result() -> Value {
+pub(super) fn large_result() -> Value {
     json!({"content":[
         {"type":"text","text":"first","_meta":{"hidden":true}},
         image(&vec![7;1024*1024]),
@@ -46,6 +46,25 @@ fn stdio_large_result_preserves_order_and_completion_without_repeating_the_call(
         "content":[{"type":"text","text":"first"},{"type":"text","text":"last"}],
         "structuredContent":{"ok":true}})
     );
+    // A source removed during I/O cannot publish a private original.
+    fs::remove_file(&marker).unwrap();
+    let changed = invoke(
+        tmp.path(),
+        ("id", "rev", None),
+        &server,
+        Request::Call("echo", &json!({"word":"once"}), digest),
+        &|| false,
+        &|| {
+            if marker.exists() {
+                Err(CHANGED.into())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(changed.contains(CHANGED) && changed.contains("may have run"));
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "called\n");
     // A subsequent independent cancellation cannot return the original or
     // authorize a retry, even when the peer already recorded the effect.
     fs::remove_file(&marker).unwrap();

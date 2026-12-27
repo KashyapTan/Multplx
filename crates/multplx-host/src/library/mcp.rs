@@ -6,8 +6,6 @@ mod http;
 mod options;
 mod output;
 pub(crate) use output::Output;
-#[cfg(test)]
-use output::tool_result;
 mod pin;
 pub(crate) use options::Options;
 mod schema;

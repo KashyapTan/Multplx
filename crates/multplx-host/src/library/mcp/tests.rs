@@ -10,6 +10,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 
+fn tool_result(result: Output, secrets: &[&String]) -> Result<Output, String> {
+    output::tool_result(
+        result,
+        secrets,
+        &Budget {
+            until: Instant::now() + Duration::from_secs(30),
+            cancelled: &|| false,
+        },
+    )
+}
+
 const PEER: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
