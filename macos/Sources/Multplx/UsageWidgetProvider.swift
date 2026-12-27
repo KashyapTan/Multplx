@@ -81,17 +81,16 @@ struct UsageQuotaGauge: View {
     private var bodySize: CGFloat { tight ? 10 : large ? 15 : roomy ? 13 : width >= 205 ? 12 : 11 }
     private var quota: UsageWidgetQuota? { UsageWidgetQuota(row.quota) }
 
+    // Choose once from shared rail dimensions. Individual prices and token
+    // counts must never hide only some provider names on the same card.
+    private var inline: Bool { short && width >= 158 }
+    var showsProviderName: Bool { !inline || width >= 220 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: gap) {
             Button { open.toggle() } label: {
                 VStack(alignment: .leading, spacing: gap) {
-                    if short {
-                        ViewThatFits(in: .horizontal) {
-                            inline(named: true)
-                            inline(named: false)
-                            standard
-                        }
-                    } else { standard }
+                    if inline { compactLine } else { standard }
                     if let quota {
                         UsageQuotaGauge(percent: quota.consumed, roomy: roomy, tight: tight)
                     }
@@ -116,14 +115,14 @@ struct UsageQuotaGauge: View {
 
     /// Short rails can keep a quota on its own line by sharing the other
     /// line between the provider and its amounts. Keep the name when it fits.
-    private func inline(named: Bool) -> some View {
+    private var compactLine: some View {
         HStack(spacing: 3) {
             ProviderMark(provider: row.id, size: 13)
-            if named {
+            if showsProviderName {
                 Text(verbatim: row.id.displayName)
                     .font(.astra(size: 10, weight: .semibold)).fixedSize()
             }
-            metrics.fixedSize()
+            metrics
             Spacer(minLength: 0)
             AstraIcon(open ? "chevron-up" : "chevron-down", size: 10)
                 .foregroundStyle(AstraStyle.muted)

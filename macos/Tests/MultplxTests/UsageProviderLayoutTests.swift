@@ -120,6 +120,9 @@ import Testing
                                            dense: layout.dense, tight: layout.tight, short: layout.short,
                                            loading: false, connections: connections,
                                            open: .constant(false))
+            // The 222 × 186 fixture must make one group-wide choice even
+            // when the three providers have different text widths.
+            #expect(view.showsProviderName == !(short && frame.width == 222))
             let renderer = ImageRenderer(content: view)
             renderer.proposedSize = ProposedViewSize(width: size.width, height: nil)
             let image = try #require(renderer.cgImage)
