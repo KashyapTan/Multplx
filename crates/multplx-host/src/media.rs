@@ -80,8 +80,8 @@ impl ImagePayload {
             actual,
             "image/png" | "image/jpeg" | "image/gif" | "image/webp"
         ) || mime.is_some_and(|claim| {
-            !actual.eq_ignore_ascii_case(claim)
-                && !(actual == "image/jpeg" && claim.eq_ignore_ascii_case("image/jpg"))
+            !(actual.eq_ignore_ascii_case(claim)
+                || (actual == "image/jpeg" && claim.eq_ignore_ascii_case("image/jpg")))
         }) {
             return None;
         }
@@ -99,12 +99,7 @@ impl ImagePayload {
 
     /// Reject an authenticated integration's credential echo before storage.
     pub(crate) fn contains(&self, needle: &[u8]) -> bool {
-        !needle.is_empty()
-            && self
-                .bytes
-                .0
-                .windows(needle.len())
-                .any(|slice| slice == needle)
+        !needle.is_empty() && memchr::memmem::find(&self.bytes.0, needle).is_some()
     }
 
     pub fn len(&self) -> usize {

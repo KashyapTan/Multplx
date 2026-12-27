@@ -252,6 +252,7 @@ impl State {
             .messages
             .iter()
             .flat_map(|m| &m.images)
+            .chain(&agent.saved_images)
             .find(|i| i.id == id)
             .cloned()
             .ok_or_else(|| UNAVAILABLE.into())

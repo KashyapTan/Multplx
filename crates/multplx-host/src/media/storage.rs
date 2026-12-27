@@ -310,3 +310,31 @@ impl Reader {
         })
     }
 }
+
+#[test]
+fn original_quota_is_checked_before_opening_or_writing_storage() {
+    let temp = tempfile::tempdir().unwrap();
+    let payload = ImagePayload::from_bytes(b"GIF89a-private".to_vec(), None).unwrap();
+    let new_image = || BTreeMap::from([(hash(&payload.bytes.0), payload.clone())]);
+    let mut index = Index::default();
+    index.0.insert(
+        "a".repeat(64),
+        Blob {
+            size: MAX_BYTES,
+            chunks: vec![],
+        },
+    );
+    assert_eq!(index.store(temp.path(), new_image()).unwrap_err(), FULL);
+    index.0.clear();
+    for i in 0..MAX_ORIGINALS {
+        index.0.insert(
+            format!("{i:064x}"),
+            Blob {
+                size: 1,
+                chunks: vec![],
+            },
+        );
+    }
+    assert_eq!(index.store(temp.path(), new_image()).unwrap_err(), FULL);
+    assert!(!temp.path().join("artifacts").exists());
+}

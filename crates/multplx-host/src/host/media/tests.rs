@@ -429,3 +429,68 @@ fn failed_batch_is_atomic_and_expiry_preserves_outputs_and_saved_captures() {
     assert!(state.image_for_app(&target, &captures[1].id).unwrap().saved);
     assert!(state.image_for_app(&target, &captures[2].id).is_err());
 }
+
+#[test]
+fn pending_read_is_fenced_when_the_selected_session_changes() {
+    let temp = TempDir::new().unwrap();
+    let mut host = open(&temp);
+    let (mut state, target) = live(&host);
+    let image = capture(&host, &mut state, &target, vec![payload(42)]).remove(0);
+    host.store.commit(state).unwrap();
+    let req = request(
+        "pending-read",
+        Command::ReadChatImage {
+            target: target.clone(),
+            image_id: image.id.clone(),
+            offset: 0,
+        },
+    );
+    let mut malicious = serde_json::to_value(&req).unwrap();
+    malicious["path"] = serde_json::json!("/arbitrary/source");
+    assert!(Request::decode(&serde_json::to_vec(&malicious).unwrap()).is_err());
+    assert!(matches!(host.handle(&req),Ok(Reply::Receipt {status,..}) if status=="pending"));
+    let Update::Inspection(id, mcp, result) =
+        host.inbox.recv_timeout(Duration::from_secs(10)).unwrap()
+    else {
+        panic!("missing image read");
+    };
+    assert!(matches!(result, Ok(Reply::ChatImage { .. })));
+    let navigate = request(
+        "switch",
+        Command::CreateWorkspaceSession {
+            target: target.clone(),
+            expected_workspace_session_id: MAIN.into(),
+        },
+    );
+    host.handle(&navigate).map_err(|e| e.1).unwrap();
+    let other = &host.snapshot().agents[0].target;
+    assert_ne!(other.conversation_id, target.conversation_id);
+    assert!(host.store.state().image_for_app(other, &image.id).is_err());
+    host.finish_inspection(id, mcp, result)
+        .map_err(|e| e.1)
+        .unwrap();
+    assert!(matches!(&host.results[..], [Reply::Error{code,..}] if code=="stale_target"));
+}
+
+#[test]
+fn saved_images_remain_discoverable_after_snapshot_clipping() {
+    let temp = TempDir::new().unwrap();
+    let mut host = open(&temp);
+    let (mut state, target) = live(&host);
+    let image = capture(&host, &mut state, &target, vec![payload(9)]).remove(0);
+    state.save_image(&host.home, &target, &image.id).unwrap();
+    let chat = state.chat(&target).unwrap();
+    chat.agent.messages[0].text = "x".repeat(MAX_FRAME_BYTES);
+    host.store.commit(state).unwrap();
+    let agent = &host.snapshot().agents[0];
+    assert!(agent.history_truncated);
+    assert!(agent.messages.is_empty());
+    assert_eq!(agent.saved_images[0].id, image.id);
+    let mut state = host.store.state().clone();
+    state.chat(&target).unwrap().agent.messages.clear();
+    state.expire_images(now());
+    host.store.commit(state).unwrap();
+    assert!(
+        matches!(read(&mut host,&target,&image,0),Reply::ChatImage{ image_id,.. } if image_id==image.id)
+    );
+}
