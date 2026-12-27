@@ -817,7 +817,7 @@ impl Driver {
         }
         let Some(line) = self
             .guard
-            .recv_bounded(timeout, self.adapter.frame_limit())
+            .recv_frame(timeout, self.adapter.frame_limit())
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::FileTooLarge {
                     Error::Oversize
