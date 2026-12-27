@@ -100,7 +100,7 @@ extension NativeHostStore {
 
     private var scope: Scope?
     private var loaded = [SessionPullRequest]()
-    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private(set) var reading: Task<Void, Never>?
     @ObservationIgnored private var target: NativeTarget?
 
     func rows(in snapshot: NativeHostSnapshot) -> [SessionPullRequest] {
