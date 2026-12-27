@@ -239,7 +239,7 @@ impl Host {
         action: LibraryAction,
     ) -> Result<(), Fault> {
         let access = self.access(target)?;
-        let id = tools::request_id(target, call);
+        let id = state.chats[&target.conversation_id].tool_receipt(call);
         let key = format!("tool:{id}");
         if self.bridge.running.len() + self.bridge.reviews.len() >= 32
             || self.has_library_io(Some(target))
@@ -367,7 +367,7 @@ impl Host {
         let home = self.home.clone();
         let projects = state.projects.clone();
         let updates = self.updates.clone();
-        let id = tools::request_id(target, call);
+        let id = state.chats[&target.conversation_id].tool_receipt(call);
         let item = access.original(&action)?.map(str::to_owned);
         let integration = access.integration(&action);
         let (listing, grant) = match &action {

@@ -49,7 +49,7 @@ impl Chat {
     // Match the entire outstanding transcript, not the clipped presentation.
     // An older pending input or an unfinished tool row must not be swept into
     // the history of the interrupted turn.
-    fn isolated_input(&self, ticket: &queue::ActiveTurn) -> bool {
+    pub(super) fn isolated_input(&self, ticket: &queue::ActiveTurn) -> bool {
         let mut input = false;
         let prefix = format!("{}:", self.agent.target.execution_id);
         for row in &self.agent.messages {

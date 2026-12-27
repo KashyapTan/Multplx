@@ -26,7 +26,7 @@ impl Pending {
 }
 
 impl State {
-    pub(super) fn model_options(&self) -> Vec<ModelOption> {
+    pub(in crate::host) fn model_options(&self) -> Vec<ModelOption> {
         let mut options = Vec::new();
         for provider in ["codex", "claude", "cursor"] {
             let Some(account) = self.verified_account(provider) else {

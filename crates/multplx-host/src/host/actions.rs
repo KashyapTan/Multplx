@@ -367,6 +367,11 @@ impl State {
                 follow_up_message_id: None,
                 prompt_suggestion: None,
                 can_compact: false,
+                can_handoff: false,
+                handoff_pending: false,
+                handoff_unavailable: None,
+                handoff_account_changed: false,
+                handoff_id: None,
                 compact_unavailable: None,
                 compaction: None,
                 can_steer: false,
@@ -393,6 +398,8 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    pending_handoff: None,
+                    handoff: None,
                     usage_cache: None,
                     session_defaults: None,
                     follow_up: None,
@@ -764,7 +771,7 @@ impl Host {
         if name == "mx_application" {
             self.authorize_application(actor, &args)?;
         }
-        let id = tools::request_id(actor, call);
+        let id = self.store.state().chats[&actor.conversation_id].tool_receipt(call);
         let key = format!("tool:{id}");
         // A provider call ID is unique in its session. Never let an unrelated
         // mutation claim the receipt while its inspection is still running.
@@ -809,6 +816,7 @@ impl Host {
                     .resolve_review_repair(actor, &snapshot, binding, text)
             },
         )?;
+        invocation.id = id;
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
             return Err(Fault(
                 "busy",

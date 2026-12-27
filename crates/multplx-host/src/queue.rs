@@ -162,6 +162,22 @@ pub(crate) enum Isolation {
 }
 
 impl ActiveTurn {
+    pub(crate) fn confirmed_stop(&self) -> bool {
+        self.stopping
+            && self.interrupt_issued
+            && !self.permission_denied
+            && self.uncontested_terminal(Outcome::Interrupted)
+    }
+
+    pub(crate) fn quota_interruption(&self) -> bool {
+        self.uncertain.is_some()
+            && !self.owner_lost
+            && !self.permission_denied
+            && !self.conflict
+            && self.blocked.is_none()
+            && self.terminal.is_none()
+    }
+
     pub(crate) fn interrupted_without_outcome(&self) -> bool {
         self.stopping
             && self.interrupt_issued
@@ -410,6 +426,64 @@ impl QueueState {
             false,
             "Compaction unconfirmed. Check this conversation before resuming.",
         );
+    }
+
+    /// Only the host can prove a typed quota rejection and process absence.
+    /// Do not turn the submitted input back into a pending queue entry.
+    pub(crate) fn close_quota_turn(&mut self) -> Result<(), String> {
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(ActiveTurn::quota_interruption)
+        {
+            return Err("The quota failure no longer matches this turn.".into());
+        }
+        self.active = None;
+        Ok(())
+    }
+
+    /// Move exactly the consented, host-routed continuation to the front.
+    /// It subsumes an unsent initial brief (also supplied at launch) or an
+    /// earlier unsent continuation. Keep every other entry and edit token.
+    pub(crate) fn prioritize_handoff(
+        &mut self,
+        input: &str,
+        previous: Option<&str>,
+        routed: &BTreeSet<String>,
+        was_paused: bool,
+    ) -> Result<bool, String> {
+        let Some(last) = self.pending.back() else {
+            return Err("Missing handoff message.".into());
+        };
+        if self.active.is_some()
+            || last.message.id != input
+            || !last.unsent_route(routed, &self.requests)
+        {
+            return Err("The queue changed before handoff.".into());
+        }
+        let next = self.pending.pop_back().expect("checked continuation");
+        let brief = format!("brief-{}", self.conversation_id);
+        self.pending.retain(|item| {
+            !(item.unsent_route(routed, &self.requests)
+                && (item.message.id == brief || Some(item.message.id.as_str()) == previous))
+        });
+        let hold_saved = (was_paused && !self.pending.is_empty())
+            || self
+                .pending
+                .iter()
+                .any(|item| !item.unsent_route(routed, &self.requests));
+        self.pending.push_front(next);
+        self.pause = None;
+        Ok(hold_saved)
+    }
+
+    pub(crate) fn hold_after_handoff(&mut self) {
+        if self.has_pending() && !self.paused() {
+            self.pause(
+                false,
+                "Review saved messages before resuming with the new model.",
+            );
+        }
     }
 
     fn pause(&mut self, failed: bool, reason: impl Into<String>) {
@@ -897,11 +971,7 @@ impl QueueState {
                 }
                 let stopping = a.stopping;
                 let denied = a.denied();
-                let confirmed = stopping
-                    && a.interrupt_issued
-                    && !a.permission_denied
-                    && outcome == Outcome::Interrupted
-                    && a.uncontested_terminal(Outcome::Interrupted);
+                let confirmed = outcome == Outcome::Interrupted && a.confirmed_stop();
                 self.active = None;
                 if outcome == Outcome::Failed {
                     self.pause(true, "Turn failed. Check the result before resuming");

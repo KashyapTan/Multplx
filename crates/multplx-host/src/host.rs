@@ -29,6 +29,7 @@ mod compact;
 mod delivery;
 mod diagnostics;
 mod events;
+mod handoff;
 mod inspection;
 mod lifecycle;
 mod model_routes;
@@ -130,6 +131,10 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_handoff: Option<handoff::Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Transfer>,
     // Valid only alongside the same Codex thread's cumulative token count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage_cache: Option<(u64, u64)>,
@@ -268,6 +273,11 @@ impl State {
             follow_up_message_id: None,
             prompt_suggestion: None,
             can_compact: false,
+            can_handoff: false,
+            handoff_pending: false,
+            handoff_unavailable: None,
+            handoff_account_changed: false,
+            handoff_id: None,
             compact_unavailable: None,
             compaction: None,
             can_steer: false,
@@ -289,6 +299,8 @@ impl State {
         };
         Chat {
             agent,
+            pending_handoff: None,
+            handoff: None,
             usage_cache: None,
             session_defaults: None,
             follow_up: None,
@@ -592,6 +604,9 @@ impl Host {
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
                 chat.agent.target.epoch = lease.epoch;
                 chat.queue.recover();
+                chat.stop_handoff(
+                    "The host restarted. Check the previous turn before trying again.",
+                );
                 chat.close_steers();
                 state.tree.update_target(&chat.agent.target)?;
                 state.timing.recover(&previous, &chat.agent.target);
@@ -683,6 +698,9 @@ impl Host {
                 }
                 chat.project_submission(&mut agent);
                 chat.project_assignment_actions(state, &mut agent);
+                if include_history && !agent.target.is_main() {
+                    self.project_handoff(state, chat, &mut agent);
+                }
                 agent.needs_session_recovery =
                     self.needs_session_recovery(state, chat, &agent, &providers);
                 if chat.awaiting_model.is_none()
@@ -961,6 +979,7 @@ impl Host {
                 | Command::Update { .. }
                 | Command::SetPreferences { .. }
                 | Command::SetModel { .. }
+                | Command::Handoff { .. }
                 | Command::Compact { .. }
                 | Command::Resume { .. }
                 | Command::ReplaceSession { .. }
@@ -993,6 +1012,7 @@ impl Host {
             req.command,
             Command::Send { .. }
                 | Command::Compact { .. }
+                | Command::Handoff { .. }
                 | Command::Resume { .. }
                 | Command::Batch { .. }
                 | Command::ChooseModels { cancel: false, .. }
@@ -1023,6 +1043,9 @@ impl Host {
         let mut quit = false;
         let cid = &target.conversation_id;
         match &req.command {
+            Command::Handoff { .. } => {
+                (message, control) = self.handoff(&mut next, req)?;
+            }
             Command::Compact { .. } => {
                 self.lifecycle_ready(&next, target)?;
                 next.reserve_compaction(target, &id)?;
@@ -1567,7 +1590,7 @@ impl Host {
                 Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
             } else { e.into() }
         })?;
-        if matches!(req.command, Command::Send { .. }) {
+        if matches!(req.command, Command::Send { .. } | Command::Handoff { .. }) {
             self.clear_suggestion(target);
         }
         if let Command::Disconnect { provider, .. } = &req.command {

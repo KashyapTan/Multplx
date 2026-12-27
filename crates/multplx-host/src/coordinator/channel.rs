@@ -262,6 +262,51 @@ impl Tree {
         Ok(true)
     }
 
+    /// One immutable task note, with an actual queue receipt at both
+    /// destinations. The caller must stage all returned messages atomically.
+    pub(crate) fn handoff_notices(
+        &mut self,
+        actor: &Target,
+        request: &str,
+        text: &str,
+    ) -> Result<Vec<(Target, Message)>> {
+        let parent = self
+            .parent(actor)?
+            .ok_or("Missing handoff parent.")?
+            .clone();
+        let root = self
+            .session_of(&actor.conversation_id)
+            .ok_or("Missing handoff session.")?;
+        let main = self.nodes[root].target.clone();
+        let id = key("handoff", &[actor.lease_id(), request]);
+        let notice = |t: &Target| message(key("handoff-notice", &[&id, t.lease_id()]), text.into());
+        let direct = notice(&parent);
+        if !self.relay(
+            actor,
+            &id,
+            "task-note",
+            text,
+            None,
+            Disposition::FollowUp(direct.id.clone()),
+        )? {
+            return Ok(vec![]);
+        }
+        let mut messages = vec![(parent.clone(), direct)];
+        if main != parent {
+            let top = notice(&main);
+            let event = key("fact", &[actor.lease_id(), "task-note", &id]);
+            let hop = self
+                .events
+                .get_mut(&event)
+                .and_then(|fact| fact.hops.last_mut())
+                .filter(|hop| hop.home == main.lease_id())
+                .ok_or("Missing main handoff receipt.")?;
+            hop.disposition = Disposition::FollowUp(top.id.clone());
+            messages.push((main, top));
+        }
+        Ok(messages)
+    }
+
     /// Select direct done notices for exact results delivered and answered
     /// in this turn. Never mutate Inbox history or consume an explicit wait.
     pub(crate) fn answered_notices(

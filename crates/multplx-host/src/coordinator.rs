@@ -348,6 +348,40 @@ impl Tree {
         Ok(())
     }
 
+    /// Moving an execution leaves assignment authority and every edge intact.
+    /// A pending human decision continues to gate admission on the same node.
+    pub(crate) fn check_handoff(&self, target: &Target, executing: bool) -> Result<&BatchItem> {
+        let node = self.open(target)?;
+        if node.admitted != executing {
+            return Err("The execution reservation changed. Refresh this assignment.".into());
+        }
+        if !node.dependencies.iter().all(|d| self.current_completion(d)) {
+            return Err("Wait for verified prerequisite results before handing off.".into());
+        }
+        self.item(target)?
+            .ok_or_else(|| "Only delegated assignments can be handed off.".into())
+    }
+
+    pub(crate) fn handoff_model(
+        &mut self,
+        target: &Target,
+        provider: &str,
+        model: &str,
+    ) -> Result<()> {
+        check_id(provider)?;
+        check_id(model)?;
+        self.check_handoff(target, false)?;
+        let assignment = self
+            .edit(target)
+            .assignment
+            .as_mut()
+            .ok_or("Missing assignment")?;
+        assignment.item.provider = provider.into();
+        assignment.item.model = model.into();
+        assignment.task.runtime.provider = provider.into();
+        Ok(())
+    }
+
     pub fn brief(&self, target: &Target) -> Result<String> {
         let node = self.node(target)?;
         let pending = node

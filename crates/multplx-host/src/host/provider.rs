@@ -43,6 +43,8 @@ pub(super) struct Dispatch {
     pub(super) sample_recorded: bool,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quota_failure: bool,
     pub(super) failure: Option<String>,
     // Only an uninterrupted main execution may retire its own pending
     // result notices. Restart keeps the full queue and drops this hint.
@@ -170,6 +172,9 @@ impl Chat {
             .ok_or_else(|| "Missing execution proof".into())
     }
     fn uncertain(&mut self, reason: String) {
+        self.stop_handoff(
+            "The previous turn is unverified. Check the conversation before trying again.",
+        );
         self.close_steers();
         if let Some(execution) = self.execution.as_mut() {
             execution.failure = Some(reason.clone());
@@ -375,6 +380,18 @@ impl State {
     fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
         let chat = self.chat(target)?;
         let state = chat.record()?.clone();
+        let continuation = chat.continued_handoff();
+        if chat.pending_handoff.is_some()
+            && !(state.terminal == Some(Outcome::Interrupted)
+                && chat
+                    .queue
+                    .active()
+                    .is_some_and(queue::ActiveTurn::confirmed_stop))
+        {
+            chat.stop_handoff(
+                "The turn did not confirm interruption. Check the result before continuing.",
+            );
+        }
         if (state.submitted && exit.is_none())
             || state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
             || exit.as_ref().is_some_and(|e| !e.output_closed)
@@ -493,6 +510,9 @@ impl State {
             self.settle_completion(target, report, state.terminal == Some(Outcome::Completed))?;
         }
         let chat = self.chat(target)?;
+        if continuation {
+            chat.hold_saved_handoff_input();
+        }
         chat.execution = None;
         chat.agent.target.turn_id = None;
         let idle = chat.agent.target.clone();
@@ -987,6 +1007,9 @@ impl Host {
                     state.finish(&target, None)?;
                     remove = true;
                 } else if chat.record()?.submitted {
+                    let dispatch = chat.record()?;
+                    dispatch.quota_failure = error == crate::providers::Error::Quota
+                        && (dispatch.failure.is_none() || dispatch.quota_failure);
                     chat.uncertain(error.to_string());
                 } else {
                     chat.record()?.failure = Some(error.to_string());
@@ -1052,7 +1075,11 @@ impl Host {
                         .or_else(|| (self.registry.digest(&run.provider).ok().as_ref() != Some(&account.digest))
                             .then(|| "The installed CLI changed. Verify the installation before resuming.".into()))
                         .or_else(|| state.thread_in_other_session(&target, &run.provider, &session)
-                            .then(|| "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()))
+                            .then(|| if chat.needs_fresh_thread() {
+                                "The CLI returned an existing thread. Check the provider before resuming the handoff.".into()
+                            } else {
+                                "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()
+                            }))
                         .or_else(|| target.session_id.as_ref().filter(|old| *old != &session)
                             .map(|_| "The CLI returned another session. Recover the original conversation before resuming.".into()))
                         .or_else(|| chat.agent.requested_model.as_ref().filter(|m| *m != &model)
@@ -1088,7 +1115,7 @@ impl Host {
                         dispatch.actual_model = Some(model);
                         control = Some(Control::Compact);
                     } else {
-                        let message = message.expect("verified turn reservation");
+                        let mut message = message.expect("verified turn reservation");
                         let attachments = attachments?.expect("verified turn attachments");
                         if run.provider == "cursor" {
                             state.upgrades.cursor_ready(
@@ -1113,6 +1140,9 @@ impl Host {
                         execution.new_session = target.session_id.is_none();
                         let row = chat.submission_row(&message, "sent", Some(now()));
                         chat.agent.messages.push(row);
+                        if let Some(context) = chat.take_handoff_context(&message.id) {
+                            message.text = context;
+                        }
                         control = Some(if attachments.is_empty() {
                             Control::Start {
                                 id: message.id,
@@ -1341,6 +1371,9 @@ impl Host {
                         chat.note_session_failure(&e);
                     }
                     let dispatch = chat.record()?;
+                    dispatch.quota_failure = e == crate::providers::Error::Quota
+                        && dispatch.servers.permits_chat()
+                        && (dispatch.failure.is_none() || dispatch.quota_failure);
                     if dispatch.compact {
                         dispatch.terminal = Some(Outcome::Failed);
                     }
@@ -1370,6 +1403,7 @@ impl Host {
         self.store.commit(state)?;
         if remove {
             self.runs.remove(id);
+            self.finish_handoff(&target)?;
             self.schedule = true;
         } else {
             self.runs.get_mut(id).unwrap().target = current.clone();

@@ -62,7 +62,10 @@ impl PendingRead {
         let mut state = host.store.state().clone();
         state.acknowledge_actor(target)?;
         state.check_space_for(&target.conversation_id)?;
-        let key = format!("tool:{}", crate::tools::request_id(target, &call));
+        let key = format!(
+            "tool:{}",
+            state.chats[&target.conversation_id].tool_receipt(&call)
+        );
         host.store.accept(
             &key,
             &("mx_application", args),

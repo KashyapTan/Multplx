@@ -328,6 +328,21 @@ pub enum Command {
         provider: String,
         model: String,
     },
+    /// The user's confirmation applies to this source execution and exactly
+    /// one verified destination. File permissions cannot be changed here.
+    Handoff {
+        target: Target,
+        revision: u64,
+        provider: String,
+        account: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     ReadDependencies {
         target: Target,
         project_id: Option<String>,
@@ -790,6 +805,7 @@ impl Command {
             | Self::Settings { target, .. }
             | Self::SetPreferences { target, .. }
             | Self::SetModel { target, .. }
+            | Self::Handoff { target, .. }
             | Self::ReadDependencies { target, .. }
             | Self::ReadDecisions { target, .. }
             | Self::ReadEvents { target, .. }
@@ -1164,6 +1180,17 @@ pub struct Agent {
     pub follow_up_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_compact: bool,
+    /// App-only projections. A fresh check at confirmation owns authority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_handoff: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_account_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1652,6 +1679,30 @@ impl Request {
             }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::Handoff {
+                target,
+                provider,
+                account,
+                model,
+                effort,
+                options,
+                note,
+                ..
+            } => {
+                if target.is_main() {
+                    return Err("Only a delegated assignment can be handed off.".into());
+                }
+                if let Some(text) = note {
+                    nonempty(text)?;
+                    if text.len() > 4096
+                        || text.contains('\0')
+                        || crate::library::skills::sensitive(text)
+                    {
+                        return Err("Use a brief direction without credentials.".into());
+                    }
+                }
+                validate_selection(provider, account, model, effort, options)?;
+            }
             Command::SetPreferences {
                 provider,
                 account,
@@ -1662,19 +1713,10 @@ impl Request {
                 options,
                 ..
             } => {
-                if options.len() > 128 {
-                    return Err("Too many model options".into());
-                }
-                for (key, value) in options {
-                    identifier(key)?;
-                    identifier(value)?;
-                }
                 if *pin_read_only && *permission != FileAccess::ReadOnly {
                     return Err("pin_read_only requires read_only permission".into());
                 }
-                for id in [provider, account, model].into_iter().chain(effort) {
-                    identifier(id)?;
-                }
+                validate_selection(provider, account, model, effort, options)?;
             }
             Command::SetCommitIdentity {
                 target,
@@ -2033,6 +2075,29 @@ fn absolute_path(value: &str) -> Result<(), String> {
 fn nonempty(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("empty text".into());
+    }
+    Ok(())
+}
+
+fn validate_selection(
+    provider: &str,
+    account: &str,
+    model: &str,
+    effort: &Option<String>,
+    options: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if options.len() > 128 {
+        return Err("Too many model options".into());
+    }
+    for (key, value) in options {
+        identifier(key)?;
+        identifier(value)?;
+    }
+    for id in [provider, account, model]
+        .into_iter()
+        .chain(effort.as_deref())
+    {
+        identifier(id)?;
     }
     Ok(())
 }
