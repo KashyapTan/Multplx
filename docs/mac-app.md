@@ -311,6 +311,23 @@ Ordinary `html` and `svg` blocks stay as code.
 If a diagram uses unsupported syntax, you can still read its source.
 For a saved report, [open its file link](#open-a-local-file).
 
+### View images in a reply
+
+Ask the agent to share a result, such as “Take a screenshot of the chart and show it here.”
+PNG, JPEG, WebP and GIF images the agent shares appear in its reply and stay with the saved conversation.
+If the images from one turn don’t all fit, scroll sideways or choose **Previous image** and **Next image**.
+To see an intermediate capture, expand the relevant tool in the agent’s activity.
+Unsaved intermediate captures can expire after seven days or sooner if storage fills up.
+
+Open an image and choose **Actual size** to see it at 100%.
+Zoom in and drag to pan, or choose **Fit to window**.
+Use **Copy image** to paste it elsewhere or **Download original** to save a new file.
+In a writable conversation, choose **Save as artifact** to keep it in the workspace.
+With Reduce Motion on, choose **Play animation** to start an animated GIF or WebP.
+If an animation is too large to play, the viewer shows its first frame.
+**Download original** keeps the full animation.
+Choose **Close image**, click outside the image or press Escape to return to Chat.
+
 ### Prompt suggestions
 
 In **Settings → Chat**, turn on **Prompt suggestions** under **Workspace** (off by default).
@@ -453,10 +470,12 @@ If delivery is uncertain, choose **Check delivery** before responding again.
 ### Open a local file
 
 Click a local file link in Chat to read it in a viewer that fills the window.
+With the keyboard, focus the file’s **Open** button and press Return or Space.
 You can also select a file under **Files** in an agent’s conversation or choose **Browse artifacts** on the task board.
 The viewer opens HTML reports, formatted Markdown, text and code, images and PDFs.
 
 Choose **View source** to inspect the markup or **Preview** to return to the rendered document.
+If you follow another file link, choose **Go back** to return to the previous document.
 HTML previews in files and [inline replies](#see-a-diagram-in-chat) disable scripts, downloads and external resources.
 If a file moved or is too large to preview, ask the agent for an updated link or a smaller copy.
 Choose **Close preview** or press Escape to return to your previous view.
@@ -901,13 +920,15 @@ Under **Full access**, an agent can call an authorized shared tool without an ex
 The host checks the service identity, tool list, schema and current assignment again before each shared call.
 A shared server’s default automatic mode follows the conversation grant.
 Explicit approval rules still apply, including rules that require checking whether a tool changes data.
-For a verified Codex registration, Multplx can approve an ordinary tool call under **Full access** when Codex identifies the exact operation and offers a reusable decision.
-Multplx checks each call separately without saving a wider grant.
-Check **Inbox → Approvals** for the reason, destination and requested operation.
+
+With **Full access**, Multplx checks each plugin call against the integration’s current registration and the conversation’s permissions.
+It can approve a covered operation without another prompt or a wider grant.
+If Multplx requests a decision, check the reason, destination and operation in **Inbox → Approvals**.
 If Codex offers **Allow for session** under **Full access**, it may reuse that decision for the same tool with different arguments during the current provider session.
 Choose **Allow once** to limit consent to the displayed request.
 A new provider process can ask again.
-Sign-in, provider and organization decisions and forms that require an answer remain separate.
+Your Mac, provider or organization can still require sign-in, consent or an answer to a form.
+If a Claude Code tool needs an interactive approval that Multplx can’t display, open Claude Code to review and retry that request.
 Choose **Decline** if you don't recognize the destination or the requested action.
 
 | Session permission | Library server access |
@@ -1142,15 +1163,20 @@ Review the report before sharing.
 Resolve any access, storage or version warning before choosing **Retry**.
 Check the conversation, Inbox or affected setting before repeating an unconfirmed action.
 
+If a tool result is too large to display, check the tool’s status before asking the agent for a smaller preview.
+A missing preview doesn’t tell you whether the action succeeded.
+
 For a paused queue, check the local messages and the cause in the affected conversation.
 Correct the login, network, permissions or spending issue and verify the original account.
 Choose **Resume queue** after reviewing pending work.
 Avoid sending the same message again.
 
-If a turn or stop is unconfirmed, choose **Check delivery** when offered.
-Inspect changes already made before retrying any action.
-**Recover conversation… → Verify and recover** checks that the prior run ended before closing its session.
-Recovery leaves drafts saved and the queue paused without replaying requests.
+If a provider stops before confirming a result, inspect any changes before repeating the request.
+Multplx can reopen the conversation automatically once it verifies the run ended and no pending work needs review.
+If Home shows **Last result unknown · Review conversation**, select it to inspect the previous turn.
+If the conversation stays paused, choose **Check delivery** when offered.
+Choose **Recover Conversation… → Verify and recover** to check the previous run and leave queued messages paused for review.
+Both paths preserve local history and drafts without repeating requests or approving actions.
 If the provider cannot reopen the original session, choose **New provider session…** where offered.
 Confirm **Use new provider session** to start fresh with the same provider and account.
 The graph and local history stay in place without replaying messages.
