@@ -29,17 +29,6 @@ fn summary(id: &str, image: &ChatImage) -> Value {
 }
 
 impl State {
-    pub(super) fn image_run(&self, actor: &Target) -> Result<&provider::Dispatch, String> {
-        let chat = self.image_turn(actor)?;
-        if chat.agent.archived || chat.queue.state() != "busy" {
-            return Err(INACTIVE.into());
-        }
-        chat.execution
-            .as_ref()
-            .filter(|run| !run.prelaunch && run.completion.is_none())
-            .ok_or_else(|| INACTIVE.into())
-    }
-
     fn available_images<'a>(&'a self, actor: &Target) -> Result<Vec<Available<'a>>, String> {
         let run = self.image_run(actor)?;
         let mut available = Vec::new();
