@@ -102,6 +102,19 @@ struct FilePreviewRoutingTests {
         #expect(!selection)
     }
 
+    @Test func savedImageArtifactsReopenInTheGalleryWithoutAFilePath() throws {
+        let image = ChatImageFixture.image(try ChatImageFixture.raster(), saved: true)
+        var agent = ChatImageFixture.agent(image, name: "worker")
+        agent.savedImages = [image]
+        let artifact = try #require(agent.savedImageArtifacts.first)
+        #expect(artifact.copyPath == nil)
+        let previews = FilePreviewNavigation()
+        previews.open(FilePreviewRequest(artifact: artifact))
+        #expect(previews.expanded != nil && previews.current == nil)
+        previews.close()
+        #expect(!previews.isPresented)
+    }
+
     @Test func expandedMediaCannotDismissAnotherPreview() throws {
         let previews = FilePreviewNavigation()
         var dismiss: (() -> Void)?

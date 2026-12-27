@@ -35,6 +35,10 @@ import SwiftUI
     }
 
     func open(_ request: FilePreviewRequest) {
+        if let image = request.artifact?.chatImage {
+            present { close in MediaViewer(items: [image], selectedID: image.id, close: close) }
+            return
+        }
         push(Page(request: request, relativeLink: nil))
     }
 
