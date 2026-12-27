@@ -2,7 +2,13 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+enum UsageWidgetFixture: Sendable {
+    case device, mixed, reference, missing
+    var importsCursor: Bool { self == .mixed || self == .reference }
+}
+
 private actor UsageWidgetPeer: NativeHostTransport {
+    let fixture: UsageWidgetFixture
     let count: Int
     private(set) var reads = [String]()
     private let started = AsyncStream.makeStream(of: Void.self)
@@ -21,7 +27,10 @@ private actor UsageWidgetPeer: NativeHostTransport {
     func release() { paused = false; resume.continuation.yield(()) }
     func changeAccount() { binding = "another" }
 
-    init(count: Int) { self.count = count }
+    init(count: Int, fixture: UsageWidgetFixture = .device) {
+        self.count = count
+        self.fixture = fixture
+    }
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let data = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
@@ -33,12 +42,27 @@ private actor UsageWidgetPeer: NativeHostTransport {
         let op = try #require(data["op"] as? String)
         if op == "hello" || op == "snapshot" {
             let providers = names.enumerated().map { index, name -> [String: Any] in
-                let stamp = (now - (stale.contains(name) ? 65 : 0)) * 1000
+                // A reviewed mock refresh must return a newer reading even
+                // if the initial snapshot and receipt share a clock second.
+                let age = stale.contains(name) ? 65 : limitReads.contains(name) ? 0 : 2
+                let stamp = (now - age) * 1000
                 var usage: [String: Any] = ["observed_at_ms": stamp, "allowed": true,
                     "primary": [38, 62, 14][index], "primary_minutes": [300, 10080, 43200][index],
                     "primary_reset_at": now + 7200]
-                if name == "codex" {
-                    usage["details"] = ["daily_tokens": [[now / 86400, 462_000]], "daily_tokens_observed_at_ms": stamp]
+                if fixture == .reference {
+                    usage["primary"] = [10, 50, 7][index]
+                } else if name == "codex" {
+                    if fixture == .device {
+                        usage["details"] = ["daily_tokens": [[now / 86400, 462_000]], "daily_tokens_observed_at_ms": stamp]
+                    } else {
+                        usage["primary"] = fixture.importsCursor ? 10 : 0
+                    }
+                } else if fixture != .device {
+                    usage = ["observed_at_ms": stamp, "allowed": true]
+                    if name == "claude" {
+                        if fixture.importsCursor { usage["details"] = ["remaining": "85.00", "currency": "USD"] }
+                        else { usage["details"] = ["remaining_percent": 68] }
+                    }
                 }
                 return ["id": name, "state": "connected", "account": "\(binding)-\(name)", "version": "1",
                         "models": ["verified"], "auth_source": "cli", "supports_cli_login": true,
@@ -65,51 +89,85 @@ private actor UsageWidgetPeer: NativeHostTransport {
         let kind = try #require(action["kind"] as? String)
         #expect(op == "settings")
         #expect((data["target"] as? NSDictionary)?.isEqual(to: target) == true)
-        #expect(action["days"] as? Int == 30)
-        #expect(["usage_summary", "device_usage"].contains(kind))
-        reads.append(kind)
+        let importing = action["cursor_csv"] as? String == "/fixture/cursor.csv"
+        let days = importing ? 90 : 30
+        #expect(action["days"] as? Int == days)
+        if kind == "usage" { #expect(fixture.importsCursor) }
+        else {
+            #expect(["usage_summary", "device_usage"].contains(kind))
+            reads.append(kind)
+        }
         if paused {
             started.continuation.yield(())
             for await _ in resume.stream { break }
         }
         let device = kind == "device_usage"
-        let providers = names.enumerated().map { index, name -> [String: Any] in
-            let input = [124_000, 342_000, 82_000][index]
-            let output = [18_300, 42_800, 5_640][index]
-            let amount = [1.72, 1.67, 0.42][index]
-            let rows = [0, 4, 17].map { age -> [String: Any] in
+        let providers = names.enumerated().compactMap { index, name -> [String: Any]? in
+            if importing && name != "cursor" { return nil }
+            let mixed = fixture.importsCursor
+            let input = (mixed ? [100_000, 10_000, 150_000] : [124_000, 342_000, 82_000])[index]
+            let output = (mixed ? [5_000, 500, 10_000] : [18_300, 42_800, 5_640])[index]
+            let amount = (mixed ? [1.46 / 3, 0.03, 0.48] : [1.72, 1.67, 0.42])[index]
+            let missing = fixture == .missing && name != "codex"
+            let ages = missing ? [] : (mixed && name == "claude" ? [0] : [0, 4, 17])
+            let rows = ages.map { age -> [String: Any] in
                 let date = Date(timeIntervalSince1970: Double(now - age * 86_400))
-                return ["date": date.formatted(Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()),
-                        "has_tokens": true, "input_tokens": input - 1000, "output_tokens": output,
-                        "cache_read_tokens": 1000, "cache_write_tokens": 0, "tools": 0,
-                        "total_tokens": input + output, "unpriced_tokens": 0, "estimated_usd": amount]
+                var row: [String: Any] = [
+                    "date": date.formatted(Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()),
+                    "has_tokens": true, "input_tokens": input - 1000, "output_tokens": output,
+                    "cache_read_tokens": 1000, "cache_write_tokens": 0, "tools": 0,
+                    "total_tokens": input + output, "unpriced_tokens": fixture == .missing ? input + output : 0
+                ]
+                if fixture != .missing { row["estimated_usd"] = amount }
+                return row
             }
-            return ["id": name, "source": "fixture", "scope": device ? "device" : "local", "status": "available",
-                    "has_tokens": true, "has_tools": false, "note": "", "limits": [], "daily": rows,
+            let status = missing ? "unavailable" : mixed && name == "claude" ? "partial" : "available"
+            let source = device && (!mixed || name == "codex") ? "device" : "local"
+            return ["id": name, "source": "fixture", "scope": source, "status": status,
+                    "has_tokens": !missing, "has_tools": false, "note": "", "limits": [], "daily": rows,
                     "pending_receipts": device && unmatched && name == "codex",
                     "workspace_daily": unmatched && name == "codex" ? [] : rows]
         }
-        let value: [String: Any] = ["generated_at": now, "days": 30, "providers": providers]
+        let value: [String: Any] = ["generated_at": now, "days": days, "providers": providers]
         return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id, "value": value])
     }
 }
 
+@MainActor private struct HostedUsageCard: View {
+    let workspace: Workspace
+    let snapshot: PortfolioSnapshot
+    let area: TaskTileArea
+    let size: CGSize
+    let expanded: Bool
+    @State private var item = WidgetItem(.usage)
+
+    var body: some View {
+        let placement = TaskTilePlacement(inset: 12, bottom: 12, width: size.width, height: item.collapsed ? 36 : size.height)
+        let slot = WidgetBoardPlan.Slot(item: item, placement: placement)
+        WidgetFrame(slot: slot, area: area, workspace: workspace, update: { changed, _ in item = changed },
+                    resizing: .constant(nil), expanded: expanded, toggleExpansion: {}) { available in
+            UsageWidget(context: WidgetContext(workspace: workspace, snapshot: snapshot, size: available,
+                                               collapsed: item.collapsed, stale: false, expanded: expanded))
+        }
+    }
+}
+
 @MainActor @Suite(.serialized) struct UsageWidgetViewTests {
-    static func window(count: Int, size: CGSize, dark: Bool) async throws -> HostedView<AnyView> {
-        let peer = UsageWidgetPeer(count: count)
+    static func window(count: Int, size: CGSize, dark: Bool, fixture: UsageWidgetFixture = .device,
+                       expanded: Bool = false) async throws -> HostedView<AnyView> {
+        let peer = UsageWidgetPeer(count: count, fixture: fixture)
         let host = NativeHostStore(home: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                    transport: peer)
         await host.refresh()
         let workspace = Workspace(demo: false, host: host)
+        if fixture.importsCursor {
+            let scope = try #require(UsageCache.Scope(host: host, home: host.home))
+            _ = try await workspace.usageCache.load(host: host, scope: scope, period: 30)
+            try await workspace.usageCache.importCursor(URL(filePath: "/fixture/cursor.csv"), host: host, scope: scope)
+        }
         let snapshot = try #require(workspace.store.snapshot)
         let area = TaskTileArea(overlay: CGSize(width: size.width + 24, height: size.height + 24))
-        let placement = TaskTilePlacement(inset: 12, bottom: 12, width: size.width, height: size.height)
-        let slot = WidgetBoardPlan.Slot(item: WidgetItem(.usage), placement: placement)
-        let frame = WidgetFrame(slot: slot, area: area, workspace: workspace, update: { _, _ in },
-                                resizing: .constant(nil), toggleExpansion: {}) { available in
-            UsageWidget(context: WidgetContext(workspace: workspace, snapshot: snapshot, size: available,
-                                               collapsed: false, stale: false))
-        }
+        let frame = HostedUsageCard(workspace: workspace, snapshot: snapshot, area: area, size: size, expanded: expanded)
         .frame(width: area.size.width, height: area.size.height)
         .background(AstraStyle.base)
         .environment(\.scenePhase, .active)
@@ -118,9 +176,10 @@ private actor UsageWidgetPeer: NativeHostTransport {
         let view = HostedView(AnyView(frame), width: area.size.width, height: area.size.height)
         view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         do {
-            try await view.wait(for: "device totals") {
+            let expected = fixture.importsCursor ? "10% used" : fixture == .missing ? "0% used" : "38% used"
+            try await view.wait(for: "device totals and provider limits") {
                 view.widgetElements(scanVisibleContent: true).contains {
-                    $0.id == "widget-usage-codex" && $0.value.contains("Device usage")
+                    $0.id == "widget-usage-codex" && $0.value.contains("Device usage") && $0.value.contains(expected)
                 }
             }
         } catch {
@@ -268,23 +327,90 @@ private actor UsageWidgetPeer: NativeHostTransport {
             let view = try await Self.window(count: 3, size: size, dark: false)
             defer { view.close() }
             let elements = view.widgetElements(scanVisibleContent: true)
+            #expect(!elements.contains { $0.label == "About usage" })
             var previous: CGRect?
             for period in UsageWidgetPeriod.allCases {
                 let button = try #require(elements.first { $0.id == "widget-usage-period-\(period.id)" })
                 let frame = try #require(button.frame)
-                // The full “30 days” title needs more room than “30D”.
-                let minimum: CGFloat = size.width == 410 ? 52 : 23
-                #expect(frame.width >= minimum, "Period button at \(size.width) pt")
+                #expect((36...48).contains(frame.width), "Short period button at \(size.width) pt")
                 #expect(button.label == period.label)
                 #expect(button.isEnabled)
                 if let previous { #expect(previous.maxX <= frame.minX + 1) }
                 previous = frame
             }
+            let right = try #require(previous?.maxX)
             for provider in ChatHarness.allCases {
                 let row = try #require(elements.first { $0.id == "widget-usage-" + provider.rawValue })
                 #expect(row.value.contains("output tokens"))
+                let frame = try #require(row.frame)
+                #expect(abs(right - frame.maxX) <= 5)
             }
         }
+    }
+
+    @Test func allGaugesAndMixedReadingsFitBetweenTheControlsAndBottomEdge() async throws {
+        for fixture in [UsageWidgetFixture.device, .mixed, .reference] {
+            for size in [CGSize(width: 192, height: 204), CGSize(width: 222, height: 186),
+                         CGSize(width: 272, height: 204)] {
+                let view = try await Self.window(count: 3, size: size, dark: true, fixture: fixture)
+                defer { view.close() }
+                let elements = view.widgetElements(scanVisibleContent: true)
+                let control = try #require(elements.first { $0.id == "widget-usage-period-30" }?.frame)
+                let placement = TaskTilePlacement(width: size.width, height: size.height)
+                let visible = WidgetFrameMetrics(placement, collapsed: false).available
+                var bottom = control.minY
+                for provider in ChatHarness.allCases {
+                    let row = try #require(elements.first { $0.id == "widget-usage-" + provider.rawValue })
+                    let frame = try #require(row.frame)
+                    #expect(frame.maxY <= bottom)
+                    #expect(!row.label.contains("*"))
+                    #expect(frame.height >= 24)
+                    #expect(row.value.contains("% used") == (fixture != .mixed || provider == .codex))
+                    bottom = frame.minY
+                }
+                #expect(control.maxY - bottom <= visible.height, "Provider content at \(size.width) pt")
+            }
+        }
+    }
+
+    @Test func sourceDetailsStayAccessibleAfterChangingPeriodsAndFolding() async throws {
+        let view = try await Self.window(count: 3, size: CGSize(width: 272, height: 204), dark: true, fixture: .mixed)
+        defer { view.close() }
+        func elements() -> [HostedWidgetElement] { view.widgetElements(scanVisibleContent: true) }
+        try #require(elements().first { $0.id == "widget-usage-period-30" }).press()
+        try await view.wait(for: "30 day source readings") {
+            elements().contains { $0.id == "widget-usage-codex" && $0.value.contains(300_000.formatted()) }
+        }
+        let readings = elements()
+        for (name, source) in [("codex", "Device usage"), ("claude", "Workspace"), ("cursor", "Imported")] {
+            let row = try #require(readings.first { $0.id == "widget-usage-" + name })
+            #expect(row.value.contains(source))
+            #expect(row.value.contains("UTC"))
+            #expect(!row.label.contains(source))
+            #expect(!row.label.contains("*"))
+            #expect(!row.value.contains("private-"))
+        }
+        try #require(readings.first { $0.label == "Collapse Usage" }).press()
+        try await view.wait(for: "folded readings") { elements().contains { $0.id == "widget-usage-folded" } }
+        let folded = try #require(elements().first { $0.id == "widget-usage-folded" })
+        #expect(folded.value.contains(300_000.formatted()))
+        #expect(folded.value.contains("Partial history"))
+        #expect(folded.value.contains("Imported"))
+    }
+
+    @Test func missingPricesAndLimitsRemainDistinctFromMeasuredZero() async throws {
+        let view = try await Self.window(count: 3, size: CGSize(width: 410, height: 420), dark: false,
+                                         fixture: .missing, expanded: true)
+        defer { view.close() }
+        let rows = view.widgetElements(scanVisibleContent: true)
+        let codex = try #require(rows.first { $0.id == "widget-usage-codex" })
+        #expect(codex.value.contains("0% used"))
+        #expect(codex.value.contains("tokens without prices"))
+        let claude = try #require(rows.first { $0.id == "widget-usage-claude" })
+        #expect(claude.value.contains("32% used, 68% remaining"))
+        let cursor = try #require(rows.first { $0.id == "widget-usage-cursor" })
+        #expect(cursor.value.contains("No token data"))
+        #expect(!cursor.value.contains("% used"))
     }
 
     @Test func showsAllProvidersWithoutAPromptAndSwitchesPeriods() async throws {

@@ -371,9 +371,11 @@ extension ChatUITests {
         context.click()
         XCTAssertTrue(popover.existsOrWait(timeout: 5))
         XCTAssertFalse(element("chat-composer-context-unavailable", app).exists)
-        for detail in [usage, "8 of 32 tokens used", "24 tokens available"] {
-            XCTAssertTrue(popover.staticTexts[detail].exists, detail)
-        }
+        let summary = popover.staticTexts["chat-composer-context-usage"]
+        XCTAssertTrue(summary.exists)
+        XCTAssertTrue(summary.label == "8 of 32 tokens used, 25%" || summary.value as? String == "8 of 32 tokens used, 25%")
+        XCTAssertFalse(popover.staticTexts[usage].exists)
+        XCTAssertFalse(popover.staticTexts["24 tokens available"].exists)
         reviewWindow(app, named: "P28 Reported context")
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(popover.waitForNonExistence(timeout: 5))

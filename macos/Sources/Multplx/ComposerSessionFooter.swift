@@ -18,8 +18,9 @@ extension ModelChoice {
 
 extension NativeContextWindow {
     var percentageSummary: String {
-        let used = Int((usedFraction * 100).rounded())
-        return "\(used)% used · \(100 - used)% available"
+        if roundedPercent == 0 && usedTokens > 0 { return "<1% used · >99% available" }
+        if roundedPercent == 100 && remainingTokens > 0 { return ">99% used · <1% available" }
+        return "\(percentageLabel) used · \(100 - roundedPercent)% available"
     }
 }
 
@@ -239,28 +240,24 @@ struct ContextWindowDetails: View {
                 .accessibilityIdentifier(editorID + "-compact")
                 .accessibilityValue(reason ?? message ?? "")
             }
+            if let message, agent.compaction?.status != "running" {
+                Text(verbatim: message).font(.astra(.callout))
+                    .frame(maxWidth: 218, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(editorID + "-compact-status")
+            }
             if let usage {
-                ProgressView(value: usage.usedFraction)
-                    .progressViewStyle(.linear).tint(AstraStyle.text)
-                    .accessibilityHidden(true)
-                Text(verbatim: usage.percentageSummary).monospacedDigit()
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(usage.usedTokens.formatted()) of \(usage.capacityTokens.formatted()) tokens used")
-                    Text("\(usage.remainingTokens.formatted()) tokens available")
-                }
-                .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
+                UsageQuotaGauge(fraction: usage.usedFraction, label: usage.tokenSummary(), roomy: true, labelPadding: 12)
+                    .lineLimit(1)
+                    .accessibilityLabel(Text(verbatim: usage.spokenUsage))
+                    .accessibilityIdentifier(editorID + "-context-usage")
             } else {
                 Text("Unavailable").foregroundStyle(AstraStyle.muted)
                     .accessibilityIdentifier(editorID + "-context-unavailable")
             }
-            if let message {
-                Text(verbatim: message).font(.astra(.callout))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(editorID + "-compact-status")
-            }
         }
         .font(.astra(.body))
-        .frame(width: 218, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 218, alignment: .leading).fixedSize(horizontal: true, vertical: true)
         .padding(16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(editorID + "-context-details")

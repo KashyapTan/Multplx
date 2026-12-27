@@ -3,7 +3,6 @@ import Foundation
 enum UsageWidgetPeriod: Int, CaseIterable, Identifiable {
     case today = 1, week = 7, month = 30
     var id: Int { rawValue }
-    var title: String { self == .today ? "Today" : "\(rawValue) days" }
     var label: String { self == .today ? "Today UTC" : "Last \(rawValue) days including today UTC" }
     var short: String { "\(rawValue)D" }
 }
@@ -76,15 +75,14 @@ struct UsageWidgetActivity {
     var input: Int? { amounts.tokens.map { _ in amounts.input + amounts.cacheRead + amounts.cacheWrite } }
     var output: Int? { amounts.tokens.map { _ in amounts.output } }
 
-    var price: String? {
-        let qualifier = incompletePrice ? "Partial " : ""
-        if let estimate = amounts.estimate {
-            return qualifier + "≈" + UsageAmounts.usd(estimate)
-        }
-        if let reported = amounts.reported {
-            return qualifier + UsageAmounts.usd(reported)
-        }
+    var displayPrice: String? {
+        if let estimate = amounts.estimate { return "≈" + UsageAmounts.usd(estimate) }
+        if let reported = amounts.reported { return UsageAmounts.usd(reported) }
         return nil
+    }
+
+    var price: String? {
+        displayPrice.map { (incompletePrice ? "Partial " : "") + $0 }
     }
 
     var priceDetails: [String] {
@@ -260,24 +258,50 @@ struct UsageWidgetReading: Identifiable {
         return "Account · \(account.tokens.formatted()) tokens" + coverage
     }
 
+    var foldedPrice: String { activity?.displayPrice ?? "—" }
+
     var summary: String {
         var lines = [period.label]
-        if let activity, let input = activity.input, let output = activity.output {
-            lines += [scope, "\(input.formatted()) input tokens", "\(output.formatted()) output tokens"]
+        if let activity {
+            if let importedAt {
+                lines.append("Imported \(importedAt.formatted(date: .abbreviated, time: .shortened))")
+            } else if activity.device {
+                lines.append("Device usage · recorded chats and CLI activity on this Mac, possibly across accounts")
+            } else {
+                lines.append("Workspace · recorded chats across sessions")
+            }
+            if let input = activity.input, let output = activity.output {
+                lines += ["\(input.formatted()) input tokens", "\(output.formatted()) output tokens"]
+                let cache = activity.amounts.cacheRead + activity.amounts.cacheWrite
+                if cache > 0 { lines.append("\(cache.formatted()) cached input tokens included") }
+            } else {
+                lines.append(activity.readIncomplete ? "History unavailable" : "No token data")
+            }
             if activity.partial { lines.append("Partial history") }
             if activity.incompletePrice { lines.append("Incomplete pricing") }
             lines += activity.priceDetails
+            if activity.amounts.estimate != nil { lines.append("Standard API prices, excluding plan fees and discounts") }
         }
-        if let activity, activity.input == nil {
-            lines.append(activity.readIncomplete ? "History unavailable" : "No token data")
-        }
-        if let importedAt {
-            lines.append("Imported \(importedAt.formatted(date: .abbreviated, time: .shortened))")
-        } else if id == .cursor, activity?.amounts.tokens == nil {
+        if importedAt == nil, id == .cursor, activity?.amounts.tokens == nil {
             lines.append("Import a Cursor dashboard CSV in Settings → Usage.")
         }
         if let accountLabel { lines.append(accountLabel) }
-        if let limit { lines.append("Account limit · " + limit) }
+        if case .observed = quota.status {
+            if let remaining = quota.details?.percent {
+                lines.append("Account limit · \(100 - remaining)% used, \(remaining)% remaining")
+            } else if let limit, quota.windows.isEmpty || quota.status == .observed(false) {
+                lines.append("Account limit · " + limit)
+            }
+            for window in quota.windows {
+                lines.append(window.summary ?? window.name)
+                if let reset = window.reset { lines.append("Resets \(reset.formatted(date: .abbreviated, time: .shortened))") }
+            }
+            if let observed = quota.observedAt {
+                lines.append("Checked \(observed.formatted(date: .abbreviated, time: .shortened))")
+            }
+        } else {
+            lines.append(quota.title)
+        }
         return lines.joined(separator: ", ")
     }
 }

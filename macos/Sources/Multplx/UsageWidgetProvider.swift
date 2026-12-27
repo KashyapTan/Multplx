@@ -1,38 +1,100 @@
 import SwiftUI
 
+/// All bars measure consumption, even for a provider that reports remaining
+/// percentage. Never infer a percentage from a balance or a restriction.
+struct UsageWidgetQuota {
+    let consumed: UInt64
+    let windowID: String?
+
+    init?(_ quota: UsageQuota) {
+        guard case .observed = quota.status else { return nil }
+        if let remaining = quota.details?.percent {
+            consumed = 100 - remaining
+            windowID = nil
+        } else if let window = quota.windows.first(where: { $0.used != nil }), let used = window.used {
+            consumed = used
+            windowID = window.id
+        } else { return nil }
+    }
+}
+
+struct UsageQuotaGauge: View {
+    private let fraction: Double
+    private let label: String
+    private let labelPadding: CGFloat
+    private let height: CGFloat
+    private let fontSize: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(percent: UInt64, roomy: Bool, tight: Bool = false) {
+        fraction = min(1, Double(percent) / 100)
+        label = "\(percent)%"
+        labelPadding = 0
+        height = tight ? 11 : roomy ? 15 : 12
+        fontSize = tight ? 9 : roomy ? 11 : 10
+    }
+
+    init(fraction: Double, label: String, roomy: Bool, tight: Bool = false, labelPadding: CGFloat = 0) {
+        self.fraction = min(1, max(0, fraction))
+        self.label = label
+        self.labelPadding = labelPadding
+        height = tight ? 13 : roomy ? 18 : 15
+        fontSize = tight ? 9.5 : roomy ? 11 : 10
+    }
+
+    var body: some View {
+        Text(verbatim: label)
+            .font(.astra(size: fontSize, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(AstraStyle.text)
+            .padding(.horizontal, labelPadding)
+            .frame(minWidth: 44, maxWidth: .infinity)
+            .frame(height: height)
+            .background {
+                GeometryReader { area in
+                    // Keep the label legible on both halves of the track.
+                    AstraStyle.text.opacity(scheme == .dark ? 0.36 : 0.48)
+                        .frame(width: area.size.width * fraction)
+                }
+            }
+            .background(AstraStyle.text.opacity(0.04))
+            .background(AstraStyle.base)
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(AstraStyle.text.opacity(contrast == .increased ? 0.65 : 0.18)))
+    }
+}
+
 @MainActor struct UsageWidgetProvider: View {
     let row: UsageWidgetReading
     let width: CGFloat
     let expanded: Bool
     let dense: Bool
-    let showScope: Bool
+    let tight: Bool
+    let short: Bool
     let loading: Bool
     @ObservedObject var connections: ProviderConnections
     @Binding var open: Bool
 
-    private var roomy: Bool { width >= 330 }
+    private var roomy: Bool { width >= 330 && !tight }
     private var large: Bool { expanded && width >= 420 }
-    private var gap: CGFloat { dense ? 1 : roomy ? 7 : 2 }
-    private var bodyFont: Font { .astra(size: large ? 14 : roomy ? 13 : 11) }
+    private var gap: CGFloat { tight ? 0 : dense ? 1 : roomy ? 7 : 3 }
+    private var bodySize: CGFloat { tight ? 10 : large ? 15 : roomy ? 13 : width >= 205 ? 12 : 11 }
+    private var quota: UsageWidgetQuota? { UsageWidgetQuota(row.quota) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: gap) {
             Button { open.toggle() } label: {
                 VStack(alignment: .leading, spacing: gap) {
-                    if let activity = row.activity, let input = activity.input, let output = activity.output {
-                        if dense { compactHeader(activity) } else { header }
-                        metrics(input: input, output: output, price: activity.price)
-                    } else {
-                        header
-                        if row.accountLabel == nil {
-                            Text(loading ? "Reading usage…" : "No token data")
-                                .foregroundStyle(AstraStyle.muted)
+                    if short {
+                        ViewThatFits(in: .horizontal) {
+                            inline(named: true)
+                            inline(named: false)
+                            standard
                         }
+                    } else { standard }
+                    if let quota {
+                        UsageQuotaGauge(percent: quota.consumed, roomy: roomy, tight: tight)
                     }
-                    if !dense || row.activity?.input == nil, let account = row.accountLabel {
-                        Text(verbatim: account).monospacedDigit().foregroundStyle(AstraStyle.muted)
-                    }
-                    if !dense || row.activity?.input == nil, let limit = row.limit { limitLine(limit) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -42,191 +104,145 @@ import SwiftUI
             .accessibilityValue(row.summary)
             .accessibilityHint(open ? "Hide details" : "Show details and refresh limits")
             .accessibilityIdentifier("widget-usage-\(row.id.rawValue)")
-            .help(row.summary)
+            .help(row.id.displayName + " · " + row.summary)
             if open { detail }
         }
-        .font(bodyFont)
+        .font(.astra(size: bodySize))
+    }
+
+    private var standard: some View {
+        VStack(alignment: .leading, spacing: gap) { header; metrics }
+    }
+
+    /// Short rails can keep a quota on its own line by sharing the other
+    /// line between the provider and its amounts. Keep the name when it fits.
+    private func inline(named: Bool) -> some View {
+        HStack(spacing: 3) {
+            ProviderMark(provider: row.id, size: 13)
+            if named {
+                Text(verbatim: row.id.displayName)
+                    .font(.astra(size: 10, weight: .semibold)).fixedSize()
+            }
+            metrics.fixedSize()
+            Spacer(minLength: 0)
+            AstraIcon(open ? "chevron-up" : "chevron-down", size: 10)
+                .foregroundStyle(AstraStyle.muted)
+        }
+        .padding(.vertical, 2)
     }
 
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
-                title
-                badges.fixedSize()
-                chevron
-            }
-            VStack(alignment: .leading, spacing: gap) {
-                HStack(spacing: 3) { title; chevron }
-                badges.fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var title: some View {
-        HStack(spacing: dense ? 4 : 5) {
-            ProviderMark(provider: row.id, size: roomy ? 17 : 13)
-            Text(row.id.displayName).font(.astra(size: large ? 17 : roomy ? 15 : 12, weight: .semibold))
+        let tiny = width < 105
+        let size: CGFloat = tight || tiny ? 11 : large ? 17 : roomy ? 15 : 12
+        return HStack(spacing: tiny ? 2 : dense ? 4 : 5) {
+            ProviderMark(provider: row.id, size: roomy ? 17 : tiny ? 12 : 13)
+            Text(verbatim: row.id.displayName)
+                .font(.astra(size: size, weight: .semibold))
                 .lineLimit(1).minimumScaleFactor(0.82)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var chevron: some View {
-        AstraIcon(open ? "chevron-up" : "chevron-down", size: 10).foregroundStyle(AstraStyle.muted)
-    }
-
-    private var badges: some View {
-        HStack(spacing: 5) {
-            if showScope, row.activity?.amounts.tokens != nil || row.importedAt != nil {
-                Text(row.scope).foregroundStyle(AstraStyle.muted)
-            }
-            if row.activity?.partial == true {
-                Text("Partial").foregroundStyle(AstraStyle.muted)
-            }
+            Spacer(minLength: 0)
+            AstraIcon(open ? "chevron-up" : "chevron-down", size: roomy ? 13 : 10)
+                .foregroundStyle(AstraStyle.muted)
         }
     }
 
-    // Reserve two lines for history and price. A quota is supplementary and
-    // always remains available in the disclosure and the spoken summary.
-    private func compactHeader(_ activity: UsageWidgetActivity) -> some View {
-        ViewThatFits(in: .horizontal) {
-            if let limit = row.limit {
-                headline(activity, limit: compactLimit(limit))
-                if row.quota.status != .observed(false) {
-                    if let percent = row.quota.details?.percent {
-                        headline(activity, limit: "\(percent)% left")
-                    } else if let used = row.quota.windows.compactMap(\.used).first {
-                        headline(activity, limit: "\(used)% used")
-                    }
+    @ViewBuilder private var metrics: some View {
+        let price = row.activity?.displayPrice
+        let cost = Text(verbatim: price ?? "—").monospacedDigit()
+            .foregroundStyle(price == nil ? AstraStyle.muted : AstraStyle.text)
+        if let input = row.activity?.input, let output = row.activity?.output {
+            let pair = HStack(spacing: short ? 5 : roomy ? 18 : 8) {
+                measure(input, incoming: true)
+                measure(output, incoming: false)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: short ? 6 : roomy ? 20 : 10) { pair; cost }
+                VStack(alignment: .leading, spacing: gap) { pair; cost }
+                VStack(alignment: .leading, spacing: gap) {
+                    measure(input, incoming: true)
+                    measure(output, incoming: false)
+                    cost
                 }
             }
-            headline(activity, limit: nil)
-            VStack(alignment: .leading, spacing: gap) {
-                HStack(spacing: 3) { title; chevron }
-                if activity.partial { Text("Partial").foregroundStyle(AstraStyle.muted) }
-                if let price = activity.price { Text(verbatim: price).monospacedDigit() }
+        } else {
+            HStack(spacing: 6) {
+                Text(loading ? "Reading…" : "No token data").foregroundStyle(AstraStyle.muted)
+                if price != nil { cost }
             }
         }
     }
 
-    private func headline(_ activity: UsageWidgetActivity, limit: String?) -> some View {
-        HStack(spacing: width < 180 ? 3 : 5) {
-            title
-            if activity.partial { Text("Partial").font(.astra(.caption)).foregroundStyle(AstraStyle.muted).fixedSize() }
-            if let limit { Text(verbatim: limit).font(.astra(.caption)).foregroundStyle(AstraStyle.muted).fixedSize() }
-            if let price = activity.price { Text(verbatim: price).monospacedDigit().fixedSize() }
-            chevron
-        }
-    }
-
-    private func metrics(input: Int, output: Int, price: String?) -> some View {
-        let source = row.activity?.device == true && row.importedAt == nil ? "Device" : row.scope
-        let trailing = dense ? (showScope ? source : nil) : price
-        let subtitle = trailing.map {
-            Text(verbatim: $0)
-                .font(dense && width < 180 ? .astra(.caption) : bodyFont)
-                .foregroundStyle(dense ? AstraStyle.muted : AstraStyle.text)
-        }
-        let pair = HStack(spacing: dense ? 6 : roomy ? 18 : 10) {
-            measure(input, label: roomy ? "input" : "in")
-            measure(output, label: roomy ? "output" : "out")
-        }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
-                pair.frame(maxWidth: .infinity, alignment: .leading)
-                subtitle
-            }
-            VStack(alignment: .leading, spacing: gap) { pair; subtitle }
-            VStack(alignment: .leading, spacing: gap) {
-                measure(input, label: "in")
-                measure(output, label: "out")
-                subtitle
-            }
-        }
-        .monospacedDigit()
-    }
-
-    private func compactLimit(_ value: String) -> String {
-        value.replacingOccurrences(of: " hr · ", with: "h ")
-            .replacingOccurrences(of: " days · ", with: "d ")
-            .replacingOccurrences(of: " min · ", with: "m ")
-    }
-
-    private func measure(_ value: Int, label: String) -> some View {
-        HStack(spacing: 3) {
-            Text(large ? value.formatted() : UsageChart.compact(value)).fontWeight(.medium)
-            Text(label).foregroundStyle(AstraStyle.muted)
+    private func measure(_ value: Int, incoming: Bool) -> some View {
+        HStack(spacing: 2) {
+            AstraIcon("arrow-up", size: bodySize + 2)
+                .rotationEffect(.degrees(incoming ? 0 : 180))
+            Text(large ? value.formatted() : UsageChart.compact(value))
+                .font(.astra(size: bodySize, weight: .medium)).monospacedDigit()
         }
         .fixedSize()
-        .frame(minWidth: roomy ? (large ? 135 : 98) : nil, alignment: .leading)
     }
 
-    private func limitLine(_ text: String) -> some View {
-        HStack(spacing: 7) {
-            Text(verbatim: text).foregroundStyle(AstraStyle.muted)
-                .frame(minWidth: roomy ? 138 : width >= 230 ? 118 : nil, alignment: .leading)
-            if width >= 180, row.quota.status != .observed(false), row.quota.details?.percent == nil,
-               let used = row.quota.windows.first?.used {
-                GeometryReader { area in
-                    Capsule().fill(AstraStyle.line)
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(AstraStyle.muted).frame(width: area.size.width * CGFloat(used) / 100)
-                        }
+    private static let planFields: Set<String> = ["Plan", "Spending limit", "Consumed", "Remaining", "Credits"]
+
+    private var refresh: some View {
+        let title = "Refresh \(row.id.displayName) limits"
+        let checked = row.quota.observedAt.map { "Checked \($0.formatted(date: .abbreviated, time: .shortened))" }
+        return AstraIconButton(title, icon: "refresh", size: 13, help: checked.map { title + "\n" + $0 }) {
+            guard let account = connections.displayedAccount(row.id) else { return }
+            Task { await connections.refreshDisplayedUsage(account) }
+        }
+        .accessibilityValue(checked ?? "")
+        .disabled(!connections.showsRefreshUsage(row.id))
+    }
+
+    @ViewBuilder private func windowDetail(_ window: UsageQuota.Window) -> some View {
+        let secondary = quota?.windowID == window.id ? nil : window.used
+        if secondary != nil || window.reset != nil || window.compactName != nil {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(window.compactName ?? window.id)
+                    if let reset = window.reset {
+                        Text("Resets \(reset.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                    }
                 }
-                .frame(minWidth: 24, maxWidth: 152, minHeight: 4, maxHeight: 4)
-                .accessibilityHidden(true)
+                if let secondary {
+                    UsageQuotaGauge(percent: secondary, roomy: roomy, tight: tight)
+                        .accessibilityLabel("\(secondary)% used")
+                }
             }
+            .help(window.name)
         }
     }
-
-    private static let planFields: Set<String> = ["Plan", "Scope", "Spending limit", "Consumed", "Remaining"]
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let data = row.activity {
-                if let input = data.input, let output = data.output {
-                    if dense && showScope { Text(row.scope) }
-                    Text("\(input.formatted()) input · \(output.formatted()) output")
-                    let cached = data.amounts.cacheRead + data.amounts.cacheWrite
-                    if cached > 0 { Text("Includes \(cached.formatted()) cached input tokens.") }
+                let cached = data.amounts.cacheRead + data.amounts.cacheWrite
+                if cached > 0 { Text("\(cached.formatted()) cached tokens") }
+                if data.amounts.estimate != nil, let reported = data.amounts.reported {
+                    Text("Reported separately · \(UsageAmounts.usd(reported))")
                 }
-                ForEach(data.priceDetails, id: \.self) { Text(verbatim: $0) }
-                if data.readIncomplete {
-                    Text("Some activity could not be read.")
-                } else if data.partial {
-                    Text("Earlier activity may be missing.")
+                if data.amounts.unpriced > 0 {
+                    Text("\(data.amounts.unpriced.formatted()) tokens without prices")
                 }
             }
-            if dense, row.activity?.input != nil, let account = row.accountLabel { Text(verbatim: account) }
-            if let imported = row.importedAt {
-                Text("Imported \(imported.formatted(date: .abbreviated, time: .shortened))")
-            } else if row.id == .cursor, row.activity?.amounts.tokens == nil {
-                Text("Import a Cursor dashboard CSV in Settings → Usage.")
+            if let account = row.accountLabel { Text(verbatim: account) }
+            if row.id == .cursor, row.importedAt == nil, row.activity?.amounts.tokens == nil {
+                Text("Add a dashboard CSV in Settings → Usage.")
             }
             HStack {
                 Text("Account limits").fontWeight(.medium)
                 Spacer(minLength: 0)
-                AstraIconButton("Refresh \(row.id.displayName) limits", icon: "refresh", size: 13) {
-                    guard let account = connections.displayedAccount(row.id) else { return }
-                    Task { await connections.refreshDisplayedUsage(account) }
-                }
-                .disabled(!connections.showsRefreshUsage(row.id))
+                refresh
             }
-            if case .observed = row.quota.status {
-                if row.quota.windows.isEmpty { Text(row.quota.summary) }
-                ForEach(row.quota.windows) { window in
-                    Text(window.summary ?? window.name)
-                    if let reset = window.reset {
-                        Text("Resets \(reset.formatted(date: .abbreviated, time: .shortened))")
-                    }
+            if case .observed(let allowed) = row.quota.status {
+                if allowed == false {
+                    Text(row.quota.details?.restriction ?? "Limit reached")
                 }
+                ForEach(row.quota.windows) { window in windowDetail(window) }
                 if let details = row.quota.details {
                     ForEach(details.rows.filter { Self.planFields.contains($0.label) }, id: \.label) { field in
                         LabeledContent(field.label, value: field.value)
                     }
-                }
-                if let observed = row.quota.observedAt {
-                    Text("Checked \(observed.formatted(date: .abbreviated, time: .shortened))")
                 }
             } else {
                 Text(connections.usageMessage(row.id) ?? row.quota.title)

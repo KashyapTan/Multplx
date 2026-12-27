@@ -245,8 +245,8 @@ For Codex, **Persistent** appears after **Ultra** when the selected model and ac
 A model change applies to the next turn and keeps your draft and [permissions](#session-permissions).
 Use **Settings → Chat → Permissions** to review or change access.
 
-The pie chart shows tokens used and remaining in this conversation’s context window.
-If the provider does not report capacity, the chart shows **Unavailable**.
+Open **Context window** in the composer to see the tokens used, total capacity and percentage used together inside the bar.
+If the provider does not report capacity, the panel shows **Unavailable**.
 Check [Usage](#costs-and-limits) separately for account limits.
 
 For an eligible Codex or Claude conversation, wait for the turn and queue to finish.
@@ -995,14 +995,16 @@ With the title focused, use the arrow keys to move, **Shift** and arrows to resi
   The compact summary shows only the app.
   CPU usage can exceed 100% across multiple cores.
 - **Usage** shows activity across chats for each connected provider.
-  Choose **Today**, **7 days** or **30 days**, including the current UTC day.
+  Choose **1D**, **7D** or **30D** at the top right.
+  All three periods include the current UTC day.
+  Each row shows input tokens (↑), including cached tokens, and output tokens (↓), with a price when available.
+  API cost estimates exclude unpriced activity and can differ from actual charges.
+  When a provider reports a quota percentage, a bar below the amounts shows how much of the limit you’ve used.
+  Hover over a provider row or use VoiceOver for exact values, the data source and any gaps in history or pricing.
   **Device usage** includes supported local CLI history by default and can span multiple accounts on this Mac.
-  History can be **Partial** when older CLI records cannot be matched reliably to workspace activity.
+  History can be partial when older CLI records cannot be matched reliably to workspace activity.
   Missing counts do not mean zero.
   Device and account totals can overlap, so avoid adding them together.
-  Expand a provider to check input, output, pricing and limits.
-  Input includes cached tokens.
-  API cost estimates exclude unpriced activity and can differ from actual charges.
   While Multplx is active, the open widget automatically refreshes stale usage for eligible accounts.
   These checks run separately from local history scans.
   If a check fails, expand the provider and refresh its [account limits](#costs-and-limits).

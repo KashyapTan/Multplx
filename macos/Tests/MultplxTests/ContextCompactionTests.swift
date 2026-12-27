@@ -146,6 +146,31 @@ struct ContextCompactionTests {
         }
     }
 
+    @Test func runningCompactionKeepsOneAccessibleUsageBarAndNoStatusRow() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = agent()
+        main.actualModel = "test-model"
+        main.reportedContext = NativeContextWindow(usedTokens: 81_600, capacityTokens: 240_000)
+        main.canCompact = false
+        main.compaction = NativeCompaction(id: "request", status: "running", message: "Compacting context…")
+        let peer = ChatPeer(ChatFixture.projection([main]))
+        let host = NativeHostStore(home: root, transport: peer)
+        await host.refresh()
+        let view = HostedView(ContextWindowDetails(host: host, recipient: main, draft: MessageDraft(),
+                                                   editorID: "chat-composer", writable: true)
+            .environment(\.accessibilityEnabled, true), width: 300, height: 180)
+        defer { view.close() }
+        try await view.wait(for: "one accessible context bar") {
+            view.widgetElements().contains { $0.id == "chat-composer-context-usage" }
+        }
+        let items = view.widgetElements()
+        let summary = items.filter { $0.id == "chat-composer-context-usage" }
+        #expect(summary.count == 1)
+        #expect(summary.first?.value == main.reportedContext?.spokenUsage)
+        #expect(items.contains { $0.id == "chat-composer-compact" && !$0.isEnabled && $0.value == "Compacting context…" })
+        #expect(!items.contains { $0.id == "chat-composer-compact-status" })
+    }
+
     @Test func disabledControlExplainsTheHostsReasonWithoutSubstitutingAnotherAction() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         var main = agent()
@@ -187,6 +212,7 @@ struct ContextCompactionTests {
         let control = try #require(button())
         #expect(control.label == "Compact")
         #expect(control.value == worker.compaction?.message)
+        #expect(view.widgetElements().contains { $0.id == "worker-composer-compact-status" })
         #expect(control.help == "Compact")
         #expect(AstraResources.icon("compact", size: 14)?.isTemplate == true)
         draft.changingSettings = true

@@ -39,6 +39,37 @@ struct NativeContextWindow: Codable, Equatable, Sendable {
     var usedFraction: Double { Double(usedTokens) / Double(capacityTokens) }
 }
 
+extension NativeContextWindow {
+    // Round once without overflowing even for the largest provider counters.
+    var roundedPercent: UInt64 {
+        let (whole, remainder) = capacityTokens.dividingFullWidth(usedTokens.multipliedFullWidth(by: 100))
+        return remainder >= capacityTokens - remainder ? whole + 1 : whole
+    }
+
+    var percentageLabel: String {
+        if roundedPercent == 0 && usedTokens > 0 { return "<1%" }
+        if roundedPercent == 100 && remainingTokens > 0 { return ">99%" }
+        return "\(roundedPercent)%"
+    }
+
+    func tokenSummary(locale: Locale = .current) -> String {
+        let format = IntegerFormatStyle<UInt64>.number.locale(locale)
+        let capacity: String
+        if capacityTokens.isMultiple(of: 1_000_000) {
+            capacity = (capacityTokens / 1_000_000).formatted(format) + "M"
+        } else if capacityTokens.isMultiple(of: 1_000) {
+            capacity = (capacityTokens / 1_000).formatted(format) + "K"
+        } else {
+            capacity = capacityTokens.formatted(format)
+        }
+        return "\(usedTokens.formatted(format))/\(capacity) tokens (\(percentageLabel))"
+    }
+
+    var spokenUsage: String {
+        "\(usedTokens.formatted()) of \(capacityTokens.formatted()) tokens used, \(percentageLabel)"
+    }
+}
+
 extension KeyedDecodingContainer {
     // Optional display telemetry must never invalidate the rest of the conversation.
     func decodeIfPresent(_ type: NativeContextWindow.Type, forKey key: Key) throws -> NativeContextWindow? {

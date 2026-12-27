@@ -37,6 +37,29 @@ import SwiftUI
     }
 }
 
+/// The compact card reserves one gap before the first provider and
+/// two around each divider. Only drop names when the measured rows and
+/// the actual number of quota bars would exceed the remaining height.
+struct UsageWidgetLayout {
+    let dense, tight, short: Bool
+    let gap: CGFloat
+    var controlsHeight: CGFloat { tight ? 24 : 28 }
+
+    init(size: CGSize, count: Int, gauges: Int) {
+        dense = size.height < CGFloat(60 * count + 30)
+        tight = dense && (size.height < 148 || (size.height < 178 && gauges >= 2))
+        let dividers = max(0, count - 1)
+        let rowsHeight = CGFloat(27 * count + 11 * gauges)
+        let free = size.height - 24 - CGFloat(dividers) - rowsHeight
+        let space = floor(free / CGFloat(1 + 2 * dividers))
+        short = tight && space < 2
+        if short { gap = 4 }
+        else if tight { gap = min(3, space) }
+        else if dense { gap = size.width < 215 || size.height < 160 ? 3 : 4 }
+        else { gap = size.width >= 320 ? 12 : 4 }
+    }
+}
+
 @MainActor private struct UsageWidgetContent: View {
     let context: WidgetContext
     let snapshot: NativeHostSnapshot
@@ -78,9 +101,8 @@ import SwiftUI
                                checking: connections.refreshingUsage == provider,
                                failure: connections.usageMessage(provider), now: now, imported: imported)
         }
-        let dense = providers.count > 1 && context.size.height < CGFloat(60 * providers.count + 30)
-        let scopes = Set(rows.filter { $0.importedAt == nil && $0.activity?.input != nil }.map(\.scope))
-        let caption = scopes.count == 1 ? scopes.first ?? "" : ""
+        let layout = UsageWidgetLayout(size: context.size, count: rows.count,
+                                       gauges: rows.compactMap { UsageWidgetQuota($0.quota) }.count)
         let expiry = rows.compactMap(\.expiry).min()
         let request = Read(target: scope.target, revision: snapshot.usageRevision, reload: reload)
         let device = Read(target: scope.target, revision: nil, reload: reload, receipts: history?.pending ?? [:])
@@ -89,20 +111,16 @@ import SwiftUI
                 folded(rows)
             } else {
                 AstraScrollView {
-                    VStack(alignment: .leading, spacing: dense ? (context.size.width < 215 ? 2 : 4) : context.size.width >= 320 ? 12 : 4) {
-                        controls(caption)
-                        if failed || scanFailed {
-                            Button { reload += 1 } label: {
-                                AstraLabel("Incomplete history · Retry", icon: "refresh")
-                            }
-                            .buttonStyle(.plain).foregroundStyle(AstraStyle.muted)
-                        }
+                    VStack(alignment: .leading, spacing: layout.gap) {
+                        controls(height: layout.controlsHeight)
                         ForEach(rows) { row in
-                            if row.id != providers.first {
-                                Rectangle().fill(AstraStyle.line).frame(height: 1).accessibilityHidden(true)
+                            if let index = providers.firstIndex(of: row.id), index > 0 {
+                                let afterGauge = layout.dense && UsageWidgetQuota(rows[index - 1].quota) != nil
+                                Rectangle().fill(AstraStyle.line).opacity(afterGauge ? 0 : 1)
+                                    .frame(height: 1).accessibilityHidden(true)
                             }
                             UsageWidgetProvider(row: row, width: context.size.width, expanded: context.expanded,
-                                                dense: dense, showScope: caption.isEmpty || row.importedAt != nil,
+                                                dense: layout.dense, tight: layout.tight, short: layout.short,
                                                 loading: earlier == nil && !scanFailed,
                                                 connections: connections,
                                                 open: Binding(get: { open.contains(row.id) }, set: { value in
@@ -172,44 +190,55 @@ import SwiftUI
     }
 
     private func folded(_ rows: [UsageWidgetReading]) -> some View {
-        let totals = rows.compactMap { $0.activity?.amounts.tokens }
-        let mixed = Set(rows.map(\.scope)).count > 1
-        let prefix = mixed ? "Mixed" : rows.first?.scope ?? ""
-        let title = totals.isEmpty ? "\(rows.count) provider\(rows.count == 1 ? "" : "s")" :
-            "\(period.short) · \(UsageChart.compact(totals.reduce(0, +))) · \(prefix)"
-        return ViewThatFits(in: .horizontal) {
-            Text(verbatim: title).fixedSize()
-            if !totals.isEmpty {
-                Text(UsageChart.compact(totals.reduce(0, +))).lineLimit(1).minimumScaleFactor(0.75)
-            } else {
-                Text(rows.count.formatted())
+        let summary = rows.map { $0.id.displayName + " · " + $0.summary }
+        return HStack(spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                if rows.contains(where: { $0.activity?.displayPrice != nil }) {
+                    HStack(spacing: 7) {
+                        ForEach(rows) { row in
+                            HStack(spacing: 2) {
+                                ProviderMark(provider: row.id, size: 13)
+                                Text(verbatim: row.foldedPrice).monospacedDigit()
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
+                HStack(spacing: 4) {
+                    ForEach(rows) { row in ProviderMark(provider: row.id, size: 13) }
+                }
+                .fixedSize()
+                Color.clear.frame(width: 0)
             }
+            Spacer(minLength: 0)
+            Text(period.short).foregroundStyle(AstraStyle.muted).fixedSize()
         }
-            .accessibilityLabel(rows.map { $0.id.displayName + ", " + $0.summary }.joined(separator: ". "))
-            .help(rows.map { $0.id.displayName + " · " + $0.summary }.joined(separator: "\n"))
+        .font(.astra(size: 11, weight: .medium))
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel("Usage")
+        .accessibilityValue(summary.joined(separator: ". "))
+        .accessibilityIdentifier("widget-usage-folded")
+        .help(summary.joined(separator: "\n"))
     }
 
-    private func controls(_ caption: String) -> some View {
-        let wide = context.size.width >= (caption.isEmpty ? 215 : 330)
-        let layout = context.size.width < 164 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(spacing: 4))
-        return layout {
-            if !caption.isEmpty {
-                Text(verbatim: caption)
-                    .font(.astra(size: wide ? 12 : 11, weight: .medium))
-                    .foregroundStyle(AstraStyle.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: context.size.width < 164 ? .infinity : max(76, context.size.width - 140), alignment: .leading)
-                    .layoutPriority(wide ? 0 : 1)
+    private func controls(height: CGFloat) -> some View {
+        let retry = failed || scanFailed
+        let available = max(0, context.size.width - (retry ? 28 : 0))
+        return HStack(spacing: 0) {
+            if retry {
+                AstraIconButton("Incomplete history · Retry", icon: "refresh", size: 13) { reload += 1 }
+                    .accessibilityIdentifier("widget-usage-retry")
             }
+            Spacer(minLength: 0)
             HStack(spacing: 2) {
                 ForEach(UsageWidgetPeriod.allCases) { option in
                     Button { period = option } label: {
-                        Text(wide ? option.title : option.short)
-                            .font(.astra(size: wide ? 12 : 11, weight: .medium))
+                        Text(option.short)
+                            .font(.astra(size: context.expanded ? 13 : 11, weight: .medium))
                             .foregroundStyle(period == option ? AstraStyle.text : AstraStyle.muted)
                             .lineLimit(1).minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .frame(maxWidth: .infinity, minHeight: height - 4)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -222,14 +251,7 @@ import SwiftUI
             }
             .padding(2)
             .background(AstraStyle.line, in: RoundedRectangle(cornerRadius: 8))
-            .frame(minWidth: wide ? 174 : min(84, max(0, context.size.width - 20)), maxWidth: wide ? 260 : 132)
-            if context.size.width >= (caption.isEmpty ? 145 : 215) {
-                AstraInfoButton("About usage") {
-                    Text("Device usage covers recorded chats and local CLI activity on this Mac. It may include other accounts and omit activity from other devices.")
-                    Text("Input includes cache reads and writes. Estimates use standard API prices for the observed models. Plan fees and discounts are excluded.")
-                    Text("Account totals and limits come from the provider. Limits follow their own reset windows.")
-                }
-            }
+            .frame(width: min(available, context.expanded ? 156 : 132))
         }
     }
 }
