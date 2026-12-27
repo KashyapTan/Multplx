@@ -179,12 +179,20 @@ fn new_input_disarms_a_live_offer_without_stopping_the_source_turn() {
     lab.mark("hold-suggestion-end");
     h.queue("suggestion fixture");
     let live = h.until(|s| offer(s)["text"] == SAMPLE);
-    h.main(json!({"op":"send","mode":"steer","text":"One more check."}));
+    let receipt = h.main(json!({"op":"send","mode":"steer","text":"One more check."}));
     let steered = h.read("snapshot");
     assert_eq!(main_target(&live), main_target(&steered));
     assert!(offer(&steered).is_null());
+    // Saving the input clears the offer before the provider receives it.
+    // Keep this turn open until the peer acknowledges this exact request.
+    let accepted = h.until(|s| steer_status(s, &receipt, "steer_accepted"));
+    assert_eq!(main_target(&live), main_target(&accepted));
+    assert_eq!(agent(&accepted, "main")["state"], "busy");
+    assert!(offer(&accepted).is_null());
     release(&lab, "hold-suggestion-end");
-    assert!(offer(&settled_main(&mut h)).is_null());
+    let settled = settled_main(&mut h);
+    assert!(steer_status(&settled, &receipt, "steer_accepted"));
+    assert!(offer(&settled).is_null());
     assert_eq!(count(&lab, "turn/start"), 1);
     assert_eq!(count(&lab, "turn/steer"), 1);
     assert_eq!(count(&lab, "turn/interrupt"), 0);
