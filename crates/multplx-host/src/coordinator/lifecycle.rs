@@ -5,6 +5,23 @@ use multplx_domain::lifecycle::subagent_model::OwnershipTransfer;
 
 const REVISED: &str = "Revised assignment ";
 
+pub(super) fn report_notice(
+    actor: &Target,
+    id: &str,
+    kind: &str,
+    text: &str,
+    evidence_id: Option<&str>,
+) -> Message {
+    let reference = evidence_id.map_or_else(String::new, |e| format!(" Evidence {e}."));
+    message(
+        key("notice", &[&actor.home_id, id]),
+        format!(
+            "Task {} in {} reported {kind}.{reference} Inspect current evidence before acting.\n{text}",
+            actor.task_id, actor.conversation_id
+        ),
+    )
+}
+
 fn decline_id(target: &Target) -> String {
     key(
         "decline",
@@ -235,16 +252,9 @@ impl Tree {
             "failed" => Phase::Failed,
             _ => Phase::Open,
         };
-        let notice = (notify && kind != "working" && self.check_reporting_route(actor, |_| false).is_ok()).then(|| {
-            let reference = evidence_id.map_or_else(String::new,|e|format!(" Evidence {e}."));
-            message(
-                key("notice", &[&actor.home_id, id]),
-                format!(
-                    "Task {} in {} reported {kind}.{reference} Inspect current evidence before acting.\n{text}",
-                    actor.task_id, actor.conversation_id
-                ),
-            )
-        });
+        let notice =
+            (notify && kind != "working" && self.check_reporting_route(actor, |_| false).is_ok())
+                .then(|| report_notice(actor, id, kind, text, evidence_id));
         let disposition = notice.as_ref().map_or(Disposition::Handled, |m| {
             Disposition::FollowUp(m.id.clone())
         });
@@ -522,9 +532,13 @@ impl Tree {
     }
 
     /// The host has verified the previous lifetime and isolated local effects.
-    /// A submitted turn keeps its old correlations historical. Parent routes,
-    /// children and existing revision-bound dependency edges are not redirected.
-    pub(crate) fn recover_orphan(&mut self, target: &Target, submitted: bool) -> Result<Target> {
+    /// A replacement attempt keeps old correlations historical. Retiring
+    /// only the execution preserves the assignment and its untouched inbox.
+    pub(crate) fn recover_orphan(
+        &mut self,
+        target: &Target,
+        replace_attempt: bool,
+    ) -> Result<Target> {
         let node = self.node(target)?;
         let cancelled = node.phase == Phase::Cancelled;
         if !node.admitted || !matches!(node.phase, Phase::Open | Phase::Failed | Phase::Cancelled) {
@@ -537,7 +551,7 @@ impl Tree {
         let node = self.edit(target);
         // A confirmed cancellation ends this assignment. Fence the old
         // execution without creating a successor attempt or reopening it.
-        if submitted && !cancelled {
+        if replace_attempt && !cancelled {
             if let Some(a) = &mut node.assignment {
                 a.task.replace_attempt(&target.attempt_id, true)?;
                 let attempt = a.task.attempt.as_ref().ok_or("No successor attempt.")?;

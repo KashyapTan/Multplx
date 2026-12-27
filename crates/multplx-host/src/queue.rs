@@ -283,6 +283,31 @@ impl QueueState {
         self.pending.iter().any(|p| routed.contains(&p.message.id))
     }
 
+    /// Return only intact, never-reserved host routes. The assignment owner
+    /// must additionally prove each one against its actual Inbox receipt.
+    pub(crate) fn pending_notices(
+        &self,
+        routed: &BTreeSet<String>,
+    ) -> Option<BTreeMap<&str, &Message>> {
+        let mut notices = BTreeMap::new();
+        for item in &self.pending {
+            let id = item.message.id.as_str();
+            if !routed.contains(id) && self.routed(id) == Some(true) {
+                return None;
+            }
+            if routed.contains(id)
+                && (item.revision != 1
+                    || !item.unsent_route(routed, &self.requests)
+                    || item.follow_up.is_some()
+                    || !self.message_ids.contains(id)
+                    || notices.insert(id, &item.message).is_some())
+            {
+                return None;
+            }
+        }
+        Some(notices)
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -712,7 +737,8 @@ impl QueueState {
         let mut history = Vec::new();
         self.pending.retain_mut(|p| {
             p.replaces = None;
-            if submitted && routed.contains(&p.message.id) {
+            if submitted && isolation == Isolation::PreviousOwner && routed.contains(&p.message.id)
+            {
                 history.push(p.message.clone());
                 false
             } else {

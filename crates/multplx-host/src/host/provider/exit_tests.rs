@@ -43,6 +43,7 @@ fn gone() -> u32 {
 
 enum Stage {
     BeforeAck { stop: bool },
+    ClosedMailbox,
     Started { tool: bool },
 }
 
@@ -114,13 +115,36 @@ fn failed(
                 .is_none()
         );
     }
-    if let Some(error) = failure {
-        chat.provider_failed(error).unwrap();
-    }
     if target.turn_id.is_some() {
         state.record_submission(&reserved, &message.id).unwrap();
     }
     state.tree.update_target(&target).unwrap();
+    if matches!(stage, Stage::ClosedMailbox) {
+        // Ready is committed, but the receiver disappeared before Start.
+        // The failure callback then arrives after submit marked uncertainty.
+        host.store.commit(state).unwrap();
+        host.submit(
+            &target,
+            Control::Start {
+                id: message.id,
+                text: message.text,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}", e.1));
+        state = host.store.state().clone();
+        assert!(
+            state
+                .chat(&target)
+                .unwrap()
+                .record()
+                .unwrap()
+                .failure
+                .is_some()
+        );
+    }
+    if let Some(error) = failure {
+        state.chat(&target).unwrap().provider_failed(error).unwrap();
+    }
     state
         .finish(
             &target,
@@ -299,15 +323,14 @@ fn delayed_guard_reap_rechecks_target_and_a_racing_queue_before_isolation() {
 
 #[test]
 fn exit_before_start_needs_explicit_recovery_even_if_stop_was_requested() {
-    for stop in [false, true] {
+    for stage in [
+        Stage::BeforeAck { stop: false },
+        Stage::BeforeAck { stop: true },
+        Stage::ClosedMailbox,
+    ] {
         let tmp = TempDir::new().unwrap();
         let mut host = open(&tmp);
-        let (old, original, receipt) = failed(
-            &mut host,
-            Some(Error::Transport),
-            Stage::BeforeAck { stop },
-            None,
-        );
+        let (old, original, receipt) = failed(&mut host, Some(Error::Transport), stage, None);
         automatic(&mut host, &old);
         let agent = host.snapshot().agents.remove(0);
         assert_eq!(

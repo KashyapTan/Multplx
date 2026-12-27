@@ -763,6 +763,10 @@ impl Host {
             _ => None,
         };
         let interrupt = matches!(control, Control::Interrupt);
+        let start = matches!(
+            control,
+            Control::Start { .. } | Control::StartAttached { .. }
+        );
         let sent = self
             .runs
             .get(&self.store.state().provider_run_key(target))
@@ -788,7 +792,16 @@ impl Host {
                 // about the actual outcome of the previously submitted turn.
                 next.chat(target)?.refused_handoff_stop();
             } else {
-                next.chat(target)?.uncertain(
+                let chat = next.chat(target)?;
+                // Ready was committed before the mailbox write. A dead
+                // receiver can race its queued Failure and exit callbacks.
+                if start && target.turn_id.is_none() {
+                    let dispatch = chat.record()?;
+                    if dispatch.submitted && dispatch.failure.is_none() {
+                        dispatch.delivery_failure = Some(recovery::DeliveryFailure::BeforeAck);
+                    }
+                }
+                chat.uncertain(
                     "The provider could not confirm the action. Check the turn before retrying."
                         .into(),
                 );

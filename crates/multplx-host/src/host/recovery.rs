@@ -273,6 +273,11 @@ impl Host {
         // but did not classify the transport failure. Match both below.
         let failed = ticket.failed_without_outcome()
             && (dispatch.delivery_failure.is_some() || !dispatch.tools.is_empty());
+        let matching_turn = if before_ack {
+            dispatch.tools.is_empty() && chat.awaiting_start(ticket)
+        } else {
+            (interrupted || failed) && target.turn_id.as_ref().is_some_and(|id| !id.is_empty())
+        };
         if lease.home.parent.as_deref() != target.lease_parent(parent)
             || chat.agent.parent_id.as_ref() != parent.map(|p| &p.conversation_id)
             || !dispatch.submitted
@@ -283,20 +288,19 @@ impl Host {
             || dispatch.completion.is_some()
             || chat.pending_handoff.is_some()
             || !chat.permissions.is_empty()
-            || chat.queue.pending_route(&chat.routed)
             || self.bridge_pending(target)
             || !state.pending_quits.is_empty()
             || state.timing.active(target)
             || !state.tree.can_isolate_interrupt(target)
             || state.pending_reviews().any(|r| r.involves(cid))
             || target.session_id.as_ref().is_none_or(String::is_empty)
-            || if before_ack {
-                !dispatch.tools.is_empty() || !chat.awaiting_start(ticket)
-            } else {
-                !(interrupted || failed) || target.turn_id.as_ref().is_none_or(String::is_empty)
-            }
+            || !matching_turn
             || !chat.exits.contains_key(&target.execution_id)
             || (dispatch.tools.is_empty() && !chat.isolated_input(ticket))
+            || !chat
+                .queue
+                .pending_notices(&chat.routed)
+                .is_some_and(|pending| state.tree.verified_notices(target, pending))
         {
             return Err(Fault(
                 "blocked",
@@ -356,18 +360,8 @@ impl Host {
             return Ok(());
         }
         let mut next = state.clone();
-        let fresh = Target {
-            execution_id: crate::coordinator::key(
-                "recovered",
-                &[&target.home_id, &target.owner_id, &target.execution_id],
-            ),
-            turn_id: None,
-            session_id: None,
-            ..target.clone()
-        };
+        let fresh = next.tree.recover_orphan(target, false)?;
         next.retain_thread(target);
-        next.tree.release(target)?;
-        next.tree.update_target(&fresh)?;
         next.timing.cancel(target);
         next.history.turn(
             target,
@@ -437,9 +431,14 @@ impl Host {
         }
         let submitted = dispatch.submitted;
         let cancelled = state.tree.state(target)? == "cancelled";
-        let next = state.tree.recover_orphan(target, submitted)?;
+        // Never redirect a routed message to a successor. For a verified local
+        // exit, retain the assignment only for intact, proven notifications.
+        let keep_notices =
+            isolation != queue::Isolation::PreviousOwner && chat.queue.pending_route(&chat.routed);
+        let replace_attempt = submitted && !keep_notices;
+        let next = state.tree.recover_orphan(target, replace_attempt)?;
         state.retain_thread(target);
-        if submitted && !cancelled && !target.is_main() {
+        if replace_attempt && !cancelled && !target.is_main() {
             state.projects.transfer(target, &next)?;
         }
         state.timing.cancel(target);
@@ -452,7 +451,7 @@ impl Host {
             // No successor owns this worktree or its drafts. A proven
             // unsubmitted internal input is historical on a closed job.
             chat.retain_cancelled_routes();
-        } else if submitted {
+        } else if replace_attempt {
             let mut pending = chat.queue.items();
             for item in &mut pending {
                 // Skills are revision-bound catalog references, never file leases.
@@ -479,19 +478,18 @@ impl Chat {
         interrupted_quits: BTreeSet<String>,
         cancelled: bool,
     ) {
-        let chat = self;
-        let mut dispatch = chat.execution.take().expect("checked dispatch");
+        let mut dispatch = self.execution.take().expect("checked dispatch");
         let submitted = dispatch.submitted;
         let original = dispatch
             .lost
             .clone()
-            .unwrap_or_else(|| chat.agent.target.clone());
+            .unwrap_or_else(|| self.agent.target.clone());
         // Keep the durable evidence, never a live catalog grant or delivery route.
         dispatch.library = None;
         dispatch.listed.clear();
         dispatch.accepted.clear();
         dispatch.answered.clear();
-        let permissions = std::mem::take(&mut chat.permissions);
+        let permissions = std::mem::take(&mut self.permissions);
         let mut status = if submitted {
             let reason = match dispatch.delivery_failure {
                 Some(DeliveryFailure::Oversize) => {
@@ -522,11 +520,11 @@ impl Chat {
         }
         if cancelled {
             status.push_str("\nThe assignment remains cancelled.");
-        } else if !chat.queue.paused() {
+        } else if !self.queue.paused() {
             status.push_str("\nYour next message will start a fresh provider session.");
         }
         let mut uncertain_message_ids = BTreeSet::new();
-        for message in &mut chat.agent.messages {
+        for message in &mut self.agent.messages {
             if message.status == "sent" {
                 uncertain_message_ids.insert(message.id.clone());
                 message.status = "uncertain".into();
@@ -534,7 +532,7 @@ impl Chat {
         }
         let id = format!("recovery:{}", next.execution_id);
         uncertain_message_ids.insert(id.clone());
-        chat.agent.messages.push(Message {
+        self.agent.messages.push(Message {
             timestamp_ms: Some(now()),
             images: vec![],
             actual_model: None,
@@ -544,8 +542,8 @@ impl Chat {
             status: if submitted { "uncertain" } else { "held" }.into(),
             attachments: vec![],
         });
-        chat.recovery.push(Orphan {
-            origin: Some((chat.agent.provider.clone(), original)),
+        self.recovery.push(Orphan {
+            origin: Some((self.agent.provider.clone(), original)),
             dispatch,
             active,
             permissions,
@@ -553,18 +551,18 @@ impl Chat {
             uncertain_message_ids,
             interrupted_quits,
         });
-        chat.agent.target = next;
+        self.agent.target = next;
         if cancelled {
             return;
         }
-        chat.usage_cache = None;
-        chat.agent.actual_model = None;
-        chat.agent.usage = None;
-        chat.agent.context_window = None;
-        chat.agent.reason = None;
-        chat.agent.needs_session_recovery = false;
-        chat.agent.can_steer = false;
-        chat.agent.can_interrupt_and_follow_up = false;
+        self.usage_cache = None;
+        self.agent.actual_model = None;
+        self.agent.usage = None;
+        self.agent.context_window = None;
+        self.agent.reason = None;
+        self.agent.needs_session_recovery = false;
+        self.agent.can_steer = false;
+        self.agent.can_interrupt_and_follow_up = false;
     }
 }
 
