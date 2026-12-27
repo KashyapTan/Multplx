@@ -1083,7 +1083,7 @@ If a status is unavailable, the link stays under **Open** without increasing its
 Select a pull request to open a read-only view that fills most of the window.
 Start with **Summary**, read the discussion in **Timeline** or inspect a diff in **Files**.
 Open the pull request on GitHub for missing or shortened patches.
-Choose **Close pull request** or press Escape to return to the same filter and widget size.
+Choose **Close viewer** or press Escape to return to the same filter and widget size.
 
 While the widget is active, Multplx refreshes open and recently changed pull requests about every 15 seconds for small lists.
 Older merged and closed requests refresh about every 90 seconds.

@@ -191,6 +191,12 @@ struct GitWidgetDetailTests {
         try await view.wait(for: "verified checks and reviews") {
             view.displayedText("CI · skipped") != nil && view.displayedText("reviewer · dismissed · older commit") != nil
         }
+        func hasViewerCloseButton() -> Bool {
+            view.widgetElements().contains {
+                $0.id == "pr-viewer-close" && $0.label == "Close viewer" && $0.help == "Close viewer"
+            }
+        }
+        #expect(hasViewerCloseButton())
         #expect(view.displayedText("Report for account 17") != nil)
         #expect(opened == nil)
         try await view.pressWidget("Open " + fixture.pull.label + " on GitHub")
@@ -215,7 +221,8 @@ struct GitWidgetDetailTests {
         }
         #expect(!view.widgetElements().contains { $0.id == "pr-viewer-external" })
         #expect(!widget.widgetElements().contains { $0.label == label })
-        try await view.pressWidget("Close pull request")
+        #expect(hasViewerCloseButton())
+        try await view.pressWidget("Close viewer")
         try await view.wait(for: "closed viewer") { closed }
     }
 

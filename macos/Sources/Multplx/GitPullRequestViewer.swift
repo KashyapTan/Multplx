@@ -92,7 +92,7 @@ struct GitPullRequestViewer: View {
             }
             AstraIconButton("Open \(pull.label) on GitHub", icon: "open-external", action: openExternal)
                 .accessibilityIdentifier("pr-viewer-external")
-            AstraIconButton("Close pull request", icon: "x", action: close)
+            AstraIconButton("Close viewer", icon: "x", action: close)
                 .accessibilityIdentifier("pr-viewer-close")
         }
     }

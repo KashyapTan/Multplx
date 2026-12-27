@@ -139,7 +139,7 @@ extension GitPullRequestRow {
             HStack {
                 Text("This pull request is no longer available in this session.").foregroundStyle(.secondary)
                 Spacer()
-                AstraIconButton("Close pull request", icon: "x", action: close)
+                AstraIconButton("Close viewer", icon: "x", action: close)
                     .accessibilityIdentifier("pr-viewer-close")
             }
         }
