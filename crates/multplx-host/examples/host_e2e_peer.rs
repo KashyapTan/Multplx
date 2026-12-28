@@ -434,7 +434,10 @@ impl Peer {
                             json!({"released":lease.try_lock_shared().is_ok(),"cwd":self.cwd}),
                         );
                     }
-                    library::check_tools(&p["dynamicTools"]);
+                    if library::side_inventory(&p["dynamicTools"]) {
+                        self.record("side-inventory", json!(self.cwd));
+                        self.record("full_access", json!(self.full));
+                    }
                     if self.controls.join("assigned-apps").exists() {
                         let guidance = p["developerInstructions"].as_str().unwrap();
                         for app in ["Slack", "Google Drive"] {
@@ -691,7 +694,7 @@ impl Peer {
         assert_eq!(p["threadId"], self.session);
         self.text = p["input"][0]["text"].as_str().unwrap().to_owned();
         self.record("input", json!(self.text));
-        if self.text == "library checkout" {
+        if self.text == "library checkout" || self.controls.join("observe-side-checkout").exists() {
             self.record("checkout", json!(self.cwd));
         }
         for attachment in p["input"].as_array().unwrap().iter().skip(1) {
@@ -850,7 +853,13 @@ impl Peer {
             "wait" if self.controls.join("event-only-wait").exists() => {
                 self.tool("mx_wait", json!({"trigger":"later-correlation"}))
             }
-            "wait" => self.waiting = Some("finish-wait"),
+            "wait" => {
+                if self.controls.join("side-progress").exists() {
+                    self.stream_answer(&json!({"id":format!("progress-{}",self.turn),
+                        "type":"agentMessage","phase":"commentary","text":"Checking the harvest"}));
+                }
+                self.waiting = Some("finish-wait");
+            }
             "fail" => self.finish("failed"),
             "ignore-stop" => (),
             "delegate" => self.delegate("scope", "coordinator", "coordinate"),

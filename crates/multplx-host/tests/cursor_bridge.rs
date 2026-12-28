@@ -25,7 +25,17 @@ fn fixture(case: &str) -> (tempfile::TempDir, Config) {
         std::str::from_utf8(&interpreter.stdout).unwrap().trim(),
         1,
     );
-    fs::write(&executable, &source).unwrap();
+    // Keep the executable's writable descriptor out of concurrent test
+    // forks. A sibling can otherwise hold it until exec (ETXTBSY on Linux).
+    let script = root.join("node.source");
+    fs::write(&script, &source).unwrap();
+    let copy = Command::new("/bin/cp")
+        .env_clear()
+        .arg(script)
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{copy:?}");
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let home = root.join("profile");
     // Synthetic status identifies user 123, without a team.

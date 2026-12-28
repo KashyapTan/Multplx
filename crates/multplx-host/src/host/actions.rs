@@ -148,7 +148,7 @@ impl State {
     }
 
     pub(super) fn acknowledge_actor(&mut self, actor: &Target) -> Result<(), String> {
-        if !actor.is_main() {
+        if !actor.is_main() && !actor.is_side_chat() {
             self.tree.startup(
                 actor,
                 &format!("ack-{}", actor.execution_id),
@@ -205,6 +205,9 @@ impl State {
         origin: BatchSource<'_>,
     ) -> Result<Vec<Target>, String> {
         use model_routes::Decision;
+        if parent.is_side_chat() {
+            return Err("Side Chat cannot delegate work.".into());
+        }
         self.check_reporting_route(parent)?;
         let delegated = matches!(origin, BatchSource::Agent(_));
         let routes = match origin {
@@ -347,6 +350,7 @@ impl State {
                 grants.bind(target, &item.text);
             }
             let agent = Agent {
+                side_source_unavailable: false,
                 target: target.clone(),
                 name: item.name,
                 role: item.role,
@@ -443,6 +447,9 @@ impl State {
     }
 
     pub(super) fn route(&mut self, target: &Target, message: queue::Message) -> Result<(), String> {
+        if target.is_side_chat() {
+            return Err("Side Chat cannot receive assignment messages.".into());
+        }
         if matches!(
             self.tree.state(target)?,
             "completed" | "failed" | "retired" | "cancelled"
@@ -791,6 +798,16 @@ impl Host {
                 .into());
         }
         let chat = &self.store.state().chats[&actor.conversation_id];
+        // Resolve live reads before even looking up an assignment receipt.
+        // A side conversation never sees the workspace snapshot or mutates it.
+        if actor.is_side_chat() != (chat.agent.role == "side_chat") {
+            return Err("Conversation role changed.".to_owned().into());
+        }
+        if actor.is_side_chat() {
+            tools::validate_call(call, &args)?;
+            let arguments = tools::side_reference(name, &args)?;
+            return Ok(Some(self.store.state().read_reference(actor, &arguments)?));
+        }
         let inventory = chat.tool_inventory();
         let id = chat.tool_receipt(call);
         let key = format!("tool:{id}");

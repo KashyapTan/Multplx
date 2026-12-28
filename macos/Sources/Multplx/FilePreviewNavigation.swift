@@ -73,7 +73,7 @@ import SwiftUI
 
     private func push(_ page: Page) {
         guard expanded == nil else { return }
-        if !isPresented { focus.remember() }
+        if !isPresented { focus.remember(resumeSelectedAnswer: true) }
         if history.count == 32 { history.removeFirst() }
         history.append(page)
     }
@@ -134,8 +134,8 @@ extension View {
         modifier(FilePreviewLayer(previews: previews, store: store, host: host, scale: scale))
     }
 
-    func filePreviewLinks(for agent: NativeTarget) -> some View {
-        modifier(FilePreviewLinks(agent: agent))
+    func filePreviewLinks(for agent: NativeTarget, available: Bool = true) -> some View {
+        modifier(FilePreviewLinks(agent: agent, available: available))
     }
 
     func filePreviewLinks(request: FilePreviewRequest) -> some View {
@@ -150,11 +150,38 @@ extension View {
     }
 }
 
+struct PreviewSelectionOrigin: PreferenceKey {
+    struct Source: Equatable {
+        let selection: UUID
+        let chat: SideChats.Source
+
+        @MainActor init?(_ workspace: Workspace?) {
+            guard let workspace, let selected = workspace.sheet?.agent, selected.workspaceTab == .transcript,
+                  let original = selected.node.hostAgent, workspace.host.hasLiveSnapshot,
+                  let snapshot = workspace.host.snapshot,
+                  let current = workspace.chat.displayedAgent(for: original.target),
+                  snapshot.agents.contains(where: { $0.target == current.target }) else { return nil }
+            selection = selected.id
+            chat = SideChats.Source(current.target, in: snapshot)
+        }
+    }
+    struct Item {
+        let page: UUID
+        let source: Source
+        let ask: (String) -> Void
+    }
+    static var defaultValue: Item? { nil }
+    static func reduce(value: inout Item?, nextValue: () -> Item?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 private struct FilePreviewLayer: ViewModifier {
     let previews: FilePreviewNavigation
     let store: PortfolioStore
     let host: NativeHostStore?
     let scale: CGFloat
+    @Environment(Workspace.self) private var workspace: Workspace?
 
     func body(content: Content) -> some View {
         content
@@ -169,15 +196,20 @@ private struct FilePreviewLayer: ViewModifier {
                 // disabled environment has been removed.
                 if !presented { previews.focus.restore() }
             }
-            .overlay {
+            .overlayPreferenceValue(PreviewSelectionOrigin.self) { origin in
                 if previews.isPresented {
                     Group {
                         if let expanded = previews.expanded {
                             expanded.view.id(expanded.id)
                         } else if let page = previews.current {
-                            document(page).id(page.id)
+                            document(page)
+                                .id(page.id)
+                                .environment(\.askInSideChat, previewAction(origin, page: page))
                         }
                     }
+                    // Keep the visible reader ahead of the mounted workspace
+                    // when macOS hit-tests overlapping accessibility groups.
+                    .accessibilitySortPriority(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .workspaceScale(scale)
                     .background(AstraStyle.base.ignoresSafeArea())
@@ -185,6 +217,17 @@ private struct FilePreviewLayer: ViewModifier {
                 }
             }
             .environment(previews)
+    }
+
+    private func previewAction(_ origin: PreviewSelectionOrigin.Item?,
+                               page: FilePreviewNavigation.Page) -> ((String) -> Void)? {
+        guard page.request.inlineHTML != nil, let origin, origin.page == page.id else { return nil }
+        return { text in
+            guard previews.current?.id == origin.page,
+                  PreviewSelectionOrigin.Source(workspace) == origin.source else { return }
+            previews.close()
+            origin.ask(text)
+        }
     }
 
     @ViewBuilder private func document(_ page: FilePreviewNavigation.Page) -> some View {
@@ -236,6 +279,7 @@ struct MarkdownHeading: Hashable {
 
 private struct FilePreviewLinks: ViewModifier {
     var agent: NativeTarget?
+    var available = true
     var document: FilePreviewRequest?
     var reader: ScrollViewProxy?
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
@@ -243,7 +287,7 @@ private struct FilePreviewLinks: ViewModifier {
 
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { url in
-            guard enabled else { return .discarded }
+            guard enabled, available else { return .discarded }
             if ChatFileLinks.isWeb(url) {
                 #if MULTPLX_UI_TESTS
                 ChatClickDiagnostics.recordLink(url)

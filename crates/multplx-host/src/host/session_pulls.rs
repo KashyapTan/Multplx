@@ -178,7 +178,7 @@ impl Index {
         }
         let mut mentions = self.facts.clone();
         for (cid, chat) in &state.chats {
-            if state.in_selected_session(cid) {
+            if !chat.agent.target.is_side_chat() && state.in_selected_session(cid) {
                 self.chats
                     .entry(cid.clone())
                     .or_default()

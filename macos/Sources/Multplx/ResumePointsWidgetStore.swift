@@ -222,25 +222,88 @@ private struct ChatReaderEnd: NSViewRepresentable {
 }
 
 @MainActor final class ChatReaderPosition: NSObject {
+    /// A width change can make the old offset exceed the new document.
+    /// Follow the paragraph crossing the top edge (or its message for
+    /// non-text rows), preserving progress inside a wrapped paragraph.
+    @MainActor private struct Passage {
+        weak var row: NSView?
+        let fraction, gap, original: CGFloat
+
+        init(_ scroll: NSScrollView) {
+            let clip = scroll.contentView
+            let top = clip.bounds.minY
+            var best: NSView?
+            var frame = CGRect.zero
+            func visit(_ view: NSView) {
+                guard !view.isHidden, !(view is NSScrollView) else { return }
+                if view is ChatSelectableText.TextView || view is ChatMessageHitArea.Area {
+                    let bounds = view.convert(view.bounds, to: clip)
+                    // The first visible lower edge picks a paragraph over
+                    // its enclosing message, including between paragraphs.
+                    if bounds.intersects(clip.bounds), bounds.height > 0,
+                       best == nil || bounds.maxY < frame.maxY {
+                        best = view
+                        frame = bounds
+                    }
+                }
+                for child in view.subviews { visit(child) }
+            }
+            if top > 0, let document = scroll.documentView { visit(document) }
+            row = best
+            fraction = best == nil ? 0 : max(0, top - frame.minY) / frame.height
+            original = top
+            gap = min(0, top - frame.minY)
+        }
+
+        func matches(_ scroll: NSScrollView) -> Bool {
+            guard let row, row.enclosingScrollView === scroll, let document = scroll.documentView else { return false }
+            // A temporarily shorter document can clamp a passage near its
+            // end. Retain that passage until the reader moves away.
+            let clip = scroll.contentView.bounds
+            let expected = max(0, min(origin(in: scroll), document.frame.maxY - clip.height))
+            return abs(expected - clip.minY) < 1
+        }
+
+        func origin(in scroll: NSScrollView) -> CGFloat {
+            guard let row, row.enclosingScrollView === scroll else { return original }
+            let frame = row.convert(row.bounds, to: scroll.contentView)
+            return frame.minY + frame.height * fraction + gap
+        }
+    }
+
     @MainActor private final class Resize {
         var minimumOrigin: CGFloat
-        init(from origin: CGFloat) { minimumOrigin = origin }
+        let horizontal: Bool
+        let passage: Passage?
+        init(from origin: CGFloat, horizontal: Bool, passage: Passage?) {
+            minimumOrigin = origin
+            self.horizontal = horizontal
+            self.passage = passage
+        }
     }
 
     weak var end: NSView?
     private var resizing: Resize?
+    private var passage: Passage?
     var following = true {
-        didSet { if !following { cancelResize() } }
+        didSet {
+            // Moving away from a clamped end invalidates its old passage
+            // even if following was already paused. Returning is deliberate.
+            passage = nil
+            if !following { cancelResize() }
+        }
     }
     private var previous: ChatReaderLayout?
 
     func shouldFollow(_ layout: ChatReaderLayout) -> Bool {
         defer { previous = layout }
         guard let previous else { return false }
-        if following, resizing == nil, previous.viewport != layout.viewport, let end {
-            settleResize(end, from: previous.endOrigin)
+        let horizontal = previous.viewport.width != layout.viewport.width
+        if (following || horizontal), resizing == nil, previous.viewport != layout.viewport, let end {
+            settleResize(end, from: previous.endOrigin, horizontal: horizontal)
         }
         if let resizing {
+            if resizing.passage != nil { return false }
             // A larger viewport can clamp the origin upward before a reply grows.
             resizing.minimumOrigin = min(resizing.minimumOrigin, layout.endOrigin)
             // Reflow can also shorten the native document before AppKit
@@ -252,6 +315,7 @@ private struct ChatReaderEnd: NSViewRepresentable {
             }
         }
         if layout.atEnd {
+            if let passage, let scroll = end?.enclosingScrollView, passage.matches(scroll) { return false }
             following = true
             return false
         }
@@ -272,12 +336,16 @@ private struct ChatReaderEnd: NSViewRepresentable {
 
     @objc private func readerScrolled(_ notification: Notification) {
         guard let scroll = notification.object as? NSScrollView, let document = scroll.documentView else { return }
-        if !ChatReaderLayout.reaches(document.frame.maxY, from: scroll.contentView.bounds.maxY) { following = false }
+        cancelResize()
+        following = ChatReaderLayout.reaches(document.frame.maxY, from: scroll.contentView.bounds.maxY)
     }
 
-    private func settleResize(_ end: NSView, from origin: CGFloat) {
+    private func settleResize(_ end: NSView, from origin: CGFloat, horizontal: Bool) {
         guard let scroll = end.enclosingScrollView else { return }
-        let request = Resize(from: origin)
+        // Reuse the same row across divider drag updates unless the reader
+        // scrolled to a different position. Never retain the row itself.
+        if !following, passage?.matches(scroll) != true { passage = Passage(scroll) }
+        let request = Resize(from: origin, horizontal: horizontal, passage: passage)
         resizing = request
         // An intentional small scroll can land between the old and new ends.
         NotificationCenter.default.addObserver(self, selector: #selector(readerScrolled(_:)),
@@ -287,16 +355,26 @@ private struct ChatReaderEnd: NSViewRepresentable {
         DispatchQueue.main.async { [weak self, weak end] in
             guard let self, self.resizing === request else { return }
             cancelResize()
-            guard let end, following, self.end === end, end.window != nil,
+            guard let end, self.end === end, end.window != nil,
                   let scroll = end.enclosingScrollView, let document = scroll.documentView else { return }
             let clip = scroll.contentView
-            guard !ChatReaderLayout.reaches(document.frame.maxY, from: clip.bounds.maxY) else { return }
-            // Respect a reader who moved up while this correction was pending.
-            guard ChatReaderLayout.reaches(request.minimumOrigin, from: clip.bounds.minY) else {
-                following = false
-                return
+            let limit = max(0, document.frame.maxY - clip.bounds.height)
+            let target: CGFloat
+            if let passage = request.passage {
+                guard !following else { return }
+                target = min(limit, max(0, passage.origin(in: scroll)))
+            } else {
+                guard following, !ChatReaderLayout.reaches(limit, from: clip.bounds.minY) else { return }
+                // Width changes reflow every line and may move the clip either
+                // way. Live scrolling cancels this request independently.
+                guard request.horizontal || ChatReaderLayout.reaches(request.minimumOrigin, from: clip.bounds.minY) else {
+                    following = false
+                    return
+                }
+                target = limit
             }
-            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: document.frame.maxY - clip.bounds.height))
+            guard clip.bounds.minY != target else { return }
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: target))
             scroll.reflectScrolledClipView(clip)
         }
     }

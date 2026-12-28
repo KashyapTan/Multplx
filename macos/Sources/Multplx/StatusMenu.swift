@@ -45,7 +45,12 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         case visible, unavailable, hidden, occluded, outsideMenuArea, unknownDisplay
     }
 
+    #if MULTPLX_UI_TESTS
+    let workspace = Workspace(github: CompanionGitHubReader(defaults: NativeUITestHome.preferences),
+                              welcomeDefaults: NativeUITestHome.preferences)
+    #else
     let workspace = Workspace()
+    #endif
     private var openWorkspace: OpenWindowAction?
     private var statusItem: NSStatusItem?
     private lazy var popup = StatusPopupWindow()

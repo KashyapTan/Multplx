@@ -3,6 +3,43 @@ import Darwin
 import Foundation
 
 enum NativeUITestHome {
+    // Launch guards may run without XCTest. Keep those settings inside
+    // the same disposable parent as the unbound host, never the app domain.
+    private static let unboundDirectory = "mx-ui-" + UUID().uuidString
+
+    static func unboundHome(in temporary: URL) -> URL {
+        temporary.appending(path: unboundDirectory).appending(path: "Workspace")
+    }
+
+    // XCTest can reuse the testing bundle's preferences despite a different
+    // HOME. An absolute suite keeps the plist beside the case's Workspace
+    // and reopens it only when that same fixture is relaunched.
+    @MainActor static let preferences: UserDefaults = {
+        let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"]
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        guard let defaults = preferences(for: path, temporary: temporary) else {
+            preconditionFailure("Expected a private XCTest preference domain")
+        }
+        return defaults
+    }()
+
+    static func preferences(for path: String?, temporary: URL) -> UserDefaults? {
+        let home: URL
+        if let path {
+            guard let validated = validate(path, temporary: temporary) else { return nil }
+            home = validated
+        } else {
+            home = unboundHome(in: temporary)
+        }
+        let domain = home.deletingLastPathComponent().appending(path: "ui-preferences").path
+        var metadata = stat()
+        if lstat(domain + ".plist", &metadata) == 0 {
+            guard metadata.st_uid == geteuid(), metadata.st_mode & S_IFMT == S_IFREG,
+                  metadata.st_nlink == 1, metadata.st_mode & 0o022 == 0 else { return nil }
+        } else if errno != ENOENT { return nil }
+        return UserDefaults(suiteName: domain)
+    }
+
     // Only the fixture owner's private sibling profile may participate in
     // discovery. Do not inherit a caller-supplied profile override.
     static func libraryProfile(_ path: String? = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"],

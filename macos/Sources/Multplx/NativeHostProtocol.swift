@@ -70,6 +70,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     }
 
     @NativeList var agents: [NativeAgent] = []
+    @NativeList var sideChats: [NativeAgent] = []
+    @NativeList var sideQuestions: [NativeQuestion] = []
     @NativeList var modelRequests: [NativeModelRequest] = []
     @NativeList var questions: [NativeQuestion] = []
     @NativeList var evidence: [NativeEvidence] = []
@@ -94,6 +96,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
+        case sideChats = "side_chats", sideQuestions = "side_questions"
         case modelRequests = "model_requests"
         case inboxCounts = "inbox_counts"
         case workspaceSessionID = "workspace_session_id", workspaceSessions = "workspace_sessions"
@@ -110,14 +113,27 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
 
+    // Chat actions and drafts can address either surface. Portfolio, graph,
+    // Inbox and notification readers continue to see only the main team.
+    var chatAgents: [NativeAgent] { sideChats.isEmpty ? agents : agents + sideChats }
+    var chatQuestions: [NativeQuestion] { sideQuestions.isEmpty ? questions : questions + sideQuestions }
+
     func validate() throws {
         guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory, validSessionPullRequests,
-              Set(agents.map(\.target.conversationID)).count == agents.count,
+              Set(chatAgents.map(\.id)).count == agents.count + sideChats.count,
+              sideChats.allSatisfy({ side in
+                  side.role == "side_chat" && side.target.taskID == "side_chat" && !side.id.isEmpty &&
+                      side.target.homeID == homeID && side.target.ownerID == ownerID &&
+                      agents.contains(where: { $0.id == side.parentID })
+              }),
+              sideQuestions.allSatisfy({ question in
+                  sideChats.contains { $0.id == question.target.conversationID }
+              }),
               Set(modelRequests.map(\.id)).count == modelRequests.count,
               modelRequests.allSatisfy(\.isWellFormed),
               Set(providers.map(\.id)).count == providers.count,
               agents.filter({ $0.target.taskID == "main" }).count <= 1,
-              agents.allSatisfy({ !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
+              agents.allSatisfy({ $0.role != "side_chat" && !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
                 && ($0.target.taskID != "main" || ($0.target.homeID == homeID && $0.target.ownerID == ownerID))
                 && !$0.target.conversationID.isEmpty && !$0.target.taskID.isEmpty }) else {
             throw NativeHostError.invalidFrame
@@ -191,10 +207,12 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var handoffUnavailable, handoffID: String?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
+    var sideSourceUnavailable: Bool?
     var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
+        case sideSourceUnavailable = "side_source_unavailable"
         case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
         case chatReference = "chat_reference", chatReferences = "chat_references"
@@ -516,16 +534,16 @@ extension NativeHostSnapshot {
     // An uncertain message may be isolated history. Missing proof is not idle.
     var permitsIdleTransition: Bool {
         let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable", "retired"]
-        guard !otherSessionsNeedAttention, modelRequests.isEmpty, agents.allSatisfy({ agent in
+        guard !otherSessionsNeedAttention, modelRequests.isEmpty, chatAgents.allSatisfy({ agent in
             agent.hasPendingEffects == false && agent.target.turnID == nil && agent.queue.isEmpty
                 && idle.contains(agent.state)
         }), providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else { return false }
 
         // Live decisions are reissued against the exact current target on restart.
         // A closed or replaced assignment retains its original target in history.
-        guard !questions.isEmpty else { return true }
-        let byConversation = Dictionary(grouping: agents, by: \.id)
-        return questions.allSatisfy { question in
+        guard !chatQuestions.isEmpty else { return true }
+        let byConversation = Dictionary(grouping: chatAgents, by: \.id)
+        return chatQuestions.allSatisfy { question in
             let source = question.target
             guard question.kind == "question", !question.id.isEmpty,
                   question.status == "answered" || question.status == "superseded",
@@ -548,7 +566,7 @@ extension NativeHostSnapshot {
     }
 
     var affectedAttempts: [NativeAgent] {
-        agents.filter {
+        chatAgents.filter {
             !$0.archived && ($0.target.turnID != nil || !$0.queue.isEmpty ||
                 ["starting", "busy", "stopping", "uncertain", "queued", "waiting"].contains($0.state))
         }

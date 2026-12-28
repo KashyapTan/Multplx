@@ -135,9 +135,13 @@ impl Peer {
         self.apply(Input::Frame(json!({"method":method,"params":params})))
     }
     fn active() -> Self {
-        let mut p = Self::new(config());
+        Self::active_with(config())
+    }
+    fn active_with(c: Config) -> Self {
+        let tools = json!(c.tools);
+        let mut p = Self::new(c);
         p.until("thread/start");
-        assert_eq!(p.current()["params"]["dynamicTools"], json!(config().tools));
+        assert_eq!(p.current()["params"]["dynamicTools"], tools);
         p.result(defaults("thread/start", true)).unwrap();
         p.apply(start()).unwrap();
         assert_eq!(p.method(), "turn/start");
@@ -1516,6 +1520,38 @@ fn cancellation_requires_matching_acknowledgement_decline_and_interruption() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn side_chat_dynamic_tools_admit_only_the_application_envelope() {
+    let mut p = Peer::active_with(Config {
+        role: "side_chat".into(),
+        tools: multplx_host::tools::schemas("side_chat"),
+        ..config()
+    });
+    let before = p.events.len();
+    p.apply(request(
+        json!(1),
+        "item/tool/call",
+        json!({
+            "callId":"blocked","tool":"mx_delegate","arguments":{}
+        }),
+    ))
+    .unwrap();
+    assert_eq!(p.events.len(), before);
+    assert_eq!(p.current()["result"]["success"], false);
+    let read = json!({"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"source"}});
+    p.apply(request(
+        json!(2),
+        "item/tool/call",
+        json!({
+            "callId":"live","tool":"mx_application","arguments":{"request":read.to_string()}
+        }),
+    ))
+    .unwrap();
+    assert!(
+        matches!(p.events.last(), Some(Event::Call { id, name, .. }) if id == "live" && name == "mx_application")
+    );
 }
 
 #[test]

@@ -57,6 +57,36 @@ fn child(s: &Snapshot, actor: usize, id: &str) -> Value {
 }
 
 #[test]
+fn side_chat_is_not_a_delegation_role_or_a_child_binding() {
+    let mut s = fixture();
+    let mut side = agent("side-123", Some("main"), "side_chat", None);
+    side.target.task_id = "side_chat".into();
+    side.target.home_id = s.home_id.clone();
+    let before = inspect(&s, 0);
+    // Even an incorrectly mixed UI projection must not confer a binding.
+    s.agents.push(side);
+    assert_eq!(inspect(&s, 0), before);
+    assert!(call(&s, 4, "mx_inspect", json!({})).is_err());
+    assert!(
+        call(
+            &s,
+            0,
+            "mx_delegate",
+            json!({"items":[{
+                "id":"extra","role":"side_chat","name":"Side","text":"Read"
+            }]})
+        )
+        .is_err()
+    );
+    let tools = schemas("side_chat");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "mx_application");
+    let help = tools[0]["description"].as_str().unwrap();
+    assert!(help.contains("read_chat_reference"));
+    assert!(!help.contains("peer") && !help.contains("discover"));
+}
+
+#[test]
 fn role_scoped_bootstrap_and_inspection_share_only_needed_data() {
     let mut s = fixture();
     for (i, expected) in [

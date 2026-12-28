@@ -47,6 +47,7 @@ mod servers;
 mod session_pulls;
 mod sessions;
 mod setup;
+mod side_chat;
 mod skills;
 mod steering;
 mod suggestions;
@@ -101,6 +102,8 @@ struct State {
     selected_session: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     retained_threads: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    side_chats: BTreeMap<String, side_chat::Binding>,
     chats: BTreeMap<String, Chat>,
     #[serde(default)]
     upgrades: crate::upgrade::Upgrades,
@@ -251,6 +254,7 @@ impl State {
             pending_quits: Default::default(),
             selected_session: None,
             retained_threads: BTreeMap::new(),
+            side_chats: BTreeMap::new(),
             chats: BTreeMap::from([(MAIN.into(), chat)]),
         }
     }
@@ -270,6 +274,7 @@ impl State {
             turn_id: None,
         };
         let agent = Agent {
+            side_source_unavailable: false,
             target,
             name: "Orchestrator".into(),
             role: "orchestrator".into(),
@@ -716,10 +721,13 @@ impl Host {
         let state = self.store.state();
         let providers = self.provider_info();
         let visible = |t: &Target| state.session_of(&t.conversation_id) == Some(session);
-        let mut agents: Vec<_> = state
+        let (mut side_chats, mut agents): (Vec<_>, Vec<_>) = state
             .chats
             .values()
-            .filter(|chat| visible(&chat.agent.target))
+            .filter(|chat| {
+                visible(&chat.agent.target)
+                    && (include_history || !chat.agent.target.is_side_chat())
+            })
             .map(|chat| {
                 let mut agent = chat.project(state);
                 if agent.state == "uncertain" {
@@ -739,11 +747,20 @@ impl Host {
                     }
                 }
                 chat.project_submission(&mut agent);
-                if include_history {
+                if agent.target.is_side_chat() {
+                    agent.parent_id = Some(
+                        state.side_chats[&agent.target.conversation_id]
+                            .source
+                            .clone(),
+                    );
+                    agent.side_source_unavailable = state.side_source(&agent.target).is_err()
+                        || agent.question_account_matches != Some(true);
+                    agent.can_compact = false;
+                } else if include_history {
                     state.project_references(chat, &mut agent);
                 }
                 chat.project_assignment_actions(state, &mut agent);
-                if include_history && !agent.target.is_main() {
+                if include_history && !agent.target.is_main() && !agent.target.is_side_chat() {
                     self.project_handoff(state, chat, &mut agent);
                 }
                 agent.needs_session_recovery =
@@ -757,7 +774,18 @@ impl Host {
                 }
                 agent
             })
+            .partition(|agent| agent.target.is_side_chat());
+        side_chats.sort_by_key(|a| state.side_chats[&a.target.conversation_id].ordinal);
+        let mut side_questions: Vec<_> = side_chats
+            .iter()
+            .flat_map(|agent| {
+                state.chats[&agent.target.conversation_id]
+                    .permissions
+                    .iter()
+                    .cloned()
+            })
             .collect();
+        self.decorate_bridge_prompts(&mut side_questions);
         if include_history {
             state.project_peer_status(&mut agents);
         }
@@ -785,6 +813,8 @@ impl Host {
             read_only: false,
             observed_at_ms: now(),
             agents,
+            side_chats,
+            side_questions,
             questions,
             evidence: state
                 .tree
@@ -832,11 +862,16 @@ impl Host {
             }
             // A busy peer must not erase a just-released user row from an
             // otherwise empty chat. Drop those rows only as a last resort.
-            let keep_inputs = snapshot.agents.iter().any(|agent| {
-                agent.messages.len() > 1 || agent.messages.first().is_some_and(|m| m.role != "user")
-            });
+            let keep_inputs = snapshot
+                .agents
+                .iter()
+                .chain(&snapshot.side_chats)
+                .any(|agent| {
+                    agent.messages.len() > 1
+                        || agent.messages.first().is_some_and(|m| m.role != "user")
+                });
             let mut changed = false;
-            for agent in &mut snapshot.agents {
+            for agent in snapshot.agents.iter_mut().chain(&mut snapshot.side_chats) {
                 if keep_inputs && matches!(&agent.messages[..], [row] if row.role == "user") {
                     continue;
                 }
@@ -951,6 +986,9 @@ impl Host {
         }
         self.store.state().check(target)?;
         self.store.state().verify_session_inputs(&req.command)?;
+        self.store
+            .state()
+            .check_side_command(target, &req.command)?;
         if !self
             .store
             .state()
@@ -1089,6 +1127,7 @@ impl Host {
         if matches!(
             req.command,
             Command::Send { .. }
+                | Command::StartSideChat { .. }
                 | Command::Compact { .. }
                 | Command::Handoff { .. }
                 | Command::Resume { .. }
@@ -1121,6 +1160,9 @@ impl Host {
         let mut quit = false;
         let cid = &target.conversation_id;
         match &req.command {
+            Command::StartSideChat { text, .. } => {
+                next.start_side_chat(self.store.lease(), &self.home, target, &id, text)?;
+            }
             Command::Handoff { .. } => {
                 (message, control) = self.handoff(&mut next, req)?;
             }
@@ -1665,7 +1707,10 @@ impl Host {
         }
         if matches!(
             req.command,
-            Command::Send { .. } | Command::Batch { .. } | Command::Edit { .. }
+            Command::StartSideChat { .. }
+                | Command::Send { .. }
+                | Command::Batch { .. }
+                | Command::Edit { .. }
         ) {
             next.check_space()?;
         }

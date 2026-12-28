@@ -61,6 +61,7 @@ impl Host {
     pub(super) fn recheck(&mut self) -> Result<(), Fault> {
         self.store.verify()?;
         let mut state = self.store.state().clone();
+        let detached = self.detach_stale_sides(&mut state)?;
         let changed = state.verify_upgrades(self);
         let mut paused = false;
         for chat in state.chats.values_mut() {
@@ -76,7 +77,7 @@ impl Host {
         if paused {
             state.verify_upgrades(self);
         }
-        if changed || paused {
+        if changed || paused || detached {
             self.store.commit(state)?;
         }
         Ok(())

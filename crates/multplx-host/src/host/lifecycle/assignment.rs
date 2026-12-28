@@ -188,6 +188,7 @@ impl State {
     }
 
     fn check_archive(&self, target: &Target) -> Result<(), String> {
+        self.check_side_work(target)?;
         self.chats[&target.conversation_id].check_idle(self)?;
         let mut pending = self.tree.children(target)?;
         while let Some(child) = pending.pop() {

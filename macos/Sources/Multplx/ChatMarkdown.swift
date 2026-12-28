@@ -118,6 +118,7 @@ struct ChatMarkdown: View, Equatable {
     var palette: ChatPalette? = nil
     var preparedBlocks: [ChatMarkdownBlock]?
     var pasteboardName: NSPasteboard.Name?
+    var allowsSideSelection = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: size * 0.80) {
@@ -128,6 +129,10 @@ struct ChatMarkdown: View, Equatable {
                             .frame(minWidth: size, alignment: .trailing)
                     }
                     body(of: block)
+                }
+                // Use the whole row so a selected table cell cannot hide the next column.
+                .transformAnchorPreference(key: AnswerSelectionAnchor.self, value: .trailing) { item, edge in
+                    item?.rowEnd = edge
                 }
                 .padding(.leading, CGFloat(min(4, max(0, block.indent - 1))) * size + (block.quote ? 12 : 0))
                 .overlay(alignment: .leading) {
@@ -144,15 +149,13 @@ struct ChatMarkdown: View, Equatable {
     @ViewBuilder private func body(of block: ChatMarkdownBlock) -> some View {
         switch block.kind {
         case .heading(let level):
-            ChatLinkText(block.text.chatInlineText)
-                .font(.astra(size: size + CGFloat(max(1, 4 - level)) * 2.5, weight: .semibold))
+            inline(block.text, at: size + CGFloat(max(1, 4 - level)) * 2.5, semibold: true)
                 .padding(.top, block.id == 0 ? 0 : size * 0.48)
                 .accessibilityAddTraits(.isHeader)
                 .id(MarkdownHeading(String(block.text.characters)))
         case .code:
             let code = String(block.text.characters).trimmingCharacters(in: .newlines)
-            Text(verbatim: code)
-                .font(ChatCodeStyle.font(for: code, size: max(12, size - 2)))
+            sourceCode(code, at: max(12, size - 2))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(palette?.bubble.color ?? Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
@@ -177,7 +180,26 @@ struct ChatMarkdown: View, Equatable {
             }
             .padding(.vertical, 5)
         case .prose:
-            ChatLinkText(block.text.chatInlineText)
+            inline(block.text, at: size)
+        }
+    }
+
+    @ViewBuilder private func inline(_ text: AttributedString, at points: CGFloat, semibold: Bool = false) -> some View {
+        let displayed = text.chatInlineText
+        if allowsSideSelection {
+            ChatAnswerText(displayed: displayed, style: .init(size: points, lineSpacing: size * 0.32,
+                                                               ink: palette?.text, semibold: semibold))
+        } else {
+            ChatLinkText(displayed).font(.astra(size: points, weight: semibold ? .semibold : .regular))
+        }
+    }
+
+    @ViewBuilder private func sourceCode(_ code: String, at points: CGFloat) -> some View {
+        if allowsSideSelection {
+            ChatAnswerText(displayed: AttributedString(code), style: .init(size: points, lineSpacing: size * 0.32,
+                ink: palette?.text, fixedColumns: ChatCodeStyle.needsFixedColumns(code)))
+        } else {
+            Text(verbatim: code).font(ChatCodeStyle.font(for: code, size: points))
         }
     }
 
@@ -186,8 +208,7 @@ struct ChatMarkdown: View, Equatable {
             ForEach(block.rows.indices, id: \.self) { row in
                 GridRow(alignment: .top) {
                     ForEach(block.rows[row].indices, id: \.self) { column in
-                        ChatLinkText(block.rows[row][column].chatInlineText)
-                            .font(.astra(size: size, weight: row == 0 ? .semibold : .regular))
+                        inline(block.rows[row][column], at: size, semibold: row == 0)
                     }
                 }
                 if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }

@@ -36,13 +36,13 @@ type Effective<'a> = BTreeMap<&'static str, Vec<&'a str>>;
 impl Agents {
     pub(super) fn capture(host: &Host) -> Self {
         let state = host.store.state();
+        // Settings follows the assignment tree. The app also groups private
+        // side chats under their source, but they never receive its tools.
+        let in_scope = |cid: &str| state.tree.session_of(cid) == Some(state.selected_session());
         let members: Vec<_> = state
             .chats
             .values()
-            .filter(|chat| {
-                !chat.agent.archived
-                    && state.in_selected_session(&chat.agent.target.conversation_id)
-            })
+            .filter(|chat| !chat.agent.archived && in_scope(&chat.agent.target.conversation_id))
             .map(|chat| {
                 let policy = McpPolicy::new(chat.permission());
                 Member {
@@ -77,7 +77,7 @@ impl Agents {
             uses: host
                 .integration_uses()
                 .into_iter()
-                .filter(|u| state.in_selected_session(&u.conversation_id))
+                .filter(|u| in_scope(&u.conversation_id))
                 .collect(),
             home: host.home.clone(),
             started: Some(Instant::now()),

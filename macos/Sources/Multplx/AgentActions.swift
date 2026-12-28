@@ -15,8 +15,8 @@ import Foundation
         guard question.kind == "question",
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !question.id.isEmpty, !snapshot.readOnly, target.ownerID == snapshot.ownerID,
-              let current = snapshot.agents.first(where: { $0.target == target }), current.allowsConversation,
-              snapshot.questions.filter({ $0.target == target && $0.id == question.id }) == [question] else {
+              let current = snapshot.chatAgents.first(where: { $0.target == target }), current.allowsConversation,
+              snapshot.chatQuestions.filter({ $0.target == target && $0.id == question.id }) == [question] else {
             throw WorkspaceFailure("This question has changed or closed. Check delivery before answering.")
         }
         if let reason = question.answerBlocker(for: current) { throw WorkspaceFailure(reason) }
@@ -68,7 +68,7 @@ struct AgentResume: Encodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case target, account }
 
     init?(_ target: NativeTarget, in snapshot: NativeHostSnapshot?) {
-        guard let snapshot, let agent = snapshot.agents.first(where: { $0.target == target }),
+        guard let snapshot, let agent = snapshot.chatAgents.first(where: { $0.target == target }),
               agent.canResumeQueue, !agent.archived else { return nil }
         let matches = snapshot.providers.filter { $0.id == agent.provider }
         guard matches.count <= 1 else { return nil }
@@ -127,7 +127,11 @@ enum AgentAction: String, CaseIterable, Identifiable {
 
     static func available(for target: NativeTarget, in snapshot: NativeHostSnapshot) -> [Self] {
         guard !snapshot.readOnly, target.ownerID == snapshot.ownerID,
-              let agent = snapshot.agents.first(where: { $0.target == target }), !agent.handoffPending else { return [] }
+              let agent = snapshot.chatAgents.first(where: { $0.target == target }), !agent.handoffPending else { return [] }
+        if agent.role == "side_chat" {
+            guard !agent.archived, agent.sideSourceUnavailable != true else { return [] }
+            return sessionActions(agent, in: snapshot).contains(.resume) ? [.resume] : []
+        }
         let worker = target.taskID != "main"
         if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }
         let session = sessionActions(agent, in: snapshot)
@@ -178,7 +182,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
             return ["starting", "busy", "blocked"].contains(agent.state) ? [.stop] : []
         }
         guard agent.state != "busy" else { return [] }
-        let pending = snapshot.questions.contains { $0.target == target && $0.status == "pending" }
+        let pending = snapshot.chatQuestions.contains { $0.target == target && $0.status == "pending" }
         let child = snapshot.agents.contains {
             $0.parentID == target.conversationID && !["completed", "cancelled", "retired"].contains($0.state)
         }

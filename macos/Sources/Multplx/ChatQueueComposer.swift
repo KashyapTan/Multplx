@@ -10,13 +10,14 @@ struct ChatQueueComposer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
     private let stopTarget: NativeTarget?
+    private let dismissDockedSideChat: (() -> Void)?
     @State private var stopping: NativeTarget?
     @State private var stopFailure: (target: NativeTarget, message: String)?
     @AppStorage private var busyMode: String
 
     init(controller: ChatController, agent: NativeAgent?, canSend: Bool,
          onDraftStateChanged: @escaping (Bool) -> Void, compact: Bool = false, stopTarget: NativeTarget? = nil,
-         inChatModal: Bool = false) {
+         inChatModal: Bool = false, dismissDockedSideChat: (() -> Void)? = nil) {
         self.controller = controller
         self.agent = agent
         self.canSend = canSend
@@ -24,6 +25,7 @@ struct ChatQueueComposer: View {
         self.compact = compact
         self.stopTarget = stopTarget
         self.inChatModal = inChatModal
+        self.dismissDockedSideChat = dismissDockedSideChat
         let key = agent.map { BusyFollowUp.preferenceKey(for: $0.target) } ?? "busyFollowUp"
         _busyMode = AppStorage(wrappedValue: "queue", key)
     }
@@ -84,6 +86,7 @@ struct ChatQueueComposer: View {
         let hint = active && !editing ? BusyFollowUp.help(for: agent, preference: busyMode) : nil
         let label = editing ? "Save edit" : active ? BusyFollowUp.title(for: mode) : "Send"
         let main = agent?.target.taskID == "main" || agent == nil
+        let side = agent?.role == "side_chat"
         let cancel: (() -> Void)? = held.map { item in
             { QueueChange.cancel.perform(item, for: agent, controller: controller, drafts: drafts) }
         }
@@ -110,19 +113,23 @@ struct ChatQueueComposer: View {
             activity
             MessageComposer(
                 placeholder: editing ? "Edit queued message" : main ? "Message the orchestrator"
-                    : "Message \(agent?.name ?? "agent")",
-                editorID: main ? "chat-composer" : "worker-composer",
-                sendLabel: label, sendHelp: hint, focusOnAppear: true, onEscape: cancel, stop: turnStop,
+                    : side ? "Ask a follow-up" : "Message \(agent?.name ?? "agent")",
+                editorID: main ? "chat-composer" : side ? "side-chat-composer" : "worker-composer",
+                sendLabel: label, sendHelp: hint, focusOnAppear: true, onEscape: cancel,
+                // A newly mounted follow-up can receive Escape before the
+                // header shortcut updates. Held edits keep their own action.
+                onFocusedEscape: side ? (editing ? cancel : dismissDockedSideChat) : nil, stop: turnStop,
                 canSend: { _, _ in
                     guard let agent, !drafts.managing, (compact ? drafts.draft : drafts.current) === message,
                           controller.agent(for: agent.target)?.target == agent.target else { return false }
                     if editing {
-                        return held != nil && controller.canDisplayQueueManagement(agent.target)
+                        return agent.sideSourceUnavailable != true && held != nil &&
+                            controller.canDisplayQueueManagement(agent.target)
                             && (agent.paused || controller.usageDeniedUntil(agent) == nil)
                     }
                     return canSend
                 },
-                retainedDraft: message, recipient: agent, compact: compact,
+                retainedDraft: message, recipient: side ? nil : agent, sideChat: side ? agent : nil, compact: compact,
                 canSuggest: {
                     guard !editing, drafts.edit == nil, !drafts.managing, drafts.draft === message,
                           canSend, let agent else { return false }
@@ -168,6 +175,7 @@ private extension NativeQueueItem {
 
 /// Only the writable, scoped transcript can expose queue operations.
 struct ChatPendingMessages: View {
+    @Environment(\.sideChatPresented) private var sideChatPresented
     @Environment(\.openModelSettings) private var openModelSettings
     @ObservedObject var controller: ChatController
     let agent: NativeAgent
@@ -188,7 +196,7 @@ struct ChatPendingMessages: View {
                         Button("Cancel edit") {
                             QueueChange.cancel.perform(agent.queue[index], for: agent, controller: controller, drafts: drafts)
                         }
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(sideChatPresented ? nil : .cancelAction)
                         .accessibilityIdentifier("queue-cancel")
                         .disabled(!allowed)
                     }
@@ -282,7 +290,7 @@ struct ChatPendingMessages: View {
                                 if item.userEditable {
                                     if drafts.heldID == item.id {
                                         Text("Editing").foregroundStyle(.secondary)
-                                    } else {
+                                    } else if agent.sideSourceUnavailable != true {
                                         Button {
                                             QueueChange.hold.perform(item, for: agent, controller: controller, drafts: drafts)
                                         } label: {

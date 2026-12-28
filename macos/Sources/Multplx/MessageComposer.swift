@@ -113,10 +113,12 @@ struct MessageComposer: View {
     var expandsEditor = false
     var focusOnAppear = false
     var onEscape: (() -> Void)? = nil
+    var onFocusedEscape: (() -> Void)? = nil
     var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
     var recipient: NativeAgent? = nil
+    var sideChat: NativeAgent?
     var compact = false
     var canSuggest: () -> Bool = { false }
     var settingsWritable = true
@@ -158,7 +160,11 @@ struct MessageComposer: View {
             && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
+    @Environment(\.sideChatPresented) private var sideChatPresented
     @State private var focused = false
+    // When both editors are mounted, only the focused editor may submit
+    // or interrupt its own conversation from a keyboard shortcut.
+    private var acceptsShortcut: Bool { focused || (!sideChatPresented && sideChat == nil) }
     @State private var tools = ComposerTools()
     @State private var referenceSelection: NSRange?
     @Environment(\.presentsChatReferences) private var presentsChatReferences
@@ -221,7 +227,9 @@ struct MessageComposer: View {
             VStack(spacing: ComposerMetrics.footerGap) {
                 editor.padding(.horizontal, 14)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
-                    if let recipient {
+                    if let sideChat {
+                        SideChatSettings(agent: sideChat)
+                    } else if let recipient {
                         if !compact {
                             attachButton
                             referenceButton
@@ -252,6 +260,12 @@ struct MessageComposer: View {
             .padding(.top, ComposerMetrics.editorTopInset)
             .padding(.bottom, ComposerMetrics.bottomInset)
             .background { ComposerBackdrop() }
+            .background {
+                if isEnabled, let onFocusedEscape {
+                    AstraModalAnchor(.overlay, focusedEditor: { [editorControl] in editorControl.view }, close: onFocusedEscape)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(.primary.opacity(focused ? 0.36 : 0.14))
@@ -435,7 +449,7 @@ struct MessageComposer: View {
                 }
             }
             .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
-            .disabled(content.sending || content.unconfirmed)
+            .disabled(content.sending || content.unconfirmed || sideChat?.sideSourceUnavailable == true)
     }
 
     @ViewBuilder private var referenceButton: some View {
@@ -503,10 +517,10 @@ struct MessageComposer: View {
                 }
                 .buttonStyle(.plain)
                 .astraSelection(false)
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .disabled(!ready)
                 .help(sendHelp ?? sendLabel + " (Return)")
-                .accessibilityIdentifier(editorID + "-send")
+                .accessibilityIdentifier(sideChat == nil ? editorID + "-send" : "side-chat-send")
             }
             Button {
                 guard isEnabled, stop.enabled else { return }
@@ -518,10 +532,10 @@ struct MessageComposer: View {
             }
             .buttonStyle(ComposerSendStyle())
             .disabled(!stop.enabled)
-            .keyboardShortcut(".", modifiers: .command)
+            .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(".", modifiers: .command) : nil)
             .help("Stop this turn and pause this conversation’s queue (⌘.). Other agents continue.")
             .accessibilityLabel("Stop turn")
-            .accessibilityIdentifier("chat-stop")
+            .accessibilityIdentifier(sideChat == nil ? "chat-stop" : "side-chat-stop")
             .id(stop.target)
         } else if busy {
             sendingProgress
@@ -530,11 +544,11 @@ struct MessageComposer: View {
                 AstraIcon("arrow-up", size: ComposerMetrics.footer(9))
             }
             .buttonStyle(ComposerSendStyle())
-            .keyboardShortcut(.return, modifiers: .command)
+            .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(!ready)
             .help(sendLabel)
             .accessibilityLabel(sendLabel)
-            .accessibilityIdentifier(editorID + "-send")
+            .accessibilityIdentifier(sideChat == nil ? editorID + "-send" : "side-chat-send")
         }
     }
 
@@ -583,7 +597,7 @@ struct MessageComposer: View {
         if let onQueue {
             do {
                 try onQueue(text, pending)
-                editorControl.clear()
+                if draft.text.isEmpty { editorControl.clear() }
                 if !focused { focusRequest += 1 }
             } catch {
                 draft.error = error.localizedDescription
@@ -632,6 +646,10 @@ struct MessageComposer: View {
 
     private func importAttachments(_ sources: [ChatAttachmentSource]) {
         guard visible, !content.sending, !content.unconfirmed, !sources.isEmpty else { return }
+        guard sideChat == nil else {
+            content.error = "Side Chat accepts text only."
+            return
+        }
         queuedImports.append(contentsOf: sources)
         guard !content.importing else { return }
         let store = store

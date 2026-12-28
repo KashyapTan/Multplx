@@ -11,7 +11,8 @@ impl Target {
     /// reporting parent.
     pub(super) fn lease_parent<'a>(&'a self, parent: Option<&'a Target>) -> Option<&'a str> {
         parent.map(Target::lease_id).or_else(|| {
-            (self.is_main() && self.conversation_id != MAIN).then_some(self.home_id.as_str())
+            (self.is_side_chat() || self.is_main() && self.conversation_id != MAIN)
+                .then_some(self.home_id.as_str())
         })
     }
 }
@@ -54,7 +55,10 @@ impl State {
     }
 
     pub(super) fn session_of(&self, cid: &str) -> Option<&str> {
-        self.tree.session_of(cid)
+        // Group side chats under their source in the app only. Authority,
+        // thread ownership and peer checks use the independent tree root.
+        self.tree
+            .session_of(self.side_chats.get(cid).map_or(cid, |b| b.source.as_str()))
     }
 
     pub(super) fn in_selected_session(&self, cid: &str) -> bool {
@@ -92,7 +96,8 @@ impl State {
             .retained_threads
             .get(&key("thread", &[provider, thread]))
             .is_some_and(|cid| {
-                fresh_handoff || self.session_of(cid) != self.session_of(&target.conversation_id)
+                fresh_handoff
+                    || self.tree.session_of(cid) != self.tree.session_of(&target.conversation_id)
             })
         {
             return true;
@@ -112,6 +117,15 @@ impl State {
         if !self.chats.contains_key(selected) || self.session_of(selected) != Some(selected) {
             return Err("Missing selected session.".into());
         }
+        if self.side_chats.iter().any(|(cid, binding)| {
+            !self.chats.contains_key(cid)
+                || self
+                    .chats
+                    .get(&binding.source)
+                    .is_none_or(|c| c.agent.target.is_side_chat())
+        }) {
+            return Err("Missing side chat or source.".into());
+        }
         let mut roots = std::collections::BTreeSet::new();
         for id in self.tree.session_roots() {
             if !roots.insert(id) || self.session_of(id) != Some(id) || !self.chats.contains_key(id)
@@ -126,9 +140,12 @@ impl State {
                 || chat.queue.conversation_id() != cid
                 || parent.map(|p| &p.conversation_id) != chat.agent.parent_id.as_ref()
                 || self.session_of(cid).is_none()
-                || parent.is_none() != target.is_main()
+                || parent.is_none() != (target.is_main() || target.is_side_chat())
+                || self.side_chats.contains_key(cid) != target.is_side_chat()
+                || (chat.agent.role == "side_chat") != target.is_side_chat()
                 || target.is_main() != roots.contains(cid.as_str())
-                || (target.is_main() && target.home_id != first.agent.target.home_id)
+                || ((target.is_main() || target.is_side_chat())
+                    && target.home_id != first.agent.target.home_id)
             {
                 return Err("Session ownership changed. Reconnect to the workspace.".into());
             }

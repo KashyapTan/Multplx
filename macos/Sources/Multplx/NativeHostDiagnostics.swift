@@ -52,7 +52,7 @@ struct HostDiagnostic: Identifiable, Sendable {
     static func operationName(_ operation: HostOperation) -> String {
         let name = operation.name
         switch name {
-        case "health", "hello", "snapshot", "send", "answer", "decide", "batch", "inspect_batch", "inspect_send",
+        case "health", "hello", "snapshot", "send", "start_side_chat", "answer", "decide", "batch", "inspect_batch", "inspect_send",
              "stop", "handoff", "compact", "resume", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
              "cleanup", "retire", "cancel", "add_attachment", "remove_attachment", "adopt_provider",
              "sync_provider", "update_provider_cli",

@@ -235,6 +235,35 @@ struct ApplicationPreferencesTests {
         #expect(!catalog.matches(snapshot))
     }
 
+    @Test func chatPanelWidthsKeepSeparateBoundedPreferencesAndAllowAutomaticSizing() async throws {
+        let name = "ApplicationPreferencesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let catalog = MacPreferenceCatalog(AgentFixture.snapshot())
+        let task = "chat.task_rail_width", side = "chat.side_chat_width"
+        let initial = catalog.values(defaults)
+        for key in [task, side] {
+            #expect(initial[key] == .integer(0))
+            #expect(catalog.schema[key]?.validated(.integer(-1)) == nil)
+            #expect(catalog.schema[key]?.validated(.integer(32769)) == nil)
+            #expect(catalog.schema[key]?.validated(.string("400")) == nil)
+        }
+        defaults.set(308.0, forKey: "agentTaskRailWidth")
+        defaults.set(418.0, forKey: "agentSideChatWidth")
+        let saved = try catalog.validated(catalog.values(defaults))
+        #expect(saved[task] == .integer(308))
+        #expect(saved[side] == .integer(418))
+
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let host = NativeHostStore(home: home, transport: ApplicationPeer())
+        let workspace = Workspace(demo: true, host: host, welcomeDefaults: defaults)
+        await catalog.apply([side: .integer(0)], workspace: workspace)
+        #expect(defaults.integer(forKey: MacPreference.agentTaskRailWidth.rawValue) == 308)
+        #expect(defaults.integer(forKey: MacPreference.agentSideChatWidth.rawValue) == 0)
+        #expect(catalog.values(defaults)[side] == .integer(0))
+    }
+
     @Test func retiredToolsAreIgnoredInOldDefaultsAndHostValues() throws {
         let name = "ApplicationPreferencesTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

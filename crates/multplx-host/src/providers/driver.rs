@@ -687,7 +687,7 @@ impl Driver {
         auth::prepare(guard_exe, &config, adapter.as_mut(), route)?;
         let mut command = command(&config, adapter.as_ref())?;
         if let Some(scope) = &config.git_scope {
-            if git_identity.is_some() && !(config.writable && config.role == "implementer") {
+            if git_identity.is_some() && !config.writable_checkout() {
                 return Err(Error::Policy);
             }
             let directory = crate::projects::git_directory().map_err(|_| Error::Policy)?;
@@ -695,11 +695,7 @@ impl Driver {
                 return Err(Error::Policy);
             }
             git_env(&mut command, &directory, git_identity)?;
-        } else if config.provider != "codex"
-            && config.writable
-            && !config.probe
-            && config.role == "implementer"
-        {
+        } else if config.provider != "codex" && config.writable_checkout() && !config.probe {
             let directory = crate::projects::git_directory().map_err(|_| Error::Policy)?;
             git_env(&mut command, &directory, git_identity)?;
         } else if git_identity.is_some() {

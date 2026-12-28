@@ -43,6 +43,9 @@ mod results;
 #[path = "controlled/history.rs"]
 mod history;
 
+#[path = "controlled/side_chat.rs"]
+mod side_chat;
+
 #[path = "controlled/sessions.rs"]
 mod sessions;
 

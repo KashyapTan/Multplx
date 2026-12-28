@@ -435,7 +435,7 @@ impl Host {
         let replace_attempt = submitted && !keep_notices;
         let next = state.tree.recover_orphan(target, replace_attempt)?;
         state.retain_thread(target);
-        if replace_attempt && !cancelled && !target.is_main() {
+        if replace_attempt && !cancelled && !target.is_main() && !target.is_side_chat() {
             state.projects.transfer(target, &next)?;
         }
         state.timing.cancel(target);

@@ -66,7 +66,7 @@ extension MultplxUITests {
         expect(button("orbit-inbox-button", app), NSPredicate(format: "value CONTAINS %@", "0 approvals"))
         primary(app)
         let chat = agentWindow(app)
-        try checkIntermediateImage(in: chat)
+        try checkIntermediateImage(in: chat, app: app)
         reviewWindow(app, named: "One carousel for two delivered images")
         try revealSecondImage(in: chat, requirePaging: false)
         try openDeliveredImage(2, in: app)
@@ -160,7 +160,7 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func checkIntermediateImage(in chat: XCUIElement) throws {
+    private func checkIntermediateImage(in chat: XCUIElement, app: XCUIApplication) throws {
         let tools = chat.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "chat-tool-image-[0-9]+"))
         let work = chat.buttons["chat-work"]
         try requireSetup(work.existsOrWait(timeout: 5) && work.value as? String == "Collapsed",
@@ -176,15 +176,24 @@ extension MultplxUITests {
         intermediate.click()
         try requireSetup(tools.firstMatch.existsOrWait(timeout: 8), "Missing image inside the first tool call")
         XCTAssertEqual(tools.count, 1)
-        // Opening the preview can scroll the earlier disclosure above the
-        // transcript on a short display. Bring it back before collapsing it.
-        let transcript = chat.scrollViews.firstMatch
-        if work.frame.minY < transcript.frame.minY {
-            transcript.scroll(byDeltaX: 0, deltaY: transcript.frame.height)
+        // The Threads list can precede the transcript, and the horizontal
+        // carousel can cover its center. Scroll in the transcript's leading inset.
+        let transcript = chat.scrollViews.containing(.button, identifier: "chat-work").element
+        try requireSetup(transcript.exists, "Missing transcript containing tool activity")
+        let viewport = transcript.frame
+        let disclosure = work.frame
+        if disclosure.minY < viewport.minY {
+            let inset = disclosure.minX - viewport.minX
+            try requireSetup(inset > 0 && inset < viewport.width && chat.frame.contains(viewport)
+                             && ownsForeground(app), "Cannot scroll inside the active transcript")
+            transcript.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: inset / 2, dy: viewport.height / 2))
+                .scroll(byDeltaX: 0, deltaY: viewport.height)
         }
         try requireSetup(work.wait(for: \.isHittable, toEqual: true, timeout: 5), "Cannot close tool activity")
         work.click()
         XCTAssertTrue(tools.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(work.value as? String, "Collapsed")
         try requireSetup(chat.buttons["chat-image-1"].wait(for: \.isHittable, toEqual: true, timeout: 5),
                          "Closing tool details did not restore the delivered images")
     }

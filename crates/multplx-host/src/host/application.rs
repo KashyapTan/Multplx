@@ -113,7 +113,8 @@ impl Caller {
             Self::Cli if !access(CLI) => Err(FORBIDDEN.into()),
             Self::Agent { conversation, .. } => {
                 let current = &state.chats.get(conversation).ok_or(CHANGED)?.agent.target;
-                if Self::agent(current) != *self
+                if current.is_side_chat()
+                    || Self::agent(current) != *self
                     || matches!(state.tree.state(current)?, "cancelled" | "retired")
                 {
                     return Err(CHANGED.into());

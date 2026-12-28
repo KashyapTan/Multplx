@@ -118,7 +118,7 @@ import HostBridge
         #if MULTPLX_UI_TESTS
         let temporary = manager.temporaryDirectory.resolvingSymlinksInPath()
         guard let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"] else {
-            return temporary.appending(path: "mx-ui-" + UUID().uuidString + "/Workspace")
+            return NativeUITestHome.unboundHome(in: temporary)
         }
         guard let home = NativeUITestHome.validate(path, temporary: temporary) else {
             preconditionFailure("Expected a private, disposable XCTest workspace")
@@ -248,7 +248,7 @@ import HostBridge
     func readySnapshot(for target: NativeTarget) async -> NativeHostSnapshot? {
         guard !Task.isCancelled, hasLiveSnapshot, let reviewed = snapshot,
               target.ownerID == reviewed.ownerID,
-              reviewed.agents.contains(where: { $0.target == target }) else { return nil }
+              reviewed.chatAgents.contains(where: { $0.target == target }) else { return nil }
         let session = generation
         let activation = wake
         if !isReady {
@@ -257,7 +257,7 @@ import HostBridge
         guard !Task.isCancelled, session == generation, activation == wake,
               isReady, let current = snapshot, current.homeID == reviewed.homeID,
               current.main?.id == reviewed.main?.id,
-              current.agents.contains(where: { $0.target == target }) else { return nil }
+              current.chatAgents.contains(where: { $0.target == target }) else { return nil }
         return current
     }
 
@@ -567,7 +567,7 @@ import HostBridge
         guard let current = snapshot,
               let target = try? JSONDecoder().decode(NativeTargetPayload.self, from: data).target,
               target.ownerID == current.ownerID,
-              let agent = current.agents.first(where: { $0.target == target }),
+              let agent = current.chatAgents.first(where: { $0.target == target }),
               reading || (operation == "open" && agent.archived)
                   || (target.taskID != "main" && ["hide_from_graph", "restore_to_graph"].contains(operation))
                   || Self.allowsWrite(to: agent) else {
@@ -622,7 +622,7 @@ import HostBridge
         }
         if frame.type == "error", let code = frame.code, let message = frame.message {
             if shutdown { draining = false; connectionState = .connected }
-            if operation == "send" {
+            if operation == "send" || operation == "start_side_chat" {
                 // The host may notice CLI drift on a rejected turn before a
                 // cursor event. Refresh authority only. Delivery stays with Chat.
                 await refreshAfterProviderChange()
@@ -682,8 +682,8 @@ import HostBridge
     // current recipient also permits an ordinary write through dispatch.
     func canSaveChatImage(_ item: ChatImageItem) -> Bool {
         guard let current = currentChatImage(item), current.target == item.target, !current.image.saved,
-              let agent = snapshot?.agents.first(where: { $0.target == current.target }) else { return false }
-        return Self.allowsWrite(to: agent)
+              let agent = snapshot?.chatAgents.first(where: { $0.target == current.target }) else { return false }
+        return agent.sideSourceUnavailable != true && Self.allowsWrite(to: agent)
     }
 
     private static func allowsWrite(to agent: NativeAgent) -> Bool {

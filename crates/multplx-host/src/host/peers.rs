@@ -109,7 +109,8 @@ impl Chat {
 impl State {
     fn peer_open(&self, chat: &Chat) -> bool {
         let t = &chat.agent.target;
-        !chat.agent.archived
+        !t.is_side_chat()
+            && !chat.agent.archived
             && self.check_reporting_route(t).is_ok()
             && matches!(self.tree.state(t), Ok("idle" | "blocked"))
             && !chat

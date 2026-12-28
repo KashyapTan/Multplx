@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -627,6 +628,407 @@ struct AgentWorkspaceTests {
         try await check(sibling, "Designer")
         #expect(workspace.chat.drafts.drafts(for: designer) === draft)
         #expect(draft.draft.text == "Retain these notes")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test(arguments: [100, 130])
+    func escapeAfterSelectingSideHistoryKeepsBothFollowUpDrafts(zoom: Int) async throws {
+        let domain = "SideHistory.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(408, forKey: MacPreference.agentSideChatWidth.rawValue)
+        var state = AgentFixture.snapshot()
+        let parent = try #require(state.agents.first { $0.id == "leaf" })
+        func topic(_ id: String, _ name: String) -> NativeAgent {
+            let target = NativeTarget(homeID: state.homeID, ownerID: state.ownerID, epoch: 1, conversationID: id,
+                taskID: "side_chat", attemptID: "a", generation: 1, revision: 1,
+                executionID: "exec-" + id, sessionID: "session-" + id, turnID: nil)
+            var agent = NativeAgent(target: target, name: name, role: "side_chat",
+                                    provider: parent.provider, state: "idle", parentID: parent.id)
+            agent.messages = [NativeMessage(id: id + "-reply", role: "assistant", text: "Done.", status: "completed")]
+            return agent
+        }
+        let first = topic("side-a", "Earlier topic")
+        state.sideChats = [first]
+        let fixture = try await AgentWorkspaceFixture(state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.zoom.set(zoom)
+        let draft = workspace.chat.drafts.drafts(for: parent.target).draft
+        draft.text = "Parent draft"
+        let a = workspace.chat.drafts.drafts(for: first.target).draft
+        a.text = "Earlier follow-up"
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(parent.target))
+        func editor() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "side-chat-composer" }
+        }
+        func focused(_ text: String) -> Bool {
+            editor()?.string == text && view.window.firstResponder === editor()
+        }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "original follow-up focused") { focused(a.text) }
+        try await view.clickButton("New side chat")
+        try await view.wait(for: "new question focused") { focused("") }
+        let source = SideChats.Source(parent.target, in: state)
+        let id = try #require(workspace.chat.sideChats.selected[source])
+        let second = topic(id, "Latest topic")
+        let b = workspace.chat.drafts.drafts(for: second.target).draft
+        b.text = "Latest follow-up"
+        var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: state.cursor + 1,
+                                      service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+        next.agents = state.agents
+        next.sideChats = [first, second]
+        await fixture.peer.publish(next)
+        await workspace.host.refresh()
+        try await view.wait(for: "latest follow-up focused") { focused(b.text) }
+        try await view.selectAstraMenu("side-chat-history", option: first.name)
+        try await view.wait(for: "prior follow-up focused") { focused(a.text) }
+        #expect(!AstraModalMonitor.hasPopover(in: view.window))
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "first Escape closed Side Chat") { editor() == nil }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "same follow-up focused") { focused(a.text) }
+        try await view.clickButton("Close side chat")
+        try await view.wait(for: "close button retained original chat") { editor() == nil }
+        #expect(a.text == "Earlier follow-up" && b.text == "Latest follow-up")
+        #expect(draft.text == "Parent draft" && workspace.sheet?.agent?.node.hostAgent?.id == parent.id)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func threadSearchOwnsEscapeWhileADockedSideQuestionIsOpen() async throws {
+        let domain = "SideSearch.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        // The titlebar fits the window to the screen. Keep all three
+        // panels docked even on a 1024-point display (1125 logical minimum).
+        workspace.zoom.set(80)
+        let scale = workspace.zoom.scale
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1240 * scale, height: 800 * scale)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(AgentFixture.target("leaf")))
+        func editor(_ id: String) -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == id }
+        }
+        func query() -> NSTextField? {
+            view.views(NSTextField.self).first { $0.placeholderString == "Search threads" }
+        }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "docked composer focused") {
+            editor("side-chat-composer") != nil && view.window.firstResponder === editor("side-chat-composer")
+        }
+        let side = try #require(editor("side-chat-composer"))
+        side.insertText("Keep this question", replacementRange: side.selectedRange())
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try await view.clickButton("Search threads")
+        try await view.wait(for: "thread query focused") {
+            query()?.currentEditor() != nil && query()?.currentEditor() === view.window.firstResponder
+        }
+        let search = try #require(query()?.currentEditor() as? NSTextView)
+        search.insertText("Details", replacementRange: search.selectedRange())
+        try await view.wait(for: "active query") { query()?.stringValue == "Details" }
+        try #require(!AstraModalMonitor.route(escape))
+        view.window.sendEvent(escape)
+        try await view.wait(for: "Escape dismissed only thread search") { query() == nil }
+        #expect(editor("side-chat-composer") === side && side.string == "Keep this question")
+        let parent = try #require(editor("worker-composer"))
+        try #require(view.window.makeFirstResponder(parent))
+        #expect(!AstraModalMonitor.route(escape))
+        try #require(view.window.makeFirstResponder(side))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "refocused side question closed") { editor("side-chat-composer") == nil }
+        #expect(editor("worker-composer") === parent)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test(arguments: WorkspaceZoom.levels)
+    func zoomedReaderAndChatReceiveHitsBeforeCoveredViews(zoom: Int) async throws {
+        let domain = "ReaderHitTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(id: "main", defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.zoom.set(zoom)
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+            .transaction { $0.disablesAnimations = true }
+        let view = HostedView(shell, width: 1024, height: 642)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+
+        func checkHit(_ id: String) async throws {
+            func button() -> HostedWidgetElement? {
+                view.widgetElements().first { $0.id == id && $0.isEnabled && $0.role == .button }
+            }
+            try await view.wait(for: id) { button()?.frame != nil }
+            let frame = try #require(button()?.frame)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            let windowHit = view.window.accessibilityHitTest(point) as AnyObject?
+            let hostHit = view.host.accessibilityHitTest(point) as AnyObject?
+            #expect(windowHit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(frame)")
+            #expect(hostHit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(frame)")
+        }
+
+        // At 130% on a 1024-point display there is no room for docked
+        // Threads. Exercise the same search control in its drawer.
+        func checkThreads() async throws {
+            func visible(_ id: String) -> Bool {
+                view.widgetElements().contains { $0.id == id && $0.isEnabled }
+            }
+            try await view.wait(for: "Threads in chat") {
+                visible("agent-threads-open") || visible("agent-threads-search")
+            }
+            let collapsed = visible("agent-threads-open")
+            if collapsed {
+                try await checkHit("agent-threads-open")
+                try await view.clickButton("Show threads")
+            }
+            try await checkHit("agent-threads-search")
+            if collapsed {
+                try await view.clickButton("Hide threads")
+                try await checkHit("agent-threads-open")
+            }
+        }
+
+        try await checkHit("workspace-find-agent")
+        try #require(workspace.showAgent(AgentFixture.target("main")))
+        try await checkThreads()
+        try FileManager.default.createDirectory(at: fixture.scratch, withIntermediateDirectories: true)
+        let file = fixture.scratch.appending(path: "Plan.md")
+        try "# Plan".write(to: file, atomically: true, encoding: .utf8)
+        workspace.filePreviews.open(FilePreviewRequest(target: file.path))
+        try await checkHit("file-preview-source")
+        try await checkHit("file-preview-close")
+        #expect(!view.widgetElements().contains { $0.id == "agent-window" })
+        try await view.clickButton("Close preview")
+        try await checkThreads()
+        try await view.clickButton("Close conversation")
+        try await checkHit("workspace-find-agent")
+    }
+
+    @Test func escapeAfterQuotingASelectedAnswerClosesOnlySideChat() async throws {
+        let domain = "QuotedAnswer.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(287, forKey: MacPreference.agentTaskRailWidth.rawValue)
+        defaults.set(408, forKey: MacPreference.agentSideChatWidth.rawValue)
+        var state = AgentFixture.snapshot()
+        let text = "Coordinate field inspections. Collect the harvest."
+        let index = try #require(state.agents.firstIndex { $0.id == "scope" })
+        state.agents[index].messages = [NativeMessage(id: "1", role: "assistant", text: text, status: "completed")]
+        let fixture = try await AgentWorkspaceFixture(id: "scope", state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let target = state.agents[index].target
+        let draft = workspace.chat.drafts.drafts(for: target).draft
+        let original = "Lead draft stays here"
+        draft.text = original
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(target))
+        func editor(_ id: String) -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == id }
+        }
+        func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        try await view.wait(for: "original draft focused") {
+            editor("worker-composer")?.string == original && view.window.firstResponder === editor("worker-composer")
+        }
+        let parent = try #require(editor("worker-composer"))
+        for (zoom, phrase) in [(100, "Coordinate field"), (100, "inspections"), (130, text)] {
+            workspace.zoom.set(zoom)
+            try await view.wait(for: "selectable answer") { editor("chat-answer-text") != nil }
+            let answer = try #require(editor("chat-answer-text"))
+            try #require(view.window.makeFirstResponder(answer))
+            answer.setSelectedRange((text as NSString).range(of: phrase))
+            let shortcut = try key(1, "S", [.command, .shift])
+            try #require(view.window.performKeyEquivalent(with: shortcut))
+            try await view.wait(for: "quote with keyboard focus") {
+                editor("side-chat-composer")?.string == SideChats.quote(phrase) &&
+                    view.window.firstResponder === editor("side-chat-composer")
+            }
+            let side = try #require(editor("side-chat-composer"))
+            #expect(parent.isEditable == (zoom == 100))
+            #expect(side.undoManager !== parent.undoManager)
+            let escape = try key(53, "\u{1b}")
+            let modified = try key(53, "\u{1b}", .option)
+            #expect(!AstraModalMonitor.route(modified))
+            if phrase == "inspections" {
+                side.setMarkedText("中", selectedRange: NSRange(location: 1, length: 0), replacementRange: side.selectedRange())
+                try #require(side.hasMarkedText())
+                #expect(!AstraModalMonitor.route(escape))
+                side.unmarkText()
+            }
+            // Exercise the local event route before SwiftUI tries any window shortcut.
+            try #require(AstraModalMonitor.route(escape))
+            try await view.wait(for: "returned to the unchanged conversation") {
+                editor("side-chat-composer") == nil && editor("worker-composer") === parent && parent.isEditable
+            }
+            #expect(parent.string == original && draft.text == original)
+            #expect(await fixture.peer.writes.isEmpty)
+        }
+    }
+
+    @Test func compactDrawersExposeTheirControlsAtTheDisplayedCenters() async throws {
+        let domain = "AgentDrawer.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(id: "main", defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).transaction { $0.disablesAnimations = true }
+            .defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 850, height: 642)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(AgentFixture.target("main")))
+        func node(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { node(id)?.isEnabled == true }
+            try #require(node(id)).press()
+        }
+        func checkHit(_ id: String, inScroll: Bool = false) throws {
+            let target = try #require(node(id))
+            let frame = try #require(target.frame)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            #expect(target.isEnabled)
+            let hit = view.host.accessibilityHitTest(point) as AnyObject?
+            #expect(hit?.accessibilityIdentifier?() == id)
+            // AppKit returns the enclosing scroll area at window level.
+            if !inScroll {
+                let windowHit = view.window.accessibilityHitTest(point) as AnyObject?
+                #expect(windowHit?.accessibilityIdentifier?() == id)
+            }
+        }
+        try await press("agent-rail-open")
+        let task = "agent-rail-task-" + PortfolioTask.key(for: AgentFixture.target("leaf"))
+        try await view.wait(for: "task drawer") { node("agent-rail-close") != nil && node(task) != nil }
+        try checkHit("agent-rail-close")
+        try checkHit("agent-rail-divider")
+        #expect(node("agent-threads-search") == nil)
+        #expect(node("chat-composer") == nil)
+        try await press("agent-rail-close")
+        try await press("agent-side-chat-open")
+        try await view.wait(for: "focused side editor") {
+            (view.window.firstResponder as? NSTextView)?.accessibilityIdentifier() == "side-chat-composer"
+        }
+        try checkHit("side-chat-close")
+        try checkHit("agent-rail-divider")
+        try checkHit("side-chat-composer")
+        let editor = try #require(view.window.firstResponder as? NSTextView)
+        #expect(editor.isEditable && node("chat-composer") == nil)
+        // At 90% Side Chat docks. Opening Threads must now isolate the
+        // opposite drawer without discarding the right editor.
+        workspace.zoom.set(90)
+        try await press("agent-threads-open")
+        try await view.wait(for: "Threads covers the docked editor") {
+            !editor.isEditable && node("agent-threads-close")?.isEnabled == true
+        }
+        #expect(!view.widgetElements().contains { $0.id.hasPrefix("side-chat-") || $0.id == "agent-rail-divider" })
+        try await press("agent-threads-close")
+        try await view.wait(for: "restored docked editor") { editor.isEditable && node("side-chat-close") != nil }
+        workspace.zoom.reset()
+        try await press("side-chat-close")
+        try await press("agent-rail-open")
+        try await view.wait(for: "visible task in reopened drawer") { node(task) != nil }
+        try checkHit(task, inScroll: true)
+        try await press(task)
+        try await view.wait(for: "selected task replaces drawer") {
+            workspace.sheet?.agent?.node.hostAgent?.id == "leaf" && node("agent-rail-close") == nil
+        }
+        #expect(node("agent-threads-search")?.isEnabled == true)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func sideChatReplacesTheAccessibleRailAcrossDockAndDrawerTransitions() async throws {
+        let domain = "AgentPanels.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        try #require(workspace.showAgent(AgentFixture.target("leaf")))
+        let size = CGSize(width: 1105, height: 730)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+
+        func hit(_ id: String) -> Bool {
+            guard let frame = view.widgetElements().first(where: { $0.id == id })?.frame else { return false }
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            let target = view.window.accessibilityHitTest(point) as AnyObject?
+            return target?.accessibilityIdentifier?() == id && target?.isAccessibilityEnabled?() == true
+        }
+        func visible(_ id: String) -> Bool { view.widgetElements().contains { $0.id == id && $0.isEnabled } }
+        func hiddenRail() -> Bool {
+            !view.widgetElements().contains {
+                $0.id == "agent-thread-rail" || ($0.id.hasPrefix("agent-rail-") && $0.id != "agent-rail-divider")
+                    || $0.value == "No past tasks." || $0.label == "No past tasks."
+            }
+        }
+        let thread = "agent-thread-" + PortfolioTask.key(for: AgentFixture.target("leaf"))
+        try await view.wait(for: "active Tasks and Git beside the selected thread") {
+            visible("agent-rail-close") && visible(thread)
+        }
+        #expect(hit("agent-rail-close"))
+        let parent = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" })
+        try await view.selectAstraMenu("agent-rail-tasks-filter", option: "History · 0")
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "docked Side Chat") { visible("side-chat-close") }
+        #expect(hiddenRail())
+        #expect(visible("agent-tab-timeline") && parent.isEditable)
+        let side = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "side-chat-composer" })
+        #expect(hit("side-chat-close") && hit("side-chat-composer"))
+        // The same windows and editors cross both size thresholds.
+        workspace.zoom.set(130)
+        try await view.wait(for: "drawer isolates parent") { !parent.isEditable && visible("side-chat-close") }
+        #expect(hiddenRail())
+        #expect(!view.widgetElements().contains { $0.id == "agent-tab-timeline" || $0.id == "worker-composer" })
+        #expect(side.isEditable && view.window.firstResponder !== parent)
+        try await view.wait(for: "zoomed drawer close and editor targets") {
+            hit("side-chat-close") && hit("side-chat-composer")
+        }
+        workspace.zoom.reset()
+        try await view.wait(for: "parent available beside Side Chat") { parent.isEditable && visible("agent-tab-timeline") }
+        #expect(hiddenRail())
+        try await view.wait(for: "restored docked close and editor targets") {
+            hit("side-chat-close") && hit("side-chat-composer")
+        }
+        try await view.clickButton("Close side chat")
+        try await view.wait(for: "original filter restored") {
+            view.widgetElements().contains { $0.id == "agent-rail-tasks-filter" && $0.isEnabled && $0.value == "History, 0" }
+        }
+        #expect(visible("agent-rail-close") && visible(thread))
+        #expect(hit("agent-rail-close"))
+        #expect(!view.widgetElements().contains { $0.id.hasPrefix("side-chat-") })
+        #expect(view.views(NSTextView.self).contains { $0 === parent })
         #expect(await fixture.peer.writes.isEmpty)
     }
 

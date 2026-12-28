@@ -608,6 +608,27 @@ impl Inventory {
     }
 
     pub(super) fn configure(&self, config: &mut Config, agent: &Agent, account: &setup::Account) {
+        self.configure_for(config, agent, account, true);
+    }
+
+    /// Preserve the source's provider exclusions, without adding the
+    /// source's assigned tools, commands or skill guidance to a side turn.
+    pub(super) fn configure_side(
+        &self,
+        config: &mut Config,
+        source: &Agent,
+        account: &setup::Account,
+    ) {
+        self.configure_for(config, source, account, false);
+    }
+
+    fn configure_for(
+        &self,
+        config: &mut Config,
+        agent: &Agent,
+        account: &setup::Account,
+        include_assignments: bool,
+    ) {
         config.native_capabilities.clear();
         config.native_disabled.clear();
         if config.probe
@@ -652,7 +673,8 @@ impl Inventory {
                 }
                 continue;
             }
-            if saved.binding != active
+            if !include_assignments
+                || saved.binding != active
                 || saved.suspended
                 || saved.item.blocked().is_some()
                 || saved.item.parents.iter().any(|id| excluded(id))

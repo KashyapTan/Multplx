@@ -26,6 +26,7 @@ package final class AstraModalMonitor {
     private weak var previousFocus: NSView?
     package var disabled = false
     package var handlesEscape = true
+    fileprivate var focusedEditor: (() -> NSView?)?
     fileprivate var menuKey: ((NSEvent) -> Bool)?
     package var close: () -> Void = {}
 
@@ -126,6 +127,11 @@ package final class AstraModalMonitor {
             let kind: Kind = NSApp.modalWindow === owner ? .application : .overlay
             guard let layer = popover ?? lastLayer(in: owner, kind: kind),
                   layer.handlesEscape, layer.popoverWindow?.attachedSheet == nil else { return false }
+            // Check the native first responder at key-down, including before
+            // the first edit and while focus is moving between sibling fields.
+            if let focusedEditor = layer.focusedEditor {
+                guard let editor = focusedEditor(), owner.firstResponder === editor else { return false }
+            }
             if !layer.disabled, !event.isARepeat { layer.close() }
             return true
         case .leftMouseDown:
@@ -211,13 +217,15 @@ package struct AstraModalAnchor: NSViewRepresentable {
     private var menuKey: ((NSEvent) -> Bool)?
     let disabled: Bool
     let handlesEscape: Bool
+    let focusedEditor: (() -> NSView?)?
     let close: () -> Void
 
     package init(_ kind: AstraModalMonitor.Kind, disabled: Bool = false, handlesEscape: Bool = true,
-                 close: @escaping () -> Void) {
+                 focusedEditor: (() -> NSView?)? = nil, close: @escaping () -> Void) {
         self.kind = kind
         self.disabled = disabled
         self.handlesEscape = handlesEscape
+        self.focusedEditor = focusedEditor
         self.close = close
     }
 
@@ -258,6 +266,7 @@ package struct AstraModalAnchor: NSViewRepresentable {
         guard !view.surface else { return }
         view.layerMonitor?.disabled = disabled
         view.layerMonitor?.handlesEscape = handlesEscape
+        view.layerMonitor?.focusedEditor = focusedEditor
         view.layerMonitor?.menuKey = menuKey
         view.layerMonitor?.close = close
     }
@@ -267,6 +276,7 @@ package struct AstraModalAnchor: NSViewRepresentable {
         else {
             view.layerMonitor?.attach(to: nil)
             view.layerMonitor?.menuKey = nil
+            view.layerMonitor?.focusedEditor = nil
             view.layerMonitor?.close = {}
         }
         view.layerMonitor = nil

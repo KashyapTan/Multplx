@@ -270,6 +270,17 @@ fn native_permissions_distinguish_provider_defaults_from_explicit_exclusions() {
     assert_eq!(launched.native_capabilities, ["app:Selected"]);
     assert_eq!(launched.native_disabled, ["app:Excluded"]);
     assert!(!launched.instructions.contains("Excluded"));
+    let mut side = Config {
+        role: "side_chat".into(),
+        instructions: "Answer the question.".into(),
+        ..launched
+    };
+    state
+        .native
+        .configure_side(&mut side, &agent, &state.providers["codex"]);
+    assert_eq!(side.native_disabled, ["app:Excluded"]);
+    assert!(side.native_capabilities.is_empty());
+    assert_eq!(side.instructions, "Answer the question.");
     let account = state.providers.get_mut("codex").unwrap();
     account.digest = "upgrade".into();
     assert!(launch(&state, &agent).native_capabilities.is_empty());

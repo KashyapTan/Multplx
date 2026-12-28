@@ -15,6 +15,51 @@ fn member(id: &str) -> Member {
 }
 
 #[test]
+fn side_chat_never_appears_as_a_settings_recipient_or_integration_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let account = setup::Account {
+        identity: "cli:account".into(),
+        cli_profile: Some("profile".into()),
+        digest: "package".into(),
+        models: vec!["model".into()],
+        ..Default::default()
+    };
+    state.chats.get_mut(MAIN).unwrap().account = Some(account.identity.clone());
+    state.providers.insert("codex".into(), account.clone());
+    let source = state.chats[MAIN].agent.target.clone();
+    state
+        .start_side_chat(host.store.lease(), &host.home, &source, "question", "Why?")
+        .unwrap_or_else(|error| panic!("{}", error.1));
+    assert!(state.in_selected_session("side-question"));
+    let integration =
+        crate::providers::common::Integration::new("Directory", "lookup", digest(&"service"))
+            .unwrap();
+    for cid in [MAIN, "side-question"] {
+        let chat = state.chats.get_mut(cid).unwrap();
+        chat.agent.target.session_id = Some(format!("session-{cid}"));
+        chat.agent.target.turn_id = Some(format!("turn-{cid}"));
+        chat.execution = Some(provider::Dispatch {
+            submitted: true,
+            ..Default::default()
+        });
+        let target = chat.agent.target.clone();
+        state.tree.update_target(&target).unwrap();
+        let revision = state.native.revision();
+        state.observe_integration(&target, Some(&account.identity), &integration, None);
+        assert_eq!(state.native.revision() != revision, cid == MAIN);
+    }
+    host.store.commit(state).unwrap();
+    let agents = Agents::capture(&host);
+    let server = json!({"kind":"mcp","codexEnabled":true,
+        "harnesses":[{"harness":"codex","status":"configured"}]});
+    assert_eq!(agents.assigned(&server, true)["assigned"], [MAIN]);
+    assert_eq!(agents.uses.len(), 1);
+    assert_eq!(agents.uses[0].conversation_id, MAIN);
+}
+
+#[test]
 fn project_assignment_is_limited_to_provider_role_chat_and_effective_permission() {
     let mut agents = Agents {
         members: vec![member("first"), member("second")],

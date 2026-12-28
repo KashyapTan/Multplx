@@ -170,7 +170,7 @@ impl Host {
         };
         let selection = |row: &Value, choice: &Value, project: Option<&str>| {
             if !visible_selection(row, |cid| {
-                self.store.state().session_of(cid) == Some(target.conversation_id.as_str())
+                operations::visible(self.store.state(), &target.conversation_id, cid)
             }) {
                 return Err(STALE.into());
             }

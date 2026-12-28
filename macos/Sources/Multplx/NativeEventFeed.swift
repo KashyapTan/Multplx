@@ -447,9 +447,9 @@ extension NativeQuestion {
 extension NativeHostSnapshot {
     func actionable(_ question: NativeQuestion) -> Bool {
         guard pendingForCurrentOwner(question),
-              let agent = agents.first(where: { $0.target == question.target }), agent.allowsConversation,
+              let agent = chatAgents.first(where: { $0.target == question.target }), agent.allowsConversation,
               question.answerBlocker(for: agent) == nil else { return false }
-        return questions.filter { $0.target == question.target && $0.id == question.id } == [question]
+        return chatQuestions.filter { $0.target == question.target && $0.id == question.id } == [question]
     }
 
     func pendingForCurrentOwner(_ question: NativeQuestion) -> Bool {

@@ -480,6 +480,51 @@ fn independent_approval_reasons_and_denials_cannot_be_replaced_with_a_call() {
 }
 
 #[test]
+fn side_chat_sdk_allows_live_reads_but_no_other_application_requests() {
+    for resume in [false, true] {
+        let (mut a, _) = launch("side_chat", resume, full_settings(), hooks(), None);
+        let live = json!({"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"source"}});
+        submit(
+            &mut a,
+            "live",
+            "mx_application",
+            json!({"request":live.to_string()}),
+            json!({"messages":[]}),
+        );
+        for (i, blocked) in [
+            json!({"action":"discover"}),
+            json!({"action":"inspect","operation":"list_peers"}),
+            json!({"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"other"}}),
+            json!({"action":"inspect","operation":"peer_status"}),
+            json!({"action":"invoke","operation":"send_peer","arguments":{}}),
+            json!({"action":"invoke","operation":"read_chat_reference","arguments":{}}),
+            json!({"action":"invoke","operation":"chat_images","arguments":{"action":"list"}}),
+            json!({"action":"inspect","operation":"agents"}),
+            json!({"action":"set","revision":1,"values":{}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("blocked-{i}");
+            let output = request(
+                &mut a,
+                &id,
+                "mcp__multplx__mx_application",
+                &json!({"request":blocked.to_string()}),
+                json!({}),
+            );
+            assert!(
+                matches!(&output[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny"),
+                "{blocked}"
+            );
+            frame(&mut a, json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":id,"is_error":true}
+            ]}})).unwrap();
+        }
+    }
+}
+
+#[test]
 fn sdk_rejects_foreign_targets_and_unregistered_role_operations() {
     let (mut a, _) = launch("researcher", false, full_settings(), hooks(), None);
     let output = request(

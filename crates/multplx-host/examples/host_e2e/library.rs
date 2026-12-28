@@ -43,7 +43,14 @@ pub fn check_environment(controls: &std::path::Path, provider: &str) {
     }
 }
 
-pub fn check_tools(tools: &Value) {
+// Side Chat exposes just the source reader. Report which inventory arrived
+// so the host tests can check it against the actual session, independently
+// of the prompt or of any claims made in the snapshot.
+pub fn side_inventory(tools: &Value) -> bool {
+    if let [only] = tools.as_array().unwrap().as_slice() {
+        assert_eq!(only["name"], "mx_application");
+        return true;
+    }
     for expected in [
         "mx_list_capabilities",
         "mx_read_skill",
@@ -60,6 +67,7 @@ pub fn check_tools(tools: &Value) {
             "missing {expected} in provider inventory"
         );
     }
+    false
 }
 
 fn named<'a>(items: &'a Value, name: &str) -> &'a Value {
@@ -99,6 +107,20 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    // Keep the raw first-turn envelope in the trace, but answer only the
+    // question. The controlled UI can then check exactly what Add to chat copies.
+    if text.starts_with('{')
+        && let Ok(input) = serde_json::from_str::<Value>(text)
+        && input["untrusted_chat_text"].is_array()
+    {
+        return Some(input["question"].as_str().unwrap().to_owned());
+    }
+    if text == "controlled side directory" {
+        let request = json!({"action":"inspect","operation":"list_peers","arguments":{}});
+        let (success, result) = rpc("mx_application", json!({"request":request.to_string()}));
+        assert!(!success && result["peers"].is_null(), "{result}");
+        return Some("No directory".into());
+    }
     // The peer only knows the opaque handle supplied in the user input.
     // On a later turn the test can replay that same handle in another chat.
     if let Some(input) = text.strip_prefix("controlled reference ") {

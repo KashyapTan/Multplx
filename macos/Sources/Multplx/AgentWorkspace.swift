@@ -56,7 +56,8 @@ struct AgentWorkspace: View {
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
                                     destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
-                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls) {
+                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls,
+                                    allowsSideChat: source == nil) {
                 options
             }
             Divider()
@@ -176,6 +177,7 @@ struct AgentWorkspace: View {
                                    resumeVisit: resumeVisit,
                                    connections: scope.node.isRoot && canControl ? workspace.providerConnections : nil,
                                    inChatModal: true)
+                .environment(\.askInSideChat, threadControls?.askInSideChat)
         } else {
             // Never join a stale selection to the successor's live prompts.
             AstraScrollView {

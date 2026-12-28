@@ -66,6 +66,7 @@ struct ChatTrayLayout: Layout {
 private struct ChatMessageSurface: ViewModifier {
     let compact: Bool
     @State private var active: String?
+    @Environment(\.askInSideChat) private var ask
     @Environment(\.isEnabled) private var enabled
 
     func body(content: Content) -> some View {
@@ -87,6 +88,11 @@ private struct ChatMessageSurface: ViewModifier {
                             }
                         }
                     }
+                }
+            }
+            .overlayPreferenceValue(AnswerSelectionAnchor.self) { item in
+                if let item, let ask, enabled, active == nil, !compact {
+                    AnswerSelectionButton(item: item, ask: ask)
                 }
             }
             .onChange(of: enabled) { _, enabled in if !enabled { active = nil } }

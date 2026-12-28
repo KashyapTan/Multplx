@@ -23,6 +23,7 @@ actor ChatPeer: NativeHostTransport {
     var writes: [Write] = []
     private var next: NativeHostSnapshot?
     private var drop = false
+    private var nextStatus = "saved"
     private var disconnectOnce = false
     private var overtake: (NativeHostSnapshot, AsyncStream<Void>)?
 
@@ -35,6 +36,10 @@ actor ChatPeer: NativeHostTransport {
     init(_ snapshot: NativeHostSnapshot) { self.snapshot = snapshot }
     func afterWrite(_ next: NativeHostSnapshot) { self.next = next }
     func loseReply() { drop = true }
+    func restoreReply(status: String) {
+        drop = false
+        nextStatus = status
+    }
     func restart(with replacement: NativeHostSnapshot) {
         disconnectOnce = true
         snapshot = replacement
@@ -86,8 +91,9 @@ actor ChatPeer: NativeHostTransport {
                 self.next = nil
             }
             if drop { throw NativeHostError.timedOut }
+            defer { nextStatus = "saved" }
             return try JSONSerialization.data(withJSONObject: [
-                "v": 1, "type": "receipt", "id": id, "cursor": snapshot.cursor, "status": "saved", "message": "Saved"
+                "v": 1, "type": "receipt", "id": id, "cursor": snapshot.cursor, "status": nextStatus, "message": nextStatus.capitalized
             ])
         }
     }

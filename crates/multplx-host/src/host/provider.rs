@@ -355,8 +355,10 @@ impl State {
         self.upgrades
             .preserve_session(selected, &target.execution_id);
         self.tree.update_target(&target)?;
-        self.capture_routes(&target);
-        if !target.is_main() {
+        if !target.is_side_chat() {
+            self.capture_routes(&target);
+        }
+        if !target.is_main() && !target.is_side_chat() {
             self.tree.startup(
                 &target,
                 &format!("starting-{}", target.execution_id),
@@ -405,6 +407,7 @@ impl State {
         self.check_reporting_route(target)?;
         self.ledger
             .verify_dependencies(&self.tree, &self.projects, target)?;
+        let target = self.workspace_target(target)?;
         let checkout = self.projects.checkout(target)?;
         let pin = self.ledger.review_pin(&self.tree, target)?;
         self.projects
@@ -846,6 +849,7 @@ impl Host {
                 let a = &chat.agent;
                 chat.queue.ready()
                     && !a.archived
+                    && !state.preparing_side_checkout(&a.target)
                     && state.check_reporting_route(&a.target).is_ok()
                     && !state.setup_pending(&a.provider, true)
                     && state.upgrades.blocked(&a.provider).is_none()
@@ -878,6 +882,18 @@ impl Host {
         let Some(target) = next.reserve_turn(&selected)? else {
             return Ok(());
         };
+        if target.is_side_chat() {
+            // Borrow only a validated, already prepared workspace. Side
+            // chats never allocate, rebind or adopt a project lease.
+            let projects = next.projects.clone();
+            self.store.commit(next)?;
+            self.schedule = true;
+            return self.update(Update::Prepared(Box::new(Preparation {
+                target,
+                projects: Ok(projects),
+                library: None,
+            })));
+        }
         let review = next
             .ledger
             .review_pin(&next.tree, &target)
@@ -925,14 +941,15 @@ impl Host {
         self.store.state().check(target)?;
         let mut next = self.store.state().clone();
         let prepared = result?;
-        if !target.is_main() {
+        if !target.is_main() && !target.is_side_chat() {
             next.projects.adopt(target, &prepared)?;
         }
-        let checkout = next.projects.checkout(target)?;
-        next.chat(target)?.check_project(checkout.as_ref())?;
+        let workspace = next.workspace_target(target)?;
+        let checkout = next.projects.checkout(workspace)?;
+        next.chats[&target.conversation_id].check_project(checkout.as_ref())?;
         let cwd = match checkout.as_ref() {
             Some(c) => c.path.clone(),
-            None => self.scratch(target)?,
+            None => self.scratch(workspace)?,
         };
         let image_output =
             actions::OutputDirectory::pin(&cwd, &next.chats[&target.conversation_id]);
@@ -952,53 +969,58 @@ impl Host {
         let agent = &chat.agent;
         let account = chat.launch_account(state).map_err(str::to_owned)?;
         let role = &agent.role;
-        let dependencies = state.ledger.dependency_instructions(
-            &state.tree,
-            &state.projects,
-            target,
-            checkout.as_ref(),
-        )?;
-        let mut snapshot = self.snapshot_for(&target.conversation_id);
-        for provider in &mut snapshot.providers {
-            provider.login_url = None;
-            provider.preview = None;
-            provider.verified_from = None;
-            provider.account = None;
-            provider.account_display = None;
-            provider.usage = None;
-        }
         let inventory = chat.tool_inventory();
-        let mut instructions = tools::launch_for_inventory(
-            &snapshot,
-            target,
-            &state.tree.brief(target)?,
-            checkout.as_ref(),
-            inventory,
-        )?;
-        instructions.push_str(&dependencies);
-        if target.session_id.is_none() && chat.recovered_submission() {
-            instructions.push_str("\nA previous turn in this conversation has an unknown outcome. Earlier actions may already have taken effect. Review current work before acting. Never repeat a request or tool action solely because its result is missing.");
-        }
-        state.append_routed_guidance(chat, &mut instructions);
-        state.restore_references(chat, &mut instructions);
-        let project = checkout.as_ref().map(|c| c.path.as_path());
-        instructions.push_str(&settings::checkout_guidance(
-            &self.home,
-            role,
-            project,
-            registered.as_deref(),
-        )?);
         let choices = settings::defaults(&self.home)?;
         let defaults = chat.launch_defaults(&choices);
         let (model, effort) =
             agent.launch_preferences(account, &defaults, chat.assigned_effort.as_ref())?;
-        instructions.push_str(&format!(
-            "\nHost settings for new delegations (JSON)\n{}",
-            settings::delegation_defaults(&choices, &agent.provider)
-        ));
-        if let Some(routes) = state.task_routes(target) {
-            instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
-        }
+        let project = checkout.as_ref().map(|c| c.path.as_path());
+        let instructions = if target.is_side_chat() {
+            side_chat::INSTRUCTIONS.to_owned()
+        } else {
+            let dependencies = state.ledger.dependency_instructions(
+                &state.tree,
+                &state.projects,
+                target,
+                checkout.as_ref(),
+            )?;
+            let mut snapshot = self.snapshot_for(&target.conversation_id);
+            for provider in &mut snapshot.providers {
+                provider.login_url = None;
+                provider.preview = None;
+                provider.verified_from = None;
+                provider.account = None;
+                provider.account_display = None;
+                provider.usage = None;
+            }
+            let mut instructions = tools::launch_for_inventory(
+                &snapshot,
+                target,
+                &state.tree.brief(target)?,
+                checkout.as_ref(),
+                inventory,
+            )?;
+            instructions.push_str(&dependencies);
+            if target.session_id.is_none() && chat.recovered_submission() {
+                instructions.push_str("\nA previous turn in this conversation has an unknown outcome. Earlier actions may already have taken effect. Review current work before acting. Never repeat a request or tool action solely because its result is missing.");
+            }
+            state.append_routed_guidance(chat, &mut instructions);
+            state.restore_references(chat, &mut instructions);
+            instructions.push_str(&settings::checkout_guidance(
+                &self.home,
+                role,
+                project,
+                registered.as_deref(),
+            )?);
+            instructions.push_str(&format!(
+                "\nHost settings for new delegations (JSON)\n{}",
+                settings::delegation_defaults(&choices, &agent.provider)
+            ));
+            if let Some(routes) = state.task_routes(target) {
+                instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
+            }
+            instructions
+        };
         let mut config = self
             .registry
             .prepare(
@@ -1045,14 +1067,22 @@ impl Host {
         )?;
         let state = self.store.state();
         let chat = &state.chats[&target.conversation_id];
-        state.native.configure(
-            &mut config,
-            &chat.agent,
-            chat.launch_account(state).map_err(str::to_owned)?,
-        );
-        config.native_command_message = chat.native_command_message();
-        config.prompt_suggestions =
-            state.prompt_suggestions_for(chat) && !state.native.invokes_claude_skill(&config, chat);
+        if target.is_side_chat() {
+            state.native.configure_side(
+                &mut config,
+                &state.side_source(target)?.agent,
+                chat.launch_account(state).map_err(str::to_owned)?,
+            );
+        } else {
+            state.native.configure(
+                &mut config,
+                &chat.agent,
+                chat.launch_account(state).map_err(str::to_owned)?,
+            );
+            config.native_command_message = chat.native_command_message();
+            config.prompt_suggestions = state.prompt_suggestions_for(chat)
+                && !state.native.invokes_claude_skill(&config, chat);
+        }
         if chat.compacting() {
             config.instructions.clear();
             config.native_command_message = None;
@@ -1278,6 +1308,11 @@ impl Host {
                                     .unwrap_or_default(),
                             );
                         }
+                        let side_input = if target.is_side_chat() && target.session_id.is_none() {
+                            Some(state.side_input(&target, &message.text)?)
+                        } else {
+                            None
+                        };
                         state.upgrades.submitted(cid);
                         let chat = state.chat(&target)?;
                         chat.bind_ready_session(session);
@@ -1288,7 +1323,9 @@ impl Host {
                         execution.new_session = target.session_id.is_none();
                         let row = chat.submission_row(&message, "sent", Some(now()));
                         chat.agent.messages.push(row);
-                        if let Some(context) = chat.take_handoff_context(&message.id) {
+                        if let Some(context) =
+                            side_input.or_else(|| chat.take_handoff_context(&message.id))
+                        {
                             message.text = context;
                         }
                         state.quote_peer(cid, &mut message)?;
@@ -1341,7 +1378,7 @@ impl Host {
                             events::Stage::Started,
                             false,
                         );
-                    } else {
+                    } else if !target.is_side_chat() {
                         state.tree.startup(
                             &target,
                             &format!("started-{}", target.execution_id),
@@ -1685,6 +1722,14 @@ impl Host {
                     projects: result,
                     library: access,
                 } = *pair;
+                // A side question may already be waiting for this exact
+                // workspace. Reconsider it as soon as preparation settles.
+                self.schedule |= self
+                    .store
+                    .state()
+                    .side_chats
+                    .values()
+                    .any(|b| b.source == target.conversation_id);
                 if let Err(error) = self.prepared(&target, result, access) {
                     let mut state = self.store.state().clone();
                     let chat = state.chat(&target)?;

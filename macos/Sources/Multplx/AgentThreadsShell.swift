@@ -1,23 +1,46 @@
 import SwiftUI
 
-/// The proposal is already in logical points, including workspace zoom.
-struct AgentThreadLayout: Equatable {
-    let threadsWidth, railWidth: CGFloat
-    let threads, rail: Bool
-
-    init(width: CGFloat, showThreads: Bool, showRail: Bool) {
-        threadsWidth = min(width, min(336, max(263, (width * 0.203).rounded())))
-        railWidth = min(width, min(340, max(270, (width * 0.211).rounded())))
-        threads = showThreads && width - threadsWidth >= 540
-        rail = showRail && width - (threads ? threadsWidth + 1 : 0) - railWidth >= 540
-    }
-}
-
 struct AgentThreadControls {
     let avatar: Int
     let openThreads: (() -> Void)?
     let openRail: (() -> Void)?
     let interceptsEscape: Bool
+    let toggleSideChat: (() -> Void)?
+    let askInSideChat: ((String) -> Void)?
+    let sideChatOpen: Bool
+}
+
+/// Side Chat temporarily replaces the right panel, leaving both visibility
+/// preferences intact. A different selection can never inherit the open pane.
+struct AgentThreadPanels {
+    enum Drawer { case threads, rail }
+    var showThreads = true
+    var showRail = true
+    var drawer: Drawer?
+    var sideChat: UUID?
+
+    func layout(width: CGFloat, parent: UUID?, preferredWidth: CGFloat = 0) -> AgentThreadLayout {
+        AgentThreadLayout(width: width, showThreads: showThreads, showRail: showRail,
+                          sideChat: sideChat != nil && sideChat == parent, preferredWidth: preferredWidth, drawer: drawer)
+    }
+
+    mutating func open(_ panel: Drawer, width: CGFloat, parent: UUID?) {
+        if panel == .threads { showThreads = true } else { showRail = true }
+        let fit = layout(width: width, parent: parent)
+        let docked = panel == .threads ? fit.threads : fit.rail
+        drawer = docked ? nil : panel
+    }
+
+    mutating func closeSideChat(for parent: UUID) -> Bool {
+        guard sideChat == parent else { return false }
+        sideChat = nil
+        return true
+    }
+
+    mutating func closeTasks() {
+        if drawer == .rail { drawer = nil }
+        else { showRail = false }
+    }
 }
 
 /// Mount the conversation once per selection. Resizing, toggling a sidebar
@@ -28,64 +51,61 @@ struct AgentThreadsShell<Conversation: View>: View {
     let selection: GraphAgentSelection
     @ViewBuilder let conversation: (AgentThreadControls) -> Conversation
 
-    private enum Drawer { case threads, rail }
-    @State private var showThreads = true
-    @State private var showRail = true
-    @State private var drawer: Drawer?
+    @AppStorage(MacPreference.agentTaskRailWidth.rawValue) private var taskWidth = 0
+    @AppStorage(MacPreference.agentSideChatWidth.rawValue) private var sideWidth = 0
+    @State private var panels = AgentThreadPanels()
+    @State private var sideFocus = WorkspaceOverlayFocus()
     @State private var railInspector: WidgetInspector?
     @State private var navigation = AgentThreadNavigation()
     @State private var failed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var parent: UUID? {
+        selection.workspaceTab == .transcript && !scope.changed ? selection.id : nil
+    }
+
     var body: some View {
         GeometryReader { area in
             let width = max(0, area.size.width)
-            let layout = AgentThreadLayout(width: width, showThreads: showThreads, showRail: showRail)
-            let overlay = layout.threads && drawer == .threads || layout.rail && drawer == .rail ? nil : drawer
-            HStack(spacing: 0) {
-                if layout.threads {
-                    threads(width: layout.threadsWidth)
-                    Divider()
-                }
-                conversation(AgentThreadControls(
-                    avatar: scope.changed ? -1 : scope.model.orbitIndex(for: scope.node.id),
-                    openThreads: layout.threads ? nil : { open(.threads, width: width) },
-                    openRail: layout.rail ? nil : { open(.rail, width: width) },
-                    interceptsEscape: overlay != nil || railInspector != nil
-                ))
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                if layout.rail {
-                    Divider()
-                    rail(width: layout.railWidth)
-                }
-            }
-            .disabled(overlay != nil)
-            .allowsHitTesting(overlay == nil)
-            .accessibilityHidden(overlay != nil)
-            .overlay {
-                if let overlay {
-                    AstraModalBackdrop { drawer = nil }
-                    HStack(spacing: 0) {
-                        if overlay == .threads {
-                            threads(width: layout.threadsWidth)
-                            Spacer(minLength: 0)
-                        } else {
-                            Spacer(minLength: 0)
-                            rail(width: layout.railWidth)
-                        }
+            let side = panels.sideChat == selection.id && parent != nil
+            let layout = panels.layout(width: width, parent: parent, preferredWidth: CGFloat(side ? sideWidth : taskWidth))
+            AgentThreadSplit(layout: layout, dismiss: side ? closeSideChat : closeTasks,
+                             preferredWidth: side ? $sideWidth : $taskWidth) {
+                HStack(spacing: 0) {
+                    if layout.threads {
+                        threads(width: layout.threadsWidth, covered: layout.railDrawer)
+                        Divider()
                     }
-                    .transition(.opacity)
+                    conversation(controls(width: width, layout: layout))
+                        .agentPanelCovered(layout.coversConversation, identifier: "agent-conversation")
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } panel: {
+                rail(layout: layout, width: width)
+            }
+            .environment(\.sideChatPresented, layout.sideChat)
+            .disabled(layout.threadsDrawer)
+            .allowsHitTesting(!layout.threadsDrawer)
+            .accessibilityHidden(layout.threadsDrawer)
+            .overlay(alignment: .leading) {
+                if layout.threadsDrawer {
+                    AstraModalBackdrop { panels.drawer = nil }
+                    threads(width: layout.threadsWidth)
                 }
             }
             .onChange(of: layout) {
-                if overlay == nil { drawer = nil }
+                if !layout.coversConversation { panels.drawer = nil }
+            }
+            .onChange(of: parent) {
+                panels.sideChat = nil
+                sideFocus.clear()
             }
             .onChange(of: workspace.threadSearchRequest) {
                 guard railInspector == nil, workspace.sheet?.agent === selection else { return }
-                open(.threads, width: width)
+                panels.open(.threads, width: width, parent: parent)
                 navigation.searching = true
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: overlay)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: panels.drawer)
         }
         .astraPanel()
         .agentThreadInspector($railInspector, workspace: workspace)
@@ -96,11 +116,35 @@ struct AgentThreadsShell<Conversation: View>: View {
         }
     }
 
-    private func open(_ panel: Drawer, width: CGFloat) {
-        if panel == .threads { showThreads = true } else { showRail = true }
-        let layout = AgentThreadLayout(width: width, showThreads: showThreads, showRail: showRail)
-        let docked = panel == .threads ? layout.threads : layout.rail
-        drawer = docked ? nil : panel
+    private func controls(width: CGFloat, layout: AgentThreadLayout) -> AgentThreadControls {
+        let canOpen = parent != nil && workspace.canOpenSideChat(for: scope)
+        return AgentThreadControls(
+            avatar: scope.changed ? -1 : scope.model.orbitIndex(for: scope.node.id),
+            openThreads: layout.threads ? nil : { panels.open(.threads, width: width, parent: parent) },
+            openRail: layout.rail || layout.sideChat ? nil : { panels.open(.rail, width: width, parent: parent) },
+            interceptsEscape: layout.interceptsEscape || railInspector != nil,
+            toggleSideChat: layout.sideChat ? closeSideChat : (canOpen ? { openSideChat(nil) } : nil),
+            askInSideChat: canOpen && !layout.coversConversation && railInspector == nil ? { openSideChat($0) } : nil,
+            sideChatOpen: layout.sideChat
+        )
+    }
+
+    private func openSideChat(_ text: String?) {
+        guard let parent, workspace.sheet?.agent === selection, railInspector == nil,
+              panels.drawer == nil, workspace.openSideChat(for: scope, selection: text) else { return }
+        if panels.sideChat == nil {
+            sideFocus.anchor = workspace.overlayFocus.anchor
+            sideFocus.remember()
+        }
+        panels.sideChat = parent
+    }
+
+    private func closeSideChat() {
+        if panels.closeSideChat(for: selection.id) { sideFocus.restore() }
+    }
+
+    private func closeTasks() {
+        panels.closeTasks()
     }
 
     private func select(_ target: NativeTarget) {
@@ -110,20 +154,33 @@ struct AgentThreadsShell<Conversation: View>: View {
         }
         let task = scope.model.byID[PortfolioTask.key(for: target)]
         navigation.reveal(group: task.map { AgentThreadStatus(node: $0, state: workspace.host.snapshot) })
-        drawer = nil
+        panels.drawer = nil
     }
 
-    private func threads(width: CGFloat) -> some View {
-        AgentThreadsSidebar(workspace: workspace, scope: scope, navigation: $navigation, select: select) {
-            if drawer == .threads { drawer = nil } else { showThreads = false }
+    private func threads(width: CGFloat, covered: Bool = false) -> some View {
+        AgentThreadsSidebar(workspace: workspace, scope: scope, navigation: $navigation, select: select, covered: covered) {
+            if panels.drawer == .threads { panels.drawer = nil } else { panels.showThreads = false }
         }
         .frame(width: width)
     }
 
-    private func rail(width: CGFloat) -> some View {
-        AgentThreadRail(workspace: workspace, scope: scope, inspector: $railInspector, select: select) {
-            if drawer == .rail { drawer = nil } else { showRail = false }
+    private func rail(layout: AgentThreadLayout, width: CGFloat) -> some View {
+        let side = layout.sideChat
+        return ZStack(alignment: .trailing) {
+            // Keep existing filters and scroll positions. Disable the covered
+            // widget so its live GitHub reader pauses while Side Chat is open.
+            let tasks = panels.layout(width: width, parent: nil, preferredWidth: CGFloat(taskWidth))
+            if !side || panels.showRail {
+                AgentThreadRail(workspace: workspace, scope: scope, inspector: $railInspector,
+                                select: select, covered: side || layout.threadsDrawer, close: closeTasks)
+                    .frame(width: side ? tasks.railWidth : nil)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                    .opacity(side ? 0 : 1)
+            }
+            if side {
+                SideChatPane(workspace: workspace, scope: scope, docked: layout.rail,
+                             covered: layout.threadsDrawer, close: closeSideChat)
+            }
         }
-        .frame(width: width)
     }
 }

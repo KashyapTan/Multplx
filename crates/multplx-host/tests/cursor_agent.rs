@@ -637,6 +637,31 @@ fn exact_resume_never_opens_a_new_session_or_replays_history() {
     );
 }
 #[test]
+fn side_chat_respects_effective_file_mode_without_routing_questions() {
+    for (writable, full_access) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut a = running(&Config {
+            role: "side_chat".into(),
+            tools: multplx_host::tools::schemas("side_chat"),
+            cursor_mcp: Some(json!({"name":"multplx"})),
+            writable,
+            full_access,
+            ..config()
+        });
+        let args = a.args();
+        assert_eq!(args.iter().any(|v| v == "ask"), !writable && !full_access);
+        assert_eq!(args.iter().any(|v| v == "disabled"), full_access);
+        let out = a
+            .handle(Input::Frame(json!({
+                "jsonrpc":"2.0","id":"rq","method":"cursor/ask_question",
+                "params":{"toolCallId":"ask","questions":[{"id":"q","prompt":"Ask parent?"}]}
+            })))
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(send(&out)["result"]["outcome"]["outcome"], "cancelled");
+    }
+}
+
+#[test]
 fn worker_and_orchestrator_route_questions_without_synthesizing_an_answer() {
     for (role, full_access) in ["orchestrator", "researcher", "implementer"]
         .into_iter()

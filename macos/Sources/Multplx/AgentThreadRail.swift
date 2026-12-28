@@ -7,6 +7,7 @@ struct AgentThreadRail: View {
     let scope: AgentWorkspaceScope
     @Binding var inspector: WidgetInspector?
     let select: (NativeTarget) -> Void
+    var covered = false
     let close: () -> Void
 
     private var stale: Bool {
@@ -39,8 +40,7 @@ struct AgentThreadRail: View {
             }
         }
         .background(AstraStyle.rail)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("agent-thread-rail")
+        .agentPanelCovered(covered, identifier: "agent-thread-rail")
     }
 }
 

@@ -289,32 +289,22 @@ struct FilePreviewViewerTests {
         try await fixture.run(lifetime)
     }
 
-    @MainActor private final class ReceiptFixture<Content: View> {
-        let view: HostedView<Content>
+    @MainActor private final class ReceiptFixture<Content: View>: FileLinkFixture<Content> {
         let previews: FilePreviewNavigation
         let interaction: ReceiptInteraction
         let line: Int
-        let text: NSTextView
-        let layout: NSLayoutManager
-        let container: NSTextContainer
 
         init(view: HostedView<Content>, previews: FilePreviewNavigation,
              interaction: ReceiptInteraction, line: Int) throws {
-            let text = try #require(view.views(NSTextView.self).first)
-            self.view = view
             self.previews = previews
             self.interaction = interaction
             self.line = line
-            self.text = text
-            layout = try #require(text.layoutManager)
-            container = try #require(text.textContainer)
-            view.window.simulatesKeyWindow = true
-            try #require(view.window.isKeyWindow && !view.window.canBecomeKey)
+            let text = try #require(view.views(NSTextView.self).first)
+            try super.init(view: view, text: text)
         }
 
         func run(_ lifetime: ReceiptLifetime) async throws {
-            try #require(view.window.makeFirstResponder(text))
-            try await finishDispatch()
+            try await focus()
             let start = try point("Overview")
             let end = try point("Other")
             switch interaction {
@@ -449,32 +439,65 @@ struct FilePreviewViewerTests {
             try #require(view.window.lastMessageRoute.contains(" down"))
         }
 
+        private func expectDocument(_ folder: String) async throws {
+            try await view.wait(for: "receipt \(interaction)", line: line) { previews.current != nil }
+            #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(interaction)")
+            #expect(!previews.canGoBack, "Repeated activation for \(interaction)")
+        }
+    }
+
+    /// Receipts and selectable Chat answers share the same native link recognizer.
+    @MainActor class FileLinkFixture<Content: View> {
+        let view: HostedView<Content>
+        let text: NSTextView
+        let layout: NSLayoutManager
+        let container: NSTextContainer
+
+        init(view: HostedView<Content>, text: NSTextView) throws {
+            self.view = view
+            self.text = text
+            layout = try #require(text.layoutManager)
+            container = try #require(text.textContainer)
+            view.window.simulatesKeyWindow = true
+            try #require(view.window.isKeyWindow && !view.window.canBecomeKey)
+        }
+
+        func focus() async throws {
+            try #require(view.window.makeFirstResponder(text))
+            try await finishDispatch()
+        }
+
+        func clickLink(_ label: String) async throws {
+            try #require(view.window.firstResponder === text)
+            try await click(point(label))
+        }
+
         // AppKit can finish a release on the next turn even when the current
         // selection or document already matches an immediate assertion.
         @MainActor private final class Turn { var finished = false }
 
-        private func finishDispatch() async throws {
+        fileprivate func finishDispatch() async throws {
             let turn = Turn()
             RunLoop.main.perform(inModes: [.default]) {
                 MainActor.assumeIsolated { turn.finished = true }
             }
-            try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
+            try await view.wait(for: "end of native link mouse tracking") { turn.finished }
         }
 
-        private func click(_ position: CGPoint, releasingAt release: CGPoint? = nil,
-                           expectedAdmission: Bool = true) async throws {
+        fileprivate func click(_ position: CGPoint, releasingAt release: CGPoint? = nil,
+                               expectedAdmission: Bool = true) async throws {
             try admitPress(at: position, releasingAt: release, delivery: .ordinary,
                            expectedAdmission: expectedAdmission)
             try await finishDispatch()
         }
 
-        private func drag(from start: CGPoint, to end: CGPoint) async throws {
+        fileprivate func drag(from start: CGPoint, to end: CGPoint) async throws {
             try view.drag(from: start, to: end)
             try await finishDispatch()
         }
 
-        private func point(_ label: String, fromLeft offset: CGFloat? = nil,
-                           selectedOnly: Bool = false) throws -> CGPoint {
+        fileprivate func point(_ label: String, fromLeft offset: CGFloat? = nil,
+                               selectedOnly: Bool = false) throws -> CGPoint {
             view.host.layoutSubtreeIfNeeded()
             layout.ensureLayout(for: container)
             let labelRange = (text.string as NSString).range(of: label)
@@ -503,22 +526,16 @@ struct FilePreviewViewerTests {
             return text.convert(local, to: view.host)
         }
 
-        private func expectDocument(_ folder: String) async throws {
-            try await view.wait(for: "receipt \(interaction)", line: line) { previews.current != nil }
-            #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(interaction)")
-            #expect(!previews.canGoBack, "Repeated activation for \(interaction)")
-        }
-
-        private enum ReleaseDelivery { case ordinary, tracked }
+        fileprivate enum ReleaseDelivery { case ordinary, tracked }
 
         /// An invisible window can consume a down for activation. Start every
-        /// receipt click at the installed delegate and deliver a real release
+        /// file link click at the installed delegate and deliver a real release
         /// either through the application or a synchronous tracker. The signed
         /// UI test exercises physical down/up delivery on a foreground window.
         @discardableResult
-        private func admitPress(at start: CGPoint, draggingTo end: CGPoint? = nil,
-                                releasingAt release: CGPoint? = nil, delivery: ReleaseDelivery = .tracked,
-                                modifiers: NSEvent.ModifierFlags = [], expectedAdmission: Bool = true) throws
+        fileprivate func admitPress(at start: CGPoint, draggingTo end: CGPoint? = nil,
+                                    releasingAt release: CGPoint? = nil, delivery: ReleaseDelivery = .tracked,
+                                    modifiers: NSEvent.ModifierFlags = [], expectedAdmission: Bool = true) throws
             -> NSGestureRecognizer {
             let recognizer = try #require(text.gestureRecognizers.first {
                 $0.delaysPrimaryMouseButtonEvents && $0.delegate === $0 && $0.target == nil && $0.action == nil
