@@ -216,6 +216,11 @@ fn main() {
                 // the effective mode permits automatic execution.
                 let ask = !full_access || text.starts_with("assignment ");
                 let result = use_tool(&trace, name, args, ask, sequence);
+                if result.is_null() {
+                    // The SDK can reject a foreign handle before tools/call.
+                    assert_eq!(text, "controlled reference denied unrelated");
+                    return (false, Value::Null);
+                }
                 (
                     result["isError"] == false,
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
@@ -549,12 +554,12 @@ fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool, sequence: u32) ->
         );
         trace.record("permission", approval["behavior"].clone());
         denied = approval["behavior"] == "deny";
-        if sdk {
+        if sdk && !denied {
             assert_eq!(approval["behavior"], "allow");
             assert_eq!(approval["updatedInput"], args);
         }
     }
-    let result = if sdk {
+    let result = if sdk && !denied {
         let reply = rpc(
             trace,
             &format!("call-{id}"),
