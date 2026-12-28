@@ -12,6 +12,7 @@ struct AgentWorkspace: View {
     @Binding var tab: AgentWorkspaceTab
     let resumeVisit: ResumePointsVisit?
     var searchDetail: WorkspaceSearchDetail? = nil
+    var threadControls: AgentThreadControls?
     @State private var dismissedSearchDetail = false
 
     @Environment(NativeHostStore.self) private var host
@@ -55,7 +56,7 @@ struct AgentWorkspace: View {
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
                                     destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
-                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil) {
+                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls) {
                 options
             }
             Divider()

@@ -41,6 +41,7 @@ mod personal;
 mod preferences;
 mod provider;
 mod recovery;
+mod references;
 mod servers;
 mod session_pulls;
 mod sessions;
@@ -135,6 +136,10 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    // Direct composer message ID -> selections. A provider acknowledgement
+    // activates the grant, independently of projected transcript clipping.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    references: BTreeMap<String, references::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_handoff: Option<handoff::Intent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +289,8 @@ impl State {
             needs_session_recovery: false,
             follow_up_message_id: None,
             prompt_suggestion: None,
+            chat_reference: None,
+            chat_references: Default::default(),
             saved_images: vec![],
             can_compact: false,
             can_handoff: false,
@@ -315,6 +322,7 @@ impl State {
             pending_handoff: None,
             handoff: None,
             created_pulls: Default::default(),
+            references: Default::default(),
             usage_cache: None,
             image_tool_advertised: true,
             session_defaults: None,
@@ -480,6 +488,7 @@ impl Chat {
                 text,
                 mode,
                 attachments,
+                ..
             } => QueueCommand::Send {
                 message: queue::Message {
                     id: id.into(),
@@ -723,6 +732,9 @@ impl Host {
                     }
                 }
                 chat.project_submission(&mut agent);
+                if include_history {
+                    state.project_references(chat, &mut agent);
+                }
                 chat.project_assignment_actions(state, &mut agent);
                 if include_history && !agent.target.is_main() {
                     self.project_handoff(state, chat, &mut agent);
@@ -821,7 +833,11 @@ impl Host {
                 let n = agent.messages.len().div_ceil(2);
                 changed |= n > 0;
                 agent.history_truncated |= n > 0;
-                agent.messages.drain(..n);
+                for row in agent.messages.drain(..n) {
+                    if row.role == "user" {
+                        agent.chat_references.remove(&row.id);
+                    }
+                }
             }
             if !changed {
                 break;
@@ -950,6 +966,15 @@ impl Host {
             // a provider, or run a profile scan to refresh this projection.
             let value = self.store.state().usage_summary(*days)?;
             return Ok(Reply::Settings { id, value });
+        }
+        if let Command::SearchChatReferences {
+            query,
+            before,
+            limit,
+            ..
+        } = &req.command
+        {
+            return self.search_chat_references(id, target, &query.0, before.as_deref(), *limit);
         }
         if let Command::ReadWorkspaceSessions { before, .. } = &req.command {
             return self.read_sessions(id, target, before);
@@ -1528,6 +1553,11 @@ impl Host {
             command => {
                 next.check_intake(cid, command)?;
                 match command {
+                    Command::Resume { .. } => {
+                        for message in next.chats[cid].queue.pending_messages() {
+                            next.check_references(target, &message.id)?;
+                        }
+                    }
                     Command::Send {
                         text,
                         mode,
@@ -1561,6 +1591,7 @@ impl Host {
                                 let new = next.tree.follow_up(target, &key, text)?;
                                 let chat = next.chat(target)?;
                                 chat.follow_up = Some((new.clone(), id.clone()));
+                                chat.follow_up_references(&new);
                                 chat.agent.target = new;
                             }
                             "retired" | "cancelled" => {
@@ -1599,14 +1630,17 @@ impl Host {
                     }
                     _ => {}
                 }
-                control = match next.chats.get_mut(cid).unwrap().apply(&id, command)? {
+                let effect = next.chats.get_mut(cid).unwrap().apply(&id, command)?;
+                next.stage_references(cid, &id, command)?;
+                control = match effect {
                     None => None,
                     Some(QueueEffect::Interrupt { .. }) => Some(Control::Interrupt),
-                    Some(QueueEffect::Steer { message, .. }) => {
+                    Some(QueueEffect::Steer { mut message, .. }) => {
                         let attachments = next.turn_attachments(&self.home, target, &message)?;
                         let chat = next.chat(target)?;
                         let row = chat.submission_row(&message, "steer_pending", Some(now()));
                         chat.agent.messages.push(row);
+                        next.attach_references(cid, &mut message);
                         Some(Control::Steer {
                             id: message.id,
                             text: message.text,

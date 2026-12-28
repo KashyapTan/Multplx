@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command as Process;
 use tempfile::TempDir;
 
-fn gone() -> ProcessProof {
+pub(in crate::host) fn gone() -> ProcessProof {
     let mut a = Process::new("/usr/bin/true")
         .process_group(0)
         .spawn()
@@ -290,6 +290,7 @@ fn cancelled_orphan_requires_proof_and_never_creates_a_successor() {
             allow: true,
         },
         Command::Send {
+            chat_reference_ids: vec![],
             target: current.clone(),
             text: "Retry".into(),
             mode: BusyMode::Queue,

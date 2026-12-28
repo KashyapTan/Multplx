@@ -119,6 +119,7 @@ extension PortfolioSnapshot {
             orbitFilters = sessionVisibility(defaults: welcomeDefaults)
             // A new host session must not restore a previous chat or Inbox.
             settingsOrigin = nil
+            sessionOrigin = nil
             if oldValue != nil {
                 expireSettingsHandoff()
                 github.sessionChanged()
@@ -133,6 +134,8 @@ extension PortfolioSnapshot {
     private var answers: [GraphAgentSelection] = []
     // Retain the mounted chat, including its scroll position and disclosures.
     private var settingsOrigin: GraphAgentSelection?
+    private(set) var sessionOrigin: GraphAgentSelection?
+    var threadSearchRequest = 0
     var mountedAgent: GraphAgentSelection? { sheet?.agent ?? settingsOrigin }
 
     struct SettingsHandoff: Identifiable {
@@ -189,6 +192,11 @@ extension PortfolioSnapshot {
             if sheet != nil {
                 findingAgent = false
                 providerReviewTarget = nil
+            }
+            if case .newSession = sheet {
+                sessionOrigin = oldValue?.agent
+            } else {
+                sessionOrigin = nil
             }
             if sheet?.isSettings != true {
                 expireSettingsHandoff()
@@ -396,6 +404,14 @@ extension PortfolioSnapshot {
         sheet = .newSession
     }
 
+    func cancelSessionPanel() {
+        if case .newSession = sheet {
+            sheet = sessionOrigin.map(WorkspaceSheet.agent)
+        } else if case .conversations = sheet {
+            sheet = nil
+        }
+    }
+
     /// History reads the host's session directory independently of the graph.
     /// A rejected portfolio must leave a route back to a healthy session.
     var canOpenHistory: Bool {
@@ -596,12 +612,18 @@ struct MultplxApp: App {
                     Button("Orchestrator", action: workspace.showPrimaryChat)
                         .keyboardShortcut("1")
                     Button("Tasks", action: workspace.showTasks).keyboardShortcut("3")
-                    Button("Search agents") { workspace.findingAgent = true }.keyboardShortcut("f")
                     Button("Recenter", action: workspace.recenter)
                         .keyboardShortcut("0", modifiers: [.option, .command])
                 }.disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || workspace.setupHomeID != nil ||
                            workspace.sheet != nil || workspace.providerReviewTarget != nil ||
                            workspace.findingAgent || workspace.store.counts == nil)
+                Button(workspace.sheet?.agent == nil ? "Search agents" : "Search threads") {
+                    if workspace.sheet?.agent != nil { workspace.threadSearchRequest &+= 1 }
+                    else { workspace.findingAgent = true }
+                }.keyboardShortcut("f")
+                    .disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || workspace.setupHomeID != nil ||
+                              (workspace.sheet != nil && workspace.sheet?.agent?.node.hostAgent == nil) ||
+                              workspace.providerReviewTarget != nil || workspace.findingAgent || workspace.store.counts == nil)
                 Button("Chat history", action: workspace.showHistory)
                     .keyboardShortcut("h", modifiers: [.command, .shift])
                     .disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || !workspace.canOpenHistory)
@@ -712,8 +734,8 @@ struct WorkspaceView: View {
                     .workspaceScale(workspace.zoom.scale)
             } else if workspace.findingAgent {
                 agentFinder
-            } else if workspace.sheet?.isNativeSheet == false {
-                presentation(in: viewport ?? minimum)
+            } else if workspace.sheet?.isNativeSheet == false || workspace.sessionOrigin != nil {
+                presentation(in: viewport ?? minimum, inWindow: true)
             }
         }
         // An attached sheet can navigate directly to an in-window chat.
@@ -721,7 +743,10 @@ struct WorkspaceView: View {
         .sheet(isPresented: workspace.filePreviews.suspending(Binding(get: {
             workspace.sheet?.isNativeSheet == true
         }, set: { presented in
-            if !presented, workspace.sheet?.isNativeSheet == true { workspace.sheet = nil }
+            if !presented, workspace.sheet?.isNativeSheet == true {
+                if workspace.sessionOrigin != nil { workspace.cancelSessionPanel() }
+                else { workspace.sheet = nil }
+            }
         }))) {
             if workspace.sheet?.isNativeSheet == true {
                 presentation(in: viewport ?? minimum)
@@ -742,10 +767,10 @@ struct WorkspaceView: View {
         .tint(.primary)
     }
 
-    private func presentation(in size: CGSize) -> some View {
+    private func presentation(in size: CGSize, inWindow: Bool = false) -> some View {
         OrbitSheet(workspace: workspace, viewport: size,
                    hasDraft: hasChatDraft || workspace.chatSelection.hasWorkerDraft,
-                   restoreStatusItem: restoreStatusItem)
+                   restoreStatusItem: restoreStatusItem, inWindow: inWindow)
     }
 
     private var agentFinder: some View {
@@ -796,6 +821,7 @@ struct WorkspaceView: View {
 /// Only the window can resize the orbit. Banners, queue changes and incoming
 /// messages share a bounded dock instead of moving the projection or camera.
 struct WorkspaceDockLayout {
+    static let preferredGutter: CGFloat = 24
     let inset: CGFloat
     let gutter: CGFloat
     var height: CGFloat { inset - gutter }
@@ -804,7 +830,7 @@ struct WorkspaceDockLayout {
         // At the minimum window size, leave 327 pt of graph below the header.
         // Give the full editor priority over the bottom margin on short displays.
         inset = demo ? 0 : min(320, max(0, floor(availableHeight * 0.32)))
-        gutter = min(24, max(0, inset - 144))
+        gutter = min(Self.preferredGutter, max(0, inset - 144))
     }
 }
 
@@ -830,7 +856,8 @@ private struct WorkspacePortfolio: View {
                     .overlay(alignment: .bottom) {
                         if !workspace.demo {
                             OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft,
-                                          maximumHeight: dock.height)
+                                          maximumHeight: dock.height,
+                                          preferredInset: WorkspaceDockLayout.preferredGutter - dock.gutter)
                                 .frame(maxHeight: dock.height, alignment: .bottom)
                                 .padding(.bottom, dock.gutter)
                         }
@@ -930,6 +957,10 @@ struct OrbitSheet: View {
     let hasDraft: Bool
     let restoreStatusItem: () -> String
 
+    // A New Session confirmation can be attached above the existing chat.
+    // Keep its exact editor, scroll position and panels mounted until commit.
+    var inWindow = false
+
     static func size(in viewport: CGSize) -> CGSize {
         CGSize(width: floor(viewport.width * 0.92), height: floor(viewport.height * 0.92))
     }
@@ -940,15 +971,15 @@ struct OrbitSheet: View {
 
     var body: some View {
         ZStack {
-            if let selection = workspace.mountedAgent {
-                let covered = workspace.sheet?.isSettings == true
+            if let selection = workspace.mountedAgent ?? (inWindow ? workspace.sessionOrigin : nil) {
+                let covered = workspace.sheet?.isSettings == true || workspace.sessionOrigin != nil
                 agentLayer(selection, covered: covered)
                     .disabled(covered)
                     .allowsHitTesting(!covered)
                     .accessibilityHidden(covered)
-                    .opacity(covered ? 0 : 1)
+                    .opacity(workspace.sheet?.isSettings == true ? 0 : 1)
             }
-            if let sheet = workspace.sheet, sheet.agent == nil {
+            if let sheet = workspace.sheet, sheet.agent == nil, !inWindow || !sheet.isNativeSheet {
                 if sheet.isSettings {
                     settings(sheet)
                         .background(AstraPresentationFocus().allowsHitTesting(false))
@@ -973,7 +1004,6 @@ struct OrbitSheet: View {
             } else { unavailable() }
         }
         .agentWindow(scale: workspace.zoom.scale, covered: covered)
-        .id(selection.id)
     }
 
     @ViewBuilder private func destination(_ sheet: WorkspaceSheet) -> some View {

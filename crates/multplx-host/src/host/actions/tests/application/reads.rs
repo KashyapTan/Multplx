@@ -39,6 +39,7 @@ fn inventory_read_keeps_owner_available_and_commits_against_current_state() {
     for command in [
         Command::Health,
         Command::Send {
+            chat_reference_ids: vec![],
             target: main.clone(),
             text: "while reading".into(),
             attachments: vec![],

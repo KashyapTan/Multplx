@@ -843,6 +843,42 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertFalse(window.buttons["workspace-setup"].exists)
     }
 
+    // The transcript owns the area between the visible panels. The usable
+    // reading width must survive the compact layout as well as workspace zoom.
+    @MainActor
+    func checkChatColumns(_ app: XCUIApplication, scale: CGFloat = 1, readingWidth: CGFloat = 740) throws {
+        let modal = agentWindow(app).frame
+        let left = element("agent-threads", app)
+        let right = element("agent-thread-rail", app)
+        let composer = element("chat-composer-container", app)
+        try requireSetup(left.existsOrWait(timeout: 5) && composer.exists, "Missing threads or composer")
+        XCTAssertTrue(app.buttons["agent-threads-tree"].isSelected)
+        XCTAssertEqual(left.frame.minX, modal.minX, accuracy: 2)
+        XCTAssertGreaterThan(left.frame.width, 150 * scale)
+        let trailing: CGFloat
+        if modal.width / scale >= 1074 {
+            try requireSetup(right.existsOrWait(timeout: 5), "Missing Tasks and Git in wide chat")
+            XCTAssertEqual(right.frame.maxX, modal.maxX, accuracy: 2)
+            XCTAssertGreaterThan(right.frame.width, 160 * scale)
+            trailing = right.frame.minX
+        } else {
+            XCTAssertFalse(right.exists)
+            XCTAssertTrue(button("agent-rail-open", app).isHittable)
+            trailing = modal.maxX
+        }
+        let width = trailing - left.frame.maxX
+        XCTAssertGreaterThanOrEqual(width / scale, 500)
+        XCTAssertEqual(composer.frame.width, min(width - 48 * scale, readingWidth * scale), accuracy: 4)
+        XCTAssertEqual(composer.frame.midX, left.frame.maxX + width / 2, accuracy: 3)
+        for control in [app.textViews["chat-composer"], app.buttons["agent-tab-timeline"],
+                        app.buttons["graph-message-recipient"], app.buttons["chat-composer-send"]] {
+            XCTAssertTrue(control.exists && modal.contains(control.frame))
+            if control.isEnabled { XCTAssertTrue(control.isHittable) }
+            XCTAssertGreaterThanOrEqual(control.frame.minX, left.frame.maxX)
+            XCTAssertLessThanOrEqual(control.frame.maxX, trailing)
+        }
+    }
+
     @MainActor
     func closeSheet(_ app: XCUIApplication, _ action: String = "Close conversation") {
         let sheet: XCUIElement

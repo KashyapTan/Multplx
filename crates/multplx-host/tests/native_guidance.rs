@@ -179,6 +179,18 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
         }
         assert!(!startup.contains("chat_images"));
         check_library_guidance(&inventory);
+        let application = inventory
+            .iter()
+            .find(|t| t["name"] == "mx_application")
+            .unwrap();
+        assert!(
+            application["description"]
+                .as_str()
+                .unwrap()
+                .contains("read_chat_reference")
+        );
+        assert!(startup.contains(r#""operation":"read_chat_reference""#));
+        assert!(startup.contains("`next_before`"));
         let names = inventory
             .iter()
             .map(|v| v["name"].as_str().unwrap())

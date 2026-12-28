@@ -60,7 +60,13 @@ private func receivedInput(after timestamp: TimeInterval) -> Bool {
 /// Resolve the native field after SwiftUI has both attached it and disabled
 /// the previously active editor. Never reapply on filtering or layout changes.
 struct WorkspaceSearchFocus: NSViewRepresentable {
+    // When opening search alongside a live composer, both its initial focus
+    // and SwiftUI’s automatic selection can still be queued. An explicit
+    // request takes precedence over those, but never over newer user input.
+    var overridesAutomaticFocus = false
+
     final class Anchor: NSView {
+        var overridesAutomaticFocus = false
         private var requested = false
 
         override func viewDidMoveToWindow() {
@@ -72,7 +78,8 @@ struct WorkspaceSearchFocus: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak window, weak original] in
                 guard let self, let window, self.window === window, !self.isHiddenOrHasHiddenAncestor,
                       window.attachedSheet == nil, !receivedInput(after: timestamp),
-                      window.firstResponder === original || window.firstResponder === window || window.firstResponder == nil,
+                      self.overridesAutomaticFocus || window.firstResponder === original ||
+                        window.firstResponder === window || window.firstResponder == nil,
                       let root = window.contentView, let field = self.field(in: root),
                       field.currentEditor() == nil else { return }
                 window.makeFirstResponder(field)
@@ -91,7 +98,12 @@ struct WorkspaceSearchFocus: NSViewRepresentable {
         }
     }
 
-    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.overridesAutomaticFocus = overridesAutomaticFocus
+        return anchor
+    }
+
     func updateNSView(_ view: Anchor, context: Context) {}
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Anchor, context: Context) -> CGSize? { .zero }
 }

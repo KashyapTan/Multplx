@@ -74,15 +74,17 @@ struct AgentModal: View {
             let scope = AgentWorkspaceScope(agent: agent, node: node, model: model, snapshot: snapshot,
                                             changed: changed, readOnly: !sameWorkspace || stale || changed)
             @Bindable var active = selection
-            AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, close: close,
-                           tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent),
-                           searchDetail: selection.searchDetail)
-            .id(selection.id)
+            AgentThreadsShell(workspace: workspace, scope: scope, selection: selection) { controls in
+                AgentWorkspace(workspace: workspace, scope: scope, focus: focus, openTask: openTask, close: close,
+                               tab: $active.workspaceTab, resumeVisit: selection.visit(in: workspace, agent: agent),
+                               searchDetail: selection.searchDetail, threadControls: controls)
+                    .id(selection.id)
+            }
             .onChange(of: scope.readOnly ? nil : agent.handoffID, initial: true) { _, marker in
                 if marker != nil { selection.adoptHandoff(current) }
             }
         } else {
-            standaloneInspector
+            standaloneInspector.id(selection.id)
         }
     }
 

@@ -35,6 +35,7 @@ fn maintenance(submitted: bool) -> (State, Target, ProcessProof) {
     chat.apply(
         "later",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             mode: BusyMode::Queue,
             text: "saved".into(),

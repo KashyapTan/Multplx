@@ -27,6 +27,7 @@ fn fixture_in(tmp: TempDir, text: &str) -> (TempDir, Host, Target) {
     let main = state.chats[MAIN].agent.target.clone();
     host.store.commit(state).unwrap();
     let send = Command::Send {
+        chat_reference_ids: vec![],
         target: main.clone(),
         text: text.into(),
         attachments: vec![],
@@ -304,6 +305,7 @@ fn revision_and_follow_up_require_the_current_direct_parent_and_are_saved_once()
         v: VERSION,
         id: "old-draft".into(),
         command: Command::Send {
+            chat_reference_ids: vec![],
             target: original,
             text: "From the old brief".into(),
             attachments: vec![],

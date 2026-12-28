@@ -6,6 +6,11 @@ import Testing
 // application run loop. Finish its host round trip before mounting the next.
 @MainActor @Suite(.serialized)
 struct ComposerQueueTests {
+    private func trailingAction(in bounds: CGRect, below editor: CGRect) -> CGPoint {
+        CGPoint(x: bounds.maxX - ComposerMetrics.footerInset - ComposerMetrics.controlSize / 2,
+                y: editor.maxY + ComposerMetrics.footerGap + ComposerMetrics.footerHeight / 2)
+    }
+
     private func editor<Content: View>(in view: HostedView<Content>) -> NSTextView? {
         view.views(NSTextView.self).first {
             $0.window === view.window && $0.accessibilityIdentifier() == "chat-composer" &&
@@ -209,12 +214,13 @@ struct ComposerQueueTests {
         let action = try #require(buttons.first { $0.id == "chat-composer-send" })
         try #require(action.isEnabled)
         let send = try #require(action.frame)
-        #expect(send.height >= ComposerMetrics.controlSize)
+        #expect(abs(send.height - ComposerMetrics.controlSize) < 1)
         #expect(send.maxX <= stop.minX)
         #expect(abs(send.midY - stop.midY) < 1)
         let footer = view.host.convert(view.window.convertFromScreen(stop), from: nil)
-        #expect(abs(footer.midX - (view.host.bounds.maxX - 20)) < 1)
-        #expect(abs(footer.midY - rect.maxY - 11) < 1)
+        let center = trailingAction(in: view.host.bounds, below: rect)
+        #expect(abs(footer.midX - center.x) < 1)
+        #expect(abs(footer.midY - center.y) < 1)
         let queue = view.host.convert(view.window.convertFromScreen(send), from: nil)
         try view.clickMessage(CGPoint(x: queue.midX, y: queue.midY))
         #expect(field.string.isEmpty && field.isEditable)
@@ -262,7 +268,7 @@ struct ComposerQueueTests {
         #expect(await peer.writes.isEmpty)
         let row = try #require(field.enclosingScrollView)
         let rect = row.convert(row.bounds, to: view.host)
-        let action = CGPoint(x: view.host.bounds.maxX - 20, y: rect.maxY + 11)
+        let action = trailingAction(in: view.host.bounds, below: rect)
         try view.click(action)
         try await view.wait(for: "paused main turn") { controller.main?.paused == true }
         try view.click(action) // The stale mounted target cannot stop the next turn.
@@ -338,7 +344,7 @@ struct ComposerQueueTests {
             let row = try #require(editor(in: view)?.enclosingScrollView ?? view.views(NSTextView.self).first?.enclosingScrollView)
             let rect = row.convert(row.bounds, to: view.host)
             #expect(!view.widgetElements().contains { $0.id == "chat-stop" && $0.isEnabled })
-            try view.click(CGPoint(x: view.host.bounds.maxX - 20, y: rect.maxY + 11))
+            try view.click(trailingAction(in: view.host.bounds, below: rect))
             await Task.yield()
             #expect(await peer.writes.isEmpty)
         }

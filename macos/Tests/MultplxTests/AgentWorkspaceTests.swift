@@ -385,6 +385,329 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func threadSwitchKeepsEachDraftAndRefusesStaleSourcesOrDestinations() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let snapshot = fixture.snapshot
+        let main = AgentFixture.target("main")
+        let leaf = AgentFixture.target("leaf")
+        let scope = AgentFixture.target("scope")
+        let mainEditor = workspace.chat.drafts.drafts(for: main)
+        let leafEditor = workspace.chat.drafts.drafts(for: leaf)
+        mainEditor.draft.text = "Orchestrator only"
+        leafEditor.draft.text = "Reviewer only"
+        workspace.showPrimaryChat()
+        let first = try #require(workspace.sheet?.agent)
+        #expect(!workspace.openThread(AgentFixture.target("leaf", turn: "old"), from: first, in: snapshot))
+        #expect(workspace.sheet?.agent === first)
+        #expect(workspace.openThread(leaf, from: first, in: snapshot))
+        let second = try #require(workspace.sheet?.agent)
+        #expect(second.node.hostAgent?.target == leaf)
+        #expect(!workspace.openThread(scope, from: first, in: snapshot))
+        #expect(workspace.openThread(scope, from: second, in: snapshot))
+        let third = try #require(workspace.sheet?.agent)
+        #expect(workspace.openThread(main, from: third, in: snapshot))
+        #expect(workspace.sheet?.agent?.node.isRoot == true)
+        #expect(workspace.chat.drafts.drafts(for: main) === mainEditor)
+        #expect(workspace.chat.drafts.drafts(for: leaf) === leafEditor)
+        #expect(mainEditor.draft.text == "Orchestrator only")
+        #expect(leafEditor.draft.text == "Reviewer only")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func openingTheCurrentThreadReturnsToItsTranscriptWithoutReplacingTheEditor() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let target = AgentSample.target
+        try #require(workspace.showAgent(target))
+        let selection = try #require(workspace.sheet?.agent)
+        let editor = workspace.chat.drafts.drafts(for: target)
+        editor.draft.text = "Reviewer only"
+        let hit = WorkspaceSearchHit(id: "match", sessionID: "main", conversationID: "leaf", sourceID: "message",
+                                     kind: "message", speaker: "assistant", agentName: "Details", sessionTitle: "Launch",
+                                     projectName: nil, timestampMs: nil, prefix: "", matched: "Receipt", suffix: "")
+        for tab in AgentWorkspaceTab.allCases {
+            selection.workspaceTab = tab
+            selection.searchDetail = WorkspaceSearchDetail(hit: hit, target: target, text: "Receipt", truncated: true)
+            #expect(!workspace.openThread(AgentFixture.target("leaf", turn: "old"), from: selection, in: fixture.snapshot))
+            #expect(selection.workspaceTab == tab && selection.searchDetail != nil)
+            #expect(workspace.openThread(target, from: selection, in: fixture.snapshot))
+            #expect(selection.workspaceTab == .transcript && selection.searchDetail == nil)
+            #expect(workspace.sheet?.agent === selection)
+            #expect(workspace.chat.drafts.drafts(for: target) === editor)
+            #expect(editor.draft.text == "Reviewer only")
+        }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func threadNavigationRefusesToHideANonDurableComposerDraft() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let selection = try #require(workspace.sheet?.agent)
+        let main = AgentFixture.target("main")
+        let editor = workspace.chat.drafts.drafts(for: main)
+        editor.draft.text = "Unsaved main draft"
+        ChatDrafts.flushPendingWrites()
+        let file = try ChatDraftKey(main).file(in: fixture.scratch.appending(path: "Drafts"))
+        try FileManager.default.moveItem(at: file, to: fixture.scratch.appending(path: "moved"))
+        #expect(!workspace.openThread(AgentSample.target, from: selection, in: fixture.snapshot))
+        #expect(workspace.sheet?.agent === selection)
+        #expect(editor.draft.text == "Unsaved main draft")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func threadSearchTakesTypingOnPresentationAndExplicitShortcutOnly() async throws {
+        let panel = try await PanelFixture()
+        defer { panel.close() }
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var state = AgentFixture.snapshot()
+        let writer = AgentFixture.target("writer")
+        state.agents = [
+            state.agents[0],
+            NativeAgent(target: writer, name: "Writer", role: "implementer", provider: "codex", state: "idle", parentID: "main")
+        ]
+        state.questions = []
+        state.evidence = []
+        let peer = AgentEventPeer(state)
+        let host = NativeHostStore(home: home.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host, github: panel.reader, welcomeDefaults: panel.defaults,
+                                  noticeDelivery: .init(available: false, authorize: { false }, add: { _ in }, remove: { _ in }))
+        await host.refresh()
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(panel.defaults)
+            .environment(\.accessibilityEnabled, true)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        try await view.wait(for: "Home composer focus") {
+            (view.window.firstResponder as? NSTextView)?.accessibilityIdentifier() == "chat-composer"
+        }
+        try #require(workspace.showAgent(writer))
+        func composer() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" }
+        }
+        func query() -> NSTextField? {
+            view.views(NSTextField.self).first { $0.placeholderString == "Search threads" }
+        }
+        func focusedQuery() async throws -> NSTextView {
+            try await view.wait(for: "thread search receives typing") {
+                query()?.currentEditor() != nil && query()?.currentEditor() === view.window.firstResponder
+            }
+            return try #require(query()?.currentEditor() as? NSTextView)
+        }
+        try await view.wait(for: "Writer composer focus") { composer() != nil && view.window.firstResponder === composer() }
+        let editor = try #require(composer())
+        editor.insertText("Retain this", replacementRange: editor.selectedRange())
+        defer { ChatDrafts.flushPendingWrites() }
+        let draft = workspace.chat.drafts.drafts(for: writer).draft
+        try await view.wait(for: "Writer draft") { draft.text == "Retain this" }
+        try await view.clickButton("Search threads")
+        let search = try await focusedQuery()
+        search.insertText("Writer", replacementRange: search.selectedRange())
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        view.window.sendEvent(escape)
+        try await view.wait(for: "Escape dismissed search") { query() == nil }
+        #expect(workspace.sheet?.agent?.node.title == "Writer")
+        try #require(view.window.makeFirstResponder(editor))
+        try await view.clickButton("Search threads")
+        let reopened = try await focusedQuery()
+        #expect(reopened.string.isEmpty)
+
+        // Cmd-F must refocus a mounted field. Ordinary composer edits must not.
+        try #require(view.window.makeFirstResponder(editor))
+        editor.insertText(" draft", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await view.wait(for: "updated Writer draft") { draft.text == "Retain this draft" }
+        #expect(view.window.firstResponder === editor)
+        workspace.threadSearchRequest &+= 1
+        let refocused = try await focusedQuery()
+        refocused.insertText("Orchestrator", replacementRange: refocused.selectedRange())
+        try await view.wait(for: "filtered Orchestrator") {
+            !view.widgetElements().contains { $0.id == "agent-thread-" + PortfolioTask.key(for: writer) }
+        }
+        refocused.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "Return opened Orchestrator") {
+            query() == nil && workspace.sheet?.agent?.node.title == "Orchestrator"
+        }
+        try await view.clickButton("Hide threads")
+        try await view.wait(for: "sidebar collapsed") {
+            !view.widgetElements().contains { $0.id == "agent-threads" }
+        }
+        workspace.threadSearchRequest &+= 1
+        let revealed = try await focusedQuery()
+        #expect(revealed.string.isEmpty)
+        #expect(draft.text == "Retain this draft")
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func statusRowsFollowTheLiveRecipientWithoutSwitchingModes() async throws {
+        let domain = "ThreadSelection.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var state = AgentFixture.snapshot()
+        let writer = AgentFixture.target("writer")
+        let designer = AgentFixture.target("designer")
+        state.agents = [
+            state.agents[0],
+            NativeAgent(target: writer, name: "Writer", role: "implementer", provider: "codex", state: "idle", parentID: "main"),
+            NativeAgent(target: designer, name: "Designer", role: "reviewer", provider: "cursor", state: "idle", parentID: "main")
+        ]
+        state.questions = []
+        state.evidence = []
+        let fixture = try await AgentWorkspaceFixture(id: "main", state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let size = CGSize(width: 964, height: 656)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        let head = "agent-thread-" + GraphModel.rootID
+        let child = "agent-thread-" + PortfolioTask.key(for: writer)
+        let sibling = "agent-thread-" + PortfolioTask.key(for: designer)
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { element(id)?.isEnabled == true }
+            try #require(element(id)).press()
+        }
+        func check(_ selected: String, _ name: String) async throws {
+            try await view.wait(for: "recipient " + name) { element("graph-message-recipient")?.value == "To " + name }
+            let rows = view.widgetElements().filter { [head, child, sibling].contains($0.id) }
+            #expect(Set(rows.map(\.id)) == [head, child, sibling])
+            #expect(rows.filter(\.isSelected).map(\.id) == [selected])
+            #expect(workspace.sheet?.agent?.node.title == name)
+        }
+
+        try await press("agent-threads-status")
+        try await view.wait(for: "Waiting section") { element("agent-threads-group-waiting") != nil }
+        try await check(head, "Orchestrator")
+        try await press(child)
+        try await check(child, "Writer")
+        try await press(sibling)
+        try await check(sibling, "Designer")
+        try await press(head)
+        try await check(head, "Orchestrator")
+        let draft = workspace.chat.drafts.drafts(for: designer)
+        draft.draft.text = "Retain these notes"
+        defer { ChatDrafts.flushPendingWrites() }
+
+        // Route the same target that the Tasks panel passes to the
+        // workspace, with no direct button interaction inside the sidebar.
+        let current = try #require(workspace.sheet?.agent)
+        try #require(workspace.openThread(designer, from: current, in: fixture.snapshot))
+        try await check(sibling, "Designer")
+        // Search immediately, while the new composer's automatic focus may still be pending.
+        try await press("agent-threads-search")
+        try await view.wait(for: "focused thread search") {
+            view.views(NSTextField.self).contains {
+                $0.placeholderString == "Search threads" && $0.currentEditor() != nil
+                    && $0.currentEditor() === view.window.firstResponder
+            }
+        }
+        let editor = try #require(view.window.firstResponder as? NSTextView)
+        editor.insertText("Writer", replacementRange: NSRange(location: 0, length: 0))
+        try await view.wait(for: "filtered Writer") { element(child) != nil && element(sibling) == nil }
+        editor.insertNewline(nil)
+        try await view.wait(for: "unfiltered Status") { element("agent-threads-group-waiting") != nil }
+        try await check(child, "Writer")
+        #expect(element(sibling)?.value.contains("Draft") == true)
+        try await press("agent-threads-tree")
+        try await press(sibling)
+        try await check(sibling, "Designer")
+        #expect(workspace.chat.drafts.drafts(for: designer) === draft)
+        #expect(draft.draft.text == "Retain these notes")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func sidebarModeSurvivesConversationSwitchAndSessionCancellation() async throws {
+        let domain = "AgentThreads.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let main = try #require(workspace.chat.main?.target)
+        let editor = workspace.chat.drafts.drafts(for: main)
+        editor.draft.text = "Draft for the orchestrator"
+        defer { ChatDrafts.flushPendingWrites() }
+        let size = CGSize(width: 1250, height: 760)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { element(id)?.isEnabled == true }
+            try #require(element(id)).press()
+        }
+        let leaf = "agent-thread-" + PortfolioTask.key(for: AgentSample.target)
+        try await press("agent-threads-status")
+        let group = "agent-threads-group-needsMe"
+        try await view.wait(for: "question group") { element(group) != nil }
+        try await press(leaf)
+        try await view.wait(for: "switch to reviewer") {
+            workspace.sheet?.agent?.node.hostAgent?.target == AgentSample.target && element(group) != nil
+        }
+        #expect(element(leaf)?.value.contains("Claude · observed") == true)
+        let head = "agent-thread-" + GraphModel.rootID
+        try await view.wait(for: "inactive orchestrator draft") { element(head)?.value.contains("Draft") == true }
+        #expect(element(leaf)?.value.contains("Draft") == false)
+        try await press("agent-tab-timeline")
+        let selection = try #require(workspace.sheet?.agent)
+        try await view.wait(for: "Timeline") { selection.workspaceTab == .timeline }
+        try await press("agent-threads-new")
+        try await view.wait(for: "New session attached") { workspace.sessionOrigin === selection }
+        workspace.cancelSessionPanel()
+        try await view.wait(for: "return to reviewer") {
+            element(group)?.isEnabled == true && workspace.sheet?.agent === selection
+        }
+        #expect(selection.workspaceTab == .timeline)
+        try await press("agent-threads-close")
+        try await press("agent-threads-open")
+        try await view.wait(for: "retain grouping") { element(group)?.isEnabled == true }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func sessionPanelCancellationRetainsTheMountedSelectionOnlyWithinItsSession() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let leaf = AgentFixture.target("leaf")
+        try #require(workspace.showAgent(leaf))
+        let editor = workspace.chat.drafts.drafts(for: leaf)
+        editor.draft.text = "Stay here"
+        let selection = try #require(workspace.sheet?.agent)
+        selection.workspaceTab = .timeline
+        workspace.showNewSession()
+        #expect(workspace.sessionOrigin === selection)
+        workspace.cancelSessionPanel()
+        #expect(workspace.sheet?.agent === selection)
+        #expect(selection.workspaceTab == .timeline)
+        #expect(editor.draft.text == "Stay here")
+        workspace.showNewSession()
+        workspace.displayedSessionID = "another"
+        workspace.cancelSessionPanel()
+        #expect(workspace.sheet == nil)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func agentNavigationExposesOnlyConversationTimelineTaskAndFiles() {
         #expect(AgentWorkspaceTab.tabs.map(\.rawValue) == ["Chat", "Timeline"])
         #expect(AgentWorkspaceTab.destinations == [.task, .files])

@@ -721,6 +721,7 @@ fn same_provider_prompt_id_can_be_reused_on_another_turn_without_inheriting_a_ch
     chat.apply(
         "start",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: main.clone(),
             text: "Another".into(),
             mode: BusyMode::Queue,

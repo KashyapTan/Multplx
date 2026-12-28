@@ -86,7 +86,10 @@ struct GitPullRequestList: View {
     let settings: () -> Void
     let refresh: () -> Void
     let open: (GitHubPull) -> Void
-    @State private var filter = GitHubPullState.open
+    var surface: GitWidgetSurface = .home
+    @State private var choice: GitHubPullState?
+    // Home starts on Open. Chat starts with the full session.
+    private var filter: GitHubPullState? { surface == .home ? choice ?? .open : choice }
     @State private var query = ""
     @State private var searching = false
     @FocusState private var typing: Bool
@@ -101,12 +104,16 @@ struct GitPullRequestList: View {
         let counts = filtered.reduce(into: [GitHubPullState: Int]()) { counts, row in
             if let state = row.summary?.state { counts[state, default: 0] += 1 }
         }
-        let verified = filtered.filter { $0.summary?.state == filter }
+        let verified = filtered.filter { filter == nil || $0.summary?.state == filter }
         let pending = filter == .open ? filtered.filter { $0.summary == nil } : []
         VStack(alignment: .leading, spacing: compact ? 2 : 5) {
             HStack(spacing: 2) {
-                ForEach(GitHubPullState.allCases, id: \.self) { state in
-                    filterButton(state, count: counts[state, default: 0])
+                if surface == .thread {
+                    threadMenu(total: filtered.count, counts: counts)
+                } else {
+                    ForEach(GitHubPullState.allCases, id: \.self) { state in
+                        filterButton(state, count: counts[state, default: 0])
+                    }
                 }
                 Spacer(minLength: 0)
                 if canSearch {
@@ -117,9 +124,12 @@ struct GitPullRequestList: View {
                     }
                     .accessibilityIdentifier("widget-pr-search")
                 }
-                if size.width >= 160 { connectionAction }
-                if !tiny { gitButton }
+                if surface == .home {
+                    if size.width >= 160 { connectionAction }
+                    if !tiny { gitButton }
+                }
             }
+            .frame(height: surface == .thread ? (size.height < 200 ? 40 : 59) : nil)
             if canSearch && searching {
                 TextField("Find pull requests", text: $query)
                     .textFieldStyle(.plain)
@@ -146,7 +156,7 @@ struct GitPullRequestList: View {
                         }
                     }
                     if partial { Text("Some links are unavailable.").font(.astra(.caption)).foregroundStyle(.secondary) }
-                    if size.width < 160 {
+                    if surface == .home && size.width < 160 {
                         HStack(spacing: 2) {
                             connectionAction
                             if tiny { gitButton }
@@ -163,15 +173,37 @@ struct GitPullRequestList: View {
 
     private var emptyMessage: String {
         if rows.isEmpty { return partial ? "Loading pull requests…" : "No pull requests in this session." }
+        guard let filter else { return "No matching pull requests." }
         if !searchTerm.isEmpty { return "No matches in \(filter.rawValue)." }
         return "No \(filter.rawValue.lowercased()) pull requests."
+    }
+
+    private func threadMenu(total: Int, counts: [GitHubPullState: Int]) -> some View {
+        var items = [AstraMenuItem("All · \(total)", selected: filter == nil) { choice = nil }]
+        items += GitHubPullState.allCases.map { state in
+            AstraMenuItem("\(state.rawValue) · \(counts[state, default: 0])", icon: state.octicon,
+                          selected: filter == state) { choice = state }
+        }
+        items.append(.separator)
+        if canRefresh {
+            items.append(AstraMenuItem("Refresh pull requests", icon: "refresh",
+                                       enabled: !rows.contains(where: \.loading), action: refresh))
+        }
+        items.append(AstraMenuItem("Show local Git changes", icon: "git-branch", action: showGit))
+        items.append(AstraMenuItem("GitHub settings", icon: "settings-github", action: settings))
+        let count = filter.map { counts[$0, default: 0] } ?? total
+        return AstraMenu("Filter pull requests", value: "\(filter?.rawValue ?? "All"), \(count)", items: items) {
+            AgentRailHeading(title: "Git", icon: "git-pull-request", count: count, filter: filter?.rawValue ?? "")
+        }
+        .accessibilityIdentifier("agent-rail-git-filter")
+        .help("Filter pull requests, inspect local changes or manage GitHub access")
     }
 
     private func filterButton(_ state: GitHubPullState, count: Int) -> some View {
         let selected = filter == state
         return PullRequestButton(title: state.rawValue, identifier: "widget-pr-filter-" + state.rawValue.lowercased(),
                                  selected: selected, value: String(count),
-                                 help: "\(state.rawValue) · \(count)", action: { filter = state }) {
+                                 help: "\(state.rawValue) · \(count)", action: { choice = state }) {
             HStack(spacing: 4) {
                 AstraIcon(state.octicon, size: compact ? 14 : 16)
                 if size.width >= 390 { Text(state.rawValue) }
@@ -213,30 +245,38 @@ struct GitPullRequestList: View {
         return PullRequestButton(title: "View " + row.id.label, identifier: "widget-pr-" + row.id.label,
                                  value: [row.status, row.summary?.title, row.agent].compactMap { $0 }.joined(separator: ", "),
                                  help: row.help, action: { open(row.id) }) {
-            HStack(spacing: compact ? 4 : 8) {
-                AstraIcon(icon, size: compact ? 14 : 16).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    if let summary = row.summary, size.width >= 142 {
-                        Text(verbatim: summary.title).font(.astra(.callout, weight: .medium)).lineLimit(1)
-                        Text(verbatim: detail).lineLimit(1).truncationMode(.middle)
-                            .font(.astra(.caption)).foregroundStyle(.secondary)
-                    } else {
-                        Text(verbatim: row.id.displayName).lineLimit(1).truncationMode(.middle)
-                        if !compact {
-                            Text(verbatim: row.status).font(.astra(.caption)).foregroundStyle(.secondary)
-                        }
+            if surface == .thread {
+                AgentRailPull(row: row, icon: icon, compact: size.height < 200)
+            } else {
+                widgetRow(row, icon: icon, detail: detail)
+            }
+        }
+    }
+
+    private func widgetRow(_ row: GitPullRequestRow, icon: String, detail: String) -> some View {
+        HStack(spacing: compact ? 4 : 8) {
+            AstraIcon(icon, size: compact ? 14 : 16).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                if let summary = row.summary, size.width >= 142 {
+                    Text(verbatim: summary.title).font(.astra(.callout, weight: .medium)).lineLimit(1)
+                    Text(verbatim: detail).lineLimit(1).truncationMode(.middle)
+                        .font(.astra(.caption)).foregroundStyle(.secondary)
+                } else {
+                    Text(verbatim: row.id.displayName).lineLimit(1).truncationMode(.middle)
+                    if !compact {
+                        Text(verbatim: row.status).font(.astra(.caption)).foregroundStyle(.secondary)
                     }
                 }
-                Spacer(minLength: 0)
-                if row.stale {
-                    AstraIcon("triangle-alert", size: 13)
-                } else if size.width >= 325, let plus = row.summary?.additions, let minus = row.summary?.deletions {
-                    GitDelta(plus: plus, minus: minus).font(.astra(.subheadline))
-                }
             }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, compact ? 2 : 7).padding(.vertical, compact ? 3 : 6)
-            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            Spacer(minLength: 0)
+            if row.stale {
+                AstraIcon("triangle-alert", size: 13)
+            } else if size.width >= 325, let plus = row.summary?.additions, let minus = row.summary?.deletions {
+                GitDelta(plus: plus, minus: minus).font(.astra(.subheadline))
+            }
         }
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, compact ? 2 : 7).padding(.vertical, compact ? 3 : 6)
+        .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
     }
 }

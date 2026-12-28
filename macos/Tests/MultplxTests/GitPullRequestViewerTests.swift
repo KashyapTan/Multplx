@@ -125,9 +125,7 @@ struct GitPullRequestViewerTests {
         try await view.wait(for: "summary and literal markdown") {
             view.displayedText(text) != nil && view.displayedText("Sam · approved") != nil
         }
-        let frame = try #require(view.widgetElements().first { $0.id == "widget-inspector-gitPullRequests" }?.frame)
-        #expect(abs(frame.width - (width - 44)) < 2)
-        #expect(abs(frame.height - 756) < 2)
+        try view.checkPullInspectorBounds()
         #expect(WidgetInspectorStyle.sidebar.width(in: CGSize(width: 1280, height: 800)) == 550.4)
         #expect(!view.widgetElements().contains { $0.role == .link })
         try await view.pressWidget("Timeline")
@@ -165,5 +163,26 @@ private struct ReadingList: View {
     var body: some View {
         GitPullRequestList(rows: source.rows, partial: false, size: CGSize(width: 198, height: 152),
                            canRefresh: true, showGit: {}, settings: {}, refresh: {}, open: { _ in })
+    }
+}
+
+extension HostedView {
+    /// Home and Chat must expose the inset reader, separate from its full-window backdrop.
+    func checkPullInspectorBounds() throws {
+        let elements = widgetElements()
+        let panel = try #require(elements.first { $0.id == "widget-inspector-gitPullRequests" }?.frame)
+        let content = window.convertToScreen(host.convert(host.bounds, to: nil))
+        #expect(abs(panel.width - (content.width - 44)) < 2)
+        #expect(abs(panel.height - (content.height - 44)) < 2)
+        #expect(abs(panel.midX - content.midX) < 1)
+        #expect(abs(panel.midY - content.midY) < 1)
+
+        let external = try #require(elements.first { $0.id == "pr-viewer-external" && $0.role == .button })
+        let close = try #require(elements.first { $0.id == "pr-viewer-close" && $0.role == .button })
+        let left = try #require(external.frame)
+        let right = try #require(close.frame)
+        #expect(panel.contains(left) && panel.contains(right))
+        #expect(left.maxX < right.minX)
+        #expect(external.isEnabled && close.isEnabled)
     }
 }

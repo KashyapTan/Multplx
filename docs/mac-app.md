@@ -234,11 +234,20 @@ The light stops when the agent waits for input or approval, or when Reduce Motio
 VoiceOver can read each agent’s name and status even when the label is hidden.
 
 Select the orchestrator or press **⌘1** to open the full conversation.
-Select a worker on the graph to message that agent directly.
+Select a worker or sub-orchestrator on the graph to message that agent directly.
 With the graph focused, use the arrow keys to move between agents and Return to open Chat.
-**Chat** and **Timeline** fill the app window.
-Switch between them to see messages and recent events without losing your draft.
-The newest events appear first.
+
+In the full-window conversation, choose an agent under **Threads** on the left.
+The current thread is highlighted and each draft stays with its conversation.
+A pencil beside another thread means you have a draft there.
+Use **Tree** to see who delegated each assignment or **Status** to group agents under **Needs me**, **Working**, **Waiting** and **Done**.
+Hover over a thread’s provider icon to see the reported model.
+**Requested** means the provider hasn’t confirmed the model yet.
+
+Switch between **Chat** for messages and **Timeline** for events.
+Timeline shows the newest events first.
+Check **Tasks** and **Git** on the right for the session’s work and pull requests.
+If a panel is hidden, choose **Show threads** or **Show Tasks and Git** in the header.
 Choose **Close conversation** (×) or press Escape to return to Home while work continues.
 
 Click the model in the composer to see choices grouped by connected provider.
@@ -278,6 +287,21 @@ Drafts stay with their original conversations and hidden agents stay hidden on t
 A message you’ve sent stays searchable while it’s queued or on hold.
 If you’re editing that message, search shows the saved text until you save the edit.
 Search runs locally and skips drafts, unsaved edits, attachment contents and private provider records.
+
+### Reference another chat
+
+On Home or in a chat, type `@` followed by part of an agent’s name or session title, such as `@Release Notes`.
+To search only chats without changing your draft, click **@** next to **+** in the composer.
+Choose a chat from this session or an earlier one.
+You can reference an earlier chat even in the first message of a new session.
+For a chat in this session, you can also drag its avatar from **Threads** into the composer.
+Attach up to four other chats per message and use **×** to remove a reference before sending.
+
+Once your message arrives, only the receiving chat gains read-only access to the referenced chat’s visible message text.
+That access continues after a [handoff](#hand-off-an-assignment) and includes **later messages**.
+The agent can read messages on demand once they’re final, so tell it what to look for.
+Drafts, queued messages, unfinished replies, attachments and private provider records stay out of the reference.
+A reference doesn’t send the transcript automatically or let the agent message the other chat.
 
 ### Hand off an assignment
 
@@ -394,6 +418,8 @@ The square **Stop turn** button remains available while you type in an active co
 While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
 Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
 A held edit keeps its place and blocks later messages.
+If recovery replaces the agent, edit any queued message with [chat references](#reference-another-chat) before resuming.
+Check which chats you want to share with the replacement, remove any others and choose **Save edit**.
 If the assignment changes, open **Review previous drafts** where offered.
 Use **Check delivery** before copying unsent text to a new draft.
 
@@ -799,6 +825,7 @@ Changing the link target requires a new review.
 ### Using a skill
 
 Type `/`, `@` or `$` in the composer to search cached suggestions.
+When you type `@`, look under **Skills and tools** below [chat references](#reference-another-chat).
 Open **Skills and tools** or refresh it to check the current provider, which can contact configured services.
 Check the agent and source, then choose a result to update your draft.
 Use one native command at the start of a direct message.

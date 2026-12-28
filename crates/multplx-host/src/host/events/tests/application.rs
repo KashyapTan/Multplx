@@ -292,6 +292,7 @@ fn cli_proposal_and_provider_permissions_are_distinct_approval_routes() {
     chat.apply(
         "start",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: main.clone(),
             text: "Check".into(),
             mode: BusyMode::Queue,

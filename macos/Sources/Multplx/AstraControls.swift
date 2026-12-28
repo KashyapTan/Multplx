@@ -36,17 +36,19 @@ struct AstraIconButton: View {
     let title: String
     let icon: String
     let size: CGFloat
+    let minimumTarget: CGFloat
     let selected: Bool
     let role: ButtonRole?
     let help: String?
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
 
-    init(_ title: String, icon: String, size: CGFloat = 16, selected: Bool = false,
+    init(_ title: String, icon: String, size: CGFloat = 16, minimumTarget: CGFloat = 24, selected: Bool = false,
          role: ButtonRole? = nil, help: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
         self.size = size
+        self.minimumTarget = minimumTarget
         self.selected = selected
         self.role = role
         self.help = help
@@ -54,7 +56,7 @@ struct AstraIconButton: View {
     }
 
     var body: some View {
-        let target = max(24, size + 12)
+        let target = max(minimumTarget, size + 12)
         Button(role: role, action: action) {
             AstraIcon(icon, size: size)
                 .frame(width: target, height: target)

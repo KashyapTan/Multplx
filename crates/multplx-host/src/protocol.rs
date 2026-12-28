@@ -30,6 +30,7 @@ fn concurrency_number<'de, D: serde::Deserializer<'de>>(input: D) -> Result<usiz
     usize::deserialize(input).map_err(|_| serde::de::Error::custom(INVALID_CONCURRENCY))
 }
 
+pub(crate) const MAX_CHAT_REFERENCES: usize = 4;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 512 * 1024;
 
@@ -88,6 +89,15 @@ pub enum Command {
         #[serde(default)]
         selected: Option<SearchSelection>,
     },
+    /// Metadata-only app picker. Addresses confer no provider access.
+    SearchChatReferences {
+        target: Target,
+        query: PersonalText,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default = "default_reference_limit")]
+        limit: u16,
+    },
     /// Request.id is also the stable client message ID.
     Send {
         target: Target,
@@ -95,6 +105,8 @@ pub enum Command {
         mode: BusyMode,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chat_reference_ids: Vec<String>,
     },
     /// Settle a missing Send receipt. A negative result fences the ID.
     InspectSend {
@@ -126,6 +138,8 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chat_reference_ids: Vec<String>,
     },
     CancelEdit {
         target: Target,
@@ -784,6 +798,7 @@ impl Command {
             Self::CreateWorkspaceSession { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
+            | Self::SearchChatReferences { target, .. }
             | Self::SearchWorkspace { target, .. }
             | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
@@ -1180,7 +1195,27 @@ impl std::fmt::Debug for PromptSuggestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatReference {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub session_title: String,
+    pub state: String,
+    pub updated_at_ms: u64,
+    pub current_session: bool,
+}
+
+fn default_reference_limit() -> u16 {
+    20
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    // App projection only. Never include source metadata in a provider snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reference: Option<ChatReference>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chat_references: BTreeMap<String, Vec<ChatReference>>,
     /// Saved originals remain discoverable when transcript rows are clipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_images: Vec<ChatImage>,
@@ -1595,6 +1630,22 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::SearchChatReferences {
+                query,
+                before,
+                limit,
+                ..
+            } => {
+                if !(1..=40).contains(limit)
+                    || query.0.len() > 256
+                    || query.0.chars().any(char::is_control)
+                {
+                    return Err("Use a short chat name.".into());
+                }
+                if let Some(token) = before {
+                    identifier(token)?;
+                }
+            }
             Command::SearchWorkspace {
                 target,
                 query,
@@ -1704,13 +1755,28 @@ impl Request {
                 }
             }
             Command::Send {
-                text, attachments, ..
+                text,
+                attachments,
+                chat_reference_ids,
+                ..
             }
             | Command::Edit {
-                text, attachments, ..
+                text,
+                attachments,
+                chat_reference_ids,
+                ..
             } => {
                 if let Command::Edit { item_id, .. } = &self.command {
                     identifier(item_id)?;
+                }
+                if chat_reference_ids.len() > MAX_CHAT_REFERENCES
+                    || chat_reference_ids.iter().collect::<HashSet<_>>().len()
+                        != chat_reference_ids.len()
+                {
+                    return Err("Choose up to four different chats.".into());
+                }
+                for reference in chat_reference_ids {
+                    identifier(reference)?;
                 }
                 if attachments.is_empty() {
                     nonempty(text)?;

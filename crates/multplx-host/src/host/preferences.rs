@@ -899,6 +899,7 @@ fn unapproved_cursor_cannot_accept_a_batch_send_or_recovered_turn() {
     chat.agent.provider = "cursor".into();
     chat.account = Some(id.clone());
     let send = Command::Send {
+        chat_reference_ids: vec![],
         target,
         text: "prompt".into(),
         mode: BusyMode::Queue,

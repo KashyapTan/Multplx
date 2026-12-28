@@ -51,6 +51,7 @@ fn resume(target: &Target, expected: Option<&str>) -> Command {
 
 fn send(target: &Target, mode: BusyMode) -> Command {
     Command::Send {
+        chat_reference_ids: vec![],
         target: target.clone(),
         text: "Review".into(),
         mode,
@@ -229,6 +230,7 @@ fn paused_edit_never_retargets_an_accepted_queue() {
         host.handle(&request(
             "edit",
             Command::Edit {
+                chat_reference_ids: vec![],
                 target: target.clone(),
                 item_id,
                 text: "Revised".into(),

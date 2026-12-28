@@ -379,7 +379,7 @@ struct ChatActionScope: Hashable {
     @discardableResult
     func enqueue(_ text: String, attachments: [ChatAttachment], target: NativeTarget, mode: String,
                  id: String = UUID().uuidString, from source: MessageDraft? = nil,
-                 replacing failedID: String? = nil) throws -> Task<Void, Error> {
+                 replacing failedID: String? = nil, chatReferences: [ChatReference] = []) throws -> Task<Void, Error> {
         guard let account = try submissionAccount(target), let agent = agent(for: target),
               target == agent.target, canDisplaySend(agent), !id.isEmpty,
               !agent.messages.contains(where: { $0.id == id }),
@@ -389,7 +389,9 @@ struct ChatActionScope: Hashable {
         // changed, keep the draft instead of silently switching actions.
         guard BusyFollowUp.isCurrent(mode, for: agent) else { throw NativeHostError.stale }
         let local = drafts.drafts(for: target)
-        let delivery = ChatDelivery(id: id, text: text, attachments: attachments, timestamp: .now)
+        let chats = source?.chatReferences ?? chatReferences
+        try ChatReference.validate(chats, for: agent)
+        let delivery = ChatDelivery(id: id, text: text, attachments: attachments, timestamp: .now, chatReferences: chats)
         try local.stage(delivery, from: source, replacing: failedID)
         let previous = sending[agent.id]
         let task = Task<Void, Error> {
@@ -434,7 +436,7 @@ struct ChatActionScope: Hashable {
                   info.authSource == account.authSource else { throw NativeHostError.stale }
             do {
                 try await submit(delivery.text, attachments: delivery.attachments, to: current.target,
-                                 item: nil, mode: mode, id: delivery.id)
+                                 item: nil, mode: mode, id: delivery.id, chatReferences: delivery.chatReferences)
                 return
             } catch let error as NativeHostError where attempt == 0 && mode == "queue"
                 && error.code == "stale_target" && !delivery.attachments.contains(where: { $0.reference == nil }) {
@@ -452,7 +454,7 @@ struct ChatActionScope: Hashable {
         do {
             // Retry explicitly queues a new request, never guidance for a later turn.
             try enqueue(input.text, attachments: input.attachments, target: agent.target,
-                        mode: "queue", replacing: input.id)
+                        mode: "queue", replacing: input.id, chatReferences: input.chatReferences)
         } catch {
             local.transition(input.id, from: [.failed], to: .failed, detail: error.localizedDescription)
         }
@@ -567,7 +569,7 @@ struct ChatActionScope: Hashable {
               transcript(for: agent).contains(where: replay.matches) else { throw NativeHostError.stale }
         // The replay confirmation explicitly promises a new turn.
         try enqueue(replay.validatedContent(), attachments: replay.original.attachments,
-                    target: target, mode: "queue")
+                    target: target, mode: "queue", chatReferences: replay.original.chatReferences)
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {
@@ -587,9 +589,9 @@ struct ChatActionScope: Hashable {
     }
 
     func edit(_ item: NativeQueueItem, target: NativeTarget, text: String, attachments: [ChatAttachment],
-              id: String = UUID().uuidString) async throws {
+              id: String = UUID().uuidString, chatReferences: [ChatReference] = []) async throws {
         guard item.held, agent(for: target)?.queue.contains(item) == true else { throw NativeHostError.stale }
-        try await submit(text, attachments: attachments, to: target, item: item, mode: "queue", id: id)
+        try await submit(text, attachments: attachments, to: target, item: item, mode: "queue", id: id, chatReferences: chatReferences)
     }
 
     func cancelEdit(_ item: NativeQueueItem, target: NativeTarget) async throws {
@@ -699,22 +701,27 @@ struct ChatActionScope: Hashable {
     }
 
     private func submit(_ text: String, attachments: [ChatAttachment], to target: NativeTarget,
-                        item: NativeQueueItem?, mode: String, id: String) async throws {
+                        item: NativeQueueItem?, mode: String, id: String, chatReferences: [ChatReference]) async throws {
         struct Send: Encodable {
             let target: NativeTarget
             let text, mode: String
             let attachments: [String]
+            let chatReferenceIds: [String]?
         }
         struct Edit: Encodable {
             let target: NativeTarget
             let itemID, text: String
             let attachments: [String]
+            let chatReferenceIds: [String]?
         }
         struct Remove: Encodable {
             let target: NativeTarget
             let attachmentID: String
         }
         try validate(text, attachments: attachments)
+        guard let destination = agent(for: target) else { throw NativeHostError.stale }
+        try ChatReference.validate(chatReferences, for: destination)
+        let chatIDs = chatReferences.isEmpty ? nil : chatReferences.map(\.id)
         let original = try submissionAccount(target, editing: item != nil)
         var added = [String]()
         var references = [String]()
@@ -738,7 +745,7 @@ struct ChatActionScope: Hashable {
                 if let item {
                     guard self.agent(for: target)?.queue.contains(item) == true else { throw NativeHostError.stale }
                     return try await host.request("edit", Edit(target: target, itemID: item.id,
-                                                               text: text, attachments: references), id: id)
+                                                               text: text, attachments: references, chatReferenceIds: chatIDs), id: id)
                 }
                 // Attachment registration can also change live input support.
                 guard let recipient = self.agent(for: target), recipient.target == target, self.canSend(recipient),
@@ -746,10 +753,11 @@ struct ChatActionScope: Hashable {
                     throw NativeHostError.stale
                 }
                 return try await host.request("send", Send(target: target, text: text, mode: mode,
-                                                           attachments: references), id: id)
+                                                           attachments: references, chatReferenceIds: chatIDs), id: id)
             }
             if let originalID = item?.clientMessageID, let current = agent(for: target) {
-                drafts.drafts(for: target).retainEdit(originalID, text: text, files: references, in: current)
+                drafts.drafts(for: target).retainEdit(originalID, text: text, files: references,
+                                                         chatReferences: chatReferences, in: current)
             }
         } catch {
             if (error as? ChatFailure)?.isDeliveryUnconfirmed != true, let host {

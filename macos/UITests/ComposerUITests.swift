@@ -276,32 +276,61 @@ extension ChatUITests {
         XCTAssertEqual(events.filter { $0.name == "terminal" }.map(\.text), Array(repeating: "completed", count: 4))
     }
 
+    @MainActor
+    private func checkSingleLineComposer(_ app: XCUIApplication, home: Bool) throws {
+        let container = element("chat-composer-container", app).frame
+        let editor = element("chat-composer", app).frame
+        // Only the footer scales. Keep these expectations independent of the app's metrics.
+        let scale: CGFloat = 1.15
+        let rowHeight = 18 * scale
+        let bottomInset = 6 * scale
+        let target = 24 * scale
+        let edgeCenter = 8 * scale + target / 2
+        let pitch = target + 4 * scale
+        let centerY = container.maxY - bottomInset - rowHeight / 2
+        if home { XCTAssertEqual(container.width, 424, accuracy: 2) }
+        XCTAssertEqual(container.height, 8 + 28 + 2 * scale + rowHeight + bottomInset, accuracy: 1)
+        XCTAssertEqual(editor.width, container.width - 28, accuracy: 2)
+        XCTAssertEqual(editor.height, 28, accuracy: 1)
+        XCTAssertEqual(editor.midX, container.midX, accuracy: 1)
+
+        let leading = home ? ["add", "reference"] : ["attach", "reference", "tools"]
+        let controls = leading + ["model", "effort", "context", "send"]
+        var previous: CGRect?
+        for (index, name) in controls.enumerated() {
+            let control = button("chat-composer-" + name, app)
+            try requireSetup(control.isHittable, "Composer control \(name) is not hittable")
+            let frame = control.frame
+            XCTAssertTrue(container.contains(frame), name)
+            // The edges of a 27.6 pt target snap to whole or half points on 1× and 2× displays.
+            XCTAssertGreaterThanOrEqual(frame.height, floor(target), name)
+            XCTAssertLessThanOrEqual(frame.height, ceil(target), name)
+            XCTAssertGreaterThanOrEqual(frame.width, floor(target), name)
+            XCTAssertGreaterThanOrEqual(frame.midY - rowHeight / 2, editor.maxY, name)
+            XCTAssertEqual(frame.midY, centerY, accuracy: 1, name)
+            if let previous { XCTAssertLessThan(previous.maxX, frame.minX, name) }
+            previous = frame
+
+            // Model and effort widths depend on their labels. The remaining controls are square.
+            if name == "model" || name == "effort" { continue }
+            XCTAssertLessThanOrEqual(frame.width, ceil(target), name)
+            let centerX = index < leading.count
+                ? container.minX + edgeCenter + CGFloat(index) * pitch
+                : container.maxX - edgeCenter - CGFloat(controls.count - 1 - index) * pitch
+            XCTAssertEqual(frame.midX, centerX, accuracy: 1, name)
+        }
+    }
+
     @MainActor @objc
     func testComposerChangesModelWithoutLosingDraftAndShowsReportedContext() async throws {
         let app = try await launch(connectedChat: true, profile: "preferences")
         let editor = element("chat-composer", app)
-        let container = element("chat-composer-container", app)
         XCTAssertFalse(element("chat-composer-permissions", app).exists)
         let model = button("chat-composer-model", app)
         let effort = button("chat-composer-effort", app)
         let context = button("chat-composer-context", app)
         let send = button("chat-composer-send", app)
-        XCTAssertEqual(container.frame.width, 424, accuracy: 2)
-        XCTAssertEqual(container.frame.height, 62, accuracy: 3)
-        XCTAssertEqual(editor.frame.width, container.frame.width - 28, accuracy: 2)
-        let controls = [button("chat-composer-add", app), model, effort, context, send]
-        for control in controls {
-            try requireSetup(control.existsOrWait(timeout: 5) && control.isHittable, "Missing composer control")
-            // The footer is 18 pt tall. Its 24 pt hit targets extend beyond the visible row.
-            XCTAssertGreaterThanOrEqual(control.frame.midY - 9, editor.frame.maxY)
-            XCTAssertEqual(control.frame.midY, send.frame.midY, accuracy: 2)
-        }
-        for (left, right) in zip(controls, controls.dropFirst()) {
-            XCTAssertLessThanOrEqual(left.frame.maxX, right.frame.minX)
-        }
-        XCTAssertEqual(send.frame.size, CGSize(width: 24, height: 24))
-        XCTAssertEqual(send.frame.midX, container.frame.maxX - 20, accuracy: 1)
-        XCTAssertEqual(send.frame.midY, container.frame.maxY - 15, accuracy: 1)
+        try checkSingleLineComposer(app, home: true)
 
         draft("Keep this draft", in: app)
         XCTAssertEqual(context.label, "Context window")
@@ -355,6 +384,7 @@ extension ChatUITests {
         XCTAssertEqual(button("chat-setting-effort", app).value as? String, "Low")
         closeSheet(app, "Done")
         XCTAssertEqual(editor.value as? String, "Keep this draft")
+        try checkSingleLineComposer(app, home: true)
         try await observed([])
         send.click()
         try received("Keep this draft", in: app)
@@ -384,7 +414,8 @@ extension ChatUITests {
         XCTAssertEqual(context.value as? String, usage)
         XCTAssertEqual(model.value as? String, "compact")
         XCTAssertEqual(effort.value as? String, "Low")
-        XCTAssertLessThan(button("chat-composer-attach", app).frame.midX, button("chat-composer-tools", app).frame.midX)
+        try checkChatColumns(app)
+        try checkSingleLineComposer(app, home: false)
     }
 
     @MainActor @objc
@@ -809,6 +840,18 @@ extension ChatUITests {
         selectWorker("Researcher", in: app)
         let reply = element("chat-answer-field", app)
         try requireSetup(reply.existsOrWait(timeout: 8), "Missing the worker’s question")
+        button("agent-threads-status", app).click()
+        let needsMe = button("agent-threads-group-needsMe", app)
+        let researcher = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", "Researcher")).element
+        expect(needsMe, NSPredicate(format: "value == %@", "1, Expanded"))
+        XCTAssertTrue(researcher.isSelected)
+        needsMe.click()
+        try requireSetup(researcher.waitForNonExistence(timeout: 5), "Needs me retained the collapsed thread")
+        XCTAssertTrue(reply.exists)
+        needsMe.click()
+        try requireSetup(researcher.existsOrWait(timeout: 5) && researcher.isSelected, "Lost question thread")
+        button("agent-threads-tree", app).click()
         button("chat-choice-0", app).click()
         expect(reply, NSPredicate(format: "value == %@", "Monday"))
 

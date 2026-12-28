@@ -36,7 +36,8 @@ extension ChatDrafts {
             // A crash after the write-ahead marker may have lost only the receipt.
             // Never replay anything from disk without first resolving uncertainty.
             return ChatDelivery(id: id, text: message.text, attachments: message.attachments, timestamp: timestamp,
-                                state: restoredState, detail: message.error, missingAttachment: message.missingAttachment)
+                                state: restoredState, detail: message.error, missingAttachment: message.missingAttachment,
+                                chatReferences: message.chatReferences)
         }
     }
 
@@ -46,6 +47,11 @@ extension ChatDrafts {
         let deliveryID: String?
         let missingAttachment: Bool
         let files: [File]
+        let chatReferences: [ChatReference]?
+
+        var containsInput: Bool {
+            !text.isEmpty || !files.isEmpty || chatReferences?.isEmpty == false || deliveryID != nil || missingAttachment
+        }
 
         static let empty = SavedMessage()
 
@@ -55,6 +61,7 @@ extension ChatDrafts {
             deliveryID = nil
             missingAttachment = false
             files = []
+            chatReferences = nil
         }
 
         enum File: Codable, Equatable, Sendable {
@@ -68,6 +75,7 @@ extension ChatDrafts {
             deliveryID = nil
             missingAttachment = delivery.missingAttachment
             files = Self.files(delivery.attachments)
+            chatReferences = delivery.chatReferences.isEmpty ? nil : delivery.chatReferences
         }
 
         init(_ message: MessageDraft) {
@@ -76,6 +84,7 @@ extension ChatDrafts {
             deliveryID = message.deliveryID
             missingAttachment = message.missingAttachment
             files = Self.files(message.attachments)
+            chatReferences = message.chatReferences.isEmpty ? nil : message.chatReferences
         }
 
         private static func files(_ attachments: [ChatAttachment]) -> [File] {
@@ -89,6 +98,7 @@ extension ChatDrafts {
             let message = MessageDraft()
             message.archiveVersion = version
             message.text = text
+            message.chatReferences = chatReferences ?? []
             message.deliveryID = deliveryID
             message.missingAttachment = missingAttachment
             message.attachments = files.compactMap { file in
@@ -283,7 +293,7 @@ private extension ChatDrafts.SavedMessage.File {
 
 private extension ChatDrafts.Archive {
     var drafts: [ChatDrafts.SavedMessage] {
-        ([draft] + alternates).filter { !$0.text.isEmpty || !$0.files.isEmpty || $0.deliveryID != nil || $0.missingAttachment }
+        ([draft] + alternates).filter(\.containsInput)
     }
 
     var files: [ChatDrafts.SavedMessage.File] {

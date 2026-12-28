@@ -38,6 +38,7 @@ fn delivered_results_do_not_repeat_after_verified_parent_reply() {
         .apply(
             "steer",
             &Command::Send {
+                chat_reference_ids: vec![],
                 target: main.clone(),
                 mode: BusyMode::Steer,
                 text: "One more thing".into(),
@@ -103,6 +104,7 @@ fn only_exact_answered_results_leave_the_pending_queue() {
         v: VERSION,
         id: "human".into(),
         command: Command::Send {
+            chat_reference_ids: vec![],
             target: main.clone(),
             text: copy,
             attachments: vec![],

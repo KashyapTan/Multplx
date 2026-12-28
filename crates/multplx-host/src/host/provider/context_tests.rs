@@ -83,6 +83,7 @@ fn context_window_tracks_workspace_session_model_and_account_without_clearing_hi
         .apply(
             "continue",
             &Command::Send {
+                chat_reference_ids: vec![],
                 target: previous.clone(),
                 mode: BusyMode::Queue,
                 text: "Continue".into(),

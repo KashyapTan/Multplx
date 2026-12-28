@@ -11,8 +11,10 @@ actor ChatPeer: NativeHostTransport {
         let text, mode, itemID, questionID: String?
         let allow: Bool?
         let attachments: [String]?
+        let chatReferenceIDs: [String]?
         enum CodingKeys: String, CodingKey {
             case op, id, target, text, mode, allow, attachments
+            case chatReferenceIDs = "chat_reference_ids"
             case itemID = "item_id", questionID = "question_id"
         }
     }

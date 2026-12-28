@@ -234,6 +234,7 @@ mod tests {
             v: VERSION,
             id: "prompt".into(),
             command: Command::Send {
+                chat_reference_ids: vec![],
                 target,
                 text: "synthetic prompt".into(),
                 attachments: vec![],

@@ -229,6 +229,7 @@ extension MultplxUITests {
         enlarge.click()
         expect(enlarge, NSPredicate(format: "label == %@", "Enlarge Git"))
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
+        try checkChatWithHiddenWidgets(app)
         clickToolbarButton(app.windows["Multplx"].buttons["workspace-new-session"])
         button("workspace-session-create", app).click()
         try requireSetup(app.staticTexts["No pull requests in this session."].existsOrWait(timeout: 10),
@@ -240,17 +241,62 @@ extension MultplxUITests {
     }
 
     @MainActor
-    private func inspectSessionPull(_ number: Int, title: String, filter: XCUIElement,
-                                    enlarged: Bool, in app: XCUIApplication) throws {
-        filter.click()
-        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
-        let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
-        let widget = element("orbit.gitPullRequests", app)
-        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing filtered pull request")
-        XCTAssertTrue(filter.isSelected)
-        XCTAssertEqual(rows.count, 1)
-        let original = widget.frame
-        row.click()
+    private func checkChatWithHiddenWidgets(_ app: XCUIApplication) throws {
+        func toggleWidgets(show: Bool) throws {
+            app.typeKey(",", modifierFlags: .command)
+            let settings = settingsWindow(app)
+            selectSettings("settings-widgets", in: app)
+            for name in ["tasks", "gitPullRequests"] {
+                let toggle = element("widget-enable-" + name, app)
+                revealSettingsControl(toggle, in: settings)
+                let value = try XCTUnwrap(toggle.value as? NSNumber)
+                try requireSetup(value.boolValue != show && ownsForeground(app), "Unexpected widget state")
+                toggle.click()
+                XCTAssertEqual(try XCTUnwrap(toggle.value as? NSNumber).boolValue, show)
+            }
+            closeSheet(app, "Done")
+        }
+
+        try toggleWidgets(show: false)
+        XCTAssertFalse(element("orbit.tasks", app).exists || element("orbit.gitPullRequests", app).exists)
+        primary(app)
+        func showRail() throws {
+            let open = app.buttons["agent-rail-open"]
+            if open.exists { open.click() }
+            try requireSetup(element("agent-thread-rail", app).existsOrWait(timeout: 5), "Missing chat side panel")
+        }
+        try showRail()
+        expect(button("agent-rail-tasks-filter", app), NSPredicate(format: "value == %@", "All, 2"))
+        let task = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-rail-task-", "Writer")).element
+        try requireSetup(task.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing Writer task")
+        let key = task.identifier.dropFirst("agent-rail-task-".count)
+        task.click()
+        transcript(app, recipient: "Writer")
+        let selected = app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-thread-" + key)).element
+        try requireSetup(selected.existsOrWait(timeout: 8) && selected.isSelected, "Rail opened the wrong thread")
+        draft("Review later", in: app, worker: true)
+        try showRail()
+        expect(button("agent-rail-git-filter", app), NSPredicate(format: "value == %@", "All, 3"))
+        let open = app.buttons["widget-pr-github.com/tools/common#1"]
+        expect(open, NSPredicate(format: "value CONTAINS %@", "Update desktop layout"), timeout: 12)
+        try requireSetup(open.isHittable && ownsForeground(app), "Missing Git row in chat")
+        open.click()
+        let inspector = try pullInspector("Update desktop layout", in: app)
+        XCTAssertTrue(inspector.buttons["pr-viewer-files"].existsOrWait(timeout: 8))
+        XCTAssertFalse(app.textViews["worker-composer"].exists)
+        inspector.buttons["pr-viewer-close"].click()
+        try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request stayed open")
+        if app.buttons["agent-rail-close"].exists { button("agent-rail-close", app).click() }
+        transcript(app, recipient: "Writer")
+        expect(element("worker-composer", app), NSPredicate(format: "value == %@", "Review later"))
+        closeSheet(app)
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
+        try toggleWidgets(show: true)
+    }
+
+    @MainActor
+    private func pullInspector(_ title: String, in app: XCUIApplication) throws -> XCUIElement {
         let inspector = element("widget-inspector-gitPullRequests", app)
         try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
         let heading = inspector.descendants(matching: .any).matching(NSPredicate(
@@ -268,6 +314,23 @@ extension MultplxUITests {
         XCTAssertGreaterThanOrEqual(panel.height, window.height - 86)
         XCTAssertLessThanOrEqual(panel.height, window.height - 38)
         XCTAssertTrue(element("pr-viewer-external", app).existsOrWait(timeout: 5))
+        return inspector
+    }
+
+    @MainActor
+    private func inspectSessionPull(_ number: Int, title: String, filter: XCUIElement,
+                                    enlarged: Bool, in app: XCUIApplication) throws {
+        filter.click()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
+        let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
+        let widget = element("orbit.gitPullRequests", app)
+        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing filtered pull request")
+        XCTAssertTrue(filter.isSelected)
+        XCTAssertEqual(rows.count, 1)
+        let original = widget.frame
+        row.click()
+        let inspector = try pullInspector(title, in: app)
+        let close = inspector.buttons["pr-viewer-close"]
         if enlarged {
             button("pr-viewer-timeline", app).click()
             button("pr-viewer-files", app).click()

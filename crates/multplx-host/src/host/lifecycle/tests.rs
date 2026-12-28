@@ -180,6 +180,7 @@ fn cancellation_archives_unsent_answer_only_after_user_resolves_draft() {
         host.handle(&request(
             "draft",
             Command::Send {
+                chat_reference_ids: vec![],
                 target: target(),
                 text: "Separate work".into(),
                 attachments: vec![],
@@ -294,6 +295,7 @@ fn cancellation_recovery_only_moves_proven_internal_unsent_items_once() {
     chat.apply(
         "draft",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             text: "My draft".into(),
             attachments: vec![],
@@ -632,6 +634,7 @@ fn replace_session_keeps_assignment_account_queue_and_history_without_replay() {
     let (tmp, mut host, child, _) = fixture();
     let mut state = host.store.state().clone();
     let command = Command::Send {
+        chat_reference_ids: vec![],
         target: child.clone(),
         text: "Unsent".into(),
         mode: queue::Mode::Queue,

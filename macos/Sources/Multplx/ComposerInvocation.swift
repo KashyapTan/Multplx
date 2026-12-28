@@ -12,9 +12,65 @@ struct ComposerToken: Equatable {
               cursor == text.endIndex || text[cursor].isWhitespace else { return nil }
         let before = text[..<cursor].suffix(132)
         let start = before.lastIndex(where: \.isWhitespace).map { before.index(after: $0) } ?? before.startIndex
-        let token = before[start...]
-        guard let marker = token.first, "/@$".contains(marker), token.utf8.count <= 129,
-              token.dropFirst().allSatisfy(Self.allowed) else { return nil }
+        self.init(text, covering: start..<cursor)
+    }
+
+    var chatPhrase: Bool { marker == "@" && query.contains(" ") }
+
+    // Only extend the invocation that is still open. After Escape, typing
+    // ordinary prose must never resurrect an earlier @ on the same line.
+    static func edited(_ text: String, from old: String, selection: NSRange, continuing previous: Self?) -> Self? {
+        guard selection.length == 0, let cursor = Range(selection, in: text)?.lowerBound else { return nil }
+        let delta = text.utf16.count - old.utf16.count
+        if let previous, previous.marker == "@", previous.range.length + delta > 0,
+           let original = Range(previous.range, in: old) {
+            let next = NSRange(location: previous.range.location, length: previous.range.length + delta)
+            if let range = Range(next, in: text), range.lowerBound < cursor, cursor <= range.upperBound,
+               old[..<original.lowerBound] == text[..<range.lowerBound],
+               old[original.upperBound...] == text[range.upperBound...],
+               let updated = Self(text, covering: range) {
+                return updated
+            }
+        }
+        if let word = Self(text, selection: selection) { return word }
+        // A paste or IME commit can insert a whole name in one change.
+        guard delta > 2, let start = text[..<cursor].suffix(257).lastIndex(of: "@"),
+              NSRange(start..<cursor, in: text).length <= delta else { return nil }
+        return Self(text, covering: start..<cursor)
+    }
+
+    func contains(_ selection: NSRange) -> Bool {
+        selection.location > range.location && NSMaxRange(selection) <= NSMaxRange(range)
+            && (marker == "@" || selection.location == NSMaxRange(range))
+    }
+
+    func valid(in text: String) -> Bool {
+        guard let span = Range(range, in: text) else { return false }
+        return Self(text, covering: span) == self
+    }
+
+    private init?(_ text: String, covering span: Range<String.Index>) {
+        let start = span.lowerBound, cursor = span.upperBound
+        guard start == text.startIndex || text[text.index(before: start)].isWhitespace,
+              cursor == text.endIndex || text[cursor].isWhitespace else { return nil }
+        let token = text[span]
+        guard let marker = token.first, "/@$".contains(marker) else { return nil }
+        let term = token.dropFirst()
+        if marker == "@", term.contains(" ") {
+            guard term.utf8.count <= 256, !term.hasPrefix(" "), !term.contains("  "),
+                  term.allSatisfy({ $0 == " " || Self.allowed($0) }) else { return nil }
+        } else {
+            guard term.utf8.count <= 128, term.allSatisfy(Self.allowed) else { return nil }
+        }
+        // A mention in a code span or fenced example is literal text.
+        if marker == "@" {
+            let prefix = text[..<start]
+            let line = prefix.reversed().prefix(while: { !$0.isNewline }).reversed()
+            guard !line.starts(with: "    "), !line.starts(with: "\t"),
+                  line.filter({ $0 == "`" }).count.isMultiple(of: 2),
+                  !prefix.contains("```") || prefix.components(separatedBy: "```").count % 2 == 1,
+                  !prefix.contains("~~~") || prefix.components(separatedBy: "~~~").count % 2 == 1 else { return nil }
+        }
         self.marker = marker
         query = String(token.dropFirst())
         range = NSRange(start..<cursor, in: text)
@@ -29,11 +85,13 @@ struct ComposerToken: Equatable {
 /// mentions are visible, editable requests and never trigger a call here.
 enum ComposerInvocation: Equatable, Sendable {
     case attach(String)
+    case chat(ChatReference)
     case request(String)
 
     var label: String {
         switch self {
         case .attach: "Attach"
+        case .chat: "Reference"
         case .request(let syntax): syntax.contains(" ") ? "Mention" : syntax
         }
     }
@@ -44,12 +102,21 @@ enum ComposerInvocation: Equatable, Sendable {
         }
         var body = message.text
         if let token {
-            guard let range = Range(token.range, in: body),
-                  ComposerToken(body, selection: NSRange(location: NSMaxRange(token.range), length: 0)) == token
-            else { throw NativeHostError.stale }
+            guard let range = Range(token.range, in: body), token.valid(in: body) else { throw NativeHostError.stale }
+            if token.chatPhrase {
+                guard case .chat(let chat) = self, chat.matches(token.query) else { throw NativeHostError.stale }
+            }
             body.removeSubrange(range)
         }
         switch self {
+        case .chat(let chat):
+            guard chat.valid, token == nil || token?.marker == "@" else { throw NativeHostError.stale }
+            if !message.chatReferences.contains(where: { $0.id == chat.id }) {
+                guard message.chatReferences.count < ChatReference.limit else {
+                    throw ChatFailure.unavailable("Remove a chat reference to add another. You can attach up to four.")
+                }
+                message.chatReferences.append(chat)
+            }
         case .attach(let reference):
             guard ChatAttachment.skillName(reference) != nil else { throw NativeHostError.stale }
             if let existing = message.attachments.first(where: \.isSkill) {
@@ -115,15 +182,18 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
 
     struct Selection: Sendable {
         let reference: String?
+        let chatIDs: [String]
         let prefix: String
 
         init(_ draft: MessageDraft?) {
+            chatIDs = draft?.chatReferences.map(\.id) ?? []
             reference = draft?.attachments.first(where: \.isSkill)?.reference
             prefix = String(draft?.text.prefix(256) ?? "")
         }
 
         func contains(_ choice: ComposerChoice) -> Bool {
             switch choice.invocation {
+            case .chat(let chat): chatIDs.contains(chat.id)
             case .attach(let handle): handle == reference
             case .request(let syntax): ComposerInvocation.contains(syntax, in: prefix)
             case nil: false
@@ -217,7 +287,7 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
             switch choice.invocation {
             case .attach(let reference): references[reference] = choice.id
             case .request(let syntax): commands[syntax] = choice.id
-            case nil: break
+            case nil, .chat: break
             }
         }
         var recent = [String]()

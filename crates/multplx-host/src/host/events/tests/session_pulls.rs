@@ -173,6 +173,7 @@ fn session_pulls_follow_saved_queue_edits_without_stale_or_private_sources() {
         &request(
             "queued",
             Command::Send {
+                chat_reference_ids: vec![],
                 target: main.clone(),
                 mode: BusyMode::Queue,
                 text: url(10),
@@ -198,6 +199,7 @@ fn session_pulls_follow_saved_queue_edits_without_stale_or_private_sources() {
         &request(
             "edit",
             Command::Edit {
+                chat_reference_ids: vec![],
                 target: main.clone(),
                 item_id,
                 text: url(11),

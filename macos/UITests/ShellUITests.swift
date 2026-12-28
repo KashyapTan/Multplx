@@ -431,6 +431,151 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testThreadReferencesDistinguishSameNamedChatsAndSendOnlyOnRequest() async throws {
+        let app = try await launch(connectedChat: true)
+        // Give an earlier orchestrator the same visible title as a later worker.
+        // The controlled peer makes their different senders observable.
+        send("Writer", in: app)
+        try received("Writer", in: app)
+        let window = app.windows["Multplx"]
+        clickToolbarButton(window.buttons["workspace-new-session"])
+        button("workspace-session-create", app).click()
+        try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 10), "New session did not open")
+        let editor = window.textViews["chat-composer"]
+        expect(editor, NSPredicate(format: "value == %@", ""))
+        XCTAssertFalse(message("Received: Writer", in: app).exists)
+        let suggestions = element("composer-suggestions", app)
+        let writers = app.buttons.matching(identifier: "composer-chat-Writer")
+        let earlier = writers.matching(NSPredicate(format: "label CONTAINS %@", "Earlier")).element
+        let current = writers.matching(NSPredicate(format: "label CONTAINS %@", "Current")).element
+        let chip = element("chat-reference", app)
+        let remove = app.buttons["chat-reference-remove"]
+        func press(_ key: XCUIKeyboardKey) throws {
+            try requireSetup(ownsForeground(app) && suggestions.exists, "Chat picker lost focus")
+            app.typeKey(key.rawValue, modifierFlags: [])
+        }
+
+        draft("@Writer", in: app)
+        try requireSetup(earlier.existsOrWait(timeout: 8) && earlier.isHittable, "Missing older chat on Home")
+        XCTAssertEqual(writers.count, 1)
+        try press(.tab)
+        try requireSetup(remove.existsOrWait(timeout: 5) && chip.exists, "Tab did not attach the chat")
+        XCTAssertEqual(editor.value as? String, "")
+        remove.click()
+        try requireSetup(chip.waitForNonExistence(timeout: 5), "Removing a reference left its chip")
+        try await observed(["Writer"])
+
+        try createTask("private note", name: "Writer", in: app)
+        try await waitForEvent("terminal", count: 3)
+        let original = ["Writer", assignment("private note", name: "Writer"), "private note"]
+        let before = try await observed(original)
+        primary(app)
+
+        // The @ button must give its picker keyboard focus on its own. Send
+        // keys to the app so targeting the search field cannot mask a focus bug.
+        let reference = button("chat-composer-reference", app)
+        try requireSetup(reference.isHittable && reference.isEnabled && ownsForeground(app)
+                         && editor.value as? String == "", "Cannot open references on an empty draft")
+        reference.click()
+        try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists && writers.count == 2
+                         && current.isSelected && !earlier.isSelected, "Expected Current then Earlier in the picker")
+        try press(.downArrow)
+        try requireSetup(earlier.wait(for: \.isSelected, toEqual: true, timeout: 5) && !current.isSelected,
+                         "The picker did not receive Down immediately after opening")
+        try press(.return)
+        try requireSetup(remove.existsOrWait(timeout: 5) && suggestions.waitForNonExistence(timeout: 5),
+                         "Return did not attach the highlighted chat and dismiss the picker")
+        expect(chip, NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Earlier", "Earlier"))
+        XCTAssertEqual(editor.value as? String, "")
+        remove.click()
+        try requireSetup(chip.waitForNonExistence(timeout: 5), "Picker reference was not removed")
+        try await observed(original)
+
+        draft("Keep @Writer", in: app)
+        try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists, "Missing one of the same-named chats")
+        XCTAssertEqual(writers.count, 2)
+        // Extend a matching query into a miss. A late answer for the shorter
+        // token must not be available for selection or consume the draft.
+        editor.typeText("xyz")
+        // AppKit can merge this text into the Chats heading. Match the
+        // visible message within the picker in either accessibility layout.
+        let noMatches = "No matching chats."
+        let empty = suggestions.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", noMatches, noMatches)).firstMatch
+        try requireSetup(empty.existsOrWait(timeout: 8), "Missing empty state")
+        XCTAssertEqual(writers.count, 0)
+        try press(.escape)
+        try requireSetup(suggestions.waitForNonExistence(timeout: 5), "Escape left suggestions open")
+        transcript(app, recipient: "Orchestrator")
+        XCTAssertEqual(editor.value as? String, "Keep @Writerxyz")
+        XCTAssertFalse(chip.exists)
+
+        draft("Compare @Writer", in: app)
+        try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists, "Missing chat matches")
+        XCTAssertTrue(current.isSelected)
+        try press(.downArrow)
+        XCTAssertTrue(earlier.isSelected && !current.isSelected)
+        try press(.upArrow)
+        XCTAssertTrue(current.isSelected && !earlier.isSelected)
+        try press(.downArrow)
+        try press(.return)
+        try requireSetup(remove.existsOrWait(timeout: 5) && chip.exists, "Return did not attach the earlier chat")
+        XCTAssertEqual(editor.value as? String, "Compare ")
+        expect(chip, NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Earlier", "Earlier"))
+        XCTAssertFalse(suggestions.exists)
+        // Check both rows before typing or changing modes. Rebuilding the list
+        // can conceal a stale selection even when the composer already switched.
+        let status = button("agent-threads-status", app)
+        status.click()
+        let head = button("agent-thread-graph:orchestrator", app)
+        let worker = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", "Writer")).element
+        try requireSetup(worker.existsOrWait(timeout: 5) && worker.isHittable, "Missing current Writer")
+        expect(worker, NSPredicate(format: "value CONTAINS %@", "Waiting"))
+        try requireSetup(status.isSelected && head.isSelected && !worker.isSelected, "Expected Orchestrator in Status")
+        worker.click()
+        transcript(app, recipient: "Writer")
+        try requireSetup(worker.wait(for: \.isSelected, toEqual: true, timeout: 5)
+                         && head.exists && !head.isSelected && status.isSelected, "Status did not switch to Writer")
+        XCTAssertFalse(remove.exists || chip.exists)
+        draft("Worker @Writer", in: app, worker: true)
+        try requireSetup(earlier.existsOrWait(timeout: 8), "Missing earlier chat in the worker composer")
+        XCTAssertFalse(current.exists, "The worker cannot reference itself")
+        try press(.escape)
+        transcript(app, recipient: "Writer")
+        head.click()
+        transcript(app, recipient: "Orchestrator")
+        try requireSetup(head.wait(for: \.isSelected, toEqual: true, timeout: 5)
+                         && worker.exists && !worker.isSelected && status.isSelected, "Status did not return to Orchestrator")
+        expect(editor, NSPredicate(format: "value == %@", "Compare "))
+        XCTAssertTrue(remove.exists && chip.exists)
+        let ready = try await observed(original)
+        XCTAssertEqual(ready.filter { $0.name == "turn/start" }, before.filter { $0.name == "turn/start" })
+
+        let submit = button("chat-composer-send", app)
+        try requireSetup(submit.isEnabled && submit.isHittable && ownsForeground(app), "Cannot submit reference")
+        submit.click()
+        try await waitForEvent("terminal", count: 4)
+        let sent = try await peer().filter { $0.name == "input" }
+        XCTAssertEqual(sent.count, original.count + 1)
+        XCTAssertEqual(sent.dropLast().compactMap(\.text), original)
+        let tagged = try XCTUnwrap(sent.last)
+        let destination = try XCTUnwrap(before.first { $0.name == "input" && $0.text == original[1] })
+        XCTAssertEqual(tagged.session, destination.session)
+        let prompt = try XCTUnwrap(tagged.text)
+        XCTAssertTrue(prompt.hasPrefix("Compare") && prompt.contains("User-shared live chats"))
+        // The session's title is Writer, but its sender is the Orchestrator.
+        // Referencing the current worker would grant access to a different chat.
+        XCTAssertTrue(prompt.contains("read_chat_reference"))
+        XCTAssertNotNil(prompt.range(of: #""agent"\s*:\s*"Orchestrator""#, options: .regularExpression))
+        XCTAssertNil(prompt.range(of: #""agent"\s*:\s*"Writer""#, options: .regularExpression))
+        XCTAssertFalse(prompt.contains("Received: Writer") || prompt.contains("private note") || prompt.contains("@Writer"))
+        try requireSetup(remove.waitForNonExistence(timeout: 5), "Submission retained a draft reference")
+        XCTAssertTrue(chip.existsOrWait(timeout: 5), "Missing submitted chat reference")
+        XCTAssertEqual(editor.value as? String, "")
+    }
+
+    @MainActor @objc
     func testEverythingOpensAnEarlierWorkerReplyWithoutSendingOrMovingDrafts() async throws {
         let app = try await launch(connectedChat: true)
         try createTask("private note", name: "Writer", in: app)
@@ -605,7 +750,7 @@ extension MultplxUITests {
         send("Previous request", in: app)
         let window = app.windows["Multplx"]
         try received("Previous request", in: app, timeout: 20)
-        resizeWorkspace(window: window, toWidth: 860)
+        resizeWorkspace(window: window, toWidth: 850)
         assertCenteredNavigation(in: app)
         assertWorkspaceActions(in: app)
         let sheet = window.sheets.firstMatch
@@ -647,6 +792,22 @@ extension MultplxUITests {
         XCTAssertFalse(projects.frame.intersects(search.frame))
         XCTAssertTrue(close.isHittable)
         capture(window.screenshot(), named: "Tasks · narrow board controls")
+        closeSheet(app, "Close tasks")
+
+        // The minimum window has room for the thread list. Tasks and Git
+        // open on demand without obscuring the composer after dismissal.
+        primary(app)
+        try checkChatColumns(app)
+        button("agent-rail-open", app).click()
+        let rail = element("agent-thread-rail", app)
+        try requireSetup(rail.existsOrWait(timeout: 5), "Missing compact Tasks and Git")
+        XCTAssertTrue(button("agent-rail-close", app).isHittable)
+        try requireSetup(ownsForeground(app), "Lost focus before closing the compact panel")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try requireSetup(rail.waitForNonExistence(timeout: 5), "Escape left the compact panel open")
+        transcript(app, recipient: "Orchestrator")
+        checkSheet(app)
+        try await observed(["Previous request"])
     }
 
     @MainActor @objc
@@ -701,6 +862,10 @@ extension MultplxUITests {
         // A growing minimum window size must not push either edge behind the Dock
         // or off the screen, even before returning to Actual Size.
         XCTAssertTrue(composer.isHittable)
+        primary(app)
+        try checkChatColumns(app, scale: 1.2)
+        XCTAssertEqual(composer.value as? String, "Keep this draft")
+        closeSheet(app)
         clickToolbarButton(window.buttons["workspace-setup"])
         checkSettingsWindow(app)
         closeSheet(app, "Done")
@@ -1314,8 +1479,19 @@ extension MultplxUITests {
         try await waitForEvent("input", count: 3)
         selectWorker("leaf", in: app)
         try requireSetup(button("chat-stop", app).isEnabled, "Missing active turn")
+        button("agent-threads-status", app).click()
+        let leaf = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", "leaf")).element
+        XCTAssertTrue(leaf.isSelected)
+        XCTAssertTrue(button("agent-threads-group-working", app).exists)
+        XCTAssertFalse(app.buttons["agent-threads-group-done"].exists)
         try await peer("finish-leaf")
         try received("investigate", in: app)
+        let done = button("agent-threads-group-done", app)
+        expect(done, NSPredicate(format: "value == %@", "1, Expanded"))
+        XCTAssertTrue(leaf.isSelected)
+        XCTAssertGreaterThan(leaf.frame.midY, done.frame.maxY)
+        button("agent-threads-tree", app).click()
         let timeline = button("agent-tab-timeline", app)
         timeline.click()
         XCTAssertTrue(timeline.isSelected)

@@ -5,13 +5,26 @@ import SwiftUI
 enum ComposerMetrics {
     static let homeWidth: CGFloat = 424
     static let minimumEditorHeight: CGFloat = 28
-    // Draw a shorter visual row inside the same keyboard and pointer targets.
-    static let controlSize: CGFloat = 24
-    static let footerHeight: CGFloat = 18
-    static let iconSize: CGFloat = 9.75
-    static let chevronSize: CGFloat = 7.5
-    static let actionDiameter: CGFloat = 14.25
-    @MainActor static var controlFont: Font { .astra(size: 8.25, weight: .medium) }
+    static let editorTopInset: CGFloat = 8
+    static let verticalTextInset: CGFloat = 6
+
+    // Size the footer in layout points so fonts, artwork and hit targets
+    // share the same metrics at every workspace zoom and backing scale.
+    static func footer(_ points: CGFloat) -> CGFloat { points * 1.15 }
+    static let controlSize = footer(24)
+    static let footerHeight = footer(18)
+    static let controlSpacing = footer(4)
+    static let selectorSpacing = footer(3)
+    static let footerGap = footer(2)
+    static let footerInset = footer(8)
+    static let bottomInset = footer(6)
+    static let iconSize = footer(9.75)
+    static let chevronSize = footer(7.5)
+    static let actionDiameter = footer(14.25)
+    static let progressDiameter = footer(16)
+    static let controlFontSize = footer(8.25)
+    @MainActor static var controlFont: Font { .astra(size: controlFontSize, weight: .medium) }
+    static let minimumHeight = editorTopInset + minimumEditorHeight + footerGap + footerHeight + bottomInset
 
     static func fillOpacity(reduceTransparency: Bool, increasedContrast: Bool) -> Double {
         reduceTransparency || increasedContrast ? 1 : 0.42
@@ -20,9 +33,6 @@ enum ComposerMetrics {
     static func hintColor(_ scheme: ColorScheme) -> Color {
         Color(white: scheme == .dark ? 200 / 255 : 84 / 255)
     }
-
-    static let controlSpacing: CGFloat = 4
-    static let verticalTextInset: CGFloat = 6
 }
 
 /// Only the surface is translucent. Keep text and controls above it opaque.
@@ -45,6 +55,7 @@ struct ComposerBackdrop: View {
 @Observable final class MessageDraft {
     var text = "" { didSet { changed?() } }
     var attachments: [ChatAttachment] = [] { didSet { changed?() } }
+    var chatReferences: [ChatReference] = [] { didSet { changed?() } }
     var deliveryID: String? { didSet { changed?() } }
     var missingAttachment = false { didSet { changed?() } }
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
@@ -55,7 +66,7 @@ struct ComposerBackdrop: View {
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
-    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
+    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || !chatReferences.isEmpty }
     @ObservationIgnored var changed: (() -> Void)?
     @ObservationIgnored var archiveVersion: UUID? = UUID()
     // A saved draft releases staged files only after its archive transaction.
@@ -66,6 +77,7 @@ struct ComposerBackdrop: View {
             for attachment in attachments { store.discard(attachment) }
         }
         attachments.removeAll()
+        chatReferences.removeAll()
     }
 }
 
@@ -142,12 +154,14 @@ struct MessageComposer: View {
     // Return can still reach the text view while a popover owns the selection.
     @State private var modelEditor: AgentSettings?
     private var ready: Bool {
-        modelEditor == nil && !busy && !content.changingSettings && !content.unconfirmed
+        modelEditor == nil && tools.chatFilter == nil && !busy && !content.changingSettings && !content.unconfirmed
             && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
     @State private var tools = ComposerTools()
+    @State private var referenceSelection: NSRange?
+    @Environment(\.presentsChatReferences) private var presentsChatReferences
 
     private struct ToolRequest: Equatable {
         let target: NativeTarget
@@ -159,8 +173,14 @@ struct MessageComposer: View {
         let nativeRevision, applicationRevision: UInt64?
     }
 
+    private var chatSearch: ChatReferencePage.Search? {
+        guard isEnabled, !tools.presented else { return nil }
+        return ChatReferencePage.Search(host: host, agent: recipient, token: tools.token,
+                                        anchors: tools.chatAnchors, filter: tools.chatFilter)
+    }
+
     private var request: ToolRequest? {
-        guard tools.open, !tools.presented || tools.tab != .history, let recipient else { return nil }
+        guard tools.open, tools.chatFilter == nil, !tools.presented || tools.tab != .history, let recipient else { return nil }
         return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
                            projectID: recipient.projectID, permission: recipient.preferences?.permission,
                            context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh,
@@ -169,12 +189,15 @@ struct MessageComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if tools.token != nil {
-                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select)
+        let popup = presentsChatReferences && tools.showingChats && isEnabled
+            ? ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact) : nil
+        let sectionSpacing: CGFloat = 10
+        VStack(alignment: .leading, spacing: sectionSpacing) {
+            if (tools.token != nil || tools.chatFilter != nil) && popup == nil && isEnabled {
+                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact)
                     .padding(8)
                     .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
-            } else if let recipient, let active = ComposerToolHistory.active(recipient) {
+            } else if tools.token == nil, tools.chatFilter == nil, let recipient, let active = ComposerToolHistory.active(recipient) {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
@@ -184,18 +207,25 @@ struct MessageComposer: View {
             if recipient?.provider == "claude" {
                 claudeNotice
             }
-            if !attachments.isEmpty {
-                AttachmentRow(attachments: attachments, onRemove: remove)
+            if !attachments.isEmpty || !content.chatReferences.isEmpty {
+                AttachmentRow(attachments: attachments, onRemove: remove, chats: content.chatReferences,
+                              onRemoveChat: removeChat)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
+                    // The 18pt bezel already has 3pt of clearance inside the
+                    // target. Abut the hit regions without overlapping the editor.
+                    .padding(.bottom, -sectionSpacing)
                     .transition(.identity)
             }
 
-            VStack(spacing: 2) {
-                editor.padding(.horizontal, 6)
+            VStack(spacing: ComposerMetrics.footerGap) {
+                editor.padding(.horizontal, 14)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     if let recipient {
-                        if !compact { attachButton }
+                        if !compact {
+                            attachButton
+                            referenceButton
+                        }
                         toolsButton
                             .foregroundStyle(AstraStyle.text)
                             .disabled(busy || content.unconfirmed)
@@ -203,6 +233,7 @@ struct MessageComposer: View {
                                      arrowEdge: .bottom) {
                                 ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
                             }
+                        if compact { referenceButton }
                         if let host {
                             ComposerSessionFooter(host: host, recipient: recipient, draft: content,
                                                   editorID: editorID, writable: settingsWritable,
@@ -216,8 +247,10 @@ struct MessageComposer: View {
                     else if busy { sendingProgress }
                 }
                 .frame(height: ComposerMetrics.footerHeight)
+                .padding(.horizontal, ComposerMetrics.footerInset)
             }
-            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
+            .padding(.top, ComposerMetrics.editorTopInset)
+            .padding(.bottom, ComposerMetrics.bottomInset)
             .background { ComposerBackdrop() }
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
@@ -282,11 +315,40 @@ struct MessageComposer: View {
             }
         }
         .font(.astra(.body))
+        .anchorPreference(key: ChatReferenceAnchor.self, value: .bounds) { bounds in
+            popup.map { ChatReferenceAnchor.Item(bounds: bounds, menu: $0) }
+        }
         .onChange(of: busy) { _, value in onBusyChanged(value) }
-        .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
+        .onChange(of: isEnabled) { _, enabled in if !enabled { tools.update(nil) } }
+        .onChange(of: tools.chatFilter != nil) { _, open in
+            guard !open else { return }
+            defer { referenceSelection = nil }
+            guard visible, isEnabled, !tools.presented, modelEditor == nil, let editor = editorControl.view,
+                  editor.isEditable, !editor.hasMarkedText(), editor.window?.firstResponder !== editor else { return }
+            if let selection = referenceSelection, Range(selection, in: editor.string) != nil {
+                editor.setSelectedRange(selection)
+            }
+            focusRequest += 1
+        }
+        .onChange(of: busy || content.hasContent, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
         .task(id: request) { await tools.load(host: host, agent: recipient, draft: content) }
+        .task(id: chatSearch) { [chatSearch] in
+            await tools.findChats(chatSearch, host: host, agent: recipient)
+        }
+        .dropDestination(for: ChatReferenceDrop.self, action: { items, _ in
+            guard items.count == 1, let chat = items.first?.resolve(host: host, recipient: recipient),
+                  visible, isEnabled, modelEditor == nil, !tools.open, !busy, !content.unconfirmed else { return false }
+            do {
+                try ComposerInvocation.chat(chat).apply(to: content)
+                focusRequest += 1
+                return true
+            } catch {
+                content.error = error.localizedDescription
+                return false
+            }
+        })
         .onAppear { visible = true }
         .onDisappear {
             visible = false
@@ -346,7 +408,13 @@ struct MessageComposer: View {
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
                           onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
-                          onToken: { if recipient != nil { tools.update($0) } },
+                          currentToken: { tools.token },
+                          onToken: { token in
+                              guard recipient != nil else { return }
+                              if token?.chatPhrase == true, host?.snapshot?.workspaceSessionID == nil {
+                                  tools.update(nil)
+                              } else { tools.update(token) }
+                          },
                           onCompletion: { tools.handle($0, select: select) },
                           suggestion: rendered, consume: {
                               guard let rendered, rendered == prompt else { return false }
@@ -370,32 +438,51 @@ struct MessageComposer: View {
             .disabled(content.sending || content.unconfirmed)
     }
 
+    @ViewBuilder private var referenceButton: some View {
+        if let host, let recipient, let state = host.snapshot, state.workspaceSessionID != nil,
+           !state.readOnly, !recipient.archived, recipient.reportingBlocker == nil {
+            AstraIconButton("Reference a chat", icon: "at-sign", size: ComposerMetrics.footer(12),
+                            minimumTarget: ComposerMetrics.controlSize,
+                            selected: tools.showingChats, help: "Reference a chat") {
+                guard isEnabled, visible, !busy, !content.unconfirmed, modelEditor == nil,
+                      !tools.presented, let editor = editorControl.view, !editor.hasMarkedText(),
+                      ChatReferencePage.Search(host: host, agent: recipient, token: nil, anchors: [], filter: "") != nil
+                else { return }
+                if tools.showingChats { tools.update(nil); return }
+                referenceSelection = editor.selectedRange()
+                tools.update(nil)
+                tools.chatFilter = ""
+            }
+            .foregroundStyle(AstraStyle.text)
+            .disabled(!host.hasLiveSnapshot || busy || content.unconfirmed || content.changingSettings)
+            .accessibilityIdentifier(editorID + "-reference")
+        }
+    }
+
     @ViewBuilder private var toolsButton: some View {
         if compact {
-            // Home has room for one leading control. Keep file selection
-            // independent of opening the provider inventory.
+            // Home groups file and tool selection in the existing + menu.
             ComposerAddMenu(editorID: editorID, pickFiles: pickFiles, showTools: tools.show)
         } else {
             AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
+                            minimumTarget: ComposerMetrics.controlSize,
                             help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
-                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .accessibilityIdentifier(editorID + "-tools")
         }
     }
 
     private var attachButton: some View {
-        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize, action: pickFiles)
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize,
+                        minimumTarget: ComposerMetrics.controlSize, action: pickFiles)
             .foregroundStyle(AstraStyle.text)
             .disabled(busy || content.unconfirmed)
             .accessibilityIdentifier(editorID + "-attach")
     }
 
     private var sendingProgress: some View {
-        ProgressView()
-            .controlSize(.small)
+        ComposerProgress(label: content.sending ? "Sending" : "Adding attachments")
+            .frame(width: ComposerMetrics.progressDiameter, height: ComposerMetrics.progressDiameter)
             .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-            .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
     }
 
     @ViewBuilder private var sendButton: some View {
@@ -410,7 +497,7 @@ struct MessageComposer: View {
                     Text(verbatim: sendLabel)
                         .font(ComposerMetrics.controlFont)
                         .fixedSize()
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, ComposerMetrics.controlSpacing)
                         .frame(height: ComposerMetrics.controlSize)
                         .contentShape(Rectangle())
                 }
@@ -426,7 +513,8 @@ struct MessageComposer: View {
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 stop.perform()
             } label: {
-                RoundedRectangle(cornerRadius: 1).frame(width: 6, height: 6)
+                RoundedRectangle(cornerRadius: ComposerMetrics.footer(1))
+                    .frame(width: ComposerMetrics.footer(6), height: ComposerMetrics.footer(6))
             }
             .buttonStyle(ComposerSendStyle())
             .disabled(!stop.enabled)
@@ -439,7 +527,7 @@ struct MessageComposer: View {
             sendingProgress
         } else {
             Button(action: submit) {
-                AstraIcon("arrow-up", size: 9)
+                AstraIcon("arrow-up", size: ComposerMetrics.footer(9))
             }
             .buttonStyle(ComposerSendStyle())
             .keyboardShortcut(.return, modifiers: .command)
@@ -452,13 +540,32 @@ struct MessageComposer: View {
 
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
-              let recipient, recipient.target == tools.target, let host, host.hasLiveSnapshot, tools.context == LibraryContext(host),
+              let recipient, let host, host.hasLiveSnapshot,
               host.snapshot?.agents.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
               }) == true, tools.results.contains(choice) else { return }
         do {
-            try action.apply(to: content, replacing: tools.replacement)
+            if let chat = choice.chat {
+                guard let search = chatSearch, tools.chatSearch == search, let editor = editorControl.view,
+                      !editor.hasMarkedText(), editor.string == content.text else { throw NativeHostError.stale }
+                try ChatReference.validate([chat], for: recipient)
+                if let token = search.token {
+                    guard token.contains(editor.selectedRange()), token.valid(in: editor.string) else {
+                        throw NativeHostError.stale
+                    }
+                    try action.apply(to: content, replacing: token)
+                    // Preserve surrounding prose and the original insertion point.
+                    editor.breakUndoCoalescing()
+                    editor.insertText("", replacementRange: token.range)
+                    editor.breakUndoCoalescing()
+                } else {
+                    try action.apply(to: content)
+                }
+            } else {
+                guard recipient.target == tools.target, tools.context == LibraryContext(host) else { return }
+                try action.apply(to: content, replacing: tools.replacement)
+            }
         } catch {
             content.error = error.localizedDescription
         }
@@ -560,6 +667,13 @@ struct MessageComposer: View {
         }
     }
 
+    private func removeChat(_ chat: ChatReference) {
+        guard !busy, !content.unconfirmed else { return }
+        content.chatReferences.removeAll { $0.id == chat.id }
+        content.error = nil
+        focusRequest += 1
+    }
+
     private func remove(_ attachment: ChatAttachment) {
         guard !busy else { return }
         attachments.removeAll { $0.id == attachment.id }
@@ -569,6 +683,33 @@ struct MessageComposer: View {
         } else if !content.archived {
             store.discard(attachment)
         }
+    }
+}
+
+// SwiftUI's small ProgressView keeps a fixed 16 pt spinner inside a larger
+// frame. Give the native indicator the footer's actual drawing dimensions.
+private struct ComposerProgress: NSViewRepresentable {
+    let label: String
+
+    func makeNSView(context: Context) -> NSProgressIndicator {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isIndeterminate = true
+        indicator.startAnimation(nil)
+        return indicator
+    }
+
+    func updateNSView(_ indicator: NSProgressIndicator, context: Context) {
+        indicator.setAccessibilityLabel(label)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSProgressIndicator, context: Context) -> CGSize? {
+        CGSize(width: ComposerMetrics.progressDiameter, height: ComposerMetrics.progressDiameter)
+    }
+
+    static func dismantleNSView(_ indicator: NSProgressIndicator, coordinator: ()) {
+        indicator.stopAnimation(nil)
     }
 }
 
@@ -589,18 +730,191 @@ private struct ComposerSendStyle: ButtonStyle {
     }
 }
 
+/// Keep both actions inside the bezel's width. The gaps are never hit targets.
+private enum DraftChipMetrics {
+    static let bezel = CGSize(width: 92, height: 18)
+    static let icon: CGFloat = 13
+    static let removeColumn: CGFloat = 14
+    static let target: CGFloat = 24
+    static let gap: CGFloat = 3
+    static let labelWidth = bezel.width - target
+}
+
+private struct DraftChip<Label: View>: View {
+    let removeLabel: String
+    let removeID: String
+    let remove: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        HStack(spacing: 0) {
+            label()
+            Button(action: remove) {
+                AstraIcon("x", size: 9).frame(width: DraftChipMetrics.removeColumn)
+                    .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .astraSelection(false)
+            .focusable(enabled)
+            .onKeyPress(keys: [.space, .return], phases: .down) { key in
+                guard enabled, key.modifiers.isEmpty else { return .ignored }
+                remove()
+                return .handled
+            }
+            .accessibilityLabel(Text(verbatim: removeLabel))
+            .accessibilityIdentifier(removeID)
+            .help(Text(verbatim: removeLabel))
+        }
+        .foregroundStyle(AstraStyle.text)
+        .background(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(AstraStyle.rail)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AstraStyle.line))
+                .frame(width: DraftChipMetrics.bezel.width, height: DraftChipMetrics.bezel.height)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct DraftChipLabel<Icon: View>: View {
+    let name: String
+    @ViewBuilder let icon: (CGFloat) -> Icon
+
+    var body: some View {
+        HStack(spacing: 2) {
+            icon(DraftChipMetrics.icon)
+            Text(verbatim: name)
+                .font(.astra(size: 9, weight: .medium))
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 3)
+        .frame(width: DraftChipMetrics.labelWidth, height: DraftChipMetrics.target)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Mounted only when the draft overflows. AppKit owns clipping, focus and
+/// the responder chain, with no scroller controls even in legacy mode.
+private struct DraftChipScroll<Content: View>: NSViewRepresentable {
+    let count: Int
+    let content: (@escaping (Int) -> Void) -> Content
+
+    func makeNSView(context: Context) -> Clip {
+        let clip = Clip()
+        clip.drawsBackground = false
+        clip.hasHorizontalScroller = false
+        clip.hasVerticalScroller = false
+        return clip
+    }
+
+    func updateNSView(_ clip: Clip, context: Context) {
+        let row = content { [weak clip] index in clip?.reveal(index) }
+        let root = AnyView(row.fixedSize().environment(\.self, context.environment))
+        let document: NSHostingView<AnyView>
+        if let current = clip.documentView as? NSHostingView<AnyView> {
+            document = current
+            document.rootView = root
+        } else {
+            document = NSHostingView(rootView: root)
+            document.sizingOptions = []
+            clip.documentView = document
+        }
+        let width = CGFloat(count) * DraftChipMetrics.bezel.width + CGFloat(count - 1) * DraftChipMetrics.gap
+        document.setFrameSize(NSSize(width: width, height: DraftChipMetrics.target))
+    }
+
+    final class Clip: NSScrollView {
+        private var focusObservation: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusObservation = window?.observe(\.firstResponder) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.revealFocusedChip() }
+            }
+        }
+
+        private func revealFocusedChip() {
+            guard let documentView, let button = window?.firstResponder as? NSView,
+                  button !== documentView, button.isDescendant(of: documentView) else { return }
+            let target = button.convert(button.bounds, to: documentView)
+            if contentView.bounds.width < DraftChipMetrics.bezel.width {
+                documentView.scrollToVisible(target)
+            } else {
+                let pitch = DraftChipMetrics.bezel.width + DraftChipMetrics.gap
+                reveal(Int(target.midX / pitch))
+            }
+        }
+
+        func reveal(_ index: Int) {
+            guard let documentView, let button = window?.firstResponder as? NSView,
+                  button.isDescendant(of: documentView) else { return }
+            let width = DraftChipMetrics.bezel.width
+            let x = CGFloat(index) * (width + DraftChipMetrics.gap)
+            let chip = NSRect(x: x, y: 0, width: width, height: DraftChipMetrics.target)
+            documentView.scrollToVisible(chip)
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+            let delta = abs(x) > abs(y) ? x : y
+            let origin = contentView.bounds.origin
+            let limit = max(0, (documentView?.frame.width ?? 0) - contentView.bounds.width)
+            let step = event.hasPreciseScrollingDeltas ? 1 : horizontalLineScroll
+            let destination = min(limit, max(0, origin.x - delta * step))
+            // Keep the system's signed deltas, including momentum. At either
+            // end the next wheel tick can scroll the enclosing conversation.
+            guard destination != origin.x else {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+            contentView.scroll(to: NSPoint(x: destination, y: origin.y))
+            reflectScrolledClipView(contentView)
+        }
+    }
+}
+
+/// AppKit moves focus immediately but its responder can retain the previous
+/// frame through SwiftUI layout. Recheck the actual focused slot only when
+/// focus or its position changes, so manual scrolling stays independent.
+private struct DraftChipFocus: ViewModifier {
+    let index: Int
+    let reveal: ((Int) -> Void)?
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        if let reveal {
+            content.focused($focused)
+                .onChange(of: focused ? index : nil) { _, current in
+                    if let current { reveal(current) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
+    var chats: [ChatReference] = []
+    var onRemoveChat: ((ChatReference) -> Void)? = nil
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            chips.fixedSize(horizontal: true, vertical: false)
-            ScrollView(.horizontal) {
-                chips
+            chips().fixedSize(horizontal: true, vertical: false)
+            if onRemove != nil {
+                DraftChipScroll(count: chats.count + attachments.count) { reveal in chips(reveal: reveal) }
+                    .frame(height: DraftChipMetrics.target)
+            } else {
+                ScrollView(.horizontal) {
+                    chips()
+                }
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .scrollIndicators(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
@@ -614,13 +928,9 @@ struct AttachmentRow: View {
                 .frame(maxWidth: 155, alignment: .leading)
                 .accessibilityLabel("Skill \(attachment.name)")
                 .accessibilityIdentifier("chat-skill")
-            if let onRemove {
-                AstraIconButton("Remove skill \(attachment.name)", icon: "x", size: 12) { onRemove(attachment) }
-                    .accessibilityIdentifier("chat-skill-remove")
-            }
         }
         .font(.astra(size: 13, weight: .medium))
-        .padding(.leading, 9).padding(.trailing, onRemove == nil ? 9 : 3)
+        .padding(.horizontal, 9)
         .frame(height: 28)
         .foregroundStyle(AstraStyle.text)
         .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))
@@ -628,13 +938,39 @@ struct AttachmentRow: View {
         .help("Skill · \(attachment.name)")
     }
 
-    private var chips: some View {
-        HStack(spacing: 6) {
-            ForEach(attachments) { attachment in
-                if attachment.isSkill {
+    private func chips(reveal: ((Int) -> Void)? = nil) -> some View {
+        HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                if let onRemoveChat {
+                    DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
+                              removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
+                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: $0) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
+                            .accessibilityIdentifier("chat-reference")
+                            .help(chat.help)
+                    }
+                    .modifier(DraftChipFocus(index: index, reveal: reveal))
+                } else {
+                    ChatReferenceChip(chat: chat)
+                }
+            }
+            ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
+                if attachment.isSkill, let onRemove {
+                    DraftChip(removeLabel: "Remove skill \(attachment.name)", removeID: "chat-skill-remove",
+                              remove: { onRemove(attachment) }) {
+                        DraftChipLabel(name: attachment.name) { AstraIcon("skill", size: $0) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Skill \(attachment.name)")
+                            .accessibilityIdentifier("chat-skill")
+                            .help("Skill · \(attachment.name)")
+                    }
+                    .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
+                } else if attachment.isSkill {
                     skillChip(attachment)
                 } else {
                     AttachmentChip(attachment: attachment, onRemove: onRemove)
+                        .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
                 }
             }
         }
@@ -649,36 +985,52 @@ private struct AttachmentChip: View {
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     var body: some View {
-        HStack(spacing: 3) {
-            Button {
-                // A saved handle is opaque. Explain it in place so the
-                // replay editor and its unsent text remain on screen.
-                if attachment.url == nil {
-                    unavailable = true
-                } else {
-                    previews?.open(FilePreviewRequest(attachment: attachment))
-                }
-            } label: { contents }
-            .buttonStyle(.plain)
-            .astraSelection(false)
-            .disabled(attachment.url != nil && previews == nil)
-            .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
-                Text(FilePreviewFailure.attachment.localizedDescription)
-                    .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
-            }
-            .help("Preview \(attachment.name)")
-            .accessibilityLabel("Preview \(attachment.name)")
-            .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        Group {
             if let onRemove {
-                AstraIconButton("Remove \(attachment.name)", icon: "x", size: 14) { onRemove(attachment) }
-                    .foregroundStyle(AstraStyle.muted)
+                DraftChip(removeLabel: "Remove \(attachment.name)", removeID: "draft-file-remove",
+                          remove: { onRemove(attachment) }) {
+                    previewButton {
+                        DraftChipLabel(name: attachment.name) { size in
+                            if let preview {
+                                Image(decorative: preview, scale: 1).resizable().scaledToFill()
+                                    .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 3))
+                            } else {
+                                AstraIcon(attachment.isImage ? "image" : "file-text", size: size)
+                            }
+                        }
+                    }
+                }
+            } else {
+                previewButton { contents }
+                    .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             }
         }
         .task(id: attachment.id) {
             guard attachment.isImage else { return }
             preview = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 72) }.value
         }
+    }
+
+    private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button {
+            // A saved handle is opaque. Explain it in place so the
+            // replay editor and its unsent text remain on screen.
+            if attachment.url == nil {
+                unavailable = true
+            } else {
+                previews?.open(FilePreviewRequest(attachment: attachment))
+            }
+        } label: { label() }
+        .buttonStyle(.plain)
+        .astraSelection(false)
+        .disabled(attachment.url != nil && previews == nil)
+        .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
+            Text(FilePreviewFailure.attachment.localizedDescription)
+                .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
+        }
+        .help("Preview \(attachment.name)")
+        .accessibilityLabel("Preview \(attachment.name)")
     }
 
     private var contents: some View {
@@ -718,6 +1070,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onEscape: (() -> Void)?
     let onStop: (() -> Void)?
     let expands: Bool
+    let currentToken: () -> ComposerToken?
     let onToken: (ComposerToken?) -> Void
     let onCompletion: (Selector) -> Bool
     let suggestion: ComposerPromptSuggestion?
@@ -835,14 +1188,16 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
+            let next = editor.hasMarkedText() ? nil : ComposerToken.edited(
+                editor.string, from: parent.text, selection: editor.selectedRange(), continuing: parent.currentToken())
             parent.text = editor.string
-            parent.onToken(editor.hasMarkedText() ? nil : ComposerToken(editor.string, selection: editor.selectedRange()))
+            parent.onToken(next)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView, editor.string == parent.text,
                   editor.window?.firstResponder === editor else { return }
-            if ComposerToken(editor.string, selection: editor.selectedRange()) == nil { parent.onToken(nil) }
+            if let token = parent.currentToken(), !token.contains(editor.selectedRange()) { parent.onToken(nil) }
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
@@ -881,7 +1236,10 @@ private struct ComposerTextInput: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { isEditable && super.acceptsFirstResponder }
         override var canBecomeKeyView: Bool { isEditable && super.canBecomeKeyView }
 
-        func dismissInlineSuggestion() -> Bool { handlePrompt(insert: false) }
+        func dismissInlineSuggestion() -> Bool {
+            guard isEditable, !hasMarkedText(), let coordinator = delegate as? Coordinator else { return false }
+            return coordinator.parent.onCompletion(#selector(NSResponder.cancelOperation(_:))) || handlePrompt(insert: false)
+        }
 
         func handlePrompt(insert: Bool) -> Bool {
             guard isEditable, string.isEmpty, !hasMarkedText(), !isHiddenOrHasHiddenAncestor,

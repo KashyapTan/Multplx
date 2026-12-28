@@ -47,19 +47,35 @@ impl Inventory {
     }
 }
 
-/// Called only after an adapter authenticates its private SDK connection
-/// and exact role inventory. The owner still resolves the live target.
-pub(crate) fn can_submit(role: &str, name: &str, args: &Value) -> bool {
-    schema::validate(role, name, args).is_ok_and(|capability| {
-        capability.can_submit()
-            && match capability.operation {
-                authority::Operation::Application => {
-                    matches!(application_action(role, args), Ok(Action::Application(_)))
-                }
-                authority::Operation::Images => ImageRequest::parse(args).is_ok(),
-                _ => true,
+pub(crate) enum SdkSubmission {
+    Standard,
+    Conversation,
+}
+
+/// Classify only verified SDK requests. A conversation operation has no file
+/// authority. The host still validates the arguments, actor and live grant.
+pub(crate) fn sdk_submission(role: &str, name: &str, args: &Value) -> Option<SdkSubmission> {
+    use crate::application::Request;
+    let capability = schema::validate(role, name, args).ok()?;
+    if !capability.can_submit() {
+        return None;
+    }
+    match capability.operation {
+        authority::Operation::Application => {
+            let Action::Application(request) = application_action(role, args).ok()? else {
+                return None;
+            };
+            if matches!(&*request, Request::Inspect { operation, .. } if operation == "read_chat_reference")
+            {
+                return Some(SdkSubmission::Conversation);
             }
-    })
+        }
+        authority::Operation::Images => {
+            ImageRequest::parse(args).ok()?;
+        }
+        _ => {}
+    }
+    Some(SdkSubmission::Standard)
 }
 
 fn application_action(role: &str, args: &Value) -> Result<Action, String> {

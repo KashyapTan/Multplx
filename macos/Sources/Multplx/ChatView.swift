@@ -257,6 +257,7 @@ struct NativeChatConversation: View {
             }
         }
         .font(.astra(.body))
+        .chatReferenceSurface()
         .modelRequestSheet(decisions: controller.modelDecisions)
     }
 

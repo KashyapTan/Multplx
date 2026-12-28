@@ -282,6 +282,7 @@ fn reopening_message_cannot_escape_a_hold_edit_or_deletion_through_the_brief() {
     chat.apply(
         "follow",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: opened.clone(),
             mode: BusyMode::Queue,
             text: "Keep this draft private".into(),

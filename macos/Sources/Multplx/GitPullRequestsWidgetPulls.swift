@@ -57,8 +57,22 @@ extension GitPullRequestRow {
     }
 }
 
+/// Both presentations use the same reader. Keep the covered Home widget
+/// paused when a chat is visible, and the mounted chat paused under Settings.
+enum GitWidgetSurface {
+    case home, thread
+
+    @MainActor func isVisible(in workspace: Workspace) -> Bool {
+        switch self {
+        case .home: workspace.sheet == nil
+        case .thread: workspace.sheet?.agent != nil && !workspace.filePreviews.isPresented
+        }
+    }
+}
+
 @MainActor struct GitWidgetPulls: View {
     let context: WidgetContext
+    let surface: GitWidgetSurface
     let showGit: () -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
@@ -75,7 +89,10 @@ extension GitPullRequestRow {
                 list(scope, references: references).id(scope)
             }
         } else {
-            Text(context.collapsed ? "Unavailable" : "Reconnect to see pull requests.").foregroundStyle(.secondary)
+            VStack(alignment: .leading) {
+                if surface == .thread { AgentRailHeading(title: "Git", icon: "git-pull-request") }
+                Text(context.collapsed ? "Unavailable" : "Reconnect to see pull requests.").foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -84,7 +101,7 @@ extension GitPullRequestRow {
         let pulls = references.map(\.pull)
         let names = Dictionary(uniqueKeysWithValues: (workspace.host.snapshot?.agents ?? []).map { ($0.id, $0.name) })
         let rows = references.map { GitPullRequestRow.read($0.pull, agent: names[$0.conversationID], using: reader) }
-        let active = enabled && !workspace.demo && phase == .active && workspace.sheet == nil
+        let active = enabled && !workspace.demo && phase == .active && surface.isVisible(in: workspace)
         let key = reader.liveKey(sessionID: scope.session, pulls: pulls, active: active)
         return GitPullRequestList(rows: rows, partial: workspace.host.sessionPullRequestsTruncated, size: context.size,
                                   canRefresh: !workspace.demo && pulls.contains(where: reader.canRead),
@@ -96,7 +113,7 @@ extension GitPullRequestRow {
             context.showInspector(style: .reader) { close in
                 GitPullRequestInspector(workspace: workspace, scope: scope, pull: pull, close: close)
             }
-        })
+        }, surface: surface)
         .task(id: key) {
             guard scope == GitPullRequestScope(workspace), key.account == reader.connection?.account else { return }
             await reader.observe(pulls: pulls, active: active)

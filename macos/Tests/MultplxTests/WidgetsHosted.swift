@@ -10,6 +10,7 @@ import Testing
     var frame: CGRect? { node.accessibilityFrame?() }
     var role: NSAccessibility.Role? { node.accessibilityRole?() }
     var isEnabled: Bool { node.isAccessibilityEnabled?() == true }
+    var isSelected: Bool { node.isAccessibilitySelected?() == true }
     var help: String { node.accessibilityHelp?() ?? "" }
     // A SwiftUI control can expose its title as an NSAttributedString even
     // though AppKit's formal signature declares NSString. Bridge after
