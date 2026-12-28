@@ -12,6 +12,7 @@ struct AgentConversationHeader<Options: View>: View {
     let close: () -> Void
     var handoff: AgentHandoff?
     var threadControls: AgentThreadControls?
+    var allowsSideChat = true
     @ViewBuilder let options: () -> Options
     @FocusState private var focusedTab: AgentWorkspaceTab?
 
@@ -56,6 +57,13 @@ struct AgentConversationHeader<Options: View>: View {
                     AstraIconButton("Show Tasks and Git", icon: "panel-left-open", action: open)
                         .scaleEffect(x: -1, y: 1)
                         .accessibilityIdentifier("agent-rail-open")
+                }
+                if allowsSideChat, tab == .transcript, let controls = threadControls, let toggle = controls.toggleSideChat {
+                    AstraIconButton(controls.sideChatOpen ? "Hide Side Chat" : "Open Side Chat",
+                                    icon: "side-chat", size: 18, selected: controls.sideChatOpen, action: toggle)
+                        .foregroundStyle(AstraStyle.muted)
+                        .keyboardShortcut(controls.sideChatOpen && !optionsOpen ? .cancelAction : nil)
+                        .accessibilityIdentifier("agent-side-chat-open")
                 }
                 if let handoff, tab == .transcript {
                     AgentHandoffButton(review: handoff)
