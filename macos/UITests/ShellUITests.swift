@@ -274,7 +274,7 @@ extension MultplxUITests {
         try clickOutside(element("orbit-agent-finder", app), over: covered, in: app)
         try checkHome()
 
-        func returnFromChat(over point: CGPoint, usingEscape: Bool) throws {
+        func returnFromChat(over target: CGRect, usingEscape: Bool) throws -> CGPoint {
             primary(app)
             let chat = agentWindow(app)
             app.typeKey(",", modifierFlags: .command)
@@ -287,8 +287,20 @@ extension MultplxUITests {
             checkSheet(app)
             let bounds = window.frame
             let close = chat.buttons["Close conversation"]
-            try requireSetup(chat.frame.contains(point) && !close.frame.contains(point) && ownsForeground(app),
-                             "Expected an unoccupied part of the conversation header")
+            // At minimum width, Show Tasks and Git covers Recenter's center.
+            // Choose a point still inside the Home target, clear of every chat
+            // button. Use one snapshot so all frames describe the same layout.
+            func buttonFrames(_ node: any XCUIElementSnapshot) -> [CGRect] {
+                if node.elementType == .button { return [node.frame.insetBy(dx: -2, dy: -2)] }
+                return node.children.flatMap(buttonFrames)
+            }
+            let occupied = buttonFrames(try chat.snapshot())
+            let candidates = stride(from: target.minX + 3, through: target.maxX - 3, by: 1)
+                .map { CGPoint(x: $0, y: target.midY) }
+            let point = try XCTUnwrap(candidates.first { probe in !occupied.contains { $0.contains(probe) } },
+                                      "No clear header point over the Home control")
+            try requireSetup(target.contains(point) && chat.frame.contains(point) && !close.frame.contains(point)
+                             && ownsForeground(app), "Expected an unoccupied part of the conversation header")
             window.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: point.x - bounds.minX, dy: point.y - bounds.minY)).click()
             XCTAssertTrue(close.isHittable)
@@ -296,9 +308,9 @@ extension MultplxUITests {
             if usingEscape { app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: []) }
             else { close.click() }
             try checkHome()
+            return point
         }
-        // The close control can overlap the trailing side of Settings.
-        try returnFromChat(over: CGPoint(x: covered.minX + covered.width / 6, y: covered.midY), usingEscape: false)
+        _ = try returnFromChat(over: covered, usingEscape: false)
 
         // A tap over the covered Recenter control must preserve the zoom.
         // The same point on Home must actually reset it.
@@ -309,8 +321,7 @@ extension MultplxUITests {
         expect(graph, NSPredicate(format: "value != %@", "100%"))
         let zoomed = try XCTUnwrap(graph.value as? String)
         try requireSetup(zoomed != "100%", "Graph did not zoom")
-        let point = CGPoint(x: recenter.frame.midX, y: recenter.frame.midY)
-        try returnFromChat(over: point, usingEscape: true)
+        let point = try returnFromChat(over: recenter.frame, usingEscape: true)
         XCTAssertEqual(graph.value as? String, zoomed)
         try requireSetup(recenter.isHittable && recenter.frame.contains(point) && ownsForeground(app),
                          "Recenter moved or the test window lost focus")
@@ -798,10 +809,23 @@ extension MultplxUITests {
         // open on demand without obscuring the composer after dismissal.
         primary(app)
         try checkChatColumns(app)
-        button("agent-rail-open", app).click()
+        let openRail = button("agent-rail-open", app)
+        openRail.click()
         let rail = element("agent-thread-rail", app)
         try requireSetup(rail.existsOrWait(timeout: 5), "Missing compact Tasks and Git")
-        XCTAssertTrue(button("agent-rail-close", app).isHittable)
+        // XCTest can report no hit point for a visible overlay button. Exercise
+        // its center directly, well inside the drawer and away from the backdrop.
+        let dismiss = rail.buttons["agent-rail-close"]
+        try requireSetup(dismiss.existsOrWait(timeout: 5) && dismiss.isEnabled, "Missing enabled drawer dismissal")
+        let target = dismiss.frame
+        try requireSetup(!target.isEmpty && rail.frame.insetBy(dx: 2, dy: 2).contains(target)
+                         && window.frame.contains(target) && ownsForeground(app),
+                         "Drawer dismissal is clipped or outside the test window")
+        clickWorkerControl(dismiss, in: app)
+        try requireSetup(rail.waitForNonExistence(timeout: 5), "Clicking Close left the compact panel open")
+        try requireSetup(openRail.wait(for: \.isHittable, toEqual: true, timeout: 5), "Chat was not restored")
+        openRail.click()
+        try requireSetup(rail.existsOrWait(timeout: 5) && dismiss.exists, "Compact panel did not reopen")
         try requireSetup(ownsForeground(app), "Lost focus before closing the compact panel")
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         try requireSetup(rail.waitForNonExistence(timeout: 5), "Escape left the compact panel open")
