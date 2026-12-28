@@ -208,9 +208,6 @@ impl State {
         if parent.is_side_chat() {
             return Err("Side Chat cannot delegate work.".into());
         }
-        if parent.is_worker_thread() {
-            return Err("Individual threads cannot delegate assignments.".into());
-        }
         self.check_reporting_route(parent)?;
         let delegated = matches!(origin, BatchSource::Agent(_));
         let routes = match origin {
@@ -222,6 +219,24 @@ impl State {
             .get(&parent.conversation_id)
             .filter(|c| c.agent.target == *parent)
             .ok_or("Parent assignment changed.")?;
+        if parent.is_worker_thread()
+            && (!delegated
+                || (!source.agent.messages.iter().any(|m| m.role == "user")
+                    && !source
+                        .queue
+                        .active()
+                        .is_some_and(|a| source.queue.accepted_send(&a.message.id)))
+                || source.agent.role != "worker"
+                || source.agent.parent_id.is_some()
+                || items.iter().any(|item| {
+                    item.project_id.is_some() && item.project_id != source.agent.project_id
+                }))
+        {
+            return Err(
+                "Use the individual thread's assigned project or delegate project-free work."
+                    .into(),
+            );
+        }
         self.require_plan(&source.agent.provider)?;
         let parent_account = self.verified_account(&source.agent.provider);
         if source.account.is_some()
@@ -917,6 +932,26 @@ impl Host {
             }
             self.authorize_application(actor, &args)?;
         }
+        // A peer-only wake may answer its sender. It cannot use the new
+        // child controls or a timer to start an unrelated chain of turns.
+        if actor.is_worker_thread()
+            && chat.active_peer().is_some()
+            && matches!(
+                invocation.action,
+                Action::Batch(_)
+                    | Action::ScheduleBatch { .. }
+                    | Action::Wait { .. }
+                    | Action::Revise { .. }
+                    | Action::RepinReview { .. }
+                    | Action::Send { .. }
+                    | Action::Cancel { .. }
+                    | Action::Deliver { .. }
+            )
+        {
+            return Err("A peer message cannot start or direct delegated work."
+                .to_owned()
+                .into());
+        }
         invocation.id = id;
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
             return Err(Fault(
@@ -925,23 +960,21 @@ impl Host {
             ));
         }
         if let Action::Inspect(view) = &mut invocation.action {
-            if !actor.is_worker_thread() {
-                if let Some(routes) = self.store.state().task_routes(actor) {
-                    view["task_routes"] = routes;
-                }
-                let provider = &self.store.state().chats[&actor.conversation_id]
-                    .agent
-                    .provider;
-                if let Ok(choices) = settings::defaults(&self.home) {
-                    view["delegation_defaults"] = settings::delegation_defaults(&choices, provider);
-                    if view.to_string().len() > tools::MAX_INSPECT_BYTES {
-                        return Err("scoped context exceeds limit".to_owned().into());
-                    }
-                }
-                self.store
-                    .state()
-                    .add_review_repairs(actor, &snapshot, view)?;
+            if let Some(routes) = self.store.state().task_routes(actor) {
+                view["task_routes"] = routes;
             }
+            let provider = &self.store.state().chats[&actor.conversation_id]
+                .agent
+                .provider;
+            if let Ok(choices) = settings::defaults(&self.home) {
+                view["delegation_defaults"] = settings::delegation_defaults(&choices, provider);
+                if view.to_string().len() > tools::MAX_INSPECT_BYTES {
+                    return Err("scoped context exceeds limit".to_owned().into());
+                }
+            }
+            self.store
+                .state()
+                .add_review_repairs(actor, &snapshot, view)?;
             self.store
                 .state()
                 .add_recent_outcomes(actor, &snapshot, view)?;

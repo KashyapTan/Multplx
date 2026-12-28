@@ -572,7 +572,7 @@ fn individual_thread_accepts_peer_wake_only_after_human_send_without_granting_au
     let (worker, data) = receive(&mut host, thread);
     let view = call(&mut host, &worker, "inspect", "mx_inspect", json!({}));
     assert_eq!(view["agents"].as_array().unwrap().len(), 1);
-    assert!(view.get("delegation_defaults").is_none());
+    assert!(view.get("delegation_defaults").is_some());
     assert!(view.get("task_routes").is_none());
     for operation in ["workspace", "read_chat_reference"] {
         assert!(
@@ -594,6 +594,23 @@ fn individual_thread_accepts_peer_wake_only_after_human_send_without_granting_au
             json!({"status":"progress","text":"Reply"})
         )
         .is_err()
+    );
+    for (name, args) in [
+        (
+            "mx_delegate",
+            json!({"items":[{"id":"chain","name":"Chain","role":"researcher","text":"Forward"}]}),
+        ),
+        ("mx_wait", json!({"trigger":"another-turn"})),
+    ] {
+        assert!(host.call(&worker, name, name, args).is_err());
+    }
+    assert!(
+        host.store
+            .state()
+            .tree
+            .children(&worker)
+            .unwrap()
+            .is_empty()
     );
     let mut answer = send(&data["peer_id"], "reply");
     answer["reply_to"] = data["message_id"].clone();

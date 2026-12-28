@@ -277,7 +277,9 @@ fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
         }
         let startup = tools::instructions(&snapshot, &actor, "Current Inbox").unwrap();
         assert!(startup.contains("have no parent"));
-        assert!(startup.contains("Never delegate"));
+        assert!(startup.contains("Normally do the work yourself"));
+        assert!(startup.contains("Delegate only when useful or requested"));
+        assert!(startup.contains("Never send automatic reports"));
         assert!(startup.contains("Only humans merge"));
         assert!(startup.contains("Current Inbox"));
         assert!(startup.contains("list_peers") && startup.contains("send_peer"));
@@ -288,6 +290,14 @@ fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
         let expected = BTreeSet::from([
             "mx_application",
             "mx_inspect",
+            "mx_delegate",
+            "mx_send",
+            "mx_wait",
+            "mx_cancel",
+            "mx_revise",
+            "mx_deliver",
+            "mx_cleanup",
+            "mx_read_evidence",
             "mx_ask",
             "mx_reply",
             "mx_images",

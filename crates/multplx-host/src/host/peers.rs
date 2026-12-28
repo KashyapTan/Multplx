@@ -100,7 +100,7 @@ impl Chat {
         }
     }
 
-    fn active_peer(&self) -> Option<&str> {
+    pub(super) fn active_peer(&self) -> Option<&str> {
         let id = &self.queue.active()?.message.id;
         self.routed.contains(id).then(|| inbound(id)).flatten()
     }

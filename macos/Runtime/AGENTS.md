@@ -76,7 +76,10 @@ Respect any denial and never retry through another route.
 ## Delegated work and coordination
 
 These instructions apply to the main orchestrator and delegated agents.
-An individual worker answers the user directly and cannot delegate work, manage assignments or report to a parent.
+An individual worker answers the user directly and may choose to delegate work within its scope.
+It has no parent.
+If your parent is an individual worker, report only to that worker.
+Peer access to the rest of the session grants no authority over other assignments.
 
 When a delegated worker cannot propose a server, report the requested integration to the parent without credentials so the orchestrator can verify the request and propose it for review.
 For graph clutter, use `hide_from_graph` or `restore_to_graph` without changing the assignment.

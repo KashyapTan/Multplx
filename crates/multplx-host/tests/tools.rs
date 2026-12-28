@@ -995,7 +995,7 @@ fn all_roles_select_only_explicit_image_ids_or_relative_outputs() {
 }
 
 #[test]
-fn individual_thread_is_scoped_to_self_and_cannot_delegate_or_report() {
+fn individual_thread_delegates_only_in_its_scope_and_never_reports_to_main() {
     let mut s = fixture();
     let main = inspect(&s, 0);
     let mut worker = agent("thread-one", None, "worker", Some("p"));
@@ -1014,11 +1014,12 @@ fn individual_thread_is_scoped_to_self_and_cannot_delegate_or_report() {
     assert_eq!(view["projects"], json!([{"id":"p","name":"Assigned"}]));
     assert_eq!(inspect(&s, 5)["projects"], json!([]));
     assert!(call(&s, 4, "mx_ask", json!({"text":"Choose a scope?"})).is_ok());
+    let project = |project| json!({"items":[{"id":"one","role":"researcher","name":"One","text":"Research","project_id":project}]});
+    assert!(call(&s, 4, "mx_delegate", project("p")).is_ok());
+    assert!(call(&s, 4, "mx_delegate", project("q")).is_err());
+    assert!(call(&s, 5, "mx_delegate", project("p")).is_err());
+    assert!(call(&s, 4, "mx_wait", json!({"trigger":"first"})).is_ok());
     for (op, args) in [
-        (
-            "mx_delegate",
-            json!({"items":[{"id":"one","role":"researcher","name":"One","text":"Research"}]}),
-        ),
         (
             "mx_send",
             json!({"binding":child(&s,0,"lead"),"text":"New task"}),
@@ -1032,7 +1033,6 @@ fn individual_thread_is_scoped_to_self_and_cannot_delegate_or_report() {
             "mx_report_status",
             json!({"status":"progress","text":"Report"}),
         ),
-        ("mx_wait", json!({"trigger":"other"})),
     ] {
         assert!(call(&s, 4, op, args).is_err(), "{op}");
     }
@@ -1045,6 +1045,20 @@ fn individual_thread_is_scoped_to_self_and_cannot_delegate_or_report() {
         )
         .is_err()
     );
+    s.agents
+        .push(agent("own", Some("thread-one"), "researcher", Some("p")));
+    s.agents.push(agent("deep", Some("own"), "reviewer", None));
+    let own = child(&s, 4, "own");
+    assert!(own.is_string());
+    assert!(child(&s, 4, "deep").is_null());
+    assert!(child(&s, 6, "deep").is_string());
+    assert_eq!(inspect(&s, 0), main);
+    assert_eq!(inspect(&s, 5)["agents"].as_array().unwrap().len(), 1);
+    let direct = json!({"binding":own,"text":"Check dates"});
+    assert!(call(&s, 4, "mx_send", direct.clone()).is_ok());
+    for actor in [0, 1, 5, 6, 7] {
+        assert!(call(&s, actor, "mx_send", direct.clone()).is_err());
+    }
     for invalid in 0..6 {
         let mut bad = s.clone();
         match invalid {
