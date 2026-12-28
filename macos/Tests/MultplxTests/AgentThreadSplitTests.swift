@@ -151,7 +151,8 @@ extension AgentThreadSplitTests {
         let travel = CGFloat(change) * scale
         let end = CGPoint(x: start.x + travel, y: start.y)
         try #require(rect.contains(start) && view.host.bounds.contains(end))
-        try view.drag(from: start, to: end)
+        // SwiftUI observes the drag through the application's local event path.
+        try view.clickMessage(start, draggingTo: end)
 
         // Distinguish a missing event from an incorrect committed width.
         try await view.wait(for: "pointer delivery \(start) to \(end)") { !widths.isEmpty }
