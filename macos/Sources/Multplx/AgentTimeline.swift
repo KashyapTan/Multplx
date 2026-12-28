@@ -6,8 +6,9 @@ struct AgentTimelineEntry: Identifiable, Equatable {
     let subject: String
     let date: Date
 
-    @MainActor static func events(_ rows: [NativeEvent], in state: NativeHostSnapshot?, subject: String) -> [Self] {
-        rows.compactMap { event -> Self? in
+    @MainActor static func events(_ rows: [NativeEvent], in state: NativeHostSnapshot?, subject: String,
+                                  messages: [NativeMessage] = []) -> [Self] {
+        let events = rows.compactMap { event -> Self? in
             guard let date = event.agentDate else { return nil }
             let name: String
             switch event.actor {
@@ -17,16 +18,28 @@ struct AgentTimelineEntry: Identifiable, Equatable {
             }
             return Self(id: event.id, description: event.timelineDescription, subject: name, date: date)
         }
+        return chronological(events, includingPeersIn: messages)
+    }
+
+    // Peer correspondence has public message rows but no separate Inbox events.
+    // Keep the quoted body in Chat, out of the decision chronology.
+    private static func chronological(_ events: [Self], includingPeersIn messages: [NativeMessage]) -> [Self] {
+        var seen = Set<String>()
+        let peers = messages.compactMap { message -> Self? in
+            guard let peer = message.peerNotice?.attribution, let date = message.recordedDate,
+                  seen.insert(message.id).inserted else { return nil }
+            return Self(id: message.id, description: peer.title, subject: peer.route, date: date)
+        }
         // The host orders sub-millisecond peers. Stable sorting preserves
         // that order when two recorded times round to the same millisecond.
-        .sorted { $0.date > $1.date }
+        return (events + peers).sorted { $0.date > $1.date }
     }
 
     /// A standalone graph has no event subscription. Use only recorded
     /// public message times and never treat untimed content as current.
     static func standalone(_ node: GraphNode) -> [Self] {
         if let agent = node.hostAgent {
-            return agent.messages.compactMap { message -> Self? in
+            let events = agent.messages.compactMap { message -> Self? in
                 guard let date = message.recordedDate, ["user", "assistant"].contains(message.role),
                       !ChatTranscript.isOperational(message.text) else { return nil }
                 let user = message.role == "user"
@@ -39,7 +52,8 @@ struct AgentTimelineEntry: Identifiable, Equatable {
                 default: description = "\(title) recorded"
                 }
                 return Self(id: message.id, description: description, subject: user ? "You" : node.title, date: date)
-            }.sorted { $0.date > $1.date }
+            }
+            return chronological(events, includingPeersIn: agent.messages)
         }
         guard let task = node.task, let date = task.updatedAt, let change = task.latestChange else { return [] }
         return [Self(id: task.id, description: change, subject: node.title, date: date)]
@@ -135,7 +149,7 @@ struct AgentTimelineFeed: View {
 
     var body: some View {
         let entries = AgentTimelineEntry.events(scope.records(feed.rows), in: scope.changed ? nil : host.snapshot,
-                                                subject: scope.recipient(scope.node))
+                                                subject: scope.recipient(scope.node), messages: scope.agent.messages)
         if !entries.isEmpty {
             AgentTimeline(entries: entries)
         } else if feed.problem == nil && (feed.hasPage || !feed.isLoading) {
