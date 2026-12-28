@@ -15,7 +15,7 @@ struct ChatAppearanceSettings: View {
     var body: some View {
         let palette = ChatPalette(text: text, background: background, scheme: scheme)
         SettingsPage(.appearance) {
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                     SettingsGroup("Text & colors") {
                         row("Text size") { sizeControl }.settingsTarget("appearance.size")

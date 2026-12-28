@@ -75,7 +75,7 @@ struct ChatSettings: View {
 
     var body: some View {
         SettingsPage(.chat) {
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                     SettingsGroup("Current conversation") {
                         if let snapshot = host.snapshot, let agent = snapshot.settingsAgent(target) {
