@@ -114,3 +114,84 @@ struct ChatAnswerSelectionTests {
         #expect(AnswerSelectionAnchor.position(for: line.offsetBy(dx: 0, dy: 95), in: viewport) == nil)
     }
 }
+
+extension ChatAnswerSelectionTests {
+    @Test func wrappedRepliesKeepTheirSpaceAcrossPanelResizesAndNewContent() async throws {
+        let paragraph = """
+        Start with the east rows at 8 am, while the fruit is still cool. Split into three pairs and give each pair two empty crates.
+        """
+        let body = """
+
+        **Saturday morning**
+
+        1. Pick and sort the ripe apples.
+        2. Weigh each crate and mark its row.
+        3. Set aside the bruised apples for cider.
+
+        Reserve a second pickup slot in case the first six crates fill before noon.
+        """
+        let texts = [
+            "Can you help me plan our weekend apple harvest?",
+            "The east orchard is ready for picking. The west rows need a few more days, so we can leave them for next weekend.",
+            "We have six volunteers and one van. What should we do first?",
+            paragraph + "\n" + body
+        ]
+        var agent = ChatFixture.agent(state: "idle", turn: nil)
+        agent.messages = texts.enumerated().map { index, text in
+            NativeMessage(id: "m\(index)", role: index.isMultiple(of: 2) ? "user" : "assistant", text: text,
+                          status: "completed")
+        }
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([agent]))
+        let draft = chat.drafts.drafts(for: agent.target)
+        let original = "Keep the Saturday pickup on the schedule."
+        draft.draft.text = original
+        func reader() -> some View {
+            NativeChatConversation(controller: chat, agent: agent, writable: true, inChatModal: true)
+                .environment(\.chatReadingWidth, .comfortable)
+                .environment(\.chatTextSize, 16)
+                .environment(\.askInSideChat, { _ in Issue.record("Resize must not start a chat") })
+                .environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(reader(), width: 920, height: 790)
+        defer { view.close() }
+        typealias Block = ChatSelectableText.TextView
+        func frame(_ text: String) throws -> CGRect {
+            let block = try #require(view.views(Block.self).first { $0.string == text })
+            let layout = try #require(block.layoutManager)
+            let container = try #require(block.textContainer)
+            layout.ensureLayout(for: container)
+            #expect(block.bounds.height >= layout.usedRect(for: container).height)
+            return block.convert(block.bounds, to: view.host)
+        }
+        func check(_ expected: String) throws -> CGFloat {
+            let first = try frame(texts[1])
+            let areas = view.views(ChatMessageHitArea.Area.self)
+            let row = try #require(areas.first { $0.messageID == "m1" })
+            let prompt = try #require(areas.first { $0.messageID == "m2" })
+            #expect(row.bounds.height >= first.height)
+            #expect(first.maxY < prompt.convert(prompt.bounds, to: view.host).minY)
+            let passage = try frame(expected)
+            let heading = try frame("Saturday morning")
+            #expect(passage.maxY < heading.minY)
+            #expect(passage.height > heading.height)
+            #expect(draft.draft.text == original)
+            return passage.height
+        }
+        try await view.wait(for: "wrapped transcript") { view.views(Block.self).count == 7 }
+        let initial = try check(paragraph)
+        for width: CGFloat in [600, 360, 920] {
+            view.window.setContentSize(CGSize(width: width, height: 790))
+            try await view.wait(for: "resized transcript") { view.host.bounds.width == width }
+            let height = try check(paragraph)
+            if width == 360 { #expect(height > initial) }
+            if width == 920 { #expect(height == initial) }
+        }
+        let longer = paragraph + " " + paragraph
+        agent.messages[3] = NativeMessage(id: "m3", role: "assistant", text: longer + "\n" + body, status: "completed")
+        view.host.rootView = reader()
+        try await view.wait(for: "updated answer") { view.views(Block.self).contains { $0.string == longer } }
+        let expanded = try check(longer)
+        #expect(expanded > initial)
+        #expect(await peer.writes.isEmpty)
+    }
+}

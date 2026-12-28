@@ -61,6 +61,11 @@ struct ChatSelectableText: NSViewRepresentable {
         view.isContinuousSpellCheckingEnabled = false
         view.isGrammarCheckingEnabled = false
         if #available(macOS 15, *) { view.writingToolsBehavior = .none }
+        // SwiftUI owns the frame. If TextKit grows the view during a sizing
+        // proposal, width tracking resets the container to the old frame width
+        // (initially zero) and the parent can cache an empty paragraph.
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
@@ -87,7 +92,15 @@ struct ChatSelectableText: NSViewRepresentable {
         container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         let used = layout.usedRect(for: container)
-        return CGSize(width: style == nil ? width : min(width, ceil(used.width)), height: ceil(used.height))
+        // After attachment, usedRect can include the empty space to the
+        // right of the last glyph. Keep short answers and link hit areas tight.
+        var fitted = CGSize(width: width, height: ceil(used.height))
+        if style != nil {
+            let glyphs = layout.glyphRange(for: container)
+            let ink = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            fitted.width = min(width, ceil(ink.maxX))
+        }
+        return fitted
     }
 
     // NSTextView may track mouse-up inside mouseDown. Arm a local observer only
