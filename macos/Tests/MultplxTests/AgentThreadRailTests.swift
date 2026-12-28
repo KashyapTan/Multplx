@@ -31,6 +31,23 @@ struct AgentThreadRailTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func narrowGitRowsKeepPullNumbersVisibleWithoutTitles(loading: Bool) throws {
+        var images = Set<Data>()
+        // Only the number differs. Check both ends of multi-digit numbers too.
+        for number in [1, 2, 3, 123456, 223456, 223457] {
+            let pull = try #require(GitHubPull("https://github.com/example-owner/long-repository-name/pull/\(number)"))
+            let row = GitPullRequestRow(id: pull, agent: nil, summary: nil, stale: false, issue: nil, loading: loading)
+            let view = AgentRailPull(row: row, icon: loading ? "clock-3" : "circle-help", compact: loading)
+                .frame(width: 248)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let pixels = try #require(NSBitmapImageRep(cgImage: image).tiffRepresentation)
+            #expect(images.insert(pixels).inserted, "Indistinguishable pull request #\(number)")
+        }
+    }
+
     @Test func disabledBoardStillHasLiveSessionPullsAndAnIndependentTaskJump() async throws {
         let fixture = try await PanelFixture(demo: false)
         defer { fixture.close() }
