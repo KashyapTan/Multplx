@@ -164,13 +164,17 @@ fn find<'a>(source: &'a Value, collection: &str, id: &str) -> Result<&'a Value, 
 }
 
 impl Host {
-    pub(super) fn review_tools(&self, request: &mut Request) -> Result<Vec<Value>, String> {
+    pub(super) fn review_tools(
+        &self,
+        caller: &Caller,
+        request: &mut Request,
+    ) -> Result<Vec<Value>, String> {
         let Command::Settings { action, target } = &mut request.command else {
             return Ok(vec![]);
         };
         let selection = |row: &Value, choice: &Value, project: Option<&str>| {
             if !visible_selection(row, |cid| {
-                operations::visible(self.store.state(), &target.conversation_id, cid)
+                operations::visible(self.store.state(), caller, &target.conversation_id, cid)
             }) {
                 return Err(STALE.into());
             }

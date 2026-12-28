@@ -556,16 +556,30 @@ pub(super) fn discover(config: &Configuration, caller: &Caller, session: &str) -
 
 // Reject unknown and foreign conversation IDs before inspecting assignment
 // state. Even an unavailable lifecycle action can reveal another task's queue.
-pub(super) fn visible(state: &State, session: &str, cid: &str) -> bool {
+pub(super) fn visible(state: &State, caller: &Caller, session: &str, cid: &str) -> bool {
+    // The user can manage the session. Provider settings tools cannot turn a
+    // shared peer roster or chat reference into authority over another branch.
+    let Some(chat) = state.chats.get(cid) else {
+        return false;
+    };
     state.session_of(cid) == Some(session)
-        && state
-            .chats
-            .get(cid)
-            .is_some_and(|chat| !chat.agent.target.is_side_chat())
+        && !chat.agent.target.is_side_chat()
+        && caller.requester().is_none_or(|actor| {
+            state.chats.get(actor).is_some_and(|source| {
+                state
+                    .tree
+                    .same_authority(&source.agent.target, &chat.agent.target)
+            })
+        })
 }
 
-fn check_scope(state: &State, session: &str, args: &Values) -> Result<(), String> {
-    let foreign = |cid: &str| !visible(state, session, cid);
+pub(super) fn check_scope(
+    state: &State,
+    caller: &Caller,
+    session: &str,
+    args: &Values,
+) -> Result<(), String> {
+    let foreign = |cid: &str| !visible(state, caller, session, cid);
     let choices = args
         .get("choices")
         .and_then(Value::as_array)
@@ -586,11 +600,12 @@ fn check_scope(state: &State, session: &str, args: &Values) -> Result<(), String
 
 pub(super) fn handoff(
     state: &State,
+    caller: &Caller,
     session: &str,
     name: &str,
     args: &Values,
 ) -> Result<bool, String> {
-    check_scope(state, session, args)?;
+    check_scope(state, caller, session, args)?;
     let op = operation(name)?;
     if !matches!(op.route, Mac) {
         return Ok(false);
@@ -632,17 +647,25 @@ fn check_fields(fields: &str, args: &Values) -> Result<(), String> {
 }
 
 impl Host {
+    #[cfg(test)]
     pub(in crate::host) fn effect(
         &self,
         id: &str,
         name: &str,
         args: &Values,
     ) -> Result<(Request, String, Vec<Value>), String> {
-        self.effect_for(self.store.state().selected_session(), id, name, args)
+        self.effect_for(
+            &Caller::App,
+            self.store.state().selected_session(),
+            id,
+            name,
+            args,
+        )
     }
 
     pub(super) fn effect_for(
         &self,
+        caller: &Caller,
         session: &str,
         id: &str,
         name: &str,
@@ -651,7 +674,7 @@ impl Host {
         let op = operation(name)?;
         check_fields(op.fields, args)?;
         let state = self.store.state();
-        check_scope(state, session, args)?;
+        check_scope(state, caller, session, args)?;
         let target = state
             .chats
             .get(session)
@@ -842,7 +865,7 @@ impl Host {
             command,
         };
         request.validate()?;
-        let review = self.review_tools(&mut request)?;
+        let review = self.review_tools(caller, &mut request)?;
         if !review.is_empty() {
             binding["tools"] = json!(digest(&review));
             binding["projects"] = json!(digest(&state.projects.list()));
@@ -927,7 +950,9 @@ impl Host {
                 "groups":state.projects.groups()}),
             ),
             "agents" => Ok(
-                json!({"agents":self.snapshot_for(session).agents.into_iter().map(|agent|json!({"id":agent.target.conversation_id,
+                json!({"agents":self.snapshot_for(session).agents.into_iter()
+                .filter(|a| visible(state, caller, session, &a.target.conversation_id))
+                .map(|agent|json!({"id":agent.target.conversation_id,
                 "provider":agent.provider,"model":agent.requested_model,"role":agent.role,"state":agent.state,
                 "name":agent.name,"graph_hidden":agent.graph_hidden,"archived":agent.archived,"parent_delivered":agent.parent_delivered,
                 "retirement_blocker":agent.retirement_blocker,"completion_blocker":agent.completion_blocker,"cancellation_blocker":agent.cancellation_blocker,

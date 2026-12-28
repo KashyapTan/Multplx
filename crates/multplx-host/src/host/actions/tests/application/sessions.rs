@@ -335,3 +335,144 @@ fn global_tool_change_cannot_replace_another_sessions_chat_selection() {
     }
     assert_eq!(host.store.state().pending_reviews().count(), 0);
 }
+
+fn start_individual(host: &mut Host, main: &Target, id: &str) -> Target {
+    handle(
+        host,
+        id,
+        Command::CreateWorkerThread {
+            target: main.clone(),
+            expected_workspace_session_id: main.conversation_id.clone(),
+            project_id: None,
+        },
+    );
+    let target = host.store.state().chats[&format!("thread-{id}")]
+        .agent
+        .target
+        .clone();
+    handle(
+        host,
+        &format!("send-{id}"),
+        Command::Send {
+            target: target.clone(),
+            text: "Check this date with a researcher".into(),
+            mode: BusyMode::Queue,
+            attachments: vec![],
+            chat_reference_ids: vec![],
+        },
+    );
+    start(host, target)
+}
+
+#[test]
+fn direct_delegation_reports_only_to_its_thread_and_preserves_the_permission_limit() {
+    let (_tmp, mut host, main) = fixture();
+    let parent = start_individual(&mut host, &main, "owner");
+    let sibling = start_individual(&mut host, &main, "other");
+    let mut state = host.store.state().clone();
+    state.default_permission = Some(FileAccess::FullAccess);
+    state.chat(&parent).unwrap().assigned_permission = Some(FileAccess::ReadOnly);
+    host.store.commit(state).unwrap();
+    let batch =
+        json!({"items":[{"id":"date","name":"Date","role":"researcher","text":"Check Tuesday"}]});
+    replay(&mut host, &parent, "start-date", "mx_delegate", batch);
+    let child = host.store.state().tree.children(&parent).unwrap().remove(0);
+    let mut tree = host.store.state().tree.clone();
+    for foreign in [&main, &sibling] {
+        assert!(tree.replace(&child, foreign, "reparent", true).is_err());
+        assert_eq!(tree.parent(&child).unwrap(), Some(&parent));
+    }
+    assert_eq!(
+        host.store.state().chats[&child.conversation_id].permission(),
+        FileAccess::ReadOnly
+    );
+    let parent = settle(&mut host, &parent);
+    let artifact = reports::complete(&mut host, "date", "Confirmed Tuesday");
+    let state = host.store.state();
+    let ready = &state.chats[&parent.conversation_id];
+    assert_eq!(ready.queue.items().len(), 1);
+    assert!(ready.queue.ready());
+    assert!(state.verified_pending_routes(&parent));
+    assert!(
+        state
+            .tree
+            .brief(&parent)
+            .unwrap()
+            .contains("private status")
+            || ready.queue.items()[0].text.contains("private status")
+    );
+    for other in [&main, &sibling] {
+        assert!(state.tree.children(other).unwrap().is_empty());
+        assert!(state.tree.inbox(other, 0).unwrap().is_empty());
+        assert!(state.chats[&other.conversation_id].queue.items().is_empty());
+    }
+    let parent = start(&mut host, parent);
+    let token = binding(&mut host, &parent, "binding", "date");
+    let evidence = json!({"binding":token,"evidence_id":artifact});
+    let deliver = json!({"binding":token,"text":"Date confirmed"});
+    for other in [&main, &sibling] {
+        let view = call(&mut host, other, "scope", "mx_inspect", json!({}));
+        assert_eq!(view["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(view["recent_evidence"], json!([]));
+        assert!(
+            host.call(other, "result", "mx_read_evidence", evidence.clone())
+                .is_err()
+        );
+        assert!(
+            host.call(other, "finish", "mx_deliver", deliver.clone())
+                .is_err()
+        );
+    }
+    let result = call(&mut host, &parent, "result", "mx_read_evidence", evidence);
+    assert!(result.to_string().contains("Confirmed Tuesday"));
+    call(&mut host, &parent, "finish", "mx_deliver", deliver);
+    let parent = settle(&mut host, &parent);
+    let state = host.store.state();
+    let accepted = state.tree.children(&parent).unwrap().remove(0);
+    assert!(state.tree.delivered(&accepted).unwrap());
+    assert_eq!(state.tree.parent(&accepted).unwrap(), Some(&parent));
+    assert!(state.tree.parent(&parent).unwrap().is_none());
+    assert!(state.tree.inbox(&main, 0).unwrap().is_empty());
+    assert!(state.chats[MAIN].queue.items().is_empty());
+}
+
+#[test]
+fn application_cannot_control_a_peer_branch_even_with_a_known_conversation_id() {
+    let (_tmp, mut host, main) = fixture();
+    let parent = start_individual(&mut host, &main, "owner");
+    call(
+        &mut host,
+        &parent,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[{"id":"check","name":"Check","role":"researcher","text":"Check"}]}),
+    );
+    let child = host.store.state().tree.children(&parent).unwrap().remove(0);
+    let view = json!({"action":"inspect","operation":"agents"});
+    let own = agent(&mut host, &main, "list", view.clone());
+    assert_eq!(own["agents"].as_array().unwrap().len(), 1);
+    let Ok(Reply::Settings { value: visible, .. }) = app(&mut host, "list", view) else {
+        panic!("expected session inventory")
+    };
+    assert_eq!(visible["agents"].as_array().unwrap().len(), 3);
+    for subject in [parent, child] {
+        for op in [
+            "review_session",
+            "hide_from_graph",
+            "cancel",
+            "resume",
+            "complete",
+            "archive",
+        ] {
+            for action in ["preview", "invoke"] {
+                denied(
+                    &mut host,
+                    &main,
+                    op,
+                    json!({"action":action,"operation":op,"arguments":{"conversation_id":subject.conversation_id}}),
+                );
+            }
+        }
+    }
+    assert_eq!(read(&mut host)["pending"], json!([]));
+}
