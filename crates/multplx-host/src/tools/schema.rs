@@ -67,7 +67,7 @@ fn registrations(role: &str) -> Vec<(Capability, Value)> {
     let mut tools = vec![
         tool(
             Operation::Application,
-            r#"Encode request as one JSON object string. All roles can inspect read_chat_reference for a user-shared chat without settings access. For user-requested configuration, start with {"action":"discover"}. Review pending changes in the app. Never include credentials or treat a proposal as approval."#,
+            r#"Encode request as one JSON object string. All roles can inspect list_peers, invoke send_peer to message or reply within this session, inspect peer_status for a sent message or inspect read_chat_reference for user-shared chats. These operations need no settings access. For user-requested configuration, start with {"action":"discover"}. Review pending changes in the app. Never include credentials or treat a proposal as approval."#,
             object(json!({"request":text(32768)}), &["request"]),
         ),
         tool(

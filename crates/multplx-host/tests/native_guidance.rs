@@ -183,14 +183,27 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             .iter()
             .find(|t| t["name"] == "mx_application")
             .unwrap();
-        assert!(
-            application["description"]
-                .as_str()
-                .unwrap()
-                .contains("read_chat_reference")
-        );
-        assert!(startup.contains(r#""operation":"read_chat_reference""#));
+        for (action, op) in [
+            ("inspect", "read_chat_reference"),
+            ("inspect", "list_peers"),
+            ("invoke", "send_peer"),
+            ("inspect", "peer_status"),
+        ] {
+            assert!(application["description"].as_str().unwrap().contains(op));
+            let example = startup
+                .split('`')
+                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                .find(|v| v["operation"] == op)
+                .unwrap_or_else(|| panic!("{role}: missing {op} example"));
+            assert_eq!(example["action"], action);
+            assert!(example["arguments"].is_object());
+        }
         assert!(startup.contains("`next_before`"));
+        assert!(startup.contains("`reply_to`"));
+        assert_eq!(
+            startup.contains("When assignments overlap, you can"),
+            matches!(role, "orchestrator" | "coordinator" | "sub-orchestrator")
+        );
         let names = inventory
             .iter()
             .map(|v| v["name"].as_str().unwrap())
