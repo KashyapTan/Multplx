@@ -16,8 +16,8 @@ let package = Package(
         .executableTarget(name: "MultplxService", dependencies: ["HostBridge"]),
         .testTarget(name: "HostBridgeTests", dependencies: ["HostBridge"]),
         .executableTarget(name: "Multplx", dependencies: ["HostBridge", "PowerLease", "ScrollChrome"], resources: [
-            .copy("Resources/multplx-orbit.svg"),
-            .copy("Resources/multplx-orbit-white.svg"),
+            .copy("Resources/Multplx-Horizontal-White.svg"),
+            .copy("Resources/Multplx-White.svg"),
             .copy("Resources/Fonts"),
             .copy("Resources/NativeKit"),
             .copy("Resources/Reservoir")

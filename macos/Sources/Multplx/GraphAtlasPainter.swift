@@ -134,11 +134,8 @@ final class GraphAtlasPainter {
             )
             return min(180, x + dim.width + 2)
         }
-        if card.root {
-            glyph(AppBrand.workspaceMark, CGRect(x: 185, y: 13, width: 50, height: 34))
-        } else {
-            glyph(AstraResources.image("Icons/\(card.icon).svg"), CGRect(x: 186, y: 6, width: 48, height: 48))
-        }
+        let icon = card.root ? AppBrand.workspaceMark : AstraResources.image("Icons/\(card.icon).svg")
+        glyph(icon, CGRect(x: 186, y: 6, width: 48, height: 48))
         glyph(
             AstraResources.image("Icons/\(card.statusIcon).svg"), CGRect(x: 2, y: 57, width: 13, height: 13),
             ink: card.attention ? 1 : 0.76)

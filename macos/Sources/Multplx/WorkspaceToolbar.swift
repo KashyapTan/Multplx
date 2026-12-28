@@ -91,13 +91,30 @@ struct SidebarToggle: View {
     }
 }
 
+struct WorkspaceBrand: View {
+    let scope: String
+
+    var body: some View {
+        // At 28 pt the SVG's 224-unit canvas has a 21 pt mark and 12.5 pt capitals.
+        Image(nsImage: AppBrand.horizontal)
+            .renderingMode(.template)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(height: 28)
+            .fixedSize()
+            .accessibilityLabel("Multplx")
+            .accessibilityIdentifier("\(scope)-brand-title")
+    }
+}
+
 struct SidebarHeading: View {
     let scope: String
     @Binding var visible: Bool
 
     var body: some View {
         HStack {
-            SidebarBrand(scope: scope)
+            WorkspaceBrand(scope: scope)
             Spacer()
             SidebarToggle(scope: scope, visible: $visible)
                 .foregroundStyle(AstraStyle.muted)

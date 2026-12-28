@@ -3,8 +3,8 @@ import AppKit
 let source = URL(fileURLWithPath: CommandLine.arguments[1])
 let directory = URL(fileURLWithPath: CommandLine.arguments[2])
 let statusLogo = URL(fileURLWithPath: CommandLine.arguments[3])
-guard let mark = NSImage(contentsOf: source), mark.isValid else {
-    fatalError("Cannot render the Multplx Orbit logo at \(source.path)")
+guard let mark = NSImage(contentsOf: source), mark.isValid, mark.size.width == mark.size.height else {
+    fatalError("Cannot render the Multplx logo at \(source.path)")
 }
 
 func png(width: Int, height: Int, render: (CGContext) -> Void) -> Data {
@@ -18,9 +18,10 @@ func png(width: Int, height: Int, render: (CGContext) -> Void) -> Data {
     return bitmap.representation(using: .png, properties: [:])!
 }
 
-// Use a transparent PNG for status template support on every supported macOS version.
-try png(width: Int(mark.size.width), height: Int(mark.size.height)) { _ in
-    mark.draw(in: NSRect(origin: .zero, size: mark.size))
+// The status template is a 20 pt canvas. Rasterize the vector at 2x
+// here for macOS versions that require a transparent PNG.
+try png(width: 40, height: 40) { _ in
+    mark.draw(in: NSRect(x: 0, y: 0, width: 40, height: 40))
 }.write(to: statusLogo)
 
 for size in [16, 32, 128, 256, 512] {
@@ -33,9 +34,9 @@ for size in [16, 32, 128, 256, 512] {
             let tile = NSBezierPath(roundedRect: NSRect(x: 9, y: 9, width: 82, height: 82), xRadius: 19, yRadius: 19)
             NSGradient(starting: NSColor(white: 0.20, alpha: 1), ending: NSColor(white: 0.06, alpha: 1))!
                 .draw(in: tile, angle: -90)
-            let width: CGFloat = 64
-            let height = width * mark.size.height / mark.size.width
-            mark.draw(in: NSRect(x: (100 - width) / 2, y: (100 - height) / 2, width: width, height: height))
+            // The 200-unit circle in the 240-unit SVG spans 62.5% of
+            // the icon, leaving an even inset inside the existing tile.
+            mark.draw(in: NSRect(x: 12.5, y: 12.5, width: 75, height: 75))
         }.write(to: file)
     }
 }

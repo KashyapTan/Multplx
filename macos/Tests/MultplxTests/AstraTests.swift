@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -8,7 +9,8 @@ import Testing
         let image = try #require(AstraResources.image("Icons/\(name).svg"))
         #expect(image.size == NSSize(width: 24, height: 24))
     }
-    #expect(AppBrand.workspaceMark.size == NSSize(width: 579, height: 400))
+    #expect(AppBrand.workspaceMark.size == NSSize(width: 768, height: 768))
+    #expect(AppBrand.horizontal.size == NSSize(width: 3009, height: 672))
     let root = AstraAvatar(role: "Orchestrator", id: GraphModel.rootID)
     #expect(root.asset == "orchestrator")
     let siblings = PortfolioSnapshot.preview.tasks.filter { $0.ownerHome == "/sample/Commerce" }
@@ -22,6 +24,45 @@ import Testing
     for avatar in [root, coordinator, worker] {
         let image = try #require(AstraResources.image("Agents/\(avatar.asset).svg"))
         #expect(image.size.width == image.size.height)
+    }
+}
+
+@Test @MainActor func workspaceBrandKeepsTheMarkAndLetteringVisibleAtDisplayScale() throws {
+    for scheme in [ColorScheme.light, .dark] {
+        for display: CGFloat in [1, 2] {
+            for zoom: CGFloat in [0.8, 1, 1.3] {
+                let scale = display * zoom
+                let view = WorkspaceBrand(scope: "workspace")
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.displayScale, scale)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = scale
+                let image = try #require(renderer.cgImage)
+                let width = AppBrand.horizontal.size.width * 28 / AppBrand.horizontal.size.height
+                #expect(abs(CGFloat(image.width) - width * scale) <= 1)
+                #expect(abs(CGFloat(image.height) - 28 * scale) <= 1)
+
+                // Sample both parts of the SVG independently so a missing
+                // icon, a lost wordmark or a blank template fails at any scale.
+                let pixels = NSBitmapImageRep(cgImage: image)
+                func ink(_ xs: Range<Int>) -> Int {
+                    var count = 0
+                    for x in xs {
+                        for y in 0..<image.height {
+                            guard let color = pixels.colorAt(x: x, y: y)?.usingColorSpace(.genericGray),
+                                  color.alphaComponent > 0.5 else { continue }
+                            if scheme == .dark ? color.whiteComponent > 0.8 : color.whiteComponent < 0.2 {
+                                count += 1
+                            }
+                        }
+                    }
+                    return count
+                }
+                let split = image.width / 4
+                #expect(ink(0..<split) > image.height)
+                #expect(ink(split..<image.width) > image.width)
+            }
+        }
     }
 }
 

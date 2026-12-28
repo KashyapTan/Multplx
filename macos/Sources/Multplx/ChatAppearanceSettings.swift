@@ -15,7 +15,7 @@ struct ChatAppearanceSettings: View {
     var body: some View {
         let palette = ChatPalette(text: text, background: background, scheme: scheme)
         SettingsPage(.appearance) {
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                     SettingsGroup("Text & colors") {
                         row("Text size") { sizeControl }.settingsTarget("appearance.size")
@@ -83,7 +83,7 @@ struct ChatAppearanceSettings: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 HStack(alignment: .top, spacing: 12) {
                     Image(nsImage: AppBrand.workspaceMark).renderingMode(.template)
-                        .resizable().scaledToFit().frame(width: 18, height: 18).accessibilityHidden(true)
+                        .resizable().scaledToFit().frame(width: 20, height: 20).accessibilityHidden(true)
                     Text("Type a name or keyword in Search settings.")
                 }
             }

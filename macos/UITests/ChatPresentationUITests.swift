@@ -496,7 +496,7 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let windowedSize = window.frame.size
         let appearance = dark ? "dark system" : "light system"
-        let titles = window.staticTexts.matching(identifier: "Multplx")
+        let titles = window.images.matching(identifier: "workspace-brand-title")
         let title = titles.firstMatch
         let newSession = window.buttons["workspace-new-session"]
         let finder = window.buttons["workspace-find-agent"]
@@ -512,7 +512,7 @@ final class ChatUITests: WorkspaceUITestCase {
             XCTAssertFalse(window.buttons["workspace-terminal"].exists)
             XCTAssertFalse(window.buttons["workspace-browser"].exists)
             XCTAssertEqual(titles.count, 1)
-            XCTAssertEqual(title.value as? String ?? title.label, "Multplx")
+            XCTAssertEqual(title.label, "Multplx")
             XCTAssertLessThan(title.frame.maxX, inbox.frame.minX)
             XCTAssertLessThan(inbox.frame.maxX, newSession.frame.minX)
             XCTAssertEqual(newSession.frame.maxX, finder.frame.minX, accuracy: 2)

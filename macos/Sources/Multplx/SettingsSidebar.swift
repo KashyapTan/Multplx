@@ -45,7 +45,7 @@ struct SettingsSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
-                    .scaledToFit().frame(width: 31, height: 22).accessibilityHidden(true)
+                    .scaledToFit().frame(width: 28, height: 28).accessibilityHidden(true)
                 Text("Settings").font(.astra(size: 19, weight: .semibold)).accessibilityAddTraits(.isHeader)
             }
             .padding(.leading, insets.leading + rowInset).frame(height: compact ? 62 : 73)

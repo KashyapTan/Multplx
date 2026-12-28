@@ -112,13 +112,13 @@ fi
 bin=$(swift build "${swift_args[@]}" --show-bin-path)
 cp "$bin/Multplx" "$bin/MultplxService" "$contents/MacOS/"
 cp Info.plist "$contents/"
-cp Sources/Multplx/Resources/multplx-orbit{,-white}.svg "$resources/"
+cp Sources/Multplx/Resources/Multplx{,-Horizontal}-White.svg "$resources/"
 cp -R Sources/Multplx/Resources/{Fonts,NativeKit,Reservoir} "$resources/"
 (cd "$resources/Fonts" && shasum -a 256 -c "$root/macos/Packaging/Montserrat.sha256")
 (cd "$resources/NativeKit/Providers" && shasum -a 256 -c "$root/macos/Packaging/Providers.sha256")
 cp -R Runtime "$resources/"
 cp ../LICENSE "$resources/Multplx-LICENSE"
-swift Icon.swift "$resources/multplx-orbit-white.svg" "$stage/Multplx.iconset" "$resources/StatusLogo.png"
+swift Icon.swift "$resources/Multplx-White.svg" "$stage/Multplx.iconset" "$resources/StatusLogo.png"
 iconutil -c icns "$stage/Multplx.iconset" -o "$resources/Multplx.icns"
 if [[ $channel == homebrew ]]; then
   # Existing formula only. Public wrapper assets are never in standalone builds.

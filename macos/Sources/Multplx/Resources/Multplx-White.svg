@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="768" viewBox="-120 -120 240 240" role="img" aria-labelledby="title">
+  <title id="title">Multplx</title>
+  <g fill="none" stroke="#fff" stroke-width="12" stroke-linecap="butt">
+    <circle id="orbit" r="94"/>
+    <path id="line-1" d="M-56 -75.4983V75.4983 M56 -75.4983V75.4983"/>
+    <path id="line-2" d="M-56 -50L0 -8L56 -50"/>
+    <path id="line-3" d="M-56 -9Q0 27 0 61 M56 -9Q0 27 0 61 M0 61V94"/>
+  </g>
+</svg>

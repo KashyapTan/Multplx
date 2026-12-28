@@ -99,7 +99,7 @@ struct StatusPanel: View {
     private var panel: some View {
         VStack(alignment: .leading, spacing: size.height < 320 ? 5 : 9) {
             HStack {
-                SidebarBrand(scope: "status")
+                WorkspaceBrand(scope: "status")
                 Spacer()
                 Group {
                     if workspace.demo { Text("Sample workspace") }

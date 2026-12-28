@@ -891,11 +891,7 @@ struct OrbitHeader: View {
 
     var body: some View {
         OrbitHeaderLayout {
-            HStack(spacing: 8) {
-                Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
-                    .scaledToFit().frame(width: 31, height: 23).accessibilityHidden(true)
-                Text("Multplx").font(.astra(size: 16, weight: .medium)).tracking(-0.25)
-            }
+            WorkspaceBrand(scope: "workspace")
             OrbitInboxButton(workspace: workspace)
             actions
         }

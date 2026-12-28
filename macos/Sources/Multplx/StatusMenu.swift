@@ -3,13 +3,16 @@ import SwiftUI
 import OSLog
 
 enum AppBrand {
-    static let workspaceMark: NSImage = {
-        let url = Bundle.main.url(forResource: "multplx-orbit-white", withExtension: "svg")
-            ?? Bundle.module.url(forResource: "multplx-orbit-white", withExtension: "svg")
-        return url.flatMap(NSImage.init(contentsOf:))
-            ?? NSImage(systemSymbolName: "arrow.up.right.circle", accessibilityDescription: nil)
-            ?? NSImage(size: NSSize(width: 17, height: 17))
-    }()
+    static let workspaceMark = artwork("Multplx-White")
+    static let horizontal = artwork("Multplx-Horizontal-White")
+
+    private static func artwork(_ name: String) -> NSImage {
+        // Signed apps copy the SVGs directly. Only SwiftPM has a module bundle.
+        let url = Bundle.main.url(forResource: name, withExtension: "svg")
+            ?? (Bundle.main.bundleURL.pathExtension == "app" ? nil
+                : Bundle.module.url(forResource: name, withExtension: "svg"))
+        return url.flatMap(NSImage.init(contentsOf:)) ?? NSImage(size: NSSize(width: 1, height: 1))
+    }
 
     static let statusMark = makeStatusMark(attention: false)
     static let attentionMark = makeStatusMark(attention: true)
@@ -17,10 +20,11 @@ enum AppBrand {
     private static func makeStatusMark(attention: Bool) -> NSImage {
         let source = Bundle.main.url(forResource: "StatusLogo", withExtension: "png")
             .flatMap(NSImage.init(contentsOf:)) ?? workspaceMark
-        let width: CGFloat = 17
-        let height = width * source.size.height / source.size.width
+        // The SVG's outer circle spans 200 of 240 units. Keep its full
+        // canvas centered, leaving the corner free for the attention dot.
+        let side: CGFloat = 20
         let image = NSImage(size: NSSize(width: 21, height: 17), flipped: false) { rect in
-            source.draw(in: NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height))
+            source.draw(in: NSRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
             if attention {
                 NSColor.white.setFill()
                 NSBezierPath(ovalIn: NSRect(x: rect.maxX - 3, y: rect.maxY - 3, width: 3, height: 3)).fill()
