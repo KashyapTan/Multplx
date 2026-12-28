@@ -162,7 +162,7 @@ impl Tree {
         if !node
             .dependencies
             .iter()
-            .all(|d| self.same_session(&node.target, d) && self.current_completion(d))
+            .all(|d| self.same_authority(&node.target, d) && self.current_completion(d))
         {
             return AdmissionGate::Dependencies;
         }
@@ -270,7 +270,7 @@ impl Tree {
         for dep in dependencies {
             let prerequisite = self.node(dep)?;
             if prerequisite.assignment.is_none()
-                || !self.same_session(target, dep)
+                || !self.same_authority(target, dep)
                 || !edges.insert(dep.conversation_id.clone())
             {
                 return Err("invalid or repeated dependency".into());
@@ -355,7 +355,7 @@ impl Tree {
             .iter()
             .map(|dep| {
                 let current = &self.nodes[&dep.conversation_id].target;
-                if !self.same_session(target, current) || !same_assignment(dep, current) {
+                if !self.same_authority(target, current) || !same_assignment(dep, current) {
                     return Err("superseded dependency".into());
                 }
                 Ok(current.clone())

@@ -591,7 +591,7 @@ impl Tree {
         isolated: bool,
     ) -> Result<Target> {
         check_id(id)?;
-        if !self.same_session(target, new_parent) {
+        if !self.same_authority(target, new_parent) {
             return Err("The new parent belongs to another session.".into());
         }
         let old_parent = self.parent(target)?.ok_or("cannot replace main")?.clone();

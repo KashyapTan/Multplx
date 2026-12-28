@@ -144,9 +144,6 @@ impl Node {
     }
 
     fn accepts(&self, item: &BatchItem) -> Result<()> {
-        if self.target.is_worker_thread() {
-            return Err("Individual threads cannot delegate or receive assignments.".into());
-        }
         if self.phase != Phase::Open {
             return Err("assignment closed".into());
         }
@@ -242,29 +239,50 @@ impl Tree {
             .chain(std::iter::once(self.root.as_str()))
     }
 
-    pub(crate) fn session_of(&self, cid: &str) -> Option<&str> {
+    /// The assignment chain ends at the chat that initiated this work.
+    /// An individual worker's session membership is never a reporting edge.
+    pub(crate) fn authority_root(&self, cid: &str) -> Option<&str> {
         let mut node = self.nodes.get(cid)?;
-        if node.target.is_worker_thread() {
-            let root = self.nodes.get(node.worker_session.as_ref()?)?;
-            return (node.assignment.is_none() && node.parent.is_none() && root.target.is_main())
-                .then_some(&root.target.conversation_id);
-        }
-        // Bound even a damaged cycle. A missing parent cannot grant access.
+        // Bound even a damaged cycle. Missing parents and mismatched root
+        // identities must never grant control over a different branch.
+        let root_lease = node
+            .assignment
+            .as_ref()
+            .and_then(|a| a.task.root_id.as_deref());
         for _ in 0..self.nodes.len() {
-            if node.worker_session.is_some() {
-                return None;
-            }
-            match node.parent.as_deref() {
-                Some(parent) => node = self.nodes.get(parent)?,
-                None => {
-                    return node
-                        .assignment
-                        .is_none()
-                        .then_some(&node.target.conversation_id);
+            if let Some(parent) = &node.parent {
+                let assignment = node.assignment.as_ref()?;
+                if node.worker_session.is_some()
+                    || node.target.is_worker_thread()
+                    || assignment.task.parent_id.as_ref() != Some(parent)
+                    || root_lease.is_none()
+                    || assignment.task.root_id.as_deref() != root_lease
+                {
+                    return None;
                 }
+                node = self.nodes.get(parent)?;
+            } else {
+                return (node.assignment.is_none()
+                    && node.worker_session.is_some() == node.target.is_worker_thread()
+                    && root_lease.is_none_or(|lease| lease == node.target.lease_id()))
+                .then_some(&node.target.conversation_id);
             }
         }
         None
+    }
+
+    pub(crate) fn same_authority(&self, a: &Target, b: &Target) -> bool {
+        self.authority_root(&a.conversation_id)
+            .is_some_and(|id| self.authority_root(&b.conversation_id) == Some(id))
+    }
+
+    /// App projections and peer communication share the containing session.
+    pub(crate) fn session_of(&self, cid: &str) -> Option<&str> {
+        let root = self.authority_root(cid)?;
+        let Some(session) = &self.nodes.get(root)?.worker_session else {
+            return Some(root);
+        };
+        self.nodes.get(session)?.target.is_main().then_some(session)
     }
 
     pub(crate) fn same_session(&self, a: &Target, b: &Target) -> bool {
@@ -347,11 +365,16 @@ impl Tree {
     }
 
     pub fn parent(&self, target: &Target) -> Result<Option<&Target>> {
-        Ok(self
-            .node(target)?
+        self.node(target)?
             .parent
             .as_ref()
-            .map(|p| &self.nodes[p].target))
+            .map(|p| {
+                self.nodes
+                    .get(p)
+                    .map(|node| &node.target)
+                    .ok_or_else(|| "Missing assignment parent.".into())
+            })
+            .transpose()
     }
 
     /// Trusted host-only synchronization after verifying provider custody or
@@ -528,10 +551,10 @@ impl Tree {
         {
             return Err("empty batch or admission backlog full".into());
         }
-        let session = self
-            .session_of(&parent.conversation_id)
-            .ok_or("Missing session root")?;
-        let root_lease = self.nodes[session].target.lease_id();
+        let root = self
+            .authority_root(&parent.conversation_id)
+            .ok_or("Missing delegation root")?;
+        let root_lease = self.nodes[root].target.lease_id();
         let mut names = BTreeSet::new();
         let mut pending = Vec::with_capacity(items.len());
         for (slot, item) in items.iter().enumerate() {

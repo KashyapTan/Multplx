@@ -98,7 +98,8 @@ impl State {
         // cannot give or take a session ID, even after a reset.
         let foreign = |cid: &str| {
             fresh_handoff
-                || self.tree.session_of(cid) != self.tree.session_of(&target.conversation_id)
+                || self.tree.authority_root(cid)
+                    != self.tree.authority_root(&target.conversation_id)
                 || (cid != target.conversation_id
                     && (target.is_worker_thread()
                         || self
@@ -173,7 +174,7 @@ impl State {
                 .is_some_and(|cid| !self.in_selected_session(cid))
         };
         let mismatch = match command {
-            Command::Transfer { target, parent } => !self.same_session(target, parent),
+            Command::Transfer { target, parent } => !self.tree.same_authority(target, parent),
             Command::Settings { action, .. } => match action {
                 SettingsAction::LibraryApply { choices, .. } => choices.iter().any(foreign),
                 SettingsAction::LibraryEditLocal { choice, .. }
