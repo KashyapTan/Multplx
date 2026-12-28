@@ -5,7 +5,7 @@ import Testing
 struct IndividualThreadGraphTests {
     static func thread(_ number: Int, busy: Bool = false) -> NativeAgent {
         let id = "thread-\(number)"
-        let target = NativeTarget(homeID: "home-\(id)", ownerID: "owner", epoch: 1,
+        let target = NativeTarget(homeID: "home-main", ownerID: "owner", epoch: 1,
                                   conversationID: id, taskID: id, attemptID: "attempt-\(id)",
                                   generation: 1, revision: 1, executionID: busy ? "execution" : "",
                                   sessionID: nil, turnID: busy ? "turn" : nil)

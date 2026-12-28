@@ -142,9 +142,11 @@ extension PortfolioSnapshot {
     /// graph root. Archived rows keep their original target for inspection.
     init(native: NativeHostSnapshot, home: URL) throws {
         try native.validate()
+        // Individual threads share the workspace home. The host reserves
+        // each thread under its conversation ID, separately from delegation.
         let liveHomes = native.agents.filter {
             !$0.archived && $0.target.ownerID == native.ownerID
-        }.map(\.target.homeID)
+        }.map { $0.isIndividual ? $0.id : $0.target.homeID }
         guard Set(native.projects.map(\.id)).count == native.projects.count,
               native.projects.allSatisfy({ !$0.id.isEmpty }),
               Set(liveHomes).count == liveHomes.count else { throw PortfolioError.invalidSnapshot }

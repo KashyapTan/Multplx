@@ -5,7 +5,7 @@ import Testing
 extension AgentFixture {
     static func sidebarThread(_ number: Int, state: String = "idle", turn: String? = nil) -> NativeAgent {
         let id = "thread-\(number)"
-        let target = NativeTarget(homeID: "home-\(id)", ownerID: "owner", epoch: 1, conversationID: id,
+        let target = NativeTarget(homeID: "home-main", ownerID: "owner", epoch: 1, conversationID: id,
                                   taskID: id, attemptID: "attempt-\(id)", generation: 1, revision: 1,
                                   executionID: "execution-\(id)", sessionID: nil, turnID: turn)
         return NativeAgent(target: target, name: "Thread \(number)", role: "worker", provider: "claude",
