@@ -1090,6 +1090,7 @@ extension ChatUITests {
             target.click()
             transcript(app, recipient: name)
             XCTAssertTrue(target.isSelected)
+            XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
             let editor = element(name == "Orchestrator" ? "chat-composer" : "worker-composer", app)
             expect(editor, NSPredicate(format: "value == %@", text))
         }
@@ -1122,5 +1123,122 @@ extension ChatUITests {
             closeSheet(app, "Done")
             XCTAssertEqual(editor.value as? String, "Keep\nthis draft")
         }
+    }
+}
+
+extension ChatUITests {
+    @MainActor @objc
+    func testSideChatLeavesTheFirstTurnRunningAndOnlyAddsAnAnswerToTheDraft() async throws {
+        let app = try await launch(connectedChat: true)
+        let open = app.buttons["agent-side-chat-open"]
+        let panel = element("side-chat-pane", app)
+        let side = element("side-chat-composer", app)
+        let editor = element("chat-composer", app)
+        let note = "Keep this private note"
+        let question = "Why now?"
+        XCTAssertFalse(open.exists || panel.exists)
+        send("wait", in: app)
+        primary(app)
+        try requireSetup(button("chat-stop", app).isEnabled, "Missing busy source")
+        draft(note, in: app)
+        let rail = element("agent-thread-rail", app)
+        let wasVisible = rail.exists
+        let originalWidth = rail.exists ? rail.frame.width : 0
+        button("agent-side-chat-open", app).click()
+        try requireSetup(side.existsOrWait(timeout: 5) && side.isHittable, "Missing side composer")
+        XCTAssertFalse(rail.exists)
+        try await observed(["wait"])
+
+        let divider = element("agent-rail-divider", app)
+        try requireSetup(divider.existsOrWait(timeout: 5), "Missing right panel divider")
+        func drag(_ points: CGFloat) {
+            let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            handle.click(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: points, dy: 0)))
+        }
+        drag(-60)
+        let wide = panel.frame
+        drag(60)
+        XCTAssertLessThan(panel.frame.width, wide.width - 15)
+        XCTAssertEqual(panel.frame.maxX, wide.maxX, accuracy: 2)
+        XCTAssertTrue(side.isHittable && panel.frame.contains(side.frame))
+        reviewWindow(app, named: "Side Chat during the first turn")
+
+        side.click()
+        side.typeText(question)
+        button("side-chat-send", app).click()
+        let add = app.buttons["side-chat-add"]
+        try requireSetup(add.existsOrWait(timeout: 20) && add.isEnabled, "Missing side answer")
+        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        XCTAssertEqual(editor.value as? String, note)
+        button("side-chat-close", app).click()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(rail.exists, wasVisible)
+        if wasVisible { XCTAssertEqual(rail.frame.width, originalWidth, accuracy: 2) }
+        XCTAssertFalse(message(question, in: app).exists)
+        XCTAssertFalse(message("Received: " + question, in: app).exists)
+        XCTAssertEqual(editor.value as? String, note)
+        open.click()
+        try requireSetup(add.existsOrWait(timeout: 5), "Used side conversation did not reopen")
+        button("side-chat-new", app).click()
+        XCTAssertTrue(add.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element("side-chat-history", app).exists)
+        XCTAssertEqual(side.value as? String, "")
+        button("side-chat-close", app).click()
+        open.click()
+        try requireSetup(add.existsOrWait(timeout: 5), "Unused side conversation replaced the saved conversation")
+        add.click()
+        expect(editor, NSPredicate(format: "value BEGINSWITH %@ AND value CONTAINS %@", note, "Received: " + question))
+        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        if panel.exists { button("side-chat-close", app).click() }
+        closeSheet(app)
+        XCTAssertFalse(open.exists || panel.exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "orbit-node-")).count, 1)
+        tasks(app)
+        XCTAssertTrue(app.staticTexts["No active tasks"].existsOrWait(timeout: 5))
+        closeSheet(app, "Close tasks")
+        try await peer("finish-wait")
+        try received("wait", in: app)
+        XCTAssertTrue((editor.value as? String)?.contains("Received: " + question) == true)
+        let events = try await peer()
+        XCTAssertFalse(events.contains { ["turn/steer", "turn/interrupt"].contains($0.name) })
+        let inputs = events.filter { $0.name == "input" }
+        XCTAssertEqual(inputs.count, 2)
+        XCTAssertEqual(inputs.first?.text, "wait")
+        XCTAssertNotEqual(inputs.first?.session, inputs.last?.session)
+        let envelope = try XCTUnwrap(inputs.last?.text)
+        XCTAssertFalse(envelope.contains(note))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(envelope.utf8)) as? [String: Any])
+        XCTAssertEqual(body["question"] as? String, question)
+    }
+
+    @MainActor @objc
+    func testAskInSideChatQuotesOnlyTheSelectionInNarrowZoomedChat() async throws {
+        let app = try await launch(connectedChat: true)
+        let prompt = "Explain orchard timing"
+        send(prompt, in: app)
+        try received(prompt, in: app)
+        XCTAssertFalse(element("chat-answer-text", app).exists)
+        resizeWorkspace(window: app.windows["Multplx"], toWidth: 850)
+        app.typeKey("=", modifierFlags: .command)
+        primary(app)
+        draft("Leave this draft alone", in: app)
+        let answer = element("chat-answer-text", app)
+        try requireSetup(answer.existsOrWait(timeout: 5), "No selectable response")
+        // Double-click the first word of the synthetic reply, “Received”.
+        answer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 10)).doubleClick()
+        let ask = try requireMessageAction("chat-selection-ask", in: app)
+        XCTAssertEqual(ask.label, "Ask in Side Chat")
+        ask.click()
+        let side = element("side-chat-composer", app)
+        expect(side, NSPredicate(format: "value CONTAINS %@ AND NOT (value CONTAINS %@)", "Received", "orchard"))
+        XCTAssertTrue(side.isHittable)
+        XCTAssertTrue(agentWindow(app).frame.contains(side.frame))
+        XCTAssertFalse(element("chat-message-tray", app).exists)
+        reviewWindow(app, named: "Unsent selection in narrow Side Chat")
+        button("side-chat-close", app).click()
+        XCTAssertTrue(side.waitForNonExistence(timeout: 5))
+        transcript(app, recipient: "Orchestrator")
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Leave this draft alone"))
+        try await observed([prompt])
     }
 }

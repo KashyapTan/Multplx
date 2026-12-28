@@ -247,6 +247,7 @@ Hover over a thread’s provider icon to see the reported model.
 Switch between **Chat** for messages and **Timeline** for events.
 Timeline shows the newest events first.
 Check **Tasks** and **Git** on the right for the session’s work and pull requests.
+Drag the divider beside the right panel to change its width.
 If a panel is hidden, choose **Show threads** or **Show Tasks and Git** in the header.
 Choose **Close conversation** (×) or press Escape to return to Home while work continues.
 
@@ -287,6 +288,29 @@ Drafts stay with their original conversations and hidden agents stay hidden on t
 A message you’ve sent stays searchable while it’s queued or on hold.
 If you’re editing that message, search shows the saved text until you save the edit.
 Search runs locally and skips drafts, unsaved edits, attachment contents and private provider records.
+
+### Ask a question in Side Chat
+
+Open the full **Chat** window for the orchestrator, a sub-orchestrator or a worker.
+Choose **Open Side Chat** in the header to replace **Tasks** and **Git** on the right.
+To ask about a passage, select text in a reply and choose **Ask in Side Chat** or press **⇧⌘S**.
+Review the quote, type your question and send it when ready.
+Your original draft stays in place and the agent can keep working.
+
+The first question starts a separate conversation with the same provider, account, model and assigned folder.
+It includes a limited excerpt from the original conversation and available progress, even during the first turn.
+Side Chat can read newer messages from that conversation on demand.
+Drafts, queued messages, private provider history and other conversations stay out of the excerpt.
+Each turn uses the account’s [provider allowance](#costs-and-limits).
+Check [session permissions](#session-permissions) before asking for changes.
+With **Full access**, Side Chat can edit the same files the agent is working on.
+
+Ask follow-up questions in the panel or choose **New Side Chat** for a different topic.
+Closing the panel leaves the original turn running.
+Reopen Side Chat in the same conversation to find earlier exchanges.
+Closing an empty side chat discards it.
+To share an answer, choose **Add to chat** on that reply.
+Review the quoted answer in the original draft before sending it.
 
 ### Reference another chat
 
