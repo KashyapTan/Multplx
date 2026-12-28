@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor struct GitPullRequestsWidget: View {
     let context: WidgetContext
+    var surface: GitWidgetSurface = .home
     @State private var choice: NativeTarget?
     @State private var pulls = true
     @State private var observation: GitObservation?
@@ -37,7 +38,7 @@ import SwiftUI
 
     var body: some View {
         if pulls {
-            GitWidgetPulls(context: context) { pulls = false }
+            GitWidgetPulls(context: context, surface: surface) { pulls = false }
         } else if context.collapsed {
             ViewThatFits(in: .horizontal) {
                 Text(summary).fixedSize()
@@ -46,6 +47,7 @@ import SwiftUI
         } else {
             AstraScrollView {
                 VStack(alignment: .leading, spacing: context.compact ? 6 : 10) {
+                    if surface == .thread { AgentRailHeading(title: "Git", icon: "git-branch") }
                     header
                     if context.stale || !host.hasLiveSnapshot {
                         Text("Reconnect the workspace to inspect Git.").foregroundStyle(.secondary)
