@@ -255,3 +255,147 @@ fn paused_waiting_and_closed_agents_cannot_be_woken_or_answered() {
         assert!(host.store.state().peers.is_empty());
     }
 }
+
+#[test]
+fn confirmed_rejection_falls_back_once_but_uncertainty_never_replays() {
+    use crate::providers::SteerStatus::*;
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    let original = host.store.state().clone();
+    let receipt = tool(&mut host, &main, "send", "send_peer", send(&id, "first")).unwrap();
+    let queued = host.store.state();
+    let input = queued.chats[&child.conversation_id]
+        .queue
+        .pending_messages()
+        .next()
+        .unwrap()
+        .clone();
+    // Replace the fake provider's queued transport with the exact saved
+    // pre-I/O steer state. Keep the real owner request and message ID.
+    let mut staged = queued.clone();
+    let mut notes = serde_json::to_value(&staged.peers).unwrap();
+    notes.as_object_mut().unwrap().values_mut().next().unwrap()["steer"] = json!(true);
+    staged.peers = serde_json::from_value(notes).unwrap();
+    let chat = staged.chat(&child).unwrap();
+    chat.queue = original.chats[&child.conversation_id].queue.clone();
+    chat.agent
+        .messages
+        .push(chat.submission_row(&input, "steer_pending", Some(now())));
+    for (outcome, expected) in [
+        (Rejected, "queued"),
+        (Unconfirmed, "steer_unconfirmed"),
+        (Accepted, "steer_accepted"),
+    ] {
+        let mut state = staged.clone();
+        assert!(state.observe_steer(&child, &input.id, Submitted).unwrap());
+        assert!(state.observe_steer(&child, &input.id, outcome).unwrap());
+        assert!(!state.observe_steer(&child, &input.id, Rejected).unwrap());
+        let chat = state.chat(&child).unwrap();
+        assert!(chat.references.is_empty());
+        assert_eq!(chat.queue.pending_count(), usize::from(outcome == Rejected));
+        host.store.commit(state).unwrap();
+        assert_eq!(status(&mut host, &main, &receipt), expected);
+        let view = host.snapshot();
+        assert_eq!(view.agents[0].messages.last().unwrap().status, expected);
+        assert_eq!(
+            view.agents[1]
+                .messages
+                .iter()
+                .filter(|m| m.id == input.id)
+                .count(),
+            usize::from(outcome != Rejected)
+        );
+    }
+    host.store.commit(staged).unwrap();
+    let home = host.home.clone();
+    drop(host);
+    let host = Host::open(&home).unwrap();
+    let agent = &host.snapshot().agents[1];
+    assert_eq!(agent.messages.last().unwrap().status, "steer_unconfirmed");
+    assert!(agent.queue.is_empty());
+}
+
+#[test]
+fn burst_limits_leave_human_input_and_retries_available() {
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    for i in 0..8 {
+        let name = format!("note{i}");
+        tool(&mut host, &main, &name, "send_peer", send(&id, &name)).unwrap();
+    }
+    assert!(tool(&mut host, &main, "extra", "send_peer", send(&id, "extra")).is_err());
+    tool(&mut host, &main, "retry", "send_peer", send(&id, "note0")).unwrap();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&child).unwrap();
+    chat.apply(
+        "human",
+        &Command::Send {
+            target: child.clone(),
+            text: "Continue".into(),
+            mode: BusyMode::Queue,
+            attachments: vec![],
+            chat_reference_ids: vec![],
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!(chat.queue.pending_count(), 9);
+    assert_eq!(chat.queue.items()[8].text, "Continue");
+}
+
+#[test]
+fn clean_terminal_can_queue_but_stale_route_expires_before_release() {
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&child).unwrap();
+    let turn = chat.queue.active().unwrap().turn_id.clone();
+    chat.queue
+        .observe(
+            &turn,
+            TurnEvent::Terminal {
+                outcome: Outcome::Completed,
+            },
+        )
+        .unwrap();
+    chat.execution.as_mut().unwrap().terminal = Some(Outcome::Completed);
+    host.store.commit(state).unwrap();
+    let receipt = tool(&mut host, &main, "send", "send_peer", send(&id, "first")).unwrap();
+    let idle = settle(&mut host, &child);
+    let mut state = host.store.state().clone();
+    assert!(!state.expire_stale_peer(&idle).unwrap());
+    state.chat(&idle).unwrap().account = Some("replacement".into());
+    assert!(state.expire_stale_peer(&idle).unwrap());
+    assert!(!state.chats[&idle.conversation_id].queue.ready());
+    host.store.commit(state).unwrap();
+    assert_eq!(status(&mut host, &main, &receipt), "cancelled");
+}
+
+#[test]
+fn peer_urls_are_indexed_once_at_the_sender_through_every_stage() {
+    let (_tmp, mut host, main, child) = pair();
+    let child = settle(&mut host, &child);
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    let mut args = send(&id, "url");
+    args["text"] = json!("https://github.com/sample/example/pull/42");
+    tool(&mut host, &main, "note", "send_peer", args).unwrap();
+    let check = |host: &Host| {
+        let snapshot = host.snapshot();
+        assert_eq!(snapshot.session_pull_request_count, Some(1));
+        let row = &snapshot.session_pull_requests[0];
+        assert_eq!(row.conversation_id, main.conversation_id);
+        assert!(
+            row.message_id
+                .as_ref()
+                .is_some_and(|id| id.starts_with("peer-out-"))
+        );
+    };
+    check(&host);
+    let before = host.store.state().clone();
+    let mut reserved = before.clone();
+    reserved.chat(&child).unwrap().queue.release().unwrap();
+    host.store.commit(reserved).unwrap();
+    check(&host);
+    host.store.commit(before).unwrap();
+    receive(&mut host, child);
+    check(&host);
+}

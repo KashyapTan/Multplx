@@ -97,6 +97,14 @@ impl State {
 
     fn peer_available(&self, chat: &Chat) -> bool {
         let t = &chat.agent.target;
+        // A reply can race a clean terminal signal while the host is
+        // verifying provider exit. Queue only. The scheduler cannot release
+        // it until this exact reservation has settled.
+        let settling = chat.queue.active().is_some_and(|a| a.completed_cleanly())
+            && chat
+                .execution
+                .as_ref()
+                .is_some_and(|r| r.terminal == Some(Outcome::Completed));
         self.tree.state(t) == Ok("idle")
             && chat.pending_handoff.is_none()
             && chat.permissions.is_empty()
@@ -105,9 +113,12 @@ impl State {
                 .any(|review| review.involves(&t.conversation_id))
             && !self.timing.active(t)
             && !chat.queue.paused()
-            && matches!(chat.queue.state(), "idle" | "starting" | "busy")
+            && (settling || matches!(chat.queue.state(), "idle" | "starting" | "busy"))
             && !chat.execution.as_ref().is_some_and(|run| {
-                run.compact || run.failure.is_some() || run.terminal.is_some() || run.lost.is_some()
+                run.compact
+                    || run.failure.is_some()
+                    || (run.terminal.is_some() && !settling)
+                    || run.lost.is_some()
             })
             && (chat.queue.active().is_some() || chat.no_execution_effects())
             && self.upgrades.blocked(&chat.agent.provider).is_none()
