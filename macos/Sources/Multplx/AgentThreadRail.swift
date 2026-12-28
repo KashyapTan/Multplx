@@ -232,6 +232,7 @@ struct AgentRailPull: View {
             AstraIcon(icon, size: 16).foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: row.summary?.title ?? row.id.displayName)
+                    .truncationMode(row.summary == nil ? .middle : .tail)
                     .font(.astra(size: 12.5, weight: .medium))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
