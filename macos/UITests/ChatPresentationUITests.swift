@@ -981,6 +981,140 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testIndividualThreadsStayIndependentAcrossHomeSidebarAndRelaunch() async throws {
+        let app = try await launch(connectedChat: true, profile: "preferences")
+        let mainDraft = "Keep the release checklist here"
+        let plan = "Plan the launch"
+        let notes = "Draft release notes"
+        let editor = element("worker-composer", app)
+        let model = app.buttons["worker-composer-model"]
+        let usage = app.buttons["worker-composer-context"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-thread-"))
+        // Retain identity across the first message's title change. Long, owner-qualified
+        // keys need an explicit predicate rather than the identifier subscript.
+        func control(_ prefix: String, _ key: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier == %@", prefix + key)).element
+        }
+        func newThread(_ title: String, typing text: String) throws -> String {
+            transcript(app, recipient: title)
+            let row = rows.matching(NSPredicate(format: "label == %@", title)).element
+            try requireSetup(row.existsOrWait(timeout: 5) && row.isSelected, "New thread was not selected")
+            expect(row, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
+            XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
+            XCTAssertFalse(element("chat-message-details", app).exists)
+            expect(editor, NSPredicate(format: "value == %@", ""))
+            expect(model, NSPredicate(format: "value == %@ AND enabled == true", "fixture"))
+            expect(usage, NSPredicate(format: "value == %@", "Unavailable"))
+            let key = String(row.identifier.dropFirst("agent-thread-".count))
+            // Target the app so clicking the editor cannot hide a lost focus transition.
+            try requireSetup(ownsForeground(app), "Lost focus before typing in a new thread")
+            app.typeText(text)
+            expect(editor, NSPredicate(format: "value == %@", text))
+            return key
+        }
+
+        draft(mainDraft, in: app)
+        let add = button("workspace-new-thread", app)
+        XCTAssertEqual(add.label, "New Thread")
+        XCTAssertTrue(add.isHittable)
+        XCTAssertLessThan(add.frame.maxX, button("orbit-inbox-questions", app).frame.minX)
+        add.click()
+        let first = try newThread("Thread 1", typing: plan)
+        model.click()
+        button("models-choice-codex-compact", app).click()
+        button("models-effort", app).click()
+        button("models-effort-low", app).click()
+        button("models-save", app).click()
+        expect(model, NSPredicate(format: "value == %@ AND enabled == true", "compact"))
+        expect(editor, NSPredicate(format: "value == %@", plan))
+        let launches = ["thread/start", "thread/resume", "turn/start"]
+        let idle = try await observed([])
+        XCTAssertFalse(idle.contains { launches.contains($0.name) })
+        reviewWindow(app, named: "New individual thread with model and unsent prompt")
+        button("worker-composer-send", app).click()
+        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", plan))
+        try received(plan, in: app)
+        expect(usage, NSPredicate(format: "value == %@", "25% used · 75% available"))
+        draft("Include a timeline", in: app, worker: true)
+        let before = try await observed([plan])
+
+        let create = button("agent-threads-new-thread", app)
+        XCTAssertEqual(create.label, "New Thread")
+        XCTAssertTrue(create.isHittable && button("agent-threads-new", app).isHittable)
+        create.click()
+        let second = try newThread("Thread 2", typing: "@Plan")
+        XCTAssertNotEqual(first, second)
+        let suggestion = button("composer-chat-" + plan, app)
+        XCTAssertTrue(suggestion.label.contains("Current"))
+        try requireSetup(ownsForeground(app), "Lost focus before dismissing thread references")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 5))
+        let after = try await observed([plan])
+        XCTAssertEqual(before.filter { launches.contains($0.name) }, after.filter { launches.contains($0.name) })
+        send(notes, in: app, worker: true)
+        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notes))
+        try received(notes, in: app)
+        draft("Mention the beta", in: app, worker: true)
+        let events = try await observed([plan, notes])
+        XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 2)
+        let log = try await fixtureRequest("events")
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: log) as? [[String: Any]])
+        let choices = records.filter { $0["event"] as? String == "selection" }
+        XCTAssertEqual(choices.count, 2)
+        let selected = try XCTUnwrap(choices.first?["data"] as? [Any])
+        XCTAssertEqual(selected.prefix(2).compactMap { $0 as? String }, ["compact", "low"])
+        let original = try XCTUnwrap(choices.last?["data"] as? [Any])
+        XCTAssertEqual(original.first as? String, "fixture")
+
+        let head = button("agent-thread-graph:orchestrator", app)
+        head.click()
+        transcript(app, recipient: "Orchestrator")
+        XCTAssertTrue(head.isSelected)
+        XCTAssertFalse(element("chat-message-details", app).exists)
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", mainDraft))
+        XCTAssertEqual(button("chat-composer-model", app).value as? String, "fixture")
+        XCTAssertEqual(button("chat-composer-context", app).value as? String, "Unavailable")
+        closeSheet(app)
+
+        func checkGraph() throws {
+            for (key, title) in [(first, plan), (second, notes)] {
+                let node = control("orbit-node-", key)
+                try requireSetup(node.existsOrWait(timeout: 10), "Missing individual thread on Home")
+                XCTAssertTrue(node.label.hasPrefix(title))
+                XCTAssertTrue(node.label.contains("Individual thread"))
+                XCTAssertFalse(node.label.contains("Reports to"))
+            }
+            XCTAssertTrue(app.buttons["orbit-node-graph:orchestrator"].exists)
+        }
+        try checkGraph()
+        reviewWindow(app, named: "Home with two independent threads")
+        app.terminate()
+        app.launch()
+        try checkGraph()
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", mainDraft))
+        let node = control("orbit-node-", first)
+        node.hover()
+        node.click()
+        transcript(app, recipient: plan)
+        XCTAssertTrue(control("agent-thread-", first).isSelected)
+        try received(plan, in: app)
+        XCTAssertFalse(message("Received: " + notes, in: app).exists)
+        expect(editor, NSPredicate(format: "value == %@", "Include a timeline"))
+        XCTAssertEqual(model.value as? String, "compact")
+        XCTAssertEqual(button("worker-composer-effort", app).value as? String, "Low")
+        reviewWindow(app, named: "Reopened individual thread with its conversation and draft")
+        control("agent-thread-", second).click()
+        transcript(app, recipient: notes)
+        XCTAssertTrue(control("agent-thread-", second).isSelected)
+        try received(notes, in: app)
+        XCTAssertFalse(message("Received: " + plan, in: app).exists)
+        expect(editor, NSPredicate(format: "value == %@", "Mention the beta"))
+        XCTAssertEqual(model.value as? String, "fixture")
+        let reopened = try await observed([plan, notes])
+        XCTAssertEqual(reopened.filter { launches.contains($0.name) }, events.filter { launches.contains($0.name) })
+    }
+
+    @MainActor @objc
     func testTasksAreDelegatedFromChatWithoutManualCreationRoutes() async throws {
         let app = try await launch(connectedChat: true)
         func assertNoCreationForm() {
