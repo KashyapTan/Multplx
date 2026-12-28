@@ -724,13 +724,21 @@ extension ChatUITests {
         reviewWindow(app, named: "P26 Idle graph without a focused node")
         let sendControl = button("chat-composer-send", app)
         let sendFrame = sendControl.frame
+        // Accessibility may round the same scaled edge differently after a
+        // control swap. Keep the tolerance well below one physical pixel.
+        func checkFrame(_ actual: CGRect, _ expected: CGRect, line: UInt = #line) {
+            XCTAssertEqual(actual.origin.x, expected.origin.x, accuracy: 1e-6, line: line)
+            XCTAssertEqual(actual.origin.y, expected.origin.y, accuracy: 1e-6, line: line)
+            XCTAssertEqual(actual.width, expected.width, accuracy: 1e-6, line: line)
+            XCTAssertEqual(actual.height, expected.height, accuracy: 1e-6, line: line)
+        }
         let stop = app.buttons["chat-stop"]
         let composer = element("chat-composer-container", app)
         XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
         send("wait", in: app)
         XCTAssertTrue(message("wait", in: app).existsOrWait(timeout: 5))
         expect(stop, NSPredicate(format: "enabled == true AND label == %@", "Stop turn"))
-        XCTAssertEqual(stop.frame, sendFrame)
+        checkFrame(stop.frame, sendFrame)
         XCTAssertFalse(sendControl.exists)
         XCTAssertFalse(activity.exists || reduced.exists)
         XCTAssertFalse(app.staticTexts["Accepted"].exists)
@@ -758,13 +766,13 @@ extension ChatUITests {
         reviewWindow(app, named: "P41 Orchestrator Chat during a turn")
         let modalStop = stop.frame
         draft("Keep through Timeline", in: app)
-        XCTAssertEqual(stop.frame, modalStop)
+        checkFrame(stop.frame, modalStop)
         let timeline = button("agent-tab-timeline", app)
         let header = button("graph-message-recipient", app)
         let headerFrame = header.frame
         timeline.click()
         XCTAssertTrue(timeline.isSelected)
-        XCTAssertEqual(header.frame, headerFrame)
+        checkFrame(header.frame, headerFrame)
         XCTAssertEqual(header.value as? String, "To Orchestrator")
         let rows = agentWindow(app).descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "agent-timeline-row-"))
@@ -778,7 +786,7 @@ extension ChatUITests {
         closeSheet(app)
         XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
         XCTAssertTrue(stop.isEnabled)
-        XCTAssertEqual(stop.frame, sendFrame)
+        checkFrame(stop.frame, sendFrame)
         XCTAssertTrue(orchestrator.label.contains("Working"))
         tasks(app)
         XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
@@ -791,7 +799,7 @@ extension ChatUITests {
         XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
         XCTAssertEqual(button("chat-composer-send", app).frame, modalStop)
         closeSheet(app)
-        XCTAssertEqual(button("chat-composer-send", app).frame, sendFrame)
+        checkFrame(button("chat-composer-send", app).frame, sendFrame)
         expect(orchestrator, NSPredicate(format: "NOT (label CONTAINS %@)", "Working"))
         XCTAssertFalse(activity.exists || reduced.exists || stop.exists)
         let events = try await observed(["wait"])
