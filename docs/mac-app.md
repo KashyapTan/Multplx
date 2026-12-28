@@ -292,7 +292,7 @@ Search runs locally and skips drafts, unsaved edits, attachment contents and pri
 
 On Home or in a chat, type `@` followed by part of an agent’s name or session title, such as `@Release Notes`.
 To search only chats without changing your draft, click **@** next to **+** in the composer.
-Under **Chats**, choose a conversation from the current session or an earlier one.
+Choose a chat from this session or an earlier one.
 You can reference an earlier chat even in the first message of a new session.
 For a chat in this session, you can also drag its avatar from **Threads** into the composer.
 Attach up to four other chats per message and use **×** to remove a reference before sending.
