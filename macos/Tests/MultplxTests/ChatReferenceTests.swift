@@ -43,6 +43,12 @@ private actor ReferencePeer: NativeHostTransport {
         let request = try JSONDecoder().decode(Request.self, from: data)
         var value: [String: Any]
         switch request.op {
+        case "read_events":
+            let state = await peer.snapshot
+            let page = NativeEventPage(ownerID: state.ownerID, homeID: state.homeID, cursor: state.cursor,
+                                       counts: NativeEventCounts(), events: [])
+            let events = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page))
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "events", "page": events])
         case "settings":
             value = ["items": [], "skills": [], "warnings": [], "notice": "",
                      "native_observed_at": ["codex": 111]]
@@ -354,6 +360,81 @@ struct ChatReferenceTests {
             }
             #expect(field.string == original && field.selectedRange() == selection && draft.text == original)
         }
+        #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func openingReferenceSearchTakesFocusFromTheWorkspaceAndThreadList() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await PanelFixture()
+        defer { fixture.close() }
+        let peer = ReferencePeer(initialRows: [first, second])
+        let host = NativeHostStore(home: home, transport: peer)
+        let workspace = Workspace(demo: false, host: host, github: fixture.reader,
+                                  welcomeDefaults: fixture.defaults,
+                                  noticeDelivery: .init(available: false, authorize: { false }, add: { _ in }, remove: { _ in }))
+        await host.refresh()
+        let main = try #require(host.snapshot?.main)
+        let worker = try #require(host.snapshot?.agents.last)
+        let draft = workspace.chat.drafts.drafts(for: main.target).draft
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(fixture.defaults)
+            .environment(\.accessibilityEnabled, true)
+        let view = HostedView(shell, width: 964, height: 656)
+        defer { view.close() }
+        func button(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id && $0.isEnabled }
+        }
+        func openPicker() async throws -> NSTextView {
+            try await view.wait(for: "reference action") { button("chat-composer-reference") != nil }
+            try #require(button("chat-composer-reference")).press()
+            // No click, Tab or makeFirstResponder on the newly mounted field.
+            try await view.wait(for: "automatic search focus") {
+                view.views(NSTextField.self).contains {
+                    $0.placeholderString == "Search chats" && $0.currentEditor() === view.window.firstResponder
+                }
+            }
+            return try #require(view.window.firstResponder as? NSTextView)
+        }
+        func editorFocused() -> Bool {
+            (view.window.firstResponder as? NSTextView)?.accessibilityIdentifier() == "chat-composer"
+        }
+        try await view.wait(for: "initial Home editor") { editorFocused() }
+        let homeSearch = try await openPicker()
+        homeSearch.insertText("Writer", replacementRange: homeSearch.selectedRange())
+        try await view.wait(for: "filtered Home results") {
+            view.widgetElements(scanVisibleContent: true).contains { $0.id == "composer-chat-Writer" }
+        }
+        #expect(view.window.firstResponder === homeSearch && draft.text.isEmpty)
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "Home focus after Escape") { editorFocused() }
+        workspace.showPrimaryChat()
+        for (key, target) in [(PortfolioTask.key(for: worker.target), worker.target), (GraphModel.rootID, main.target)] {
+            let id = "agent-thread-" + key
+            try await view.wait(for: "thread selection") { button(id) != nil }
+            try #require(button(id)).press()
+            try await view.wait(for: "selected thread") { workspace.sheet?.agent?.node.hostAgent?.target == target }
+        }
+        try await view.wait(for: "main chat editor after switching") { editorFocused() }
+        let search = try await openPicker()
+        try await view.wait(for: "earlier session in menu") {
+            view.widgetElements(scanVisibleContent: true).contains {
+                $0.id == "composer-chat-Writer" && $0.label.contains("Earlier")
+            }
+        }
+        #expect(view.window.firstResponder === search)
+        let down = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: view.window.windowNumber, context: nil, characters: "\u{f701}",
+            charactersIgnoringModifiers: "\u{f701}", isARepeat: false, keyCode: 125))
+        view.window.sendEvent(down)
+        search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "attached chat and restored editor") {
+            draft.chatReferences == [second] && editorFocused()
+        }
+        #expect(draft.text.isEmpty && !draft.busy)
         #expect(await peer.peer.writes.isEmpty)
     }
 

@@ -458,7 +458,6 @@ struct ComposerSuggestions: View {
     let select: (ComposerChoice) -> Void
     var compact = false
 
-    @FocusState private var filteringChats: Bool
     private var showChats: Bool { inline && tools.showingChats }
 
     private var chatField: some View {
@@ -468,8 +467,9 @@ struct ComposerSuggestions: View {
         ))
         .textFieldStyle(.roundedBorder).font(.astra(.body))
         .accessibilityIdentifier("composer-chat-search")
-        .focused($filteringChats)
-        .onAppear { filteringChats = true }
+        // The workspace can choose its graph or first sidebar control before
+        // the popup has a native field. Request focus once on window attachment.
+        .background(WorkspaceSearchFocus().allowsHitTesting(false))
         .onSubmit { tools.accept(select) }
         .onKeyPress(.downArrow) { tools.advance(1); return .handled }
         .onKeyPress(.upArrow) { tools.advance(-1); return .handled }
