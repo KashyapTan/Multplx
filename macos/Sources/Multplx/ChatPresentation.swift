@@ -401,9 +401,13 @@ struct ChatMessageRows<Actions: View>: View {
             }
             if let addToChat, group.first.role == .assistant, group.hasAnswer {
                 Button { addToChat(group.first) } label: {
+                    // Keep the icon and title at their natural width through fractional workspace zoom.
                     AstraLabel("Add to chat", icon: "plus")
+                        .font(.astra(.caption)).lineLimit(1).minimumScaleFactor(0.95).fixedSize()
+                        .padding(.horizontal, 6).frame(minHeight: 24)
+                        .contentShape(Rectangle()).astraSelection(false)
                 }
-                .font(.astra(.caption)).buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help("Quote this reply in the original chat’s draft")
                 .accessibilityIdentifier("side-chat-add")
             }
