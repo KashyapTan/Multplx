@@ -274,6 +274,20 @@ Once you or the parent accept a result and nothing is pending, the agent leaves 
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
 
+### Start an individual thread
+
+Choose **+** beside the Multplx logo on Home or **New Thread** in the **Threads** sidebar.
+The new chat opens in the current session with an empty history and its own draft.
+It uses the session’s project when one is selected, or a private workspace otherwise.
+Check the model and reasoning effort in the composer before sending your first message.
+Creating a thread starts no model turn.
+
+An individual thread has no parent, so its node on Home has no connecting line.
+Select it there or in **Threads** to continue.
+The worker answers you directly and cannot delegate work or automatically report to the orchestrator.
+After the first message, it can [exchange messages with other agents](#how-agents-message-each-other) in the session.
+Use [@ references](#reference-another-chat) to share a conversation with it.
+
 ### Find an agent, message or decision
 
 On Home, open **Search agents** (**⌘F**) and type a name or phrase.
