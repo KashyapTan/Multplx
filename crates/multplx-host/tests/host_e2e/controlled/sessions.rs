@@ -428,3 +428,53 @@ fn claude_chat_reference_uses_the_sdk_tool() {
 fn cursor_chat_reference_uses_the_private_bridge() {
     chat_reference("cursor");
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn read_only_workers_can_read_a_user_shared_chat_reference_without_settings_access() {
+    for (provider, model) in [
+        ("codex", "fixture"),
+        ("cursor", "test-model"),
+        ("claude", "claude-sonnet-4-6"),
+    ] {
+        let lab = Lab::new();
+        let mut host = lab.connected();
+        if provider != "codex" {
+            let path =
+                std::env::var(format!("MULTPLX_TEST_{}_PEER", provider.to_uppercase())).unwrap();
+            host.main(json!({"op":"adopt_provider","provider":provider,"path":path}));
+            accounts::verified(&mut host, &lab, provider);
+        }
+        host.main(json!({"op":"settings","action":{"kind":"save_permissions",
+            "expected":"full_access","permission":"read_only"}}));
+        host.queue("orchard first");
+        host.idle();
+        host.main(json!({"op":"batch","items":[{
+            "id":"reader","name":"Reader","role":"researcher","provider":provider,
+            "model":model,"text":"Check a shared conversation"}]}));
+        let ready = host.until(|s| agent(s, "reader")["state"] == "idle");
+        let worker = agent(&ready, "reader");
+        assert_eq!(worker["preferences"]["permission"], "read_only");
+        let picker = host.ask(
+            json!({"op":"search_chat_references","target":worker["target"],
+            "query":"Orchard","limit":20}),
+        );
+        let id = &picker["value"]["chat_references"][0]["id"];
+        assert!(id.is_string(), "{picker}");
+        host.accept(json!({"op":"send","mode":"queue","target":worker["target"],
+            "text":"controlled reference read","chat_reference_ids":[id]}));
+        host.until(|s| {
+            assert_eq!(s["questions"], json!([]), "{provider}: {}", s["questions"]);
+            let reader = agent(s, "reader");
+            reader["state"] == "idle"
+                && reader["messages"].as_array().unwrap().iter().any(|m| {
+                    m["role"] == "assistant"
+                        && m["text"]
+                            .as_str()
+                            .is_some_and(|t| t.ends_with("Read first"))
+                })
+        });
+        host.quit();
+        lab.no_children();
+    }
+}

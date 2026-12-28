@@ -1,7 +1,7 @@
 //! Permission decisions and MCP calls are distinct requests. Neither is chat.
 use super::*;
 use crate::providers::policy::{McpPolicy, ReviewReason};
-use crate::tools::{McpEvent, mcp_result};
+use crate::tools::{McpEvent, SdkSubmission, mcp_result, sdk_submission};
 
 pub(crate) const INTERACTIVE_REFUSAL: &str = "This tool requires an interactive approval that Multplx can’t display. Open Claude Code and retry the request there.";
 
@@ -326,16 +326,16 @@ impl Adapter {
                 }
                 // The exact SDK inventory was verified before starting this turn.
                 // Never treat a registration on another connection as internal.
+                let mut conversation = false;
                 let host_check = if let Some(operation) = sdk {
-                    if !self.listed
-                        || self.mcp != Mcp::Ready
-                        || !crate::tools::can_submit(&self.config.role, operation, &tool.input)
-                    {
+                    let submission = sdk_submission(&self.config.role, operation, &tool.input);
+                    if !self.listed || self.mcp != Mcp::Ready || submission.is_none() {
                         return Ok(vec![response(
                             id,
                             json!({"behavior":"deny","message":"Invalid assignment operation or arguments."}),
                         )]);
                     }
+                    conversation = matches!(submission, Some(SdkSubmission::Conversation));
                     true
                 } else {
                     // Restricted modes explicitly request each available file
@@ -357,7 +357,23 @@ impl Adapter {
                     (!host_check || !routine_check(r, server.is_some()))
                         .then_some(ReviewReason::Provider)
                 });
-                let Some(reason) = policy.review(requirement) else {
+                // Only the file-grant default is inapplicable to a verified
+                // chat operation. Keep every independent review and denial.
+                let review = if conversation {
+                    requirement
+                } else {
+                    policy.review(requirement)
+                };
+                if sdk.is_some()
+                    && (review.is_some() || !policy.full())
+                    && sensitive_input("", &tool.input)
+                {
+                    return Ok(vec![response(
+                        id,
+                        json!({"behavior":"deny","message":"Remove sensitive values before requesting review."}),
+                    )]);
+                }
+                let Some(reason) = review else {
                     // Allow submission only. The owner rechecks the live target,
                     // direct child, evidence and resource policy before dispatch.
                     tool.decision = Some(true);
@@ -366,12 +382,6 @@ impl Adapter {
                         json!({"behavior":"allow","updatedInput":tool.input}),
                     )]);
                 };
-                if sdk.is_some() && sensitive_input("", &tool.input) {
-                    return Ok(vec![response(
-                        id,
-                        json!({"behavior":"deny","message":"Remove sensitive values before requesting review."}),
-                    )]);
-                }
                 // Do not show a truncated operation and then approve the hidden remainder.
                 let summary = format!(
                     "{} · {}\n{}Allow {} once?\n{}",
@@ -432,7 +442,7 @@ impl Adapter {
                         if !tool.decision.unwrap_or_else(|| {
                             full_access
                                 && self.checks.review(tool.subject(&self.native)).is_none()
-                                && crate::tools::can_submit(&self.config.role, &name, &args)
+                                && sdk_submission(&self.config.role, &name, &args).is_some()
                         }) || tool.called
                             || tool.input != args
                             || tool.name != format!("mcp__multplx__{name}")

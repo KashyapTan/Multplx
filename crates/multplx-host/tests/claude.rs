@@ -1031,6 +1031,50 @@ fn sdk_requires_current_connected_role_inventory_after_discovery() {
     }
 }
 
+#[test]
+fn verified_chat_sdk_callbacks_keep_provider_checks_and_ordinary_settings_review() {
+    let request = |action: &str, operation: &str, arguments: Value| json!({"request":json!({"action":action, "operation":operation, "arguments":arguments}).to_string()});
+    let shared = request(
+        "inspect",
+        "read_chat_reference",
+        json!({"handle":"shared-id"}),
+    );
+    for (full_access, writable) in [(false, false), (false, true), (true, false)] {
+        let config = Config {
+            full_access,
+            writable,
+            role: "researcher".into(),
+            tools: multplx_host::tools::schemas("researcher"),
+            ..config()
+        };
+        for source in ["sdk", "plugin"] {
+            sdk_call(
+                config.clone(),
+                "mx_application",
+                shared.clone(),
+                None,
+                Some(source),
+            );
+        }
+        // In Full Access this helper injects an independent provider prompt.
+        if full_access {
+            approved_call(config, "mx_application", shared.clone(), Some(false));
+        } else {
+            for args in [
+                request("invoke", "read_chat_reference", json!({})),
+                request("inspect", "library_list", json!({})),
+                request(
+                    "invoke",
+                    "save_permissions",
+                    json!({"permission":"full_access"}),
+                ),
+            ] {
+                approved_call(config.clone(), "mx_application", args, Some(false));
+            }
+        }
+    }
+}
+
 fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
     sdk_call(c, name, args, explicit, None);
 }
@@ -1046,6 +1090,12 @@ fn sdk_call(c: Config, name: &str, args: Value, explicit: Option<bool>, source: 
     assert_eq!(sdk_list(&mut a, &c).len(), 1);
     if c.full_access {
         qualify_settings(&mut a, full_settings());
+    } else if c.writable {
+        let mut config = settings(false);
+        config["effective"]["permissions"]["ask"] =
+            json!(["Read", "Glob", "Grep", "Edit", "Write", "mcp__*"]);
+        config["sources"][0]["settings"] = config["effective"].clone();
+        qualify_settings(&mut a, config);
     } else {
         qualify(&mut a, false);
     }
