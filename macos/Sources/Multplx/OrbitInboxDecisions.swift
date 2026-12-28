@@ -152,7 +152,9 @@ struct OrbitInboxPermission: View {
             VStack(alignment: .leading, spacing: 10) {
                 InboxResponseStatus(question: question, controller: controller)
                 Group {
-                    if question.isCodexMCPScope {
+                    if controller.agent(for: question.target)?.sideSourceUnavailable == true {
+                        decline
+                    } else if question.isCodexMCPScope {
                         ViewThatFits(in: .horizontal) {
                             HStack { scopeActions }
                             VStack(alignment: .leading, spacing: 8) { scopeActions }

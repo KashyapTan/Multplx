@@ -442,7 +442,7 @@ struct MessageComposer: View {
                 }
             }
             .frame(maxHeight: expandsEditor ? (editorHeight ?? .infinity) : nil)
-            .disabled(content.sending || content.unconfirmed)
+            .disabled(content.sending || content.unconfirmed || sideChat?.sideSourceUnavailable == true)
     }
 
     @ViewBuilder private var referenceButton: some View {

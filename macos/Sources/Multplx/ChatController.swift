@@ -28,7 +28,8 @@ extension NativeAgent {
     var isWorking: Bool { ["starting", "busy"].contains(state) }
     var canInterrupt: Bool { isWorking || (state == "blocked" && target.turnID != nil) }
     var canResumeQueue: Bool {
-        !handoffPending && reportingBlocker == nil && paused && ["idle", "interrupted", "failed", "completed"].contains(state)
+        sideSourceUnavailable != true && !handoffPending && reportingBlocker == nil && paused &&
+            ["idle", "interrupted", "failed", "completed"].contains(state)
     }
 }
 
@@ -208,7 +209,9 @@ struct ChatActionScope: Hashable {
     }
 
     private func submissionAccount(_ target: NativeTarget, editing: Bool = false) throws -> NativeProviderInfo? {
-        guard let agent = agent(for: target), agent.target == target else { throw NativeHostError.stale }
+        guard let agent = agent(for: target), agent.target == target, agent.sideSourceUnavailable != true else {
+            throw NativeHostError.stale
+        }
         // An already paused queue cannot dispatch the edit. Keep it editable offline from the provider.
         if editing && agent.paused { return nil }
         guard let info = provider(agent), !info.models(for: agent.role).isEmpty else { throw NativeHostError.stale }
@@ -273,7 +276,8 @@ struct ChatActionScope: Hashable {
 
     func canDisplayReplacement(_ target: NativeTarget) -> Bool {
         guard canDisplayQueueManagement(target), let current = queueAgent(target),
-              current.needsSessionRecovery == true, target.sessionID?.isEmpty == false,
+              current.sideSourceUnavailable != true, current.needsSessionRecovery == true,
+              target.sessionID?.isEmpty == false,
               target.turnID == nil, current.queue.isEmpty || current.paused else { return false }
         return ["idle", "interrupted", "failed", "completed"].contains(current.state)
     }
@@ -578,7 +582,7 @@ struct ChatActionScope: Hashable {
     }
 
     func hold(_ item: NativeQueueItem, target: NativeTarget) async throws -> NativeQueueItem {
-        guard let agent = agent(for: target), canManageQueue(target),
+        guard let agent = agent(for: target), canManageQueue(target), agent.sideSourceUnavailable != true,
               agent.queue.contains(item) else { throw NativeHostError.stale }
         if item.held { return item }
         try await change("hold", item, target: target)
@@ -661,6 +665,7 @@ struct ChatActionScope: Hashable {
 
     func answer(_ question: NativeQuestion, text: String) async throws {
         guard question.kind == "question", question.status == "pending", snapshot?.chatQuestions.contains(question) == true,
+              agent(for: question.target)?.sideSourceUnavailable != true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NativeHostError.stale }
         let confirm = drafts.answerConfirmation(for: question, text: text)
         try await perform(question.target) { host in
@@ -682,14 +687,16 @@ struct ChatActionScope: Hashable {
             let allow: Bool
         }
         guard question.kind == "permission", hasPendingPrompt(question),
-              !allow || !question.isCodexInput else { throw NativeHostError.stale }
+              !allow || (!question.isCodexInput && agent(for: question.target)?.sideSourceUnavailable != true) else {
+            throw NativeHostError.stale
+        }
         try await perform(question.target) { host in
             try await host.request("decide", Decision(target: question.target, questionID: question.id, allow: allow))
         }
     }
 
     func answerPrompt(_ question: NativeQuestion, text: String) async throws {
-        guard question.isCodexInput, hasPendingPrompt(question),
+        guard question.isCodexInput, hasPendingPrompt(question), agent(for: question.target)?.sideSourceUnavailable != true,
               snapshot?.chatAgents.contains(where: { $0.target == question.target && $0.provider == "codex" }) == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 2048 else {
             throw NativeHostError.stale

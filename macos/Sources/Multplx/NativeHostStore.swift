@@ -682,8 +682,8 @@ import HostBridge
     // current recipient also permits an ordinary write through dispatch.
     func canSaveChatImage(_ item: ChatImageItem) -> Bool {
         guard let current = currentChatImage(item), current.target == item.target, !current.image.saved,
-              let agent = snapshot?.agents.first(where: { $0.target == current.target }) else { return false }
-        return Self.allowsWrite(to: agent)
+              let agent = snapshot?.chatAgents.first(where: { $0.target == current.target }) else { return false }
+        return agent.sideSourceUnavailable != true && Self.allowsWrite(to: agent)
     }
 
     private static func allowsWrite(to agent: NativeAgent) -> Bool {

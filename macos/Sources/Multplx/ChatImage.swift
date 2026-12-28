@@ -77,7 +77,7 @@ extension NativeHostStore {
     /// thumbnail. Saved originals can outlive the bounded transcript.
     func currentChatImage(_ item: ChatImageItem) -> ChatImageItem? {
         guard hasLiveSnapshot, let snapshot, snapshot.ownerID == item.target.ownerID, item.image.isValid,
-              let agent = snapshot.agents.first(where: { item.belongs(to: $0.target) }) else { return nil }
+              let agent = snapshot.chatAgents.first(where: { item.belongs(to: $0.target) }) else { return nil }
         if let saved = agent.savedImages.first(where: { $0.saved && item.image.matches($0) }) {
             return ChatImageItem(target: agent.target, image: saved)
         }
@@ -127,10 +127,11 @@ extension NativeHostStore {
         guard await readySnapshot(for: item.target) != nil,
               let current = currentChatImage(item), current.target == item.target else { throw NativeHostError.stale }
         if current.image.saved { return }
+        guard canSaveChatImage(current) else { throw NativeHostError.stale }
         let payload = ChatImageRequest(target: item.target, imageID: item.id)
         let receipt: NativeReceipt = try await request("save_chat_image", payload)
         guard receipt.status == "saved", hasLiveSnapshot, let snapshot, snapshot.cursor >= receipt.cursor,
-              snapshot.agents.contains(where: { agent in
+              snapshot.chatAgents.contains(where: { agent in
                   item.belongs(to: agent.target) && agent.savedImages.contains { $0.saved && item.image.matches($0) }
               }) else {
             throw NativeHostError(code: "unconfirmed",

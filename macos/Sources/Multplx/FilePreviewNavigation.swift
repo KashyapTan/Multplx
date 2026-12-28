@@ -134,8 +134,8 @@ extension View {
         modifier(FilePreviewLayer(previews: previews, store: store, host: host, scale: scale))
     }
 
-    func filePreviewLinks(for agent: NativeTarget) -> some View {
-        modifier(FilePreviewLinks(agent: agent))
+    func filePreviewLinks(for agent: NativeTarget, available: Bool = true) -> some View {
+        modifier(FilePreviewLinks(agent: agent, available: available))
     }
 
     func filePreviewLinks(request: FilePreviewRequest) -> some View {
@@ -236,6 +236,7 @@ struct MarkdownHeading: Hashable {
 
 private struct FilePreviewLinks: ViewModifier {
     var agent: NativeTarget?
+    var available = true
     var document: FilePreviewRequest?
     var reader: ScrollViewProxy?
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
@@ -243,7 +244,7 @@ private struct FilePreviewLinks: ViewModifier {
 
     func body(content: Content) -> some View {
         content.environment(\.openURL, OpenURLAction { url in
-            guard enabled else { return .discarded }
+            guard enabled, available else { return .discarded }
             if ChatFileLinks.isWeb(url) {
                 #if MULTPLX_UI_TESTS
                 ChatClickDiagnostics.recordLink(url)

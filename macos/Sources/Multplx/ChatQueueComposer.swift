@@ -118,7 +118,8 @@ struct ChatQueueComposer: View {
                     guard let agent, !drafts.managing, (compact ? drafts.draft : drafts.current) === message,
                           controller.agent(for: agent.target)?.target == agent.target else { return false }
                     if editing {
-                        return held != nil && controller.canDisplayQueueManagement(agent.target)
+                        return agent.sideSourceUnavailable != true && held != nil &&
+                            controller.canDisplayQueueManagement(agent.target)
                             && (agent.paused || controller.usageDeniedUntil(agent) == nil)
                     }
                     return canSend
@@ -284,7 +285,7 @@ struct ChatPendingMessages: View {
                                 if item.userEditable {
                                     if drafts.heldID == item.id {
                                         Text("Editing").foregroundStyle(.secondary)
-                                    } else {
+                                    } else if agent.sideSourceUnavailable != true {
                                         Button {
                                             QueueChange.hold.perform(item, for: agent, controller: controller, drafts: drafts)
                                         } label: {

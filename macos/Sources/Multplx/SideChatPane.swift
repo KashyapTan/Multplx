@@ -59,16 +59,22 @@ struct SideChatPane: View {
         .accessibilityIdentifier("side-chat-pane")
     }
 
+    static func title(_ text: String) -> String {
+        let label = String(text.prefix(512))
+        guard label.contains("/") else { return label }
+        return String(ChatFileLinks.display(AttributedString(label)).characters)
+    }
+
     private func header(_ source: SideChats.Source, history: [NativeAgent], local: [SideChats.Draft],
                         selected: String?, active: NativeAgent?) -> some View {
         let state = workspace.chat.sideChats
         let items = history.reversed().map { agent in
-            AstraMenuItem(agent.name, selected: selected == agent.id, id: "side-chat-open-" + agent.id) {
+            AstraMenuItem(Self.title(agent.name), selected: selected == agent.id, id: "side-chat-open-" + agent.id) {
                 state.select(agent.id, for: source)
             }
         } + local.compactMap { draft -> AstraMenuItem? in
             guard draft.message.hasContent else { return nil }
-            let title = draft.message.text.prefix(60).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let title = Self.title(draft.message.text).prefix(60).split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return AstraMenuItem("Draft · " + title, selected: selected == draft.conversationID) {
                 state.select(draft.conversationID, for: source)
             }
@@ -77,7 +83,7 @@ struct SideChatPane: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Side Chat").font(.astra(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 if let active {
-                    Text(verbatim: active.name).font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                    Text(verbatim: Self.title(active.name)).font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
                         .lineLimit(1).truncationMode(.tail)
                 }
             }
@@ -132,7 +138,9 @@ private struct SideConversation: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ChatPendingMessages(controller: controller, agent: agent).disabled(!canContinue)
+            // A detached source can still have a queue to discard or a
+            // provider run to stop or reconcile. It cannot accept input.
+            ChatPendingMessages(controller: controller, agent: agent).disabled(!writable)
                 .padding(.horizontal, 12)
             transcript
             VStack(spacing: 4) {
@@ -140,11 +148,11 @@ private struct SideConversation: View {
                     Text(notice).font(.astra(.callout)).accessibilityIdentifier("side-chat-notice")
                 }
                 SideChatNotice(controller: controller, agent: agent)
-                ChatSessionControls(controller: controller, agent: agent, writable: canContinue)
+                ChatSessionControls(controller: controller, agent: agent, writable: writable)
                 ChatQueueComposer(controller: controller, agent: agent,
                                   canSend: canContinue && controller.canDisplaySend(agent),
                                   onDraftStateChanged: { _ in })
-                    .disabled(!writable || (!canContinue && !agent.canInterrupt))
+                    .disabled(!writable)
             }
             .padding(12)
         }
@@ -167,9 +175,13 @@ private struct SideConversation: View {
                         ConversationMessageActions(controller: controller, agent: agent, message: message)
                     }
                 }
+                // Relative links resolve against the original verified
+                // checkout, never against a successor's workspace.
+                .filePreviewLinks(for: parent, available: canContinue)
                 ForEach(questions, id: \.chatIdentity) { question in
                     ChatPromptView(question: question, agent: agent, controller: controller)
-                        .disabled(!writable && question.status != "uncertain")
+                        .disabled((!writable || (!canContinue && question.kind != "permission")) &&
+                                  question.status != "uncertain")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

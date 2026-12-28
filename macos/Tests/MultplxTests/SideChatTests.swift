@@ -246,3 +246,87 @@ extension SideChatTests {
         #expect(await peer.writes.isEmpty)
     }
 }
+
+extension SideChatTests {
+    @Test func historyTitlesAndSideImagesUseTheExistingChatBoundaries() async throws {
+        #expect(SideChatPane.title("Why /tmp/notes.md?").contains("/tmp/") == false)
+        #expect(SideChatPane.title("What changed?") == "What changed?")
+        let main = ChatFixture.agent()
+        let image = ChatImageFixture.image(Data([1, 2, 3]))
+        var child = side("side-image", parent: main)
+        child.messages[0].images = [image]
+        var snapshot = ChatFixture.projection([main])
+        snapshot.sideChats = [child]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let host = try #require(chat.host)
+        let item = ChatImageItem(target: child.target, image: image)
+        #expect(host.currentChatImage(item) == item)
+        #expect(host.canSaveChatImage(item))
+        #expect(host.currentChatImage(ChatImageItem(target: main.target, image: image)) == nil)
+        var saved = ChatFixture.projection([main], cursor: 3)
+        child.savedImages = [ChatImageFixture.image(Data([1, 2, 3]), saved: true)]
+        saved.sideChats = [child]
+        await peer.afterWrite(saved)
+        try await host.saveChatImage(item)
+        let writes = await peer.writes
+        #expect(writes.map(\.target) == [child.target])
+        #expect(writes.map(\.op) == ["save_chat_image"])
+    }
+}
+
+extension SideChatTests {
+    @Test func detachedSideCanClearSavedWorkWithoutSendingOrGrantingAccess() async throws {
+        let main = ChatFixture.agent()
+        var stale = side("side-stale", parent: main, state: "interrupted", paused: true)
+        stale.sideSourceUnavailable = true
+        stale.needsSessionRecovery = true
+        let held = NativeQueueItem(id: "held", text: "Saved", held: true, routed: false)
+        stale.queue = [held]
+        var active = side("side-active", parent: main, state: "busy")
+        active.sideSourceUnavailable = true
+        let permission = NativeQuestion(id: "permission", target: active.target, kind: "permission",
+                                        text: "Change files?", status: "pending")
+        var snapshot = ChatFixture.projection([main])
+        snapshot.sideChats = [stale, active]
+        snapshot.sideQuestions = [permission]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        #expect(!chat.canSend(stale) && !chat.canSend(active))
+        #expect(!stale.canResumeQueue && !chat.canDisplayReplacement(stale.target))
+        await #expect(throws: NativeHostError.stale) { try await chat.decide(permission, allow: true) }
+        await #expect(throws: NativeHostError.stale) { try await chat.resume(stale.target) }
+        await #expect(throws: NativeHostError.stale) { _ = try await chat.hold(held, target: stale.target) }
+        await #expect(throws: NativeHostError.stale) {
+            try await chat.edit(held, target: stale.target, text: "Changed", attachments: [])
+        }
+        try await chat.cancelEdit(held, target: stale.target)
+        try await chat.delete(held, target: stale.target)
+        try await chat.decide(permission, allow: false)
+        try await chat.stop(active.target)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["cancel_edit", "delete", "decide", "stop"])
+        #expect(writes.map(\.target) == [stale.target, stale.target, active.target, active.target])
+    }
+
+    @Test func detachedSideCanRecoverAnUncertainRun() async throws {
+        let main = ChatFixture.agent()
+        var previous = side("side-recovery", parent: main, state: "uncertain")
+        previous.sideSourceUnavailable = true
+        previous.turnVerification = "owner_lost"
+        var snapshot = ChatFixture.projection([main])
+        snapshot.sideChats = [previous]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let restored = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: previous.id,
+                                    taskID: "side_chat", attemptID: "a", generation: 1, revision: 1,
+                                    executionID: "recovered-exec", sessionID: nil, turnID: nil)
+        var after = ChatFixture.projection([main], cursor: 3)
+        after.sideChats = [NativeAgent(target: restored, name: previous.name, role: previous.role, provider: previous.provider,
+                                      state: "interrupted", parentID: main.id, paused: true, sideSourceUnavailable: true)]
+        await peer.afterWrite(after)
+        try #require(chat.canReconcile(previous.target))
+        try await chat.reconcile(previous.target)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["reconcile"])
+        #expect(writes.first?.target == previous.target)
+        #expect(chat.agent(for: restored)?.canResumeQueue == false)
+    }
+}
