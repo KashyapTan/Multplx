@@ -654,6 +654,25 @@ impl QueueState {
         });
     }
 
+    /// Retain both dedupe indexes when a pending host route is no longer
+    /// addressed to this assignment. Never consume a draft or active turn.
+    pub(crate) fn discard_first_route(
+        &mut self,
+        id: &str,
+        routed: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        if !self.ready()
+            || !self
+                .pending
+                .front()
+                .is_some_and(|p| p.message.id == id && p.unsent_route(routed, &self.requests))
+        {
+            return Err("Pending route changed.".into());
+        }
+        self.pending.pop_front();
+        Ok(())
+    }
+
     pub(crate) fn pending_count(&self) -> usize {
         self.pending.len()
     }

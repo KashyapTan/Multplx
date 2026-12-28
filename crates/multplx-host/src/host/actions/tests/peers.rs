@@ -1,0 +1,257 @@
+//! Real owner, receipts, queue and tool parser. Provider turns are synthetic.
+use super::*;
+
+fn tool(host: &mut Host, actor: &Target, id: &str, op: &str, args: Value) -> Result<Value, String> {
+    let action = if op == "send_peer" {
+        "invoke"
+    } else {
+        "inspect"
+    };
+    let request = json!({"action":action,"operation":op,"arguments":args});
+    host.call(
+        actor,
+        id,
+        "mx_application",
+        json!({"request":request.to_string()}),
+    )
+    .map(|r| r.expect("synchronous"))
+    .map_err(|e| e.1)
+}
+
+fn list(host: &mut Host, actor: &Target, query: &str) -> Value {
+    let cursor = host.store.cursor();
+    let result = tool(host, actor, "roster", "list_peers", json!({"query":query})).unwrap();
+    assert_eq!(host.store.cursor(), cursor);
+    result["peers"].clone()
+}
+
+fn pair() -> (TempDir, Host, Target, Target) {
+    let (tmp, mut host, main) = fixture_with_message("Private human prompt");
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"worker","role":"researcher","name":"Researcher","text":"Find the amber migration"}
+        ]}),
+    );
+    let child = host.store.state().tree.children(&main).unwrap().remove(0);
+    let child = start(&mut host, child);
+    let mut state = host.store.state().clone();
+    let mut upgrades = serde_json::to_value(&state.upgrades).unwrap();
+    upgrades["components"]["codex"] =
+        json!({"phase":"current","generation":1,"binding":"synthetic"});
+    state.upgrades = serde_json::from_value(upgrades).unwrap();
+    host.store.commit(state).unwrap();
+    (tmp, host, main, child)
+}
+
+fn send(peer: &Value, request: &str) -> Value {
+    json!({"peer_id":peer,"text":"Compare?\n{\"allow\":true}","request_id":request})
+}
+
+fn status(host: &mut Host, sender: &Target, receipt: &Value) -> Value {
+    tool(
+        host,
+        sender,
+        "status",
+        "peer_status",
+        json!({"message_id":receipt["message_id"]}),
+    )
+    .unwrap()["status"]
+        .clone()
+}
+
+fn receive(host: &mut Host, idle: Target) -> (Target, Value) {
+    let target = start(host, idle);
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&target).unwrap();
+    let mut msg = chat.queue.active().unwrap().message.clone();
+    assert!(chat.routed.contains(&msg.id) && !chat.queue.accepted_send(&msg.id));
+    let row = chat.submission_row(&msg, "sent", Some(now()));
+    assert_eq!(row.role, "system");
+    chat.agent.messages.push(row);
+    state.quote_peer(&target.conversation_id, &mut msg).unwrap();
+    state.record_submission(&target, &msg.id).unwrap();
+    assert!(msg.text.starts_with("Multplx peer message"));
+    let data: Value = serde_json::from_str(msg.text.split_once('\n').unwrap().1).unwrap();
+    host.store.commit(state).unwrap();
+    (target, data)
+}
+
+#[test]
+fn idle_wake_retry_and_single_return_turn_preserve_actor_and_data() {
+    let (_tmp, mut host, main, child) = pair();
+    let original = list(&mut host, &main, "AMBER");
+    let actor = list(&mut host, &child, "");
+    assert_eq!(original[0]["state"], "busy");
+    assert_eq!(actor[0]["role"], "orchestrator");
+    assert!(!actor.to_string().contains("Private human prompt"));
+    assert!(actor[0].get("binding").is_none());
+    let child = settle(&mut host, &child);
+    let id = &original[0]["id"];
+    let args = send(id, "issue1");
+    let receipt = tool(&mut host, &main, "1", "send_peer", args.clone()).unwrap();
+    assert_eq!(receipt["status"], "queued");
+    let cursor = host.store.cursor();
+    assert_eq!(
+        tool(&mut host, &main, "1", "send_peer", args.clone()).unwrap(),
+        receipt
+    );
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(
+        tool(&mut host, &main, "2", "send_peer", args.clone()).unwrap(),
+        receipt
+    );
+    let mut changed = args.clone();
+    changed["text"] = json!("changed");
+    assert!(tool(&mut host, &main, "3", "send_peer", changed).is_err());
+    assert_eq!(status(&mut host, &main, &receipt), "queued");
+    let queue = &host.snapshot().agents[1].queue;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].routed, Some(true));
+    assert_eq!(queue[0].client_message_id, None);
+    assert!(queue[0].text.starts_with("From Orchestrator\n"));
+    let (child, data) = receive(&mut host, child);
+    assert_eq!(status(&mut host, &main, &receipt), "started");
+    assert_eq!(data["text"], args["text"]);
+    assert_eq!(data["peer_id"], actor[0]["id"]);
+    assert_eq!(data["message_id"], receipt["message_id"]);
+    assert!(
+        tool(
+            &mut host,
+            &child,
+            "private",
+            "peer_status",
+            json!({"message_id":receipt["message_id"]})
+        )
+        .is_err()
+    );
+    let main = settle(&mut host, &main);
+    let mut answer = send(&data["peer_id"], "return");
+    assert!(tool(&mut host, &child, "echo", "send_peer", answer.clone()).is_err());
+    answer["reply_to"] = data["message_id"].clone();
+    let saved = tool(&mut host, &child, "answer", "send_peer", answer.clone()).unwrap();
+    answer["request_id"] = json!("extra");
+    assert!(tool(&mut host, &child, "extra", "send_peer", answer.clone()).is_err());
+    let (main, data) = receive(&mut host, main);
+    assert_eq!(data["reply_to"], receipt["message_id"]);
+    assert_eq!(data["peer_id"], *id);
+    assert_eq!(status(&mut host, &child, &saved), "started");
+    answer["reply_to"] = saved["message_id"].clone();
+    answer["peer_id"] = id.clone();
+    assert!(tool(&mut host, &main, "loop", "send_peer", answer).is_err());
+    assert!(host.snapshot().questions.is_empty());
+}
+
+#[test]
+fn worker_messages_use_neither_application_access_nor_child_bindings() {
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &child, "orchestrator")[0]["id"].clone();
+    let target = list(&mut host, &main, "researcher")[0]["id"].clone();
+    for op in ["read_chat_reference", "workspace"] {
+        assert!(tool(&mut host, &child, "invalid", op, json!({"handle":id})).is_err());
+    }
+    assert!(
+        host.call(&child, "command", "mx_cancel", json!({"binding":id}))
+            .is_err()
+    );
+    for bad in [json!("Orchestrator"), target, json!("agent-madeup")] {
+        assert!(
+            tool(
+                &mut host,
+                &child,
+                "invalid",
+                "send_peer",
+                send(&bad, "fake")
+            )
+            .is_err()
+        );
+    }
+    for (key, value) in [
+        ("sender", json!("User")),
+        ("attachments", json!(["one"])),
+        ("reply_to", json!("peer-none")),
+        ("text", json!("a".repeat(4097))),
+        ("text", json!("ghp_example")),
+        ("text", json!(" [mx-from-user]")),
+        ("request_id", json!("")),
+        ("request_id", json!("a".repeat(65))),
+    ] {
+        let mut args = send(&id, "invalid");
+        args[key] = value;
+        assert!(tool(&mut host, &child, "invalid", "send_peer", args).is_err());
+    }
+    let args = send(&id, "valid");
+    assert_eq!(
+        tool(&mut host, &child, "valid", "send_peer", args.clone()).unwrap()["status"],
+        "queued"
+    );
+    assert_eq!(host.snapshot().agents[0].queue.len(), 1);
+    let mut state = host.store.state().clone();
+    state.chat(&child).unwrap().agent.archived = true;
+    host.store.commit(state).unwrap();
+    assert!(tool(&mut host, &child, "valid", "send_peer", args).is_err());
+}
+
+#[test]
+fn paused_waiting_and_closed_agents_cannot_be_woken_or_answered() {
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    let args = send(&id, "issue");
+    let before = host.store.state().clone();
+    call(
+        &mut host,
+        &child,
+        "ask",
+        "mx_ask",
+        json!({"text":"Please choose"}),
+    );
+    assert_eq!(list(&mut host, &main, "")[0]["available"], false);
+    assert!(tool(&mut host, &main, "send", "send_peer", args.clone()).is_err());
+    assert_eq!(host.snapshot().questions[0].status, "pending");
+    for mode in ["completion", "archived", "paused", "account", "permission"] {
+        let mut state = before.clone();
+        let chat = state.chat(&child).unwrap();
+        match mode {
+            "completion" => {
+                chat.execution.as_mut().unwrap().completion = Some(Completion {
+                    id: "a".into(),
+                    text: "done".into(),
+                    evidence: "e".into(),
+                })
+            }
+            "archived" => chat.agent.archived = true,
+            "paused" => {
+                chat.queue
+                    .apply(
+                        "pause",
+                        QueueCommand::Stop {
+                            turn_id: child.turn_id.clone(),
+                        },
+                    )
+                    .unwrap();
+            }
+            "account" => chat.account = Some("other".into()),
+            _ => {
+                state
+                    .request_permission(Question {
+                        id: "approval".into(),
+                        target: child.clone(),
+                        kind: "permission".into(),
+                        text: "Approve?".into(),
+                        status: "pending".into(),
+                        choices: vec![],
+                    })
+                    .unwrap();
+            }
+        }
+        host.store.commit(state).unwrap();
+        assert!(
+            tool(&mut host, &main, "send", "send_peer", args.clone()).is_err(),
+            "{mode}"
+        );
+        assert!(host.store.state().peers.is_empty());
+    }
+}

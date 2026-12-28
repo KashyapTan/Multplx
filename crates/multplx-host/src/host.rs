@@ -36,6 +36,7 @@ mod media;
 mod model_routes;
 mod native;
 mod observations;
+mod peers;
 mod performance;
 mod personal;
 mod preferences;
@@ -67,6 +68,8 @@ fn now() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    peers: BTreeMap<String, peers::Note>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -223,6 +226,7 @@ impl State {
     fn initial(lease: &Lease) -> Self {
         let chat = Self::new_main(lease);
         Self {
+            peers: Default::default(),
             brew_handoff: None,
             prompt_suggestions_enabled: false,
             workspace_approval: BTreeMap::new(),
@@ -482,6 +486,9 @@ impl Chat {
                 "A routed assignment or answer cannot be edited as a draft.".into(),
             ));
         }
+        if matches!(command, Command::Send { .. }) && id.starts_with("peer-") {
+            return Err(Fault("conflict", "Reserved message identifier.".into()));
+        }
         let operation = match command.clone() {
             Command::Send {
                 target,
@@ -732,6 +739,7 @@ impl Host {
                     }
                 }
                 chat.project_submission(&mut agent);
+                state.project_peer_status(&mut agent);
                 if include_history {
                     state.project_references(chat, &mut agent);
                 }

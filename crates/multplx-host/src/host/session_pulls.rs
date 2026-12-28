@@ -37,7 +37,10 @@ fn insert(rows: &mut Mentions, url: String, source: Source) {
 
 fn message_links(rows: &mut Mentions, chat: &Chat, row: &Message, order: usize) {
     if !(matches!(row.role.as_str(), "user" | "assistant")
-        || row.role == "system" && chat.routed.contains(&row.id) && !row.id.starts_with("notice-"))
+        || row.role == "system"
+            && chat.routed.contains(&row.id)
+            && !row.id.starts_with("notice-")
+            && !row.id.starts_with("peer-in-"))
     {
         return;
     }
