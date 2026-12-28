@@ -52,13 +52,13 @@ struct AgentConversationHeader<Options: View>: View {
                     .padding(12).frame(width: 270).astraPanel()
                 }
                 Spacer(minLength: 0)
-                if let handoff, tab == .transcript {
-                    AgentHandoffButton(review: handoff)
-                }
                 if let open = threadControls?.openRail {
                     AstraIconButton("Show Tasks and Git", icon: "panel-left-open", action: open)
                         .scaleEffect(x: -1, y: 1)
                         .accessibilityIdentifier("agent-rail-open")
+                }
+                if let handoff, tab == .transcript {
+                    AgentHandoffButton(review: handoff)
                 }
                 WorkspaceToolbarButton(symbol: "x", label: "Close conversation", action: close)
                     .foregroundStyle(AstraStyle.muted)
