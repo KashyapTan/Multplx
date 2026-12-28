@@ -17,7 +17,6 @@ struct SideChatPane: View {
     let scope: AgentWorkspaceScope
     let docked: Bool
     let close: () -> Void
-    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,14 +41,6 @@ struct SideChatPane: View {
                     SideChatNotice(controller: workspace.chat, agent: scope.agent)
                     firstQuestion(draft, source: source, enabled: current)
                         .id(draft.id)
-                        .background {
-                            // Opening from an AppKit answer shortcut can leave the
-                            // header's cancel shortcut inactive until the first edit.
-                            // Drawers already route Escape through their backdrop.
-                            if docked && isEnabled {
-                                AstraModalAnchor(.overlay, close: close).accessibilityHidden(true)
-                            }
-                        }
                         .padding(12)
                 } else {
                     Text("Reopen Side Chat to continue.").padding()
@@ -126,6 +117,9 @@ struct SideChatPane: View {
         }
         return MessageComposer(
             placeholder: "Ask about this chat", editorID: "side-chat-composer", focusOnAppear: true,
+            // The header shortcut can stay inactive after a keyboard quote
+            // until the first edit. Drawers already have a dismissal route.
+            onFocusedEscape: docked ? close : nil,
             canSend: { _, files in
                 enabled && files.isEmpty && parent.allowsConversation && !parent.handoffPending &&
                     controller.providerReady(parent) && controller.usageDeniedUntil(parent) == nil

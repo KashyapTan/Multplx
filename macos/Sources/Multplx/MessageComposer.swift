@@ -113,6 +113,7 @@ struct MessageComposer: View {
     var expandsEditor = false
     var focusOnAppear = false
     var onEscape: (() -> Void)? = nil
+    var onFocusedEscape: (() -> Void)? = nil
     var stop: ComposerStop? = nil
     var canSend: (String, [ChatAttachment]) -> Bool = { _, _ in true }
     var retainedDraft: MessageDraft? = nil
@@ -259,6 +260,12 @@ struct MessageComposer: View {
             .padding(.top, ComposerMetrics.editorTopInset)
             .padding(.bottom, ComposerMetrics.bottomInset)
             .background { ComposerBackdrop() }
+            .background {
+                if isEnabled, let onFocusedEscape {
+                    AstraModalAnchor(.overlay, focusedEditor: { [editorControl] in editorControl.view }, close: onFocusedEscape)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(.primary.opacity(focused ? 0.36 : 0.14))

@@ -631,6 +631,55 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func threadSearchOwnsEscapeWhileADockedSideQuestionIsOpen() async throws {
+        let domain = "SideSearch.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1240, height: 800)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(AgentFixture.target("leaf")))
+        func editor(_ id: String) -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == id }
+        }
+        func query() -> NSTextField? {
+            view.views(NSTextField.self).first { $0.placeholderString == "Search threads" }
+        }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "docked composer focused") {
+            editor("side-chat-composer") != nil && view.window.firstResponder === editor("side-chat-composer")
+        }
+        let side = try #require(editor("side-chat-composer"))
+        side.insertText("Keep this question", replacementRange: side.selectedRange())
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try await view.clickButton("Search threads")
+        try await view.wait(for: "thread query focused") {
+            query()?.currentEditor() != nil && query()?.currentEditor() === view.window.firstResponder
+        }
+        let search = try #require(query()?.currentEditor() as? NSTextView)
+        search.insertText("Details", replacementRange: search.selectedRange())
+        try await view.wait(for: "active query") { query()?.stringValue == "Details" }
+        try #require(!AstraModalMonitor.route(escape))
+        view.window.sendEvent(escape)
+        try await view.wait(for: "Escape dismissed only thread search") { query() == nil }
+        #expect(editor("side-chat-composer") === side && side.string == "Keep this question")
+        let parent = try #require(editor("worker-composer"))
+        try #require(view.window.makeFirstResponder(parent))
+        #expect(!AstraModalMonitor.route(escape))
+        try #require(view.window.makeFirstResponder(side))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "refocused side question closed") { editor("side-chat-composer") == nil }
+        #expect(editor("worker-composer") === parent)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func escapeAfterQuotingASelectedAnswerClosesOnlySideChat() async throws {
         let domain = "QuotedAnswer.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
