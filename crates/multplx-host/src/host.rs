@@ -739,7 +739,6 @@ impl Host {
                     }
                 }
                 chat.project_submission(&mut agent);
-                state.project_peer_status(&mut agent);
                 if include_history {
                     state.project_references(chat, &mut agent);
                 }
@@ -759,6 +758,9 @@ impl Host {
                 agent
             })
             .collect();
+        if include_history {
+            state.project_peer_status(&mut agents);
+        }
         agents.sort_by_key(|a| !a.target.is_main());
         state.project_task_statuses(&mut agents);
         let mut questions = state.session_questions(session);

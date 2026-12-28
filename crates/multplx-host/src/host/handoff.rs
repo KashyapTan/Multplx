@@ -301,6 +301,7 @@ impl State {
         self.tree
             .handoff_model(target, &intent.provider, &intent.model)?;
         let chat = self.chat(target)?;
+        chat.cancel_queued_peers();
         let (hold_saved, superseded) = chat.queue.prioritize_handoff(
             &input,
             previous.as_deref(),

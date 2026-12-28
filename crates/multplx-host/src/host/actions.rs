@@ -682,6 +682,9 @@ impl State {
                 let message =
                     self.tree
                         .report(actor, id, &status, &text, evidence_id.as_deref())?;
+                if status == "failed" {
+                    self.chat(actor)?.cancel_queued_peers();
+                }
                 if matches!(status.as_str(), "blocked" | "failed") {
                     self.history.issue(actor, id, events::Reporter::Agent);
                 }
@@ -738,6 +741,7 @@ impl State {
             .target
             .clone();
         let done = self.timing.complete(&actor)?;
+        self.chat(&actor)?.cancel_queued_peers();
         let message = if done.interrupted {
             self.history.issue(&actor, &done.id, events::Reporter::Host);
             self.tree

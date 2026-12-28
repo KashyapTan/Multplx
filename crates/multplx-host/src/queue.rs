@@ -687,9 +687,17 @@ impl QueueState {
     /// Move only proven internal queue entries into history. Neither the
     /// active ticket nor user drafts, edits and retry receipts are consumed.
     pub(crate) fn take_unsent_routes(&mut self, routed: &BTreeSet<String>) -> Vec<Message> {
+        self.take_routes_matching(routed, |_| true)
+    }
+
+    pub(crate) fn take_routes_matching(
+        &mut self,
+        routed: &BTreeSet<String>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Vec<Message> {
         let mut history = Vec::new();
         self.pending.retain(|p| {
-            if p.unsent_route(routed, &self.requests) {
+            if p.unsent_route(routed, &self.requests) && matches(&p.message.id) {
                 history.push(p.message.clone());
                 false
             } else {

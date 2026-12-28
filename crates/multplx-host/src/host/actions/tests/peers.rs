@@ -399,3 +399,109 @@ fn peer_urls_are_indexed_once_at_the_sender_through_every_stage() {
     receive(&mut host, child);
     check(&host);
 }
+
+#[test]
+fn pending_peer_survives_proven_failed_exit_only_with_matching_receipts() {
+    use crate::owner::{ExitProof, ProcessProof};
+    use sha2::{Digest, Sha256};
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &child, "orchestrator")[0]["id"].clone();
+    tool(&mut host, &child, "peer", "send_peer", send(&id, "first")).unwrap();
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&main).unwrap();
+    let ticket = chat.queue.active().unwrap();
+    let turn = ticket.turn_id.clone();
+    let target = Target {
+        execution_id: format!("run-{:x}", Sha256::digest(turn.as_bytes())),
+        ..main.clone()
+    };
+    let proof = ProcessProof {
+        guard_pid: 100,
+        child_pid: 101,
+        group: 101,
+        session: 100,
+        launch_id: target.execution_id.clone(),
+        guard_lifetime: "guard".into(),
+        child_lifetime: "child".into(),
+        executable: "/fixture".into(),
+    };
+    chat.agent
+        .messages
+        .push(chat.submission_row(&ticket.message, "sent", None));
+    chat.agent.target = target.clone();
+    chat.execution = Some(provider::Dispatch {
+        proof: Some(proof.clone()),
+        submitted: true,
+        failure: Some("connection lost".into()),
+        delivery_failure: Some(recovery::DeliveryFailure::Connection),
+        ..Default::default()
+    });
+    chat.exits.insert(
+        target.execution_id.clone(),
+        ExitProof {
+            process: proof,
+            output_closed: true,
+            code: Some(1),
+            signal: None,
+            escalated: false,
+        },
+    );
+    chat.queue
+        .observe(
+            &turn,
+            TurnEvent::Uncertain {
+                reason: "connection lost".into(),
+            },
+        )
+        .unwrap();
+    state.tree.update_target(&target).unwrap();
+    assert!(matches!(
+        host.recovery_path(&state, &target),
+        Ok(queue::Isolation::ExitedFailure)
+    ));
+    let mut missing = state.clone();
+    missing.peers.clear();
+    assert!(host.recovery_path(&missing, &target).is_err());
+    state
+        .chat(&child)
+        .unwrap()
+        .agent
+        .messages
+        .last_mut()
+        .unwrap()
+        .text
+        .push('x');
+    assert!(host.recovery_path(&state, &target).is_err());
+}
+
+#[test]
+fn failed_worker_cancels_pending_peer_and_deleted_followup_never_wakes() {
+    let (_tmp, mut host, main, child) = pair();
+    let id = list(&mut host, &main, "")[0]["id"].clone();
+    let before = host.store.state().clone();
+    let receipt = tool(&mut host, &main, "peer", "send_peer", send(&id, "note")).unwrap();
+    call(
+        &mut host,
+        &child,
+        "failed",
+        "mx_report_status",
+        json!({"status":"failed","text":"No result"}),
+    );
+    assert_eq!(status(&mut host, &main, &receipt), "cancelled");
+    assert!(
+        !host.store.state().chats[&child.conversation_id]
+            .queue
+            .has_pending()
+    );
+    let mut state = before;
+    state.chat(&child).unwrap().follow_up = Some((child.clone(), "deleted".into()));
+    host.store.commit(state).unwrap();
+    assert_eq!(list(&mut host, &main, "")[0]["available"], false);
+    assert!(
+        list(&mut host, &main, "amber")
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(tool(&mut host, &main, "new", "send_peer", send(&id, "second")).is_err());
+}
