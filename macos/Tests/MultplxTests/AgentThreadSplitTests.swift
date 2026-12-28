@@ -4,6 +4,18 @@ import Testing
 
 struct AgentThreadSplitTests {
     @Test func draggingMovesOnlyTheDividerAndKeepsTheEditorUsableAtEveryZoom() {
+        // At 861 the editor and side panel fit. At 1125 Threads fits too.
+        // Neither boundary leaves any room to drag until the window grows.
+        for threshold: CGFloat in [861, 1125] {
+            for spare: CGFloat in [0, 15] {
+                let layout = AgentThreadLayout(width: threshold + spare, showThreads: true, showRail: true,
+                                               sideChat: true)
+                #expect(layout.rail && !layout.railDrawer)
+                #expect(layout.threads == (threshold == 1125))
+                #expect(layout.resized(by: 60) == 320)
+                #expect(layout.resized(by: -60) == 320 + spare)
+            }
+        }
         for percent in WorkspaceZoom.levels {
             let zoom = CGFloat(percent) / 100
             let width = 1920 / zoom

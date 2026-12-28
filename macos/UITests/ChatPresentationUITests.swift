@@ -1130,6 +1130,12 @@ extension ChatUITests {
     @MainActor @objc
     func testSideChatLeavesTheFirstTurnRunningAndOnlyAddsAnAnswerToTheDraft() async throws {
         let app = try await launch(connectedChat: true)
+        // At the two docking thresholds the panel may already be at
+        // both width limits. Give it room to move in either direction.
+        let width = app.windows["Multplx"].frame.width
+        if width < 980 || (1120..<1220).contains(width) {
+            app.typeKey("-", modifierFlags: .command)
+        }
         let open = app.buttons["agent-side-chat-open"]
         let panel = element("side-chat-pane", app)
         let side = element("side-chat-composer", app)
@@ -1155,8 +1161,11 @@ extension ChatUITests {
             let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             handle.click(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: points, dy: 0)))
         }
+        let initial = panel.frame
         drag(-60)
         let wide = panel.frame
+        XCTAssertGreaterThan(wide.width, initial.width + 15)
+        XCTAssertEqual(wide.maxX, initial.maxX, accuracy: 2)
         drag(60)
         XCTAssertLessThan(panel.frame.width, wide.width - 15)
         XCTAssertEqual(panel.frame.maxX, wide.maxX, accuracy: 2)
