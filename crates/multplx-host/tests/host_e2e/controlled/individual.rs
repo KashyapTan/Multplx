@@ -3,20 +3,20 @@
 use super::peers::{idle, inputs};
 use super::*;
 
-fn independent(host: &mut Host, id: &str) -> String {
+pub(super) fn independent(host: &mut Host, id: &str) -> String {
     let session = host.read("snapshot")["workspace_session_id"].clone();
     let receipt = host.main(json!({"op":"create_worker_thread","id":id,
         "expected_workspace_session_id":session}));
     receipt["message"].as_str().unwrap().to_string()
 }
 
-fn send(host: &mut Host, task: &str, text: &str) {
+pub(super) fn send(host: &mut Host, task: &str, text: &str) {
     let before = host.read("snapshot");
     host.accept(json!({"op":"send","target":agent(&before,task)["target"],
         "mode":"queue","text":text}));
 }
 
-fn check_owner(s: &Value, task: &str, child: &str) {
+pub(super) fn check_owner(s: &Value, task: &str, child: &str) {
     let parent = agent(s, task);
     assert_eq!(parent["role"], "worker");
     assert!(parent["parent_id"].is_null());

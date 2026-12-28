@@ -629,3 +629,50 @@ fn automatic_main_resumes_without_model_overrides_for_one_handoff_notice() {
     lab.no_children();
     assert_eq!(lab.inputs().len(), 4);
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn individual_handoff_notifies_the_initiating_thread_without_a_main_turn() {
+    let lab = Lab::new();
+    lab.mark("preferences");
+    let mut host = connect_both(&lab);
+    host.main(json!({"op":"settings","action":{"kind":"save_models","expected":{},
+        "defaults":{"researcher":{"harness":"claude","model":"claude-sonnet-4-6","effort":"default"}}}}));
+    let owner = individual::independent(&mut host, "owner");
+    let text = "Ask Writer to wait for instructions.";
+    fs::write(
+        lab.controls.join("delegations"),
+        json!({
+            (text):[{"id":"leaf","name":"Writer","role":"researcher","text":"wait"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    individual::send(&mut host, &owner, text);
+    let busy = host.until(|s| {
+        peers::idle(s, &owner)
+            && find(s, "leaf").is_some_and(|a| a["target"]["turn_id"].is_string())
+    });
+    let leaf = agent(&busy, "leaf");
+    assert_eq!(leaf["provider"], "claude");
+    let request = json!({"op":"handoff","id":"one-notice","target":leaf["target"],
+        "revision":leaf["preferences"]["revision"],"provider":"codex","account":codex(&busy)["account"],
+        "model":"compact","effort":"low","note":NOTE});
+    assert_eq!(host.accept(request.clone()), host.accept(request));
+    let done = host.until(|s| {
+        peers::idle(s, &owner)
+            && peers::idle(s, "leaf")
+            && agent(s, "leaf")["actual_model"] == "compact"
+            && lab.inputs().len() >= 4
+    });
+    individual::check_owner(&done, &owner, "leaf");
+    let events = lab.events();
+    let inputs = input_for(&events, agent(&busy, &owner));
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0], text);
+    notice(inputs[1], "compact");
+    continuation(&events, agent(&done, "leaf"), Some(NOTE));
+    host.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs().len(), 4);
+}

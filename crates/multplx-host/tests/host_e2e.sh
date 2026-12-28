@@ -124,7 +124,7 @@ else
         if (side_chats < 5) exit 1
         if (peer_messages < 5) exit 1
         if (individual < 3) exit 1
-        if (handoffs < 5) exit 1
+        if (handoffs < 6) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1
