@@ -133,23 +133,40 @@ extension AgentThreadSplitTests {
                 characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             view.window.sendEvent(event)
         }
-        try await view.wait(for: "divider accepts a hit at its center") {
+        func matches(_ width: Int) -> Bool {
             guard let rect = frame(), !rect.isEmpty else { return false }
             let hit = view.host.accessibilityHitTest(CGPoint(x: rect.midX, y: rect.midY)) as AnyObject?
-            return hit?.accessibilityIdentifier?() == "agent-rail-divider"
+            return hit?.accessibilityIdentifier?() == "agent-rail-divider" &&
+                hit?.accessibilityValueDescription?() == "\(width) points"
         }
+        let initial = side ? 408 : 300
+        try await view.wait(for: "divider accepts a hit at its initial width") { matches(initial) }
         let screen = try #require(frame())
         let rect = view.host.convert(view.window.convertFromScreen(screen), from: nil)
-        let start = CGPoint(x: rect.midX, y: rect.midY)
-        let initial = side ? 408 : 300
-        let change = side ? -60 : 24
-        try view.drag(from: start, to: CGPoint(x: start.x + CGFloat(change) * scale, y: start.y))
-        try await view.wait(for: "pointer width") { widths.last == initial - change }
+        // The handle straddles the panel edge. Start on its panel side.
+        // At 80% both 25 and 60 logical points land on whole window points
+        // even at 1x backing, so neither end of the drag needs rounding.
+        let start = CGPoint(x: rect.midX.rounded() + 1, y: rect.midY.rounded())
+        let change = side ? -60 : 25
+        let travel = CGFloat(change) * scale
+        let end = CGPoint(x: start.x + travel, y: start.y)
+        try #require(rect.contains(start) && view.host.bounds.contains(end))
+        try view.drag(from: start, to: end)
+
+        // Distinguish a missing event from an incorrect committed width.
+        try await view.wait(for: "pointer delivery \(start) to \(end)") { !widths.isEmpty }
+        let expected = initial - change
+        try #require(widths == [expected])
+        try await view.wait(for: "resized divider") { matches(expected) }
+        let moved = try #require(frame())
+        #expect(abs(moved.midX - screen.midX - travel) <= 1)
         if useArrows {
             try key(123, "\u{f702}", modifiers: [.function, .numericPad])
-            try await view.wait(for: "left arrow width") { widths.last == initial - change + 16 }
+            try await view.wait(for: "left arrow delivery") { widths.count >= 2 }
+            try #require(widths == [expected, expected + 16])
             try key(124, "\u{f703}", modifiers: [.function, .numericPad])
-            try await view.wait(for: "right arrow width") { widths.last == initial - change }
+            try await view.wait(for: "right arrow delivery") { widths.count >= 3 }
+            try #require(widths == [expected, expected + 16, expected])
         }
         try key(53, "\u{1b}", modifiers: .option)
         #expect(closes == 0)
