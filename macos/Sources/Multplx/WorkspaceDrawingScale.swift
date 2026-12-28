@@ -106,17 +106,26 @@ struct WorkspaceDrawingScale: ViewModifier {
         }
     }
 
+    private static func isSwiftUI(_ view: NSView) -> Bool {
+        let bundle = Bundle(for: type(of: view))
+        return bundle == Bundle(for: NSHostingView<EmptyView>.self) ||
+            bundle == Bundle(for: ImageRenderer<EmptyView>.self)
+    }
+
     /// Core Animation creates a backing context for draw(in:) or delegate
     /// drawing. An explicit display implementation can supply its own image.
     private static func drawsIntoBacking(_ layer: CALayer) -> Bool {
         let delegate = layer.delegate
         let display = #selector(CALayer.display)
-        guard !(delegate is NSView),
-              layer.method(for: display) == CALayer.instanceMethod(for: display),
+        guard layer.method(for: display) == CALayer.instanceMethod(for: display),
               delegate?.responds(to: #selector(CALayerDelegate.display(_:))) != true else { return false }
         let draw = #selector(CALayer.draw(in:))
-        return layer.method(for: draw) != CALayer.instanceMethod(for: draw) ||
-            delegate?.responds(to: #selector(CALayerDelegate.draw(_:in:))) == true
+        let draws = layer.method(for: draw) != CALayer.instanceMethod(for: draw)
+        // A SwiftUI window can use an NSView delegate for the same drawing
+        // layer that a standalone hosting view delegates to a non-view object.
+        // NSView's own draw delegate method alone is not evidence of text.
+        if let view = delegate as? NSView { return draws && isSwiftUI(view) }
+        return draws || delegate?.responds(to: #selector(CALayerDelegate.draw(_:in:))) == true
     }
 
     /// A changing label can revert to the window scale. Lazy lists can also
@@ -136,11 +145,9 @@ struct WorkspaceDrawingScale: ViewModifier {
             // SwiftUI can host lazy content behind an AppKit scroll/clip view.
             // Stop at represented controls, graph surfaces and file previews.
             if start == nil, let view = layer.delegate as? NSView {
-                let bundle = Bundle(for: type(of: view))
                 guard view is NSScrollView || view is NSClipView ||
                     (type(of: view) == NSView.self && view.enclosingScrollView?.documentView === view) ||
-                    bundle == Bundle(for: NSHostingView<EmptyView>.self) ||
-                    bundle == Bundle(for: ImageRenderer<EmptyView>.self) else { return nil }
+                    isSwiftUI(view) else { return nil }
             }
             self.layer = layer
             self.scale = scale

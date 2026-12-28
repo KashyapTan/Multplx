@@ -167,15 +167,14 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor(distribu
 // Exercise the delegate drawing route without relying on a particular OS
 // to choose this representation for the sample's lazy stack.
 private struct ZoomDocument: NSViewRepresentable {
-    let drawn: CALayer
-    let image: CALayer
+    let layers: [CALayer]
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
         let document = NSView(frame: scroll.bounds)
         document.wantsLayer = true
         scroll.documentView = document
-        for layer in [drawn, image] {
+        for layer in layers {
             layer.frame = document.bounds
             document.layer?.addSublayer(layer)
         }
@@ -194,23 +193,40 @@ func workspaceZoomAdjustsDelegateDrawingsThroughNativeScrollViewsAndPreservesIma
         func draw(_ layer: CALayer, in ctx: CGContext) {}
         func display(_ layer: CALayer) {}
     }
+    // WindowGroup can put a SwiftUI NSView in charge of a drawing layer.
+    // Model that ownership explicitly, including the same drawing method
+    // behind an app-owned native control that must keep its own resolution.
+    final class DrawingLayer: CALayer {
+        override func draw(in ctx: CGContext) { ctx.fill(bounds) }
+    }
+    let owner = NSHostingView(rootView: EmptyView()), native = NSView()
+    let label = DrawingLayer(), control = DrawingLayer()
+    owner.wantsLayer = true
+    native.wantsLayer = true
+    label.delegate = owner.layer?.delegate
+    control.delegate = native.layer?.delegate
+    #expect(label.delegate is NSView)
+    #expect(control.delegate is NSView)
+    control.contentsScale = 3
     let drawing = Drawing(), replacement = Replacement()
     let drawn = CALayer(), image = CALayer()
     drawn.delegate = drawing
     image.delegate = replacement
     image.contentsScale = 3
-    let sample = ZoomDocument(drawn: drawn, image: image).frame(width: 120, height: 60)
+    let sample = ZoomDocument(layers: [drawn, image, label, control]).frame(width: 120, height: 60)
     let view = HostedView(sample.workspaceScale(1), width: 250, height: 150)
     defer {
         view.close()
-        withExtendedLifetime((drawing, replacement)) {}
+        withExtendedLifetime((drawing, replacement, owner, native)) {}
     }
     for zoom: CGFloat in [0.8, 1.3, 1] {
         view.host.rootView = sample.workspaceScale(zoom)
         view.host.layoutSubtreeIfNeeded()
         try await view.wait(for: "delegate scale at \(zoom)") {
-            abs(drawn.contentsScale - zoom * view.window.backingScaleFactor) < 0.0001
+            let target = zoom * view.window.backingScaleFactor
+            return abs(drawn.contentsScale - target) < 0.0001 && abs(label.contentsScale - target) < 0.0001
         }
         #expect(image.contentsScale == 3)
+        #expect(control.contentsScale == 3)
     }
 }
