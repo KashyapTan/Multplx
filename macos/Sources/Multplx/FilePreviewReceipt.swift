@@ -78,6 +78,7 @@ struct ChatSelectableText: NSViewRepresentable {
     func updateNSView(_ view: TextView, context: Context) {
         view.display(displayed, style: style, ranges: ranges, enabled: enabled)
         view.selection = enabled ? selection : nil
+        view.ask = view.selection == nil ? nil : context.environment.askInSideChat
         view.activate = { [enabled, destinations, openURL] index in
             guard enabled, destinations.indices.contains(index) else { return }
             openURL(destinations[index])
@@ -214,12 +215,25 @@ struct ChatSelectableText: NSViewRepresentable {
 
     final class TextView: NSTextView {
         var selection: ((AnswerSelection?) -> Void)?
+        var ask: ((String) -> Void)?
         private var displayed: AttributedString?
         private var style: AnswerTextStyle?
 
         var activate: ((Int) -> Void)?
         private var ranges = [NSRange]()
         private lazy var click = LinkClick(target: nil, action: nil)
+
+        // A SwiftUI shortcut on the floating button can retain the previous
+        // range after Select All. Read the focused answer at key-down instead.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if let ask, event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "s",
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+               let current = AnswerSelection(in: self) {
+                if !event.isARepeat { current.ask(ask) }
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
 
         func observeSelection() {
             NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged),

@@ -57,7 +57,11 @@ struct ChatAnswerSelectionTests {
         if pointer {
             let frame = try #require(button.frame)
             let rect = view.host.convert(view.window.convertFromScreen(frame), from: nil)
-            try view.clickMessage(CGPoint(x: rect.midX, y: rect.midY))
+            let point = CGPoint(x: rect.midX, y: rect.midY)
+            let target = try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)) as? NSButton)
+            #expect(target.refusesFirstResponder)
+            try view.clickMessage(point)
+            #expect(view.window.firstResponder === text)
         } else {
             try button.press()
         }
@@ -66,6 +70,31 @@ struct ChatAnswerSelectionTests {
         #expect(ChatMessageGroup(first: reply).copyText == reply.text)
         text.setSelectedRange(NSRange(location: 0, length: 0))
         try await view.wait(for: "cleared selection") { ask() == nil }
+    }
+
+    @Test func keyboardAsksAboutTheCurrentSelectionAfterSelectAll() async throws {
+        var quotes = [String]()
+        let view = HostedView(ChatMessageRows(messages: [reply]).chatMessageSurface()
+            .environment(\.askInSideChat, { quotes.append($0) })
+            .environment(\.accessibilityEnabled, true), width: 620, height: 200)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try await view.wait(for: "selectable answer") { !view.views(ChatSelectableText.TextView.self).isEmpty }
+        let text = try #require(view.views(ChatSelectableText.TextView.self).first)
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: 1, windowNumber: view.window.windowNumber, context: nil, characters: "S",
+            charactersIgnoringModifiers: "S", isARepeat: false, keyCode: 1))
+        try #require(view.window.makeFirstResponder(text))
+        text.setSelectedRange(NSRange(location: 0, length: 6))
+        try await view.wait(for: "selection shortcut") { view.widgetElements().contains { $0.id == "chat-selection-ask" } }
+        #expect(view.window.performKeyEquivalent(with: key))
+        #expect(quotes == ["Before"])
+        text.selectAll(nil)
+        #expect(view.window.performKeyEquivalent(with: key))
+        #expect(quotes == ["Before", text.string])
+        try #require(view.window.makeFirstResponder(nil))
+        _ = view.window.performKeyEquivalent(with: key)
+        #expect(quotes.count == 2)
     }
 
     @Test func clickingTheNativeLinkStillUsesThePreviewRoute() async throws {

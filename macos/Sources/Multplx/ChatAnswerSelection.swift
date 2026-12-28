@@ -123,17 +123,49 @@ struct AnswerSelectionButton: View {
             let block = proxy[item.bounds]
             let line = item.selection.line.offsetBy(dx: block.minX, dy: block.minY)
             if let point = AnswerSelectionAnchor.position(for: line, in: proxy.size) {
-                AstraIconButton("Ask in Side Chat", icon: "side-chat", size: 16, minimumTarget: 30,
-                                help: "Ask in Side Chat (⇧⌘S)") {
-                    item.selection.ask(ask)
-                }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
-                .accessibilityIdentifier("chat-selection-ask")
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .background(ChatMessageHitArea(action: nil))
-                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
-                .position(point)
+                SelectionAction { item.selection.ask(ask) }
+                    .frame(width: 30, height: 30)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .background(ChatMessageHitArea(action: nil))
+                    .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                    .position(point)
             }
         }
+    }
+}
+
+/// Keep the selection active while AppKit tracks the press. Taking focus
+/// on mouse-down would remove the floating button before mouse-up.
+private struct SelectionAction: NSViewRepresentable {
+    let action: () -> Void
+
+    final class Control: NSButton {
+        var ask: (() -> Void)?
+        @objc func invoke() { ask?() }
+
+        override func accessibilityPerformPress() -> Bool {
+            guard isEnabled, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+            return sendAction(action, to: target)
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(frame: .zero)
+        button.refusesFirstResponder = true
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.image = AstraResources.icon("side-chat")
+        button.toolTip = "Ask in Side Chat (⇧⌘S)"
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.button)
+        button.setAccessibilityLabel("Ask in Side Chat")
+        button.setAccessibilityIdentifier("chat-selection-ask")
+        button.target = button
+        button.action = #selector(Control.invoke)
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.ask = action
     }
 }
