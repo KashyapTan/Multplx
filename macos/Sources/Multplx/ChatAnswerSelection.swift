@@ -1,0 +1,139 @@
+import SwiftUI
+
+private struct AskInSideChat: EnvironmentKey {
+    static var defaultValue: ((String) -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+    var askInSideChat: ((String) -> Void)? {
+        get { self[AskInSideChat.self] }
+        set { self[AskInSideChat.self] = newValue }
+    }
+}
+
+/// Apply the same inline formatting as ChatMarkdown, starting with the
+/// displayed text only. TextKit must never receive a hidden link destination.
+struct AnswerTextStyle: Equatable {
+    let size: CGFloat
+    let lineSpacing: CGFloat
+    let ink: ChatRGB?
+    var semibold = false
+    var fixedColumns = false
+
+    @MainActor func render(_ displayed: AttributedString) -> NSMutableAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        let color = ink.map { NSColor($0.color) } ?? .labelColor
+        let result = NSMutableAttributedString()
+        for run in displayed.runs {
+            let intent = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self] ?? []
+            let weight: NSFont.Weight = intent.contains(.stronglyEmphasized) ? .bold : (semibold ? .semibold : .regular)
+            var font = fixedColumns ? NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+                : NSFont.astra(ofSize: size, weight: weight)
+            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: color, .paragraphStyle: paragraph
+            ]
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let color = run.swiftUI.backgroundColor { attributes[.backgroundColor] = NSColor(color) }
+            if let tip = run[AttributeScopes.AppKitAttributes.ToolTipAttribute.self] { attributes[.toolTip] = tip }
+            result.append(NSAttributedString(string: String(displayed.characters[run.range]), attributes: attributes))
+        }
+        return result
+    }
+}
+
+struct AnswerSelection {
+    let text: String
+    let line: CGRect
+    private weak var source: NSTextView?
+    private let range: NSRange
+
+    @MainActor init?(in view: NSTextView) {
+        let range = view.selectedRange()
+        guard view.window?.firstResponder === view, view.selectedRanges.count == 1,
+              range.length > 0, let span = Range(range, in: view.string),
+              let layout = view.layoutManager, let container = view.textContainer else { return nil }
+        let text = String(view.string[span])
+        guard text.contains(where: { !$0.isWhitespace }) else { return nil }
+        let glyph = layout.glyphIndexForCharacter(at: NSMaxRange(range) - 1)
+        guard glyph < layout.numberOfGlyphs else { return nil }
+        let rect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        self.line = rect.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+        self.text = text
+        self.range = range
+        self.source = view
+    }
+
+    @MainActor func ask(_ action: (String) -> Void) {
+        guard let source, source.window != nil, !source.isHiddenOrHasHiddenAncestor,
+              source.selectedRange() == range, let span = Range(range, in: source.string),
+              source.string[span] == text else { return }
+        action(text)
+    }
+}
+
+struct ChatAnswerText: View {
+    let displayed: AttributedString
+    let style: AnswerTextStyle
+    @State private var selection: AnswerSelection?
+    @Environment(\.activeChatMessage) private var active
+
+    var body: some View {
+        ChatSelectableText(displayed, style: style) { value in
+            if value != nil { active.wrappedValue = nil }
+            selection = value
+        }
+        .alignmentGuide(.firstTextBaseline) { _ in NSFont.astra(ofSize: style.size).ascender }
+        .anchorPreference(key: AnswerSelectionAnchor.self, value: .bounds) { bounds in
+            selection.map { .init(bounds: bounds, selection: $0) }
+        }
+        .preference(key: ChatRowInteraction.self, value: selection != nil)
+    }
+}
+
+/// Position in the viewport so the selection action can extend beyond a
+/// one-line answer without moving the message or getting clipped by a row.
+struct AnswerSelectionAnchor: PreferenceKey {
+    struct Item {
+        let bounds: Anchor<CGRect>
+        let selection: AnswerSelection
+    }
+
+    static var defaultValue: Item? { nil }
+    static func reduce(value: inout Item?, nextValue: () -> Item?) {
+        if let item = nextValue() { value = item }
+    }
+
+    static func position(for line: CGRect, in viewport: CGSize) -> CGPoint? {
+        let radius: CGFloat = 15
+        guard line.intersects(CGRect(origin: .zero, size: viewport)) else { return nil }
+        let above = line.minY - radius - 4
+        let y = above >= radius ? above : min(line.maxY + radius + 4, viewport.height - radius)
+        return CGPoint(x: min(max(radius, line.midX), viewport.width - radius), y: y)
+    }
+}
+
+struct AnswerSelectionButton: View {
+    let item: AnswerSelectionAnchor.Item
+    let ask: (String) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let block = proxy[item.bounds]
+            let line = item.selection.line.offsetBy(dx: block.minX, dy: block.minY)
+            if let point = AnswerSelectionAnchor.position(for: line, in: proxy.size) {
+                AstraIconButton("Ask in Side Chat", icon: "side-chat", size: 16, minimumTarget: 30,
+                                help: "Ask in Side Chat (⇧⌘S)") {
+                    item.selection.ask(ask)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .accessibilityIdentifier("chat-selection-ask")
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .background(ChatMessageHitArea(action: nil))
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                .position(point)
+            }
+        }
+    }
+}

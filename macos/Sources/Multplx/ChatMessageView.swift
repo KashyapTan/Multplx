@@ -157,6 +157,7 @@ struct ChatMessageView<Actions: View>: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.askInSideChat) private var ask
     @Environment(\.chatPalette) private var palette
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
@@ -318,7 +319,8 @@ struct ChatMessageView<Actions: View>: View {
                         compactAnswer(preview)
                     } else if group.hasAnswer {
                         ChatMarkdown(source: message.text, size: size, palette: palette,
-                                     preparedBlocks: blocks, pasteboardName: visuals == nil ? nil : pasteboard.name)
+                                     preparedBlocks: blocks, pasteboardName: visuals == nil ? nil : pasteboard.name,
+                                     allowsSideSelection: message.role == .assistant && !compact && ask != nil)
                             .equatable()
                     } else {
                         Text(verbatim: message.promptPreview).font(.astra(size: size))
