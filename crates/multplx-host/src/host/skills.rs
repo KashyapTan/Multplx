@@ -38,7 +38,14 @@ fn resolve_draft(
     }
     // Legacy imports and checkout-local selections have independent
     // path and content identities. Never resolve either kind by name.
-    settings::resolve_in_checkout(home, checkout.or(project), project, refs, delivery)
+    // A registered folder is not a substitute for a worker checkout when
+    // resolving a local skill. Personal imports still honor project policy.
+    let local = if agent.target.is_worker_thread() {
+        checkout
+    } else {
+        checkout.or(project)
+    };
+    settings::resolve_in_checkout(home, local, project, refs, delivery)
 }
 
 impl State {
@@ -62,12 +69,21 @@ impl State {
         }
         let agent = &self.chats[&target.conversation_id].agent;
         let project = self.library_project(target)?;
-        let checkout = self.projects.checkout(target)?;
-        if !target.is_main()
-            && agent.project_id.as_ref() != checkout.as_ref().map(|c| &c.project_id)
+        let checkout = if matches!(delivery, library::skills::Delivery::Validate)
+            && self
+                .projects
+                .pending_worker_skills(target, agent.project_id.as_deref())?
         {
-            return Err("Select the original project again.".into());
-        }
+            None
+        } else {
+            let checkout = self.projects.checkout(target)?;
+            if !target.is_main()
+                && agent.project_id.as_ref() != checkout.as_ref().map(|c| &c.project_id)
+            {
+                return Err("Select the original project again.".into());
+            }
+            checkout
+        };
         resolve_draft(
             home,
             agent,

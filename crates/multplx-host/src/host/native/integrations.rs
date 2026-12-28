@@ -112,6 +112,18 @@ impl Agents {
     // runtime owner once per recipient in this background read. A missing
     // lease or exhausted budget cannot imply that a personal grant applies.
     fn checkout_status(&self, member: &Member, row: &Value) -> &'static str {
+        // The per-recipient cache covers skills and servers. A pending
+        // checkout can support manual skill selection only, in either order.
+        let pending = member
+            .target
+            .as_ref()
+            .zip(self.projects.as_ref())
+            .is_some_and(|(t, projects)| {
+                projects.pending_worker_skills(t, member.project_id.as_deref()) == Ok(true)
+            });
+        if pending && row["kind"] != "skill" {
+            return "unknown";
+        }
         let approved = member.approved.get_or_init(|| {
             if self
                 .started
@@ -127,7 +139,7 @@ impl Agents {
                 .bindings()
                 .into_iter()
                 .find(|p| p.checkout_id == *project)?;
-            let checkout = if target.is_main() {
+            let checkout = if target.is_main() || pending {
                 None
             } else {
                 let checkout = projects.checkout(target).ok()??;

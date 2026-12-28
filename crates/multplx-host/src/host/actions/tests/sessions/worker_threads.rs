@@ -315,3 +315,121 @@ fn only_active_workers_consume_background_capacity() {
     );
     assert!(tree.admit(second, now()).unwrap());
 }
+
+#[test]
+fn first_project_send_accepts_only_reviewed_skills_and_rechecks_the_worker_checkout() {
+    use std::fs;
+
+    let (tmp, mut host, main) = fixture();
+    let project = reports::project(&tmp, &mut host, "sample");
+    crate::store::private_directory(&host.home.join("artifacts")).unwrap();
+    fs::create_dir_all(host.home.join("artifacts/test-user")).unwrap();
+    fs::write(
+        tmp.path().join("sample/.mcp.json"),
+        r#"{"mcpServers":{"project-server":{"url":"https://example.org/mcp"}}}"#,
+    )
+    .unwrap();
+    let source = tmp.path().join("sample/.agents/skills/reviewed");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: reviewed\ndescription: Test\ndisable-model-invocation: true\n---\nUse this reviewed skill.",
+    ).unwrap();
+    apply(&mut host, &thread("project", &main, Some(&project)));
+    let target = host.snapshot().agents.remove(1).target;
+    let catalog = |action| {
+        inspection::Settings::capture(&host)
+            .execute(&action, "tools")
+            .unwrap()
+    };
+    let local = catalog(SettingsAction::Skills)["skills"][0]["invocation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        host.store
+            .state()
+            .clone()
+            .pin_human(&host.home, &target, "Use local", &[local])
+            .is_err()
+    );
+    let project_id = Some(project);
+    let scan = catalog(SettingsAction::LibraryScan {
+        project_id: project_id.clone(),
+    });
+    let choice = |row: &Value, enabled| SettingsAction::LibraryApply {
+        project_id: project_id.clone(),
+        choices: vec![LibraryChoice {
+            id: row["id"].as_str().unwrap().into(),
+            revision: row["revision"].as_str().unwrap().into(),
+            conversation_id: Some(target.conversation_id.clone()),
+            providers: vec!["codex".into()],
+            roles: vec!["worker".into()],
+            enabled,
+            approve_environment: false,
+            approve_env_file: None,
+            autostart: false,
+        }],
+    };
+    let items = scan["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{scan}");
+    for item in items {
+        catalog(choice(item, true));
+    }
+    let list = catalog(SettingsAction::LibraryList {
+        project_id: project_id.clone(),
+    });
+    let item = |kind| {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == kind)
+            .unwrap()
+    };
+    assert_eq!(
+        item("mcp")["effective"]["unknown"],
+        json!([target.conversation_id]),
+        "{list}"
+    );
+    let row = item("skill");
+    assert_eq!(
+        row["effective"]["assigned"],
+        json!([target.conversation_id]),
+        "{row}"
+    );
+    let reference = crate::library::skills::invocation(
+        row["id"].as_str().unwrap(),
+        row["revision"].as_str().unwrap(),
+        "reviewed",
+    );
+    let mut first = send("first", &target, "Review this");
+    let Command::Send { attachments, .. } = &mut first.command else {
+        unreachable!()
+    };
+    attachments.push(reference);
+    apply(&mut host, &first);
+    let mut state = host.store.state().clone();
+    let message = state.chats[&target.conversation_id]
+        .queue
+        .pending_messages()
+        .next()
+        .unwrap()
+        .clone();
+    assert!(state.projects.unallocated(&target).unwrap());
+    let deliver = |state: &State| state.turn_attachments(&host.home, &target, &message);
+    assert!(deliver(&state).is_err());
+    let checkout = state.projects.prepare(&target).unwrap().unwrap();
+    let parts = deliver(&state).unwrap();
+    assert!(String::from_utf8_lossy(&parts[0].bytes).contains("Use this reviewed skill."));
+    let deny = checkout.path.join(".claude/settings.local.json");
+    fs::create_dir_all(deny.parent().unwrap()).unwrap();
+    fs::write(&deny, r#"{"skillOverrides":{"reviewed":"off"}}"#).unwrap();
+    assert!(deliver(&state).is_err());
+    fs::remove_file(deny).unwrap();
+    assert!(deliver(&state).is_ok());
+    inspection::Settings::capture(&host)
+        .execute(&choice(row, false), "disable")
+        .unwrap();
+    assert!(deliver(&state).is_err());
+}

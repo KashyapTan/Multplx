@@ -914,6 +914,25 @@ impl Projects {
         }))
     }
 
+    /// Before a direct worker's first checkout, only the frozen registration
+    /// can supply draft skill policy. Callers still validate the live source.
+    pub(crate) fn pending_worker_skills(&self, target: &Target, project: Option<&str>) -> R<bool> {
+        if !target.is_worker_thread() || !self.unallocated(target)? {
+            return Ok(false);
+        }
+        let plan = self.reservation(target)?.ok_or("Missing worker project.")?;
+        if project != Some(plan.source.checkout_id.as_str())
+            || self
+                .source(&plan.source.checkout_id)?
+                .binding
+                .canonical_path
+                != plan.source.canonical_path
+        {
+            return Err("Select the original project again.".into());
+        }
+        Ok(true)
+    }
+
     pub(crate) fn assigned(&self, target: &Target) -> bool {
         matches!(self.reservation(target), Ok(Some(_)))
     }
