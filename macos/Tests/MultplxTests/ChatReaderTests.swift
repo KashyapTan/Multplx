@@ -329,11 +329,14 @@ extension ChatReaderTests {
 
     private struct PanelReader: View {
         let panel: Panel
+        var visit: ResumePointsVisit?
 
         var body: some View {
-            ChatTranscriptReader(visit: nil, messages: panel.messages, submissions: panel.drafts) {
+            ChatTranscriptReader(visit: visit, messages: panel.messages, submissions: panel.drafts) {
                 VStack(alignment: .leading, spacing: 20) {
-                    ChatMessageRows(messages: panel.messages, lazyHistorySpacing: 20) { _ in EmptyView() }
+                    ChatMessageRows(messages: panel.messages, lazyHistorySpacing: 20,
+                                    resumeViewport: visit == nil ? nil : 550,
+                                    restoredMessage: visit?.restoredMessage) { _ in EmptyView() }
                 }
                 .chatConversationColumn(gutter: .reserved).padding(.vertical, 30)
             }
@@ -342,6 +345,47 @@ extension ChatReaderTests {
             .frame(width: panel.width, height: 550)
             .id(ObjectIdentifier(panel.drafts))
         }
+    }
+
+    @Test(arguments: [false, true])
+    func returningToTheClampedEndResumesFollowingWithoutAnotherResize(restored: Bool) async throws {
+        let panel = Panel(width: 553)
+        let visit = restored ? ResumePointsVisit(id: "saved", message: "report") : nil
+        let view = HostedView(PanelReader(panel: panel, visit: visit), width: 1040, height: 800)
+        defer { view.close() }
+        try await view.wait(for: "long answer") { !view.views(ChatSelectableText.TextView.self).isEmpty }
+        let scroll = try #require(view.views(ChatSelectableText.TextView.self).first?.enclosingScrollView)
+        let clip = scroll.contentView
+        let document = try #require(scroll.documentView)
+        func tail() -> Bool { abs(document.frame.height - clip.bounds.maxY) < 1 }
+        func wheel(_ points: CGFloat) async throws {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                             wheel1: Int32(points), wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+            try await afterLayout(view)
+        }
+        try await view.wait(for: "opening the conversation") {
+            scroll.verticalScroller is AstraScroller && visit?.destination == nil && document.frame.height > clip.bounds.height
+        }
+        try await afterLayout(view)
+        if restored { try await wheel(-document.frame.height) }
+        try #require(tail())
+        try await wheel(9)
+        try #require(!tail())
+        let before = clip.bounds.width
+        panel.width = 620
+        try await view.wait(for: "wider viewport") { clip.bounds.width > before }
+        try await afterLayout(view)
+        try #require(tail(), "Reflow must first clamp the saved passage to the document end")
+        try await wheel(clip.bounds.height)
+        try #require(!tail())
+        try await wheel(-clip.bounds.height)
+        try #require(tail())
+        let height = document.frame.height
+        panel.messages.append(ChatMessage(id: "new", role: .assistant, text: "Another update.", status: "streaming"))
+        try await view.wait(for: "new text after returning to the clamped end") { document.frame.height > height }
+        try await afterLayout(view)
+        #expect(tail(), "A deliberate return must follow the new text at the same width")
     }
 
     // At 1105 points Side Chat can replace Tasks/Git and the thread list,

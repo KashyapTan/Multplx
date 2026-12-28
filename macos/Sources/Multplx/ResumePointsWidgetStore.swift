@@ -287,8 +287,10 @@ private struct ChatReaderEnd: NSViewRepresentable {
     private var passage: Passage?
     var following = true {
         didSet {
-            if following { passage = nil }
-            else { cancelResize() }
+            // Moving away from a clamped end invalidates its old passage
+            // even if following was already paused. Returning is deliberate.
+            passage = nil
+            if !following { cancelResize() }
         }
     }
     private var previous: ChatReaderLayout?
