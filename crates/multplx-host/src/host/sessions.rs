@@ -11,7 +11,9 @@ impl Target {
     /// reporting parent.
     pub(super) fn lease_parent<'a>(&'a self, parent: Option<&'a Target>) -> Option<&'a str> {
         parent.map(Target::lease_id).or_else(|| {
-            (self.is_side_chat() || self.is_main() && self.conversation_id != MAIN)
+            (self.is_side_chat()
+                || self.is_worker_thread()
+                || self.is_main() && self.conversation_id != MAIN)
                 .then_some(self.home_id.as_str())
         })
     }

@@ -54,6 +54,10 @@ struct Batch {
 struct Node {
     target: Target,
     parent: Option<String>,
+    // A user-created worker belongs to the selected workspace session without
+    // acquiring a reporting route, delegated assignment or its own session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_session: Option<String>,
     assignment: Option<Assignment>,
     inbox: Inbox,
     dependencies: Vec<Target>,
@@ -127,6 +131,7 @@ impl Node {
         Self {
             target,
             parent,
+            worker_session: None,
             assignment,
             inbox: Inbox::default(),
             dependencies: vec![],
@@ -139,6 +144,9 @@ impl Node {
     }
 
     fn accepts(&self, item: &BatchItem) -> Result<()> {
+        if self.target.is_worker_thread() {
+            return Err("Individual threads cannot delegate or receive assignments.".into());
+        }
         if self.phase != Phase::Open {
             return Err("assignment closed".into());
         }
@@ -170,20 +178,40 @@ impl Tree {
     /// A session has its own top-level inbox, authority and children while
     /// sharing the workspace scheduler. No parent link connects sessions.
     pub(crate) fn add_session(&mut self, target: &Target, now_ms: u64) -> Result<()> {
-        self.add_root(target, now_ms, true)
+        self.add_root(target, now_ms, true, None)
     }
 
     /// Own queue and reservation, no assignment, reporting route, workspace
     /// history entry or shared authority with the conversation being read.
     pub(crate) fn add_side_chat(&mut self, target: &Target, now_ms: u64) -> Result<()> {
-        self.add_root(target, now_ms, false)
+        self.add_root(target, now_ms, false, None)
     }
 
-    fn add_root(&mut self, target: &Target, now_ms: u64, workspace: bool) -> Result<()> {
+    pub(crate) fn add_worker_thread(
+        &mut self,
+        target: &Target,
+        session: &Target,
+        now_ms: u64,
+    ) -> Result<()> {
+        if !self.node(session)?.target.is_main() {
+            return Err("Choose the current workspace session.".into());
+        }
+        self.add_root(target, now_ms, false, Some(&session.conversation_id))
+    }
+
+    fn add_root(
+        &mut self,
+        target: &Target,
+        now_ms: u64,
+        workspace: bool,
+        worker_session: Option<&str>,
+    ) -> Result<()> {
         target.validate()?;
         let first = &self.nodes[&self.root].target;
         let valid_role = if workspace {
             target.is_main()
+        } else if worker_session.is_some() {
+            target.is_worker_thread()
         } else {
             target.is_side_chat()
         };
@@ -200,10 +228,9 @@ impl Tree {
         if workspace {
             self.session_order.push(target.conversation_id.clone());
         }
-        self.nodes.insert(
-            target.conversation_id.clone(),
-            Node::new(target.clone(), None, None, now_ms),
-        );
+        let mut node = Node::new(target.clone(), None, None, now_ms);
+        node.worker_session = worker_session.map(str::to_owned);
+        self.nodes.insert(target.conversation_id.clone(), node);
         Ok(())
     }
 
@@ -217,8 +244,16 @@ impl Tree {
 
     pub(crate) fn session_of(&self, cid: &str) -> Option<&str> {
         let mut node = self.nodes.get(cid)?;
+        if node.target.is_worker_thread() {
+            let root = self.nodes.get(node.worker_session.as_ref()?)?;
+            return (node.assignment.is_none() && node.parent.is_none() && root.target.is_main())
+                .then_some(&root.target.conversation_id);
+        }
         // Bound even a damaged cycle. A missing parent cannot grant access.
         for _ in 0..self.nodes.len() {
+            if node.worker_session.is_some() {
+                return None;
+            }
             match node.parent.as_deref() {
                 Some(parent) => node = self.nodes.get(parent)?,
                 None => {
@@ -409,6 +444,9 @@ impl Tree {
             .live_inbox()
             .map(|inbox| inbox.digest(target))
             .unwrap_or_default();
+        if target.is_worker_thread() {
+            return Ok(pending);
+        }
         let Some(a) = &node.assignment else {
             return Ok(format!(
                 "You are the main orchestrator. Delegate substantive work, validate results and deliver to the user. Only humans merge.\n{pending}"

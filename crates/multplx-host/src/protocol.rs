@@ -2323,10 +2323,17 @@ impl Target {
         self.task_id == "side_chat" && self.conversation_id.starts_with("side-")
     }
 
+    pub(crate) fn is_worker_thread(&self) -> bool {
+        self.task_id == self.conversation_id && self.conversation_id.starts_with("thread-")
+    }
+
     /// A separate lease and scratch space for each additional root. Wire
     /// home_id remains the workspace identity used by app settings and setup.
     pub(crate) fn lease_id(&self) -> &str {
-        if self.is_side_chat() || self.is_main() && self.conversation_id != "main" {
+        if self.is_side_chat()
+            || self.is_worker_thread()
+            || self.is_main() && self.conversation_id != "main"
+        {
             &self.conversation_id
         } else {
             &self.home_id
