@@ -115,3 +115,23 @@ extension NativeSessionTests {
         #expect(opened == thread.target)
     }
 }
+
+@Test func individualLeaseDoesNotExemptMalformedRootsOrDuplicateDelegates() throws {
+    func target(home: String, task: String = "thread-bad") -> NativeTarget {
+        NativeTarget(homeID: home, ownerID: "owner", epoch: 1, conversationID: "thread-bad",
+                     taskID: task, attemptID: "a", generation: 1, revision: 1,
+                     executionID: "pending", sessionID: nil, turnID: nil)
+    }
+    let valid = target(home: "home-main")
+    for (binding, role, parent) in [(valid, "worker", "main" as String?), (valid, "reviewer", nil),
+                                     (target(home: "different"), "worker", nil)] {
+        var snapshot = AgentFixture.snapshot()
+        snapshot.agents.append(NativeAgent(target: binding, name: "Invalid", role: role,
+                                           provider: "codex", state: "idle", parentID: parent))
+        #expect(throws: NativeHostError.self) { try snapshot.validate() }
+    }
+    var collision = AgentFixture.snapshot()
+    collision.agents.append(NativeAgent(target: target(home: "home-leaf", task: "other"), name: "Other",
+                                        role: "researcher", provider: "codex", state: "idle", parentID: "main"))
+    #expect(throws: PortfolioError.self) { try PortfolioSnapshot(native: collision, home: AgentFixture.home) }
+}
