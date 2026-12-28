@@ -108,6 +108,9 @@ private struct VisualizationCard: View {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.chatPalette) private var palette
     @Environment(\.chatTextSize) private var textSize
+    @Environment(\.askInSideChat) private var ask
+    @Environment(Workspace.self) private var workspace: Workspace?
+    @State private var expandedPage: (id: UUID, source: PreviewSelectionOrigin.Source)?
     @State private var visible = false
     @State private var collapsed = false
     @State private var showSource = false
@@ -148,6 +151,7 @@ private struct VisualizationCard: View {
         // Keep only explicit reading choices when a recent reply moves
         // into lazy history. Visibility still owns the embedded view.
         .preference(key: ChatRowInteraction.self, value: collapsed || showSource)
+        .preference(key: PreviewSelectionOrigin.self, value: selectionOrigin)
         .onGeometryChange(for: Bool.self) { proxy in
             guard let viewport = proxy.bounds(of: .scrollView) else { return true }
             return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
@@ -163,6 +167,14 @@ private struct VisualizationCard: View {
             guard copied else { return }
             do { try await Task.sleep(for: .seconds(1.5)); copied = false } catch {}
         }
+    }
+
+    // Keep the action on the mounted source card. A different conversation,
+    // replaced answer, disabled side chat or unrelated preview cannot inherit it.
+    private var selectionOrigin: PreviewSelectionOrigin.Item? {
+        guard let expandedPage, previews?.current?.id == expandedPage.id, let ask,
+              PreviewSelectionOrigin.Source(workspace) == expandedPage.source else { return nil }
+        return .init(page: expandedPage.id, source: expandedPage.source, ask: ask)
     }
 
     private var toolbar: some View {
@@ -202,6 +214,10 @@ private struct VisualizationCard: View {
                     guard let document else { return }
                     let name = input.language == "html" ? "Preview.html" : "Diagram.svg"
                     previews.open(FilePreviewRequest(inlineHTML: document.full, name: name, source: input.source))
+                    if input.language == "html", ask != nil, let page = previews.current,
+                       let source = PreviewSelectionOrigin.Source(workspace) {
+                        expandedPage = (page.id, source)
+                    }
                 }
                 .disabled(document == nil)
                 .accessibilityIdentifier("inline-visualization-expand")

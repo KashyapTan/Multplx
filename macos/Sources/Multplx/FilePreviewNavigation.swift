@@ -150,11 +150,46 @@ extension View {
     }
 }
 
+struct PreviewSelectionOrigin: PreferenceKey {
+    struct Source: Equatable {
+        let selection: UUID
+        let session: String?
+        let assignment: ChatDraftKey
+        let provider: String
+        let handoff, account, auth: String?
+
+        @MainActor init?(_ workspace: Workspace?) {
+            guard let workspace, let selected = workspace.sheet?.agent, selected.workspaceTab == .transcript,
+                  let original = selected.node.hostAgent, workspace.host.hasLiveSnapshot,
+                  let snapshot = workspace.host.snapshot, let current = workspace.chat.agent(for: original.target)
+            else { return nil }
+            selection = selected.id
+            assignment = ChatDraftKey(current.target)
+            session = snapshot.workspaceSessionID
+            provider = current.provider
+            handoff = current.handoffID
+            let info = snapshot.providers.first { $0.id == current.provider }
+            account = info?.account
+            auth = info?.authSource
+        }
+    }
+    struct Item {
+        let page: UUID
+        let source: Source
+        let ask: (String) -> Void
+    }
+    static var defaultValue: Item? { nil }
+    static func reduce(value: inout Item?, nextValue: () -> Item?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 private struct FilePreviewLayer: ViewModifier {
     let previews: FilePreviewNavigation
     let store: PortfolioStore
     let host: NativeHostStore?
     let scale: CGFloat
+    @Environment(Workspace.self) private var workspace: Workspace?
 
     func body(content: Content) -> some View {
         content
@@ -169,13 +204,15 @@ private struct FilePreviewLayer: ViewModifier {
                 // disabled environment has been removed.
                 if !presented { previews.focus.restore() }
             }
-            .overlay {
+            .overlayPreferenceValue(PreviewSelectionOrigin.self) { origin in
                 if previews.isPresented {
                     Group {
                         if let expanded = previews.expanded {
                             expanded.view.id(expanded.id)
                         } else if let page = previews.current {
-                            document(page).id(page.id)
+                            document(page)
+                                .id(page.id)
+                                .environment(\.askInSideChat, previewAction(origin, page: page))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -185,6 +222,17 @@ private struct FilePreviewLayer: ViewModifier {
                 }
             }
             .environment(previews)
+    }
+
+    private func previewAction(_ origin: PreviewSelectionOrigin.Item?,
+                               page: FilePreviewNavigation.Page) -> ((String) -> Void)? {
+        guard page.request.inlineHTML != nil, let origin, origin.page == page.id else { return nil }
+        return { text in
+            guard previews.current?.id == origin.page,
+                  PreviewSelectionOrigin.Source(workspace) == origin.source else { return }
+            previews.close()
+            origin.ask(text)
+        }
     }
 
     @ViewBuilder private func document(_ page: FilePreviewNavigation.Page) -> some View {

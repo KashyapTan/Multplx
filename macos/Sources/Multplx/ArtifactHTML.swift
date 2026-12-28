@@ -6,6 +6,7 @@ import WebKit
 /// applies the sandbox before any embedded resources can be requested.
 struct ArtifactHTML: NSViewRepresentable {
     let source: String
+    var ask: ((String) -> Void)? = nil
     let onFailure: () -> Void
 
     private static let scheme = "mx-artifact"
@@ -27,6 +28,7 @@ struct ArtifactHTML: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         coordinator.onFailure = onFailure
+        (view as? Preview)?.ask = ask
         guard source != coordinator.source else { return }
         coordinator.source = source
         guard let url = URL(string: "\(Self.scheme)://preview/\(UUID().uuidString)") else { return }
@@ -35,6 +37,7 @@ struct ArtifactHTML: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        (view as? Preview)?.ask = nil
         coordinator.navigation = nil
         coordinator.address = nil
         coordinator.source = nil
@@ -44,8 +47,50 @@ struct ArtifactHTML: NSViewRepresentable {
     }
 
     private final class Preview: WKWebView {
+        var ask: ((String) -> Void)?
+
+        // Some WebKit releases advertise only AppKit's original public
+        // NSStringPboardType. Never accept a different responder's selection.
+        private var selectionType: NSPasteboard.PasteboardType? {
+            guard ask != nil, window?.firstResponder === self, !isLoading, !isHiddenOrHasHiddenAncestor,
+                  responds(to: #selector(NSServicesMenuRequestor.writeSelection(to:types:))) else { return nil }
+            return [NSPasteboard.PasteboardType.string, .init("NSStringPboardType")].first {
+                validRequestor(forSendType: $0, returnType: nil) as AnyObject? === self
+            }
+        }
+
         // Link menus can dispatch outside WebKit's navigation delegate.
-        override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.removeAllItems() }
+        override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+            menu.removeAllItems()
+            guard selectionType != nil else { return }
+            let item = NSMenuItem(title: "Ask in Side Chat", action: #selector(askAboutSelection), keyEquivalent: "s")
+            item.keyEquivalentModifierMask = [.command, .shift]
+            item.target = self
+            item.image = AstraResources.icon("side-chat")
+            menu.addItem(item)
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "s",
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+               selectionType != nil {
+                askAboutSelection()
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
+        @objc private func askAboutSelection() {
+            guard let type = selectionType, let ask else { return }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.clearContents(); board.releaseGlobally() }
+            // WKWebView can implement this optional public Services method
+            // without declaring formal NSServicesMenuRequestor conformance.
+            guard (self as AnyObject).writeSelection?(to: board, types: [type]) == true,
+                  let text = board.string(forType: type), text.contains(where: { !$0.isWhitespace }),
+                  selectionType == type else { return }
+            ask(text)
+        }
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler, WKUIDelegate {

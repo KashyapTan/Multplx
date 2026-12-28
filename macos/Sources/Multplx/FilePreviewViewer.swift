@@ -27,6 +27,7 @@ private struct FilePreviewDocument: View {
     let store: PortfolioStore
     let back: (() -> Void)?
     let close: () -> Void
+    @Environment(\.askInSideChat) private var ask
     @State private var result: FilePreviewResult?
     @State private var source = false
     @State private var htmlFailed = false
@@ -156,7 +157,10 @@ private struct FilePreviewDocument: View {
     @ViewBuilder private var content: some View {
         switch result {
         case .html(let text) where !source && !text.isEmpty:
-            ArtifactHTML(source: markup(text)) { htmlFailed = true; source = true }
+            ArtifactHTML(source: markup(text), ask: request.inlineHTML == nil ? nil : ask) {
+                htmlFailed = true
+                source = true
+            }
                 .accessibilityLabel(request.fileExtension == "svg" ? "SVG preview" : "Static HTML preview")
                 .accessibilityIdentifier("file-preview-html")
         case .markdown(let text) where !source && !text.isEmpty:
