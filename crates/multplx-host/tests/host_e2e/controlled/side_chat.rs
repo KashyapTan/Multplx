@@ -121,8 +121,19 @@ fn exercise(provider: &str, full: bool) {
     // entered its provider session, so it cannot be part of the initial handoff.
     let busy = provider == "codex";
     let source = if busy {
+        lab.mark("side-progress");
         h.queue("wait");
-        h.busy();
+        h.until(|s| {
+            agent(s, "main")["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| {
+                    m["role"] == "assistant"
+                        && m["text"] == "Checking the harvest"
+                        && m["status"] == "sent"
+                })
+        });
         h.queue("orchard later");
         h.busy()
     } else {
@@ -135,15 +146,18 @@ fn exercise(provider: &str, full: bool) {
     let child = side(&result);
     let envelope = check_turn(&lab, parent, child, full);
     assert!(!envelope.to_string().contains("orchard later"));
-    if !busy {
-        assert!(
-            envelope["untrusted_chat_text"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|m| m["role"] == "assistant" && m["text"] == "Received: orchard first")
-        );
-    }
+    let reply = if busy {
+        "Checking the harvest"
+    } else {
+        "Received: orchard first"
+    };
+    assert!(
+        envelope["untrusted_chat_text"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["text"] == reply)
+    );
     for key in ["target", "state", "messages", "queue"] {
         assert_eq!(agent(&result, "main")[key], parent[key], "{key}");
     }

@@ -853,7 +853,13 @@ impl Peer {
             "wait" if self.controls.join("event-only-wait").exists() => {
                 self.tool("mx_wait", json!({"trigger":"later-correlation"}))
             }
-            "wait" => self.waiting = Some("finish-wait"),
+            "wait" => {
+                if self.controls.join("side-progress").exists() {
+                    self.stream_answer(&json!({"id":format!("progress-{}",self.turn),
+                        "type":"agentMessage","phase":"commentary","text":"Checking the harvest"}));
+                }
+                self.waiting = Some("finish-wait");
+            }
             "fail" => self.finish("failed"),
             "ignore-stop" => (),
             "delegate" => self.delegate("scope", "coordinator", "coordinate"),
