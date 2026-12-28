@@ -850,3 +850,103 @@ fn bounded_context_keeps_only_public_progress_and_current_decisions() {
 }
 
 mod retries;
+
+#[test]
+fn side_chat_handoff_fences_old_source_and_uses_only_the_new_accounts_visible_rows() {
+    let (_tmp, host, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    catalog(&mut state);
+    let row = |text: &str| Message {
+        id: text.to_owned(),
+        text: text.to_owned(),
+        role: "assistant".into(),
+        status: "completed".into(),
+        timestamp_ms: Some(now()),
+        actual_model: None,
+        attachments: vec![],
+        images: vec![],
+    };
+    state
+        .chat(&child)
+        .unwrap()
+        .agent
+        .messages
+        .push(row("before-handoff"));
+    let side = |state: &mut State, target: &Target, id: &str| {
+        state
+            .start_side_chat(host.store.lease(), &host.home, target, id, "What changed?")
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        state.chats[&format!("side-{id}")].agent.target.clone()
+    };
+    let old = side(&mut state, &child, "first");
+    assert!(
+        state
+            .side_input(&old, "test")
+            .unwrap()
+            .contains("before-handoff")
+    );
+    state
+        .switch_executor(&child, intent(&child))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(state.side_input(&old, "test").is_err());
+    let fresh = state.chats[&child.conversation_id].agent.target.clone();
+    state
+        .chat(&fresh)
+        .unwrap()
+        .agent
+        .messages
+        .push(row("after-handoff"));
+    let new = side(&mut state, &fresh, "second");
+    let chat = &state.chats[&new.conversation_id];
+    assert_eq!(chat.agent.provider, "codex");
+    assert_eq!(chat.account.as_deref(), Some("cli:destination"));
+    let prefs = chat.agent.preferences.as_ref().unwrap();
+    assert_eq!(prefs.model.as_deref(), Some("compact"));
+    assert_eq!(prefs.effort.as_deref(), Some("low"));
+    assert_eq!(prefs.options["speed"], "normal");
+    let input = state.side_input(&new, "test").unwrap();
+    assert!(input.contains("after-handoff"));
+    assert!(!input.contains("before-handoff"));
+    assert!(!input.contains("cli:"));
+}
+
+#[test]
+fn stale_side_checkpoint_keeps_ownership_but_no_longer_blocks_provider_updates() {
+    let (_tmp, mut host, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    catalog(&mut state);
+    state
+        .start_side_chat(host.store.lease(), &host.home, &child, "prior", "Explain")
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let side = state.chats["side-prior"].agent.target.clone();
+    let active = started(&mut state, &side);
+    state
+        .switch_executor(&child, intent(&child))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    assert!(state.side_source(&active).is_err());
+    assert!(
+        !host
+            .detach_stale_sides(&mut state)
+            .unwrap_or_else(|e| panic!("{}", e.1))
+    );
+    // fixture_exit records the original submitted row as well as its outcome.
+    state.chat(&active).unwrap().agent.messages.clear();
+    state.fixture_exit(&active, Outcome::Completed, true, true);
+    host.store.commit(state).unwrap();
+    host.recheck().unwrap_or_else(|e| panic!("{}", e.1));
+    let state = host.store.state();
+    let old = &state.chats["side-prior"].agent;
+    assert!(old.target.session_id.is_none());
+    assert!(state.side_chats["side-prior"].detached);
+    assert!(old.messages.iter().any(|m| m.text == "Fixture reply"));
+    assert!(state.thread_in_other_session(&child, "claude", active.session_id.as_ref().unwrap()));
+    assert!(
+        state
+            .inventory()
+            .iter()
+            .filter(|a| a.provider == "claude")
+            .all(|a| a.target.session_id.is_none())
+    );
+    host.can_upgrade(state, "claude")
+        .unwrap_or_else(|e| panic!("{}", e.1));
+}

@@ -720,7 +720,7 @@ impl Host {
         let state = self.store.state();
         let providers = self.provider_info();
         let visible = |t: &Target| state.session_of(&t.conversation_id) == Some(session);
-        let agents: Vec<_> = state
+        let (mut side_chats, mut agents): (Vec<_>, Vec<_>) = state
             .chats
             .values()
             .filter(|chat| {
@@ -771,10 +771,8 @@ impl Host {
                 }
                 agent
             })
-            .collect();
-        let (side_chats, mut agents): (Vec<_>, Vec<_>) = agents
-            .into_iter()
             .partition(|agent| agent.target.is_side_chat());
+        side_chats.sort_by_key(|a| state.side_chats[&a.target.conversation_id].ordinal);
         let mut side_questions: Vec<_> = side_chats
             .iter()
             .flat_map(|agent| {

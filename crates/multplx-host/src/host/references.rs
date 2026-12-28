@@ -415,7 +415,17 @@ impl State {
                 return Err(INVALID.into());
             }
             let source = self.side_source(actor).map_err(|_| INVALID)?;
-            return source.reference_page(&handle, before.as_deref(), true);
+            if self
+                .verified_account(&chat.agent.provider)
+                .map(|a| &a.identity)
+                != chat.account.as_ref()
+            {
+                return Err(INVALID.into());
+            }
+            let rows = source.side_rows(&self.tree)?;
+            let mut value = source.reference_page(&handle, before.as_deref(), Some(rows))?;
+            value["current_progress"] = source.side_progress(rows);
+            return Ok(value);
         }
         let scope = recipient(actor);
         let source = chat
@@ -426,7 +436,7 @@ impl State {
             .find(|cid| chat.handle(cid) == handle)
             .ok_or(INVALID)?;
         let source = self.chats.get(source).ok_or(INVALID)?;
-        source.reference_page(&handle, before.as_deref(), false)
+        source.reference_page(&handle, before.as_deref(), None)
     }
 }
 
@@ -440,24 +450,20 @@ impl Chat {
         &self,
         handle: &str,
         before: Option<&str>,
-        side: bool,
+        side: Option<&[Message]>,
     ) -> Result<Value, String> {
         let anchor =
             |row: &Message, offset: &str| key("older", &[handle, &row.role, &row.id, offset]);
         let cursor =
             |row: &Message, offset: usize| format!("{}.{offset}", anchor(row, &offset.to_string()));
         let visible = |row: &Message| {
-            if side {
+            if side.is_some() {
                 self.side_visible(row)
             } else {
                 self.visible(row)
             }
         };
-        let source = if side {
-            self.side_rows()
-        } else {
-            &self.agent.messages
-        };
+        let source = side.unwrap_or(&self.agent.messages);
         let mut rows = source.iter().rev();
         let mut first = None;
         if let Some(token) = before {

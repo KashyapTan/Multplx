@@ -298,6 +298,23 @@ fn reopening_message_cannot_escape_a_hold_edit_or_deletion_through_the_brief() {
             .contains("Keep this draft private")
     );
     assert!(host.handoff_source(&state, &opened).is_err());
+    catalog(&mut state);
+    state
+        .start_side_chat(
+            host.store.lease(),
+            &host.home,
+            &opened,
+            "privacy",
+            "Explain",
+        )
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let side = state.chats["side-privacy"].agent.target.clone();
+    let private = |state: &State| {
+        let input = state.side_input(&side, "Explain").unwrap();
+        assert!(!input.contains("Keep this draft private"));
+        assert!(!input.contains("Replacement"));
+    };
+    private(&state);
     for action in [
         QueueCommand::Hold {
             item_id: "follow@1".into(),
@@ -329,6 +346,7 @@ fn reopening_message_cannot_escape_a_hold_edit_or_deletion_through_the_brief() {
             .apply(&id, action)
             .unwrap();
         assert!(host.handoff_source(&state, &opened).is_err());
+        private(&state);
     }
     // Moving the same brief to another attempt cannot erase its draft origin.
     let moved = state.tree.replace(&opened, &parent, "move", true).unwrap();

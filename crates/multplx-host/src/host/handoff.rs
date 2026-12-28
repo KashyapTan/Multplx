@@ -93,7 +93,7 @@ impl Chat {
         );
     }
 
-    fn current_transfer(&self) -> Option<&Transfer> {
+    pub(super) fn current_transfer(&self) -> Option<&Transfer> {
         self.handoff
             .as_ref()
             .filter(|h| same_assignment(&h.source, &self.agent.target))

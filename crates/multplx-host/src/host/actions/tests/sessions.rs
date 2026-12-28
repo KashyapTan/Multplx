@@ -566,3 +566,6 @@ fn automatic_uses_the_verified_provider_default_and_leaves_the_old_override_alon
 
 #[path = "sessions/references.rs"]
 mod references;
+
+#[path = "sessions/side_chat.rs"]
+mod side_chat;

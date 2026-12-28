@@ -128,6 +128,46 @@ impl Host {
         state.check_session_exit(target, purpose)
     }
 
+    /// A changed source permanently closes access to the old side session.
+    /// Preserve local history and reserve the old thread ID, but do not probe
+    /// it with changed permissions, a different workspace or another account.
+    /// Never drop an unverified execution or an in-flight provider check.
+    pub(super) fn detach_stale_sides(&self, state: &mut State) -> Result<bool, Fault> {
+        if state.upgrades.recovery.is_some() {
+            return Ok(false);
+        }
+        let stale: Vec<_> = state
+            .side_chats
+            .keys()
+            .map(|cid| &state.chats[cid].agent.target)
+            .filter(|t| {
+                t.session_id.is_some()
+                    && state.side_binding(t).is_err()
+                    && self
+                        .lifecycle_check(state, t, Purpose::ReplaceSession)
+                        .is_ok()
+                    && state.tree.quiescent(t).is_ok()
+            })
+            .cloned()
+            .collect();
+        for target in &stale {
+            state.retain_thread(target);
+            let chat = state.chat(target)?;
+            chat.agent.target.session_id = None;
+            chat.agent.needs_session_recovery = false;
+            chat.agent.context_window = None;
+            chat.agent.reason = Some(side_chat::CHANGED.into());
+            let next = chat.agent.target.clone();
+            state.tree.update_target(&next)?;
+            state
+                .side_chats
+                .get_mut(&target.conversation_id)
+                .expect("bound side")
+                .detached = true;
+        }
+        Ok(!stale.is_empty())
+    }
+
     pub(super) fn retire(&self, state: &mut State, target: &Target) -> Result<String, Fault> {
         self.validate_assignment_action(
             state,

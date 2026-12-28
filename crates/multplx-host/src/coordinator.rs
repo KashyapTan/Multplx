@@ -182,11 +182,13 @@ impl Tree {
     fn add_root(&mut self, target: &Target, now_ms: u64, workspace: bool) -> Result<()> {
         target.validate()?;
         let first = &self.nodes[&self.root].target;
-        if !(if workspace {
+        let valid_role = if workspace {
             target.is_main()
         } else {
             target.is_side_chat()
-        }) || self.nodes.contains_key(&target.conversation_id)
+        };
+        if !valid_role
+            || self.nodes.contains_key(&target.conversation_id)
             || target.home_id != first.home_id
             || target.owner_id != first.owner_id
             || target.epoch != first.epoch
