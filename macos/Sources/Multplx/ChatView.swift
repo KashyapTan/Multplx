@@ -311,6 +311,9 @@ struct NativeChatConversation: View {
                 .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bottom) { item, bottom in
                     if item?.id == messages.last?.id { item?.transcriptEnd = bottom }
                 }
+                .transformAnchorPreference(key: AnswerSelectionAnchor.self, value: .bounds) { item, bounds in
+                    item?.transcript = bounds
+                }
                 .chatConversationColumn(gutter: .reserved)
                 .padding(.vertical, 30)
                 .frame(minHeight: geometry.size.height, alignment: messages.isEmpty ? .center : .top)

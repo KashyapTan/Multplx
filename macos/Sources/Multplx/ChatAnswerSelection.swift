@@ -98,6 +98,8 @@ struct AnswerSelectionAnchor: PreferenceKey {
     struct Item {
         let bounds: Anchor<CGRect>
         let selection: AnswerSelection
+        var rowEnd: Anchor<CGPoint>?
+        var transcript: Anchor<CGRect>?
     }
 
     static var defaultValue: Item? { nil }
@@ -105,12 +107,30 @@ struct AnswerSelectionAnchor: PreferenceKey {
         if let item = nextValue() { value = item }
     }
 
-    static func position(for line: CGRect, in viewport: CGSize) -> CGPoint? {
-        let radius: CGFloat = 15
+    static let size: CGFloat = 30
+
+    static func position(for line: CGRect, in viewport: CGSize, rowEnd: CGFloat? = nil,
+                         transcript: CGRect? = nil) -> CGPoint? {
         guard line.intersects(CGRect(origin: .zero, size: viewport)) else { return nil }
-        let above = line.minY - radius - 4
-        let y = above >= radius ? above : min(line.maxY + radius + 4, viewport.height - radius)
-        return CGPoint(x: min(max(radius, line.midX), viewport.width - radius), y: y)
+        let radius = size / 2
+        let offset = radius + 4
+        let x = min(max(radius, line.midX), viewport.width - radius)
+
+        // Prefer the empty space below the last line. Use the actual content
+        // edge, including any pending cards, before the reader fills its frame.
+        if let transcript, abs(transcript.maxY - line.maxY) <= size {
+            let below = max(transcript.maxY, line.maxY) + offset
+            if below + radius <= viewport.height { return CGPoint(x: x, y: below) }
+        }
+        // Keep the action close to the highlight and clear of the scrollbar.
+        if let rowEnd, rowEnd >= line.maxX, rowEnd - line.maxX <= 2 * size,
+           rowEnd + offset + radius <= min(viewport.width, transcript?.maxX ?? viewport.width),
+           line.midY >= radius, line.midY + radius <= viewport.height {
+            return CGPoint(x: rowEnd + offset, y: line.midY)
+        }
+        let above = line.minY - offset
+        let y = above >= radius ? above : min(line.maxY + offset, viewport.height - radius)
+        return CGPoint(x: x, y: y)
     }
 }
 
@@ -122,9 +142,11 @@ struct AnswerSelectionButton: View {
         GeometryReader { proxy in
             let block = proxy[item.bounds]
             let line = item.selection.line.offsetBy(dx: block.minX, dy: block.minY)
-            if let point = AnswerSelectionAnchor.position(for: line, in: proxy.size) {
+            let edge = item.rowEnd.map { proxy[$0].x }
+            let transcript = item.transcript.map { proxy[$0] }
+            if let point = AnswerSelectionAnchor.position(for: line, in: proxy.size, rowEnd: edge, transcript: transcript) {
                 SelectionAction { item.selection.ask(ask) }
-                    .frame(width: 30, height: 30)
+                    .frame(width: AnswerSelectionAnchor.size, height: AnswerSelectionAnchor.size)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                     .background(ChatMessageHitArea(action: nil))
                     .shadow(color: .black.opacity(0.18), radius: 4, y: 1)

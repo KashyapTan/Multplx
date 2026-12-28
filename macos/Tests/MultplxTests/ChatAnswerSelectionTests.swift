@@ -134,6 +134,50 @@ struct ChatAnswerSelectionTests {
         #expect(AnswerSelection(in: text) == nil)
     }
 
+    @Test func selectionUsesNearbyBlankSpaceWithoutCoveringTheScrollbarOrAdjacentCells() {
+        let viewport = CGSize(width: 240, height: 120)
+        let line = CGRect(x: 96, y: 40, width: 8, height: 20)
+        let content = CGRect(x: 10, y: 0, width: 210, height: 60)
+        func point(_ end: CGFloat, _ bounds: CGRect) -> CGPoint? {
+            AnswerSelectionAnchor.position(for: line, in: viewport, rowEnd: end, transcript: bounds)
+        }
+        #expect(point(210, content) == CGPoint(x: 100, y: 79))
+        let wrapped = CGRect(x: 10, y: 0, width: 210, height: 84)
+        #expect(point(210, wrapped) == CGPoint(x: 100, y: 103))
+        let longer = CGRect(x: 10, y: 0, width: 210, height: 140)
+        #expect(point(120, longer) == CGPoint(x: 139, y: 50))
+        #expect(point(190, longer) == CGPoint(x: 100, y: 21))
+        #expect(point(120, longer.insetBy(dx: 70, dy: 0)) == CGPoint(x: 100, y: 21))
+    }
+
+    @Test func selectionActionLeavesAndReturnsWithTheHighlightedLine() async throws {
+        let message = ChatMessage(id: "m", role: .assistant, text: String(repeating: "Read the field notes.\n\n", count: 12))
+        let view = HostedView(ScrollView { ChatMessageRows(messages: [message]).padding(.vertical, 30) }
+            .chatMessageSurface().environment(\.askInSideChat, { _ in Issue.record("Scrolling cannot ask") }),
+            width: 400, height: 160)
+        defer { view.close() }
+        let text = try #require(view.views(ChatSelectableText.TextView.self).first { !$0.visibleRect.isEmpty })
+        let scroll = try #require(text.enclosingScrollView)
+        let clip = scroll.contentView
+        let initial = clip.bounds.origin
+        try #require(view.window.makeFirstResponder(text))
+        text.selectAll(nil)
+        func button() -> NSButton? {
+            view.views(NSButton.self).first { $0.accessibilityIdentifier() == "chat-selection-ask" }
+        }
+        try await view.wait(for: "action beside the first line") { button() != nil }
+        let action = try #require(button())
+        let rect = action.convert(action.bounds, to: view.host)
+        #expect(rect.minX > text.convert(text.bounds, to: view.host).maxX)
+        clip.scroll(to: CGPoint(x: initial.x, y: initial.y + clip.bounds.height))
+        scroll.reflectScrolledClipView(clip)
+        try await view.wait(for: "selection scrolled away") { button() == nil }
+        clip.scroll(to: initial)
+        scroll.reflectScrolledClipView(clip)
+        try await view.wait(for: "selection visible again") { button() != nil }
+        #expect(text.selectedRange().length == text.string.utf16.count)
+    }
+
     @Test func buttonFitsNearTheTopAndRightWithoutFollowingAnOffscreenSelection() {
         let viewport = CGSize(width: 180, height: 90)
         let line = CGRect(x: 176, y: 1, width: 4, height: 18)
@@ -208,6 +252,20 @@ extension ChatAnswerSelectionTests {
         }
         try await view.wait(for: "wrapped transcript") { view.views(Block.self).count == 7 }
         let initial = try check(paragraph)
+        // The composer schedules its initial focus after mounting.
+        try await view.wait(for: "initial draft focus") {
+            (view.window.firstResponder as? NSTextView)?.isEditable == true
+        }
+        let phrase = "a second pickup slot"
+        let last = try #require(view.views(Block.self).first { $0.string.contains(phrase) })
+        try #require(view.window.makeFirstResponder(last))
+        last.setSelectedRange((last.string as NSString).range(of: phrase))
+        try await view.wait(for: "action below the final line") {
+            guard let button = view.views(NSButton.self).first(where: { $0.accessibilityIdentifier() == "chat-selection-ask" })
+            else { return false }
+            return button.convert(button.bounds, to: view.host).minY > last.convert(last.bounds, to: view.host).maxY
+        }
+        last.setSelectedRange(NSRange(location: 0, length: 0))
         for width: CGFloat in [600, 360, 920] {
             view.window.setContentSize(CGSize(width: width, height: 790))
             try await view.wait(for: "resized transcript") { view.host.bounds.width == width }

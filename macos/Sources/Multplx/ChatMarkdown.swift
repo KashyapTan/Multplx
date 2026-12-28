@@ -130,6 +130,10 @@ struct ChatMarkdown: View, Equatable {
                     }
                     body(of: block)
                 }
+                // Use the whole row so a selected table cell cannot hide the next column.
+                .transformAnchorPreference(key: AnswerSelectionAnchor.self, value: .trailing) { item, edge in
+                    item?.rowEnd = edge
+                }
                 .padding(.leading, CGFloat(min(4, max(0, block.indent - 1))) * size + (block.quote ? 12 : 0))
                 .overlay(alignment: .leading) {
                     if block.quote { Rectangle().fill(.secondary.opacity(0.45)).frame(width: 2) }
