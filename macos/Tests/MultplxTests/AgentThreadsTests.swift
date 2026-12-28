@@ -54,6 +54,23 @@ struct AgentThreadsTests {
         #expect(navigation.collapsed == [.working, .done])
     }
 
+    @Test func statusSearchAndTreePreserveOneStableRowPerVisibleRecipient() throws {
+        let tree = try rows(AgentFixture.snapshot())
+        let keys = tree.map(\.id)
+        var navigation = AgentThreadNavigation()
+        #expect(navigation.entries(tree).map(\.id) == keys)
+        navigation.mode = .status
+        let status = navigation.entries(tree).map(\.id)
+        #expect(status == [keys[0], "group:Needs me", keys[2], "group:Waiting", keys[1], keys[3]])
+        navigation.collapsed.insert(.waiting)
+        #expect(navigation.entries(tree).map(\.id) == Array(status.prefix(4)))
+        navigation.searching = true
+        navigation.query = "Dates"
+        #expect(navigation.entries(tree.filter(navigation.matches)).map(\.id) == [keys[3]])
+        navigation.reveal(group: .waiting)
+        #expect(navigation.entries(tree).map(\.id) == status)
+    }
+
     @Test func detachedAndCyclicBranchesDoNotInventRootEdges() throws {
         var state = AgentFixture.snapshot()
         state.agents[1].parentID = "leaf"

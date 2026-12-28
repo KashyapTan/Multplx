@@ -53,6 +53,34 @@ struct AgentThreadNavigation {
         search.isEmpty || [row.node.title, row.agent.name, row.agent.id, row.role, row.node.statusLabel,
                            row.node.task?.project.displayName ?? ""].contains { $0.localizedStandardContains(search) }
     }
+
+    // A single dynamic collection keeps the pinned root, group headings
+    // and every worker in the same update path. Nested lazy groups keyed
+    // only by status can retain the old recipient and its activation closure.
+    enum Entry: Identifiable {
+        case thread(AgentThreads.Row)
+        case heading(AgentThreadStatus, Int)
+
+        var id: String {
+            switch self {
+            case .thread(let row): row.id
+            case .heading(let status, _): "group:" + status.rawValue
+            }
+        }
+    }
+
+    func entries(_ rows: [AgentThreads.Row]) -> [Entry] {
+        guard mode == .status, search.isEmpty else { return rows.map(Entry.thread) }
+        var entries = [Entry]()
+        if let head = rows.first(where: { $0.node.isRoot }) { entries.append(.thread(head)) }
+        let groups = Dictionary(grouping: rows.filter { !$0.node.isRoot }, by: \.status)
+        for status in AgentThreadStatus.allCases {
+            guard let group = groups[status] else { continue }
+            entries.append(.heading(status, group.count))
+            if !collapsed.contains(status) { entries.append(contentsOf: group.map(Entry.thread)) }
+        }
+        return entries
+    }
 }
 
 struct AgentThreadsSidebar: View {
@@ -170,29 +198,21 @@ struct AgentThreadsSidebar: View {
     }
 
     private func list(_ rows: [AgentThreads.Row]) -> some View {
-        let searching = !navigation.search.isEmpty
-        let grouped = navigation.mode == .status && !searching
-        let groups = Dictionary(grouping: rows.filter { !$0.node.isRoot }, by: \.status)
+        let tree = navigation.mode == .tree && navigation.search.isEmpty
+        let entries = navigation.entries(rows)
         let selectedGroup = rows.first { $0.id == selection && !$0.node.isRoot }?.status
         return ScrollViewReader { proxy in
             AstraScrollView(gutter: .reserved) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if rows.isEmpty {
                         Text("No matching threads").foregroundStyle(AstraStyle.muted).padding(12)
-                    } else if grouped {
-                        if let head = rows.first(where: { $0.node.isRoot }) {
-                            button(head, tree: false)
-                        }
-                        ForEach(AgentThreadStatus.allCases, id: \.self) { status in
-                            if let group = groups[status] {
-                                section(status, count: group.count)
-                                if !navigation.collapsed.contains(status) {
-                                    ForEach(group) { row in button(row, tree: false) }
-                                }
+                    } else {
+                        ForEach(entries) { entry in
+                            switch entry {
+                            case .thread(let row): button(row, tree: tree)
+                            case .heading(let status, let count): section(status, count: count)
                             }
                         }
-                    } else {
-                        ForEach(rows) { row in button(row, tree: !searching) }
                     }
                 }
                 .padding(.leading, 10).padding(.bottom, 16)
@@ -293,7 +313,6 @@ struct AgentThreadsSidebar: View {
         .background {
             if depth > 0 { AgentThreadGuides(row: row, depth: depth) }
         }
-        .id(row.id)
         .help(title + " · " + detail)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(Text(verbatim: detail))

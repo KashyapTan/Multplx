@@ -460,6 +460,87 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func statusRowsFollowTheLiveRecipientWithoutSwitchingModes() async throws {
+        let domain = "ThreadSelection.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var state = AgentFixture.snapshot()
+        let writer = AgentFixture.target("writer")
+        let designer = AgentFixture.target("designer")
+        state.agents = [
+            state.agents[0],
+            NativeAgent(target: writer, name: "Writer", role: "implementer", provider: "codex", state: "idle", parentID: "main"),
+            NativeAgent(target: designer, name: "Designer", role: "reviewer", provider: "cursor", state: "idle", parentID: "main")
+        ]
+        state.questions = []
+        state.evidence = []
+        let fixture = try await AgentWorkspaceFixture(id: "main", state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let size = CGSize(width: 964, height: 656)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        let head = "agent-thread-" + GraphModel.rootID
+        let child = "agent-thread-" + PortfolioTask.key(for: writer)
+        let sibling = "agent-thread-" + PortfolioTask.key(for: designer)
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { element(id)?.isEnabled == true }
+            try #require(element(id)).press()
+        }
+        func check(_ selected: String, _ name: String) async throws {
+            try await view.wait(for: "recipient " + name) { element("graph-message-recipient")?.value == "To " + name }
+            let rows = view.widgetElements().filter { [head, child, sibling].contains($0.id) }
+            #expect(Set(rows.map(\.id)) == [head, child, sibling])
+            #expect(rows.filter(\.isSelected).map(\.id) == [selected])
+            #expect(workspace.sheet?.agent?.node.title == name)
+        }
+
+        try await press("agent-threads-status")
+        try await view.wait(for: "Waiting section") { element("agent-threads-group-waiting") != nil }
+        try await check(head, "Orchestrator")
+        try await press(child)
+        try await check(child, "Writer")
+        try await press(sibling)
+        try await check(sibling, "Designer")
+        try await press(head)
+        try await check(head, "Orchestrator")
+        let draft = workspace.chat.drafts.drafts(for: designer)
+        draft.draft.text = "Retain these notes"
+        defer { ChatDrafts.flushPendingWrites() }
+
+        // Route the same target that the Tasks panel passes to the
+        // workspace, with no direct button interaction inside the sidebar.
+        let current = try #require(workspace.sheet?.agent)
+        try #require(workspace.openThread(designer, from: current, in: fixture.snapshot))
+        try await check(sibling, "Designer")
+        try await press("agent-threads-search")
+        try await view.wait(for: "thread search") { element("agent-threads-query") != nil }
+        let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
+        try #require(view.window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("Writer", replacementRange: NSRange(location: 0, length: 0))
+        try await view.wait(for: "filtered Writer") { element(child) != nil && element(sibling) == nil }
+        editor.insertNewline(nil)
+        try await view.wait(for: "unfiltered Status") { element("agent-threads-group-waiting") != nil }
+        try await check(child, "Writer")
+        #expect(element(sibling)?.value.contains("Draft") == true)
+        try await press("agent-threads-tree")
+        try await press(sibling)
+        try await check(sibling, "Designer")
+        #expect(workspace.chat.drafts.drafts(for: designer) === draft)
+        #expect(draft.draft.text == "Retain these notes")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func sidebarModeSurvivesConversationSwitchAndSessionCancellation() async throws {
         let domain = "AgentThreads.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
