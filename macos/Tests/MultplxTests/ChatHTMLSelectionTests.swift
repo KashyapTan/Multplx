@@ -5,6 +5,30 @@ import WebKit
 
 @MainActor @Suite(.serialized)
 struct ChatHTMLSelectionTests {
+    @Test func previewOriginDoesNotFollowAnAccountChangeInTheSameSheet() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var state = AgentFixture.snapshot()
+        let worker = state.agents[2]
+        var provider = NativeProviderInfo(id: worker.provider, state: "connected")
+        provider.account = "first"
+        state.providers = [provider]
+        let peer = ChatPeer(state)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host)
+        await host.refresh()
+        try #require(workspace.showAgent(worker.target))
+        let before = try #require(PreviewSelectionOrigin.Source(workspace))
+        state.providers[0].account = "second"
+        await peer.restart(with: state)
+        await host.refresh()
+        await host.refresh()
+        let after = try #require(PreviewSelectionOrigin.Source(workspace))
+        #expect(before.selection == after.selection)
+        #expect(before != after)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func expandedAssistantHTMLUsesOnlyTheVisibleSelection() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

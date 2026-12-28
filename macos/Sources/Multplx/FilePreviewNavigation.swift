@@ -153,24 +153,16 @@ extension View {
 struct PreviewSelectionOrigin: PreferenceKey {
     struct Source: Equatable {
         let selection: UUID
-        let session: String?
-        let assignment: ChatDraftKey
-        let provider: String
-        let handoff, account, auth: String?
+        let chat: SideChats.Source
 
         @MainActor init?(_ workspace: Workspace?) {
             guard let workspace, let selected = workspace.sheet?.agent, selected.workspaceTab == .transcript,
                   let original = selected.node.hostAgent, workspace.host.hasLiveSnapshot,
-                  let snapshot = workspace.host.snapshot, let current = workspace.chat.agent(for: original.target)
-            else { return nil }
+                  let snapshot = workspace.host.snapshot,
+                  let current = workspace.chat.displayedAgent(for: original.target),
+                  snapshot.agents.contains(where: { $0.target == current.target }) else { return nil }
             selection = selected.id
-            assignment = ChatDraftKey(current.target)
-            session = snapshot.workspaceSessionID
-            provider = current.provider
-            handoff = current.handoffID
-            let info = snapshot.providers.first { $0.id == current.provider }
-            account = info?.account
-            auth = info?.authSource
+            chat = SideChats.Source(current.target, in: snapshot)
         }
     }
     struct Item {

@@ -295,6 +295,7 @@ Search runs locally and skips drafts, unsaved edits, attachment contents and pri
 Open the full **Chat** window for the orchestrator, a sub-orchestrator or a worker.
 Choose **Open Side Chat** in the header to replace **Tasks** and **Git** on the right.
 To ask about a passage, select text in a reply and choose **Ask in Side Chat** or press **⇧⌘S**.
+In an expanded HTML preview from a reply, select text and right-click it to find the same action.
 Review the quote, type your question and send it when ready.
 Your original draft stays in place and the agent can keep working.
 
