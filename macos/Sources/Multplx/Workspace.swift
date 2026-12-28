@@ -662,6 +662,7 @@ struct WorkspaceView: View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
         let covered = workspace.sheet != nil || widgetInspector != nil || workspace.findingAgent ||
             workspace.providerReviewTarget != nil
+        let homeCovered = covered || workspace.filePreviews.isPresented
         VStack(spacing: 0) {
             Group {
                 OrbitHeader(workspace: workspace)
@@ -675,7 +676,7 @@ struct WorkspaceView: View {
             if let homeID = workspace.setupHomeID {
                 welcome(homeID)
             } else {
-                WorkspacePortfolio(workspace: workspace, covered: covered || workspace.filePreviews.isPresented,
+                WorkspacePortfolio(workspace: workspace, covered: homeCovered,
                                    hasChatDraft: $hasChatDraft,
                                    expandedWidget: $expandedWidget, widgetInspector: $widgetInspector)
             }
@@ -687,6 +688,9 @@ struct WorkspaceView: View {
         // AppKit can route a search result's accessibility hit to the graph.
         .accessibilityElement(children: covered ? .ignore : .contain)
         .accessibilityHidden(covered)
+        // At fractional zoom a hidden group can still receive accessibility
+        // hits. Prioritize the foreground surface over mounted backgrounds.
+        .accessibilitySortPriority(homeCovered ? 0 : 1)
         .modifier(HomeUpdateLayer(workspace: workspace, covered: covered || expandedWidget != nil))
         .overlay { WidgetInspectorOverlay(selection: $widgetInspector) }
         .onChange(of: workspace.sheet?.id) { _, id in
@@ -971,11 +975,13 @@ struct OrbitSheet: View {
     var body: some View {
         ZStack {
             if let selection = workspace.mountedAgent ?? (inWindow ? workspace.sessionOrigin : nil) {
-                let covered = workspace.sheet?.isSettings == true || workspace.sessionOrigin != nil
+                let covered = workspace.sheet?.isSettings == true || workspace.sessionOrigin != nil ||
+                    workspace.filePreviews.isPresented
                 agentLayer(selection, covered: covered)
                     .disabled(covered)
                     .allowsHitTesting(!covered)
                     .accessibilityHidden(covered)
+                    .accessibilitySortPriority(covered ? 0 : 1)
                     .opacity(workspace.sheet?.isSettings == true ? 0 : 1)
             }
             if let sheet = workspace.sheet, sheet.agent == nil, !inWindow || !sheet.isNativeSheet {

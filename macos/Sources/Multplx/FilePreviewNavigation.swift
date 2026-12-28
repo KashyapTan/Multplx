@@ -207,6 +207,9 @@ private struct FilePreviewLayer: ViewModifier {
                                 .environment(\.askInSideChat, previewAction(origin, page: page))
                         }
                     }
+                    // Keep the visible reader ahead of the mounted workspace
+                    // when macOS hit-tests overlapping accessibility groups.
+                    .accessibilitySortPriority(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .workspaceScale(scale)
                     .background(AstraStyle.base.ignoresSafeArea())

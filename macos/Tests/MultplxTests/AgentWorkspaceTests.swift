@@ -756,6 +756,50 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test(arguments: WorkspaceZoom.levels)
+    func zoomedReaderAndChatReceiveHitsBeforeCoveredViews(zoom: Int) async throws {
+        let domain = "ReaderHitTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(id: "main", defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.zoom.set(zoom)
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1024, height: 642)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+
+        func checkHit(_ id: String) async throws {
+            func button() -> HostedWidgetElement? {
+                view.widgetElements().first { $0.id == id && $0.isEnabled && $0.role == .button }
+            }
+            try await view.wait(for: id) { button()?.frame != nil }
+            let frame = try #require(button()?.frame)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            let windowHit = view.window.accessibilityHitTest(point) as AnyObject?
+            let hostHit = view.host.accessibilityHitTest(point) as AnyObject?
+            #expect(windowHit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(frame)")
+            #expect(hostHit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(frame)")
+        }
+
+        try await checkHit("workspace-find-agent")
+        try #require(workspace.showAgent(AgentFixture.target("main")))
+        try await checkHit("agent-threads-search")
+        try FileManager.default.createDirectory(at: fixture.scratch, withIntermediateDirectories: true)
+        let file = fixture.scratch.appending(path: "Plan.md")
+        try "# Plan".write(to: file, atomically: true, encoding: .utf8)
+        workspace.filePreviews.open(FilePreviewRequest(target: file.path))
+        try await checkHit("file-preview-source")
+        try await checkHit("file-preview-close")
+        #expect(!view.widgetElements().contains { $0.id == "agent-window" })
+        try await view.clickButton("Close preview")
+        try await checkHit("agent-threads-search")
+        try await view.clickButton("Close conversation")
+        try await checkHit("workspace-find-agent")
+    }
+
     @Test func escapeAfterQuotingASelectedAnswerClosesOnlySideChat() async throws {
         let domain = "QuotedAnswer.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
