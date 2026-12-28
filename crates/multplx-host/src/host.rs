@@ -1553,6 +1553,11 @@ impl Host {
             command => {
                 next.check_intake(cid, command)?;
                 match command {
+                    Command::Resume { .. } => {
+                        for message in next.chats[cid].queue.pending_messages() {
+                            next.check_references(target, &message.id)?;
+                        }
+                    }
                     Command::Send {
                         text,
                         mode,

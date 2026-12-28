@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::process::Command as Process;
 use tempfile::TempDir;
 
-fn gone() -> ProcessProof {
+pub(in crate::host) fn gone() -> ProcessProof {
     let mut a = Process::new("/usr/bin/true")
         .process_group(0)
         .spawn()

@@ -7,11 +7,16 @@ use crate::coordinator::key;
 use events::search::{label, public};
 use serde_json::{Value, json};
 
+const RECHECK: &str = "The recipient or a shared chat changed. Edit the queued message to confirm or remove its chat references before resuming.";
 const INVALID: &str = "This chat reference is unavailable. Choose the chat again.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Selection {
     sources: Vec<String>,
+    // A saved draft must not follow an orphaned execution into a new
+    // assignment. A missing old pin requires an explicit edit too.
+    #[serde(default)]
+    staged_for: String,
     delivered_to: Option<String>,
 }
 
@@ -39,12 +44,14 @@ impl Chat {
         }
     }
 
+    // A sent row means Ready recorded intent, even before provider Started.
+    // Keep in-flight text private until its final disposition is known.
     fn visible(&self, row: &Message) -> bool {
         (match row.role.as_str() {
             "user" if !self.routed.contains(&row.id) => {
                 matches!(
                     row.status.as_str(),
-                    "sent" | "completed" | "interrupted" | "failed" | "steer_accepted"
+                    "completed" | "interrupted" | "steer_accepted"
                 )
             }
             "assistant" => row.status == "completed",
@@ -65,22 +72,45 @@ impl Chat {
 
     pub(super) fn accept_references(&mut self, id: &str) {
         if let Some(selection) = self.references.get_mut(id)
+            && selection.staged_for == recipient(&self.agent.target)
             && self.queue.accepted_send(id)
             && !self.routed.contains(id)
         {
-            selection.delivered_to = Some(recipient(&self.agent.target));
+            selection.delivered_to = Some(selection.staged_for.clone());
         }
     }
 }
 
 impl State {
+    // Validate before any provider input and on explicit Resume. A queued
+    // direct send may outlive its original attempt across reconciliation.
+    pub(super) fn check_references(&self, target: &Target, id: &str) -> Result<(), String> {
+        let chat = &self.chats[&target.conversation_id];
+        if let Some(selection) = chat.references.get(id)
+            && (selection.staged_for != recipient(target)
+                || selection.delivered_to.is_some()
+                || !chat.queue.accepted_send(id)
+                || chat.routed.contains(id)
+                || selection.sources.iter().any(|source| {
+                    self.chats
+                        .get(source)
+                        .and_then(|c| self.metadata(c))
+                        .is_none()
+                }))
+        {
+            return Err(RECHECK.into());
+        }
+        Ok(())
+    }
+
     // Keep source titles (often the first prompt) and internal IDs out of
     // provider input. The append happens after saving the original user row.
     pub(super) fn attach_references(&self, cid: &str, message: &mut queue::Message) {
         let chat = &self.chats[cid];
         if let Some(selection) = chat.references.get(&message.id)
-            && chat.queue.accepted_send(&message.id)
-            && !chat.routed.contains(&message.id)
+            && self
+                .check_references(&chat.agent.target, &message.id)
+                .is_ok()
         {
             self.append_shares(chat, selection.sources.iter(), &mut message.text, true);
         }
@@ -140,7 +170,14 @@ impl State {
         let cid = &agent.target.conversation_id;
         let root = self.session_of(cid)?;
         let last = agent.messages.iter().rev().find(|m| chat.visible(m))?;
-        let title = self.chats.get(root)?.session_title();
+        let session = self.chats.get(root)?;
+        let title = session
+            .agent
+            .messages
+            .iter()
+            .find(|m| m.role == "user" && session.visible(m))
+            .map(|row| row.text.trim().chars().take(80).collect::<String>())
+            .unwrap_or_default();
         let state = if agent.archived {
             "archived"
         } else if chat.queue.active().is_some() || chat.queue.ready() {
@@ -160,6 +197,25 @@ impl State {
                 .unwrap_or_default(),
             current_session: root == self.selected_session(),
         })
+    }
+
+    // Missing history can never silently detach a queued selection. Keep
+    // the address removable even when it cannot authorize a new send.
+    fn selected_reference(&self, cid: &str) -> ChatReference {
+        let source = self.chats.get(cid);
+        source
+            .and_then(|chat| self.metadata(chat))
+            .unwrap_or_else(|| ChatReference {
+                id: self.reference_id(cid),
+                name: source
+                    .and_then(|c| label(&c.agent.name))
+                    .unwrap_or_else(|| "Unavailable chat".into()),
+                role: source.map_or_else(|| "agent".into(), |c| c.agent.role.clone()),
+                session_title: "Unavailable chat".into(),
+                state: "unavailable".into(),
+                updated_at_ms: 0,
+                current_session: self.in_selected_session(cid),
+            })
     }
 
     pub(super) fn project_references(&self, chat: &Chat, agent: &mut Agent) {
@@ -184,10 +240,10 @@ impl State {
                 let rows = selection
                     .sources
                     .iter()
-                    .filter_map(|cid| {
+                    .map(|cid| {
                         cache
                             .entry(cid)
-                            .or_insert_with(|| self.chats.get(cid).and_then(|c| self.metadata(c)))
+                            .or_insert_with(|| self.selected_reference(cid))
                             .clone()
                     })
                     .collect();
@@ -248,6 +304,7 @@ impl State {
                 message.to_owned(),
                 Selection {
                     sources,
+                    staged_for: recipient(&chat.agent.target),
                     delivered_to: None,
                 },
             );

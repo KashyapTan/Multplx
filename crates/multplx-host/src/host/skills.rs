@@ -107,6 +107,7 @@ impl State {
         target: &Target,
         message: &queue::Message,
     ) -> Result<Vec<Attachment>, String> {
+        self.check_references(target, &message.id)?;
         let refs = &message.attachments;
         if refs.is_empty() {
             return Ok(vec![]);

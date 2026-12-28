@@ -98,6 +98,18 @@ fn history() -> (TempDir, Host, Target, Target) {
         row("a", "user", "Choose a color"),
         row("b", "assistant", "Blue"),
         row("c", "system", "private-tool"),
+        Message {
+            status: "sent".into(),
+            ..row("ready", "user", "private-unconfirmed")
+        },
+        Message {
+            status: "failed".into(),
+            ..row("failed", "user", "private-failed")
+        },
+        Message {
+            status: "uncertain".into(),
+            ..row("uncertain", "user", "private-uncertain")
+        },
         row("d", "developer", "private-prompt"),
         row("e", "assistant", "password: private-secret"),
         row("f", "user", "private-route"),
@@ -277,6 +289,10 @@ fn edits_removals_and_receipts_never_authorize_an_unsent_selection() {
     apply(&mut host, &send("plain", &dest, &[]));
     let (actor, text) = activate(&mut host, &dest);
     assert_eq!(text, "Compare results");
+    assert!(host.snapshot().agents[0].chat_reference.is_none());
+    let mut state = host.store.state().clone();
+    state.chat(&actor).unwrap().agent.messages[0].status = "completed".into();
+    host.store.commit(state).unwrap();
     let address = host.snapshot().agents[0]
         .chat_reference
         .as_ref()
@@ -395,4 +411,156 @@ fn worker_steer_requires_acknowledgement_without_enabling_application_or_new_ass
     let (actor, text) = activate(&mut host, &revised);
     assert_eq!(text, last);
     assert!(read(&mut host, &actor, json!({"handle":last})).is_err());
+}
+
+#[test]
+fn recovered_queue_requires_a_new_selection_for_the_replacement_attempt() {
+    let (tmp, mut host, dest, _) = history();
+    let worker = page(&mut host, &dest, "Reader", None);
+    let address = worker["chat_references"][0]["id"].as_str().unwrap();
+    apply(&mut host, &send("first", &dest, &[]));
+    let (prior, _) = activate(&mut host, &dest);
+    let queued = send("queued", &prior, &[address]);
+    let receipt = apply(&mut host, &queued);
+    let mut state = host.store.state().clone();
+    let chat = state.chat(&prior).unwrap();
+    use sha2::{Digest, Sha256};
+    let ticket = &chat.queue.active().unwrap().turn_id;
+    chat.agent.target.execution_id = format!("run-{:x}", Sha256::digest(ticket.as_bytes()));
+    chat.execution.as_mut().unwrap().proof = Some(crate::host::recovery::tests::gone());
+    let reserved = chat.agent.target.clone();
+    state.tree.update_target(&reserved).unwrap();
+    host.store.commit(state).unwrap();
+    drop(host);
+
+    let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
+    apply(&mut host, &request("hello", Command::Hello));
+    let target = current(&host);
+    apply(
+        &mut host,
+        &request("recover", Command::Reconcile { target }),
+    );
+    let fresh = current(&host);
+    assert_ne!(fresh.attempt_id, prior.attempt_id);
+    assert_eq!(apply(&mut host, &queued), receipt);
+    let resume = request(
+        "resume",
+        Command::Resume {
+            target: fresh.clone(),
+            account: None,
+        },
+    );
+    assert!(
+        matches!(host.handle(&resume),Err(Fault(_, reason)) if reason.contains("Edit the queued message"))
+    );
+    let state = host.store.state();
+    let chat = &state.chats[&fresh.conversation_id];
+    let mut input = chat.queue.pending_messages().next().unwrap().clone();
+    assert!(state.turn_attachments(&host.home, &fresh, &input).is_err());
+    state.attach_references(&fresh.conversation_id, &mut input);
+    assert_eq!(input.text, "Compare results");
+    let mut staged = state.clone();
+    let stale = staged.chat(&fresh).unwrap();
+    stale
+        .agent
+        .messages
+        .push(stale.submission_row(&input, "sent", None));
+    stale.accept_references(&input.id);
+    let mut instructions = String::new();
+    staged.restore_references(&staged.chats[&fresh.conversation_id], &mut instructions);
+    assert!(instructions.is_empty());
+    let agent = host.snapshot().agents.remove(0);
+    assert_eq!(agent.chat_references["queued"][0].id, address);
+    apply(
+        &mut host,
+        &request(
+            "hold",
+            Command::Hold {
+                target: fresh.clone(),
+                item_id: agent.queue[0].id.clone(),
+            },
+        ),
+    );
+    let held = host.snapshot().agents.remove(0).queue.remove(0).id;
+    apply(
+        &mut host,
+        &request(
+            "edit",
+            Command::Edit {
+                target: fresh.clone(),
+                item_id: held,
+                text: "Read now".into(),
+                attachments: vec![],
+                chat_reference_ids: vec![address.into()],
+            },
+        ),
+    );
+    apply(&mut host, &resume);
+    let (active, text) = activate(&mut host, &fresh);
+    assert!(
+        read_ok(&mut host, &active, handle(&text))
+            .to_string()
+            .contains("Blue")
+    );
+}
+
+#[test]
+fn unavailable_source_stays_removable_without_disclosing_or_sending_it() {
+    let (_tmp, mut host, dest, source) = history();
+    let worker = page(&mut host, &dest, "Reader", None);
+    let address = worker["chat_references"][0]["id"].as_str().unwrap();
+    apply(&mut host, &send("pending", &dest, &[address]));
+    for status in ["sent", "failed", "uncertain"] {
+        let mut state = host.store.state().clone();
+        state.chat(&source).unwrap().agent.messages = vec![Message {
+            status: status.into(),
+            ..row("ready", "user", "private unsent")
+        }];
+        host.store.commit(state).unwrap();
+        assert!(
+            page(&mut host, &dest, "Reader", None)["chat_references"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let agent = host.snapshot().agents.remove(0);
+        let retained = &agent.chat_references["pending"][0];
+        assert_eq!(retained.id, address);
+        assert_eq!(retained.state, "unavailable");
+        assert!(
+            host.store
+                .state()
+                .check_references(&dest, "pending")
+                .is_err()
+        );
+        assert!(host.handle(&send("again", &dest, &[address])).is_err());
+    }
+    let item_id = host.snapshot().agents.remove(0).queue.remove(0).id;
+    apply(
+        &mut host,
+        &request(
+            "hold",
+            Command::Hold {
+                target: dest.clone(),
+                item_id,
+            },
+        ),
+    );
+    let item_id = host.snapshot().agents.remove(0).queue.remove(0).id;
+    apply(
+        &mut host,
+        &request(
+            "remove",
+            Command::Edit {
+                target: dest.clone(),
+                item_id,
+                text: "Without share".into(),
+                attachments: vec![],
+                chat_reference_ids: vec![],
+            },
+        ),
+    );
+    assert!(host.snapshot().agents[0].chat_references.is_empty());
+    let (_, text) = activate(&mut host, &dest);
+    assert_eq!(text, "Without share");
 }
