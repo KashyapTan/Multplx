@@ -273,7 +273,8 @@ extension MultplxUITests {
         let key = task.identifier.dropFirst("agent-rail-task-".count)
         task.click()
         transcript(app, recipient: "Writer")
-        XCTAssertTrue(button("agent-thread-" + key, app).isSelected)
+        let selected = app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-thread-" + key)).element
+        try requireSetup(selected.existsOrWait(timeout: 8) && selected.isSelected, "Rail opened the wrong thread")
         draft("Review later", in: app, worker: true)
         try showRail()
         expect(button("agent-rail-git-filter", app), NSPredicate(format: "value == %@", "All, 3"))

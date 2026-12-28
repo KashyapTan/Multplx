@@ -1021,7 +1021,8 @@ extension ChatUITests {
         // leaf's owner. A same-named button in the right panel cannot satisfy this.
         func thread(_ name: String) throws -> XCUIElement {
             let key = try XCTUnwrap(delegated.first { $0.label == name }).identifier.dropFirst("task-row-".count)
-            return app.buttons["agent-thread-" + key]
+            // Owner-qualified task keys can exceed XCTest's identifier subscript limit.
+            return app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-thread-" + key)).element
         }
         let coordinator = try thread("scope")
         let worker = try thread("leaf")
