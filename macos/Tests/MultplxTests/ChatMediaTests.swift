@@ -234,6 +234,141 @@ extension ChatMediaTests {
     }
 }
 
+extension ChatMediaTests {
+    private func showsLastImage(_ scroll: NSScrollView?) -> Bool {
+        guard let scroll, let document = scroll.documentView else { return false }
+        let visible = scroll.contentView.bounds
+        return visible.minX > 0 && abs(visible.maxX - document.frame.maxX) < 1
+    }
+
+    @Test func horizontalWheelAndResizeKeepSeparateGallerySelections() async throws {
+        let target = ChatFixture.agent().target
+        // The same capture can occur in activity and the final answer.
+        let items = ["1", "2", "3"].map { ChatImageItem(target: target, image: image($0)) }
+        func content(_ wide: Bool) -> some View {
+            VStack {
+                ChatMediaStrip(items: items, style: .answer, available: true,
+                               thumbnail: { _ in nil }, open: { _ in })
+                    .frame(width: wide ? 850 : 538)
+                ChatMediaStrip(items: items, style: .tool, available: true,
+                               thumbnail: { _ in nil }, open: { _ in })
+                    .frame(width: wide ? 780 : 360)
+            }
+            .frame(width: 900, height: 480)
+            .environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(content(false), width: 900, height: 480)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+        func scroll(_ width: CGFloat) -> NSScrollView? {
+            view.views(NSScrollView.self).first { abs($0.contentView.bounds.width - width) < 1 }
+        }
+        func wheel(_ delta: Int32) throws {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                             wheel1: 0, wheel2: delta, wheel3: 0))
+            let answer = try #require(scroll(538))
+            answer.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        }
+        func middleToolImage() -> Bool {
+            guard let tool = scroll(360), let document = tool.documentView else { return false }
+            return element("chat-tool-image-position")?.value == "2 / 3"
+                && abs(tool.contentView.bounds.midX - document.frame.midX) < 1
+        }
+        try await view.wait(for: "independent galleries") {
+            element("chat-image-position")?.value == "1 / 3" && element("chat-tool-image-position")?.value == "1 / 3"
+        }
+        try wheel(-1200)
+        try await view.wait(for: "answer scrolled to last image") {
+            element("chat-image-position")?.value == "3 / 3" && showsLastImage(scroll(538))
+        }
+        #expect(element("chat-tool-image-position")?.value == "1 / 3")
+        try #require(element("chat-tool-image-next")).press()
+        try await view.wait(for: "middle tool image", until: middleToolImage)
+        view.host.rootView = content(true)
+        try await view.wait(for: "two answer images and a fitted tool strip") {
+            element("chat-image-position")?.value == "2–3 / 3" && showsLastImage(scroll(850))
+                && element("chat-tool-image-position") == nil
+        }
+        view.host.rootView = content(false)
+        try await view.wait(for: "last answer and centered tool image") {
+            element("chat-image-position")?.value == "3 / 3" && showsLastImage(scroll(538)) && middleToolImage()
+        }
+        try wheel(1200)
+        try await view.wait(for: "return to first image by wheel") {
+            element("chat-image-position")?.value == "1 / 3" && abs(scroll(538)?.contentView.bounds.minX ?? 1) < 1
+        }
+        #expect(middleToolImage())
+    }
+
+    @Test func selectedImageRemainsVisibleAfterSideChatDrawerCloses() async throws {
+        let target = ChatFixture.agent().target
+        let items = ["1", "2"].map { ChatImageItem(target: target, image: image($0)) }
+        func preview(_ width: Int, _ height: Int) throws -> CGImage {
+            try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        }
+        let landscape = try preview(160, 100)
+        let portrait = try preview(75, 100)
+        var opened: String?
+        func content(_ side: Bool) -> some View {
+            let layout = AgentThreadLayout(width: 850, showThreads: true, showRail: true,
+                                           sideChat: side, preferredWidth: 395)
+            return AgentThreadSplit(layout: layout, dismiss: {}, preferredWidth: .constant(395)) {
+                HStack(spacing: 0) {
+                    if layout.threads { Color.clear.frame(width: layout.threadsWidth + 1) }
+                    ChatMediaStrip(items: items, style: .answer, available: true,
+                                   thumbnail: { $0 == items[0] ? landscape : portrait }, open: { opened = $0 })
+                        .chatConversationColumn()
+                        .agentPanelCovered(layout.coversConversation, identifier: "agent-conversation")
+                }
+            } panel: { Color.clear }
+                .frame(width: 850, height: 540)
+                .scaleEffect(1.3)
+                .frame(width: 1105, height: 730)
+                .environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(content(false), width: 1105, height: 730)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == "chat-image-" + id }
+        }
+        func scroll() -> NSScrollView? { view.views(NSScrollView.self).first }
+        // AppKit can move the clip after SwiftUI reports the new width.
+        // Require the visible rect to settle across layout passes.
+        func settled(_ stage: String, when ready: (CGRect) -> Bool) async throws {
+            var previous: CGRect?
+            try await view.wait(for: stage) {
+                guard let bounds = scroll()?.contentView.bounds else { return false }
+                defer { previous = bounds }
+                return previous == bounds && ready(bounds)
+            }
+        }
+        try await settled("initial preview") { _ in element("1")?.value == "Loaded" }
+        try #require(element("next")).press()
+        try await settled("last image aligned") { _ in showsLastImage(scroll()) && element("2")?.value == "Loaded" }
+        let before = try #require(element("2")?.frame)
+        let width = try #require(scroll()?.contentView.bounds.width)
+        view.host.rootView = content(true)
+        try await settled("Threads replaced by Side Chat") { bounds in
+            bounds.width > width && element("position") == nil
+        }
+        view.host.rootView = content(false)
+        try await settled("original width and controls") { bounds in
+            abs(bounds.width - width) < 1 && element("position") != nil
+        }
+        #expect(element("position")?.value == "2 / 2")
+        #expect(element("next")?.isEnabled == false)
+        #expect(showsLastImage(scroll()))
+        let restored = try #require(element("2"))
+        #expect(restored.value == "Loaded")
+        let after = try #require(restored.frame)
+        #expect(abs(after.midX - before.midX) < 1)
+        try restored.press()
+        try await view.wait(for: "opening the portrait") { opened == items[1].id }
+    }
+}
+
 // Route synthetic keystrokes solely to this invisible window without
 // activating the test process or taking focus from any desktop app.
 private final class ChatMediaKeyWindow: NSWindow {

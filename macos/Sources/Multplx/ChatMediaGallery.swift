@@ -96,7 +96,7 @@ struct ChatMediaStrip: View {
                 let layout = ChatMediaLayout(style: style, count: items.count)
                 layout {
                     GeometryReader { viewport in
-                        gallery(layout.track(in: viewport.size.width))
+                        gallery(layout, width: viewport.size.width)
                     }
                 }
             } else if let first = items.first {
@@ -109,7 +109,8 @@ struct ChatMediaStrip: View {
         .preference(key: ChatRowInteraction.self, value: focused)
     }
 
-    @ViewBuilder private func gallery(_ track: ChatMediaLayout.Track) -> some View {
+    @ViewBuilder private func gallery(_ layout: ChatMediaLayout, width: CGFloat) -> some View {
+        let track = layout.track(in: width)
         let tiles = ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             tile(item, at: index, visible: track.visible)
                 .frame(width: track.width, height: track.height)
@@ -121,14 +122,25 @@ struct ChatMediaStrip: View {
         } else {
             VStack(spacing: style.controlGap) {
                 keyboard(visible: track.visible) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: style.spacing) { tiles }
-                            .scrollTargetLayout()
+                    ScrollViewReader { reader in
+                        let anchor: UnitPoint = track.visible == 1 ? .center : .leading
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: style.spacing) { tiles }
+                                .scrollTargetLayout()
+                        }
+                        .frame(height: track.height)
+                        .scrollTargetBehavior(.viewAligned)
+                        .scrollPosition(id: $position, anchor: anchor)
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        // Resizing can reset the clip offset but leave the ID unchanged.
+                        // Wait for the new scroll targets and respect any newer selection.
+                        .task(id: width) {
+                            guard let target = position else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled, position == target else { return }
+                            reader.scrollTo(target, anchor: anchor)
+                        }
                     }
-                    .frame(height: track.height)
-                    .scrollTargetBehavior(.viewAligned)
-                    .scrollPosition(id: $position, anchor: track.visible == 1 ? .center : .leading)
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
                 controls(visible: track.visible)
             }
