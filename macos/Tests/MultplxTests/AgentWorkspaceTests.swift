@@ -710,9 +710,13 @@ struct AgentWorkspaceTests {
         let fixture = try await AgentWorkspaceFixture(defaults: defaults)
         defer { fixture.close() }
         let workspace = fixture.workspace
+        // The titlebar fits the window to the screen. Keep all three
+        // panels docked even on a 1024-point display (1125 logical minimum).
+        workspace.zoom.set(80)
+        let scale = workspace.zoom.scale
         let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
             .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
-        let view = HostedView(shell, width: 1240, height: 800)
+        let view = HostedView(shell, width: 1240 * scale, height: 800 * scale)
         defer { view.close() }
         view.window.simulatesKeyWindow = true
         try #require(workspace.showAgent(AgentFixture.target("leaf")))

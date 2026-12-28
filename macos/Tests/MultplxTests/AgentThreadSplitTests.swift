@@ -117,7 +117,11 @@ extension AgentThreadSplitTests {
         var closes = 0
         var widths = [Int]()
         let split = DividerFixture(side: side, dismiss: { closes += 1 }, resized: { widths.append($0) })
-        let view = HostedView(split.environment(\.accessibilityEnabled, true), width: 1105, height: 730)
+        // Keep the 1105-point split inside a 1024-point display. Measure
+        // the gesture in window points and assert the logical widths.
+        let scale: CGFloat = 0.8
+        let view = HostedView(split.workspaceScale(scale).environment(\.accessibilityEnabled, true),
+                              width: 1105 * scale, height: 730 * scale)
         defer { view.close() }
         view.window.simulatesKeyWindow = true
         func frame() -> CGRect? {
@@ -129,13 +133,17 @@ extension AgentThreadSplitTests {
                 characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             view.window.sendEvent(event)
         }
-        try await view.wait(for: "divider mounted") { frame() != nil }
+        try await view.wait(for: "divider accepts a hit at its center") {
+            guard let rect = frame(), !rect.isEmpty else { return false }
+            let hit = view.host.accessibilityHitTest(CGPoint(x: rect.midX, y: rect.midY)) as AnyObject?
+            return hit?.accessibilityIdentifier?() == "agent-rail-divider"
+        }
         let screen = try #require(frame())
         let rect = view.host.convert(view.window.convertFromScreen(screen), from: nil)
         let start = CGPoint(x: rect.midX, y: rect.midY)
         let initial = side ? 408 : 300
         let change = side ? -60 : 24
-        try view.drag(from: start, to: CGPoint(x: start.x + CGFloat(change), y: start.y))
+        try view.drag(from: start, to: CGPoint(x: start.x + CGFloat(change) * scale, y: start.y))
         try await view.wait(for: "pointer width") { widths.last == initial - change }
         if useArrows {
             try key(123, "\u{f702}", modifiers: [.function, .numericPad])
