@@ -6,6 +6,7 @@ private struct ZoomSample: View {
     let zoom: CGFloat
     let expanded: Bool
     var distributed = false
+    var panel = false
     @Environment(\.displayScale) private var backing
 
     var body: some View {
@@ -21,7 +22,14 @@ private struct ZoomSample: View {
                 Text("Below").foregroundStyle(Color(.sRGB, red: 1, green: 1, blue: 0))
             }
         } else {
-            labels.workspaceScale(zoom)
+            labels.workspaceScale(zoom).overlay {
+                if panel {
+                    Text("Settings").font(.astra(.body))
+                        .foregroundStyle(Color(.sRGB, red: 1, green: 0, blue: 1))
+                        .frame(width: 200, height: 120)
+                        .workspaceScale(zoom)
+                }
+            }
         }
     }
 
@@ -59,7 +67,7 @@ private struct ZoomSample: View {
 // directly and identify each label by its own ink, independent of SwiftUI's
 // layer classes, scroll chrome and system-managed backing images.
 private enum ZoomInk {
-    case heading, tasks, github, above, below
+    case heading, tasks, github, above, below, settings
 
     static func labels(on layer: CALayer) -> Set<ZoomInk> {
         let width = Int(ceil(layer.bounds.width)), height = Int(ceil(layer.bounds.height))
@@ -79,6 +87,7 @@ private enum ZoomInk {
             if blue > 120, red < 64, green < 64 { found.insert(.github) }
             if red < 64, green > 120, blue > 120 { found.insert(.above) }
             if red > 120, green > 120, blue < 64 { found.insert(.below) }
+            if red > 120, green < 64, blue > 120 { found.insert(.settings) }
         }
         return found
     }
@@ -121,9 +130,11 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor(distribu
     func check() async throws {
         let sample = view.host.rootView
         let backing = view.window.backingScaleFactor
-        let phase = "zoom=\(sample.zoom) backing=\(backing) expanded=\(sample.expanded) distributed=\(distributed)"
+        let phase = "zoom=\(sample.zoom) backing=\(backing) expanded=\(sample.expanded) " +
+            "distributed=\(distributed) panel=\(sample.panel)"
         var expected: Set<ZoomInk> = sample.expanded ? [.heading, .tasks, .github] : [.heading, .github]
         if distributed { expected.formUnion([.above, .below]) }
+        if sample.panel { expected.insert(.settings) }
         view.window.display()
         CATransaction.flush()
         var measurements = [(ink: ZoomInk, displayed: CGFloat, raster: CGFloat, layer: CALayer)]()
@@ -160,6 +171,35 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor(distribu
             view.host.layoutSubtreeIfNeeded()
             try await check()
         }
+    }
+
+    guard !distributed else { return }
+    for panel in [false, true, false, true] {
+        let mounted = Set(view.views(WorkspaceDrawingScale.Marker.self))
+        view.host.rootView = ZoomSample(zoom: 1.3, expanded: false, panel: panel)
+        view.host.layoutSubtreeIfNeeded()
+        if panel {
+            // Reproduce a panel whose views already belong to the window but
+            // whose two marker layers join the tree after the first update.
+            view.window.display()
+            CATransaction.flush()
+            let inserted = view.views(WorkspaceDrawingScale.Marker.self).filter { !mounted.contains($0) }
+            try #require(inserted.count >= 2)
+            let edges = try inserted.map { marker in
+                let layer = try #require(marker.layer)
+                let parent = try #require(layer.superlayer)
+                let index = try #require(parent.sublayers?.firstIndex(of: layer))
+                return (layer, parent, UInt32(index))
+            }
+            for (layer, _, _) in edges { layer.removeFromSuperlayer() }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            for (layer, parent, index) in edges.sorted(by: { $0.2 < $1.2 }) where layer.superlayer == nil {
+                parent.insertSublayer(layer, at: index)
+            }
+        }
+        try await check()
     }
 }
 
