@@ -821,6 +821,7 @@ struct WorkspaceView: View {
 /// Only the window can resize the orbit. Banners, queue changes and incoming
 /// messages share a bounded dock instead of moving the projection or camera.
 struct WorkspaceDockLayout {
+    static let preferredGutter: CGFloat = 24
     let inset: CGFloat
     let gutter: CGFloat
     var height: CGFloat { inset - gutter }
@@ -829,7 +830,7 @@ struct WorkspaceDockLayout {
         // At the minimum window size, leave 327 pt of graph below the header.
         // Give the full editor priority over the bottom margin on short displays.
         inset = demo ? 0 : min(320, max(0, floor(availableHeight * 0.32)))
-        gutter = min(24, max(0, inset - 144))
+        gutter = min(Self.preferredGutter, max(0, inset - 144))
     }
 }
 
@@ -855,7 +856,8 @@ private struct WorkspacePortfolio: View {
                     .overlay(alignment: .bottom) {
                         if !workspace.demo {
                             OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: $hasChatDraft,
-                                          maximumHeight: dock.height)
+                                          maximumHeight: dock.height,
+                                          preferredInset: WorkspaceDockLayout.preferredGutter - dock.gutter)
                                 .frame(maxHeight: dock.height, alignment: .bottom)
                                 .padding(.bottom, dock.gutter)
                         }

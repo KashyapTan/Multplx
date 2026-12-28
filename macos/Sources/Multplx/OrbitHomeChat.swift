@@ -38,14 +38,22 @@ struct OrbitHomeChat: View {
     let snapshot: PortfolioSnapshot
     @Binding var hasDraft: Bool
     @ObservedObject private var controller: ChatController
+    @Environment(\.displayScale) private var displayScale
     private let maximumHeight: CGFloat?
+    private let preferredInset: CGFloat
     private static let spacing: CGFloat = 8
+    // The compact prompt and its disclosure button are 22 pt tall. The
+    // inter-row gap is part of the estimate, not the last visible row.
+    private static let compactRowHeight: CGFloat = 22
+    private static let rowSpacing: CGFloat = 3
     @State private var recentHeight: CGFloat = 0
     @State private var inputHeight: CGFloat = 62
     @State private var dockHeight: CGFloat?
 
-    init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>, maximumHeight: CGFloat? = nil) {
+    init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>, maximumHeight: CGFloat? = nil,
+         preferredInset: CGFloat = 0) {
         self.maximumHeight = maximumHeight
+        self.preferredInset = preferredInset
         self.workspace = workspace
         self.snapshot = snapshot
         _hasDraft = hasDraft
@@ -54,27 +62,34 @@ struct OrbitHomeChat: View {
 
     var body: some View {
         let messages = controller.main.map { ChatTranscript.recent(controller.transcript(for: $0)) } ?? []
-        let desired = recentHeight > 0 && !messages.isEmpty ? recentHeight : CGFloat(messages.count * 25)
-        let transcript = Self.transcriptHeight(desired, inputHeight: inputHeight, maximumHeight: maximumHeight)
+        let estimated = CGFloat(messages.count) * (Self.compactRowHeight + Self.rowSpacing)
+        let desired = recentHeight > 0 && !messages.isEmpty ? recentHeight : estimated
+        let inset = maximumHeight.map {
+            Self.bottomInset(preferredInset, transcript: desired, inputHeight: inputHeight,
+                             maximumHeight: $0, displayScale: displayScale)
+        } ?? 0
+        let limit = maximumHeight.map { $0 - inset }
+        let transcript = Self.transcriptHeight(desired, inputHeight: inputHeight, maximumHeight: limit)
         let stack = contents(messages: messages, transcriptHeight: transcript)
         Group {
-            if let maximumHeight {
-                // Keep one editor mounted when extra controls and the minimum
-                // transcript need to scroll together. Mirror the reserved track
-                // on the leading side to keep the composer centered.
+            if let limit {
+                // Follow the footer across resizes unless the user scrolled up.
+                // Only the inner reader tracks submissions and message targets.
+                // Mirror the track on the leading side to center the composer.
                 let gutter = AstraScrollGutter.reserved
-                AstraScrollView(gutter: gutter) {
+                let drafts = controller.drafts.drafts(for: controller.main?.target)
+                ChatTranscriptReader(visit: nil, messages: [], submissions: drafts, gutter: gutter) {
                     stack
                         .padding(.leading, gutter.width)
                         .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
                             dockHeight = $0
                         }
                 }
-                .defaultScrollAnchor(.bottom)
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: Self.viewportHeight(dockHeight, transcript: transcript, inputHeight: inputHeight,
-                                                   maximumHeight: maximumHeight))
+                                                   maximumHeight: limit, displayScale: displayScale))
                 .frame(maxWidth: ComposerMetrics.homeWidth + 2 * gutter.width)
+                .padding(.bottom, inset)
             } else {
                 stack.frame(maxWidth: ComposerMetrics.homeWidth)
             }
@@ -151,18 +166,35 @@ struct OrbitHomeChat: View {
         }
     }
 
+    static func bottomInset(_ preferred: CGFloat, transcript: CGFloat, inputHeight: CGFloat,
+                            maximumHeight: CGFloat, displayScale: CGFloat) -> CGFloat {
+        // Recover the workspace margin from spare space. In a tight dock keep
+        // one compact row visible before reserving a gap below the composer.
+        let room = maximumHeight - inputHeight - (transcript > 0 ? spacing : 0)
+        let rows = transcript <= room ? transcript : min(compactRowHeight, transcript)
+        let margin = min(preferred, max(0, room - rows))
+        // Use whole backing pixels, giving a fractional pixel to the rows
+        // before the margin without exceeding the space above the window edge.
+        let pixels = min(floor(maximumHeight * displayScale), ceil((maximumHeight - margin) * displayScale))
+        return maximumHeight - pixels / displayScale
+    }
+
     static func transcriptHeight(_ desired: CGFloat, inputHeight: CGFloat, maximumHeight: CGFloat?) -> CGFloat {
         guard let maximumHeight else { return desired }
-        // Keep a one-row viewport accessible even with a multi-line draft.
-        return min(desired, max(44, maximumHeight - inputHeight - spacing))
+        // A chip or a growing draft can leave room for just one compact row.
+        // Let the recent reader scroll before moving the composer offscreen.
+        return min(desired, max(compactRowHeight, maximumHeight - inputHeight - spacing))
     }
 
     static func viewportHeight(_ measured: CGFloat?, transcript: CGFloat, inputHeight: CGFloat,
-                               maximumHeight: CGFloat) -> CGFloat {
+                               maximumHeight: CGFloat, displayScale: CGFloat = 1) -> CGFloat {
         // The last stack measurement can predate a reply received behind Chat.
         // Reserve the current rows first, retaining any additional notices.
         let required = inputHeight + (transcript > 0 ? spacing + transcript : 0)
-        return min(maximumHeight, max(measured ?? maximumHeight, required))
+        // At fractional zoom a whole point can still straddle backing pixels.
+        // Fit the scroll document even when its viewport would round down.
+        let height = max(measured ?? maximumHeight, required)
+        return min(maximumHeight, ceil(height * displayScale) / displayScale)
     }
 
     @ViewBuilder private func recent(_ main: NativeAgent, messages: [ChatMessage], height: CGFloat,
@@ -203,7 +235,7 @@ struct OrbitHomeChat: View {
     }
 
     private func lines(_ messages: [ChatMessage], main: NativeAgent, writable: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: Self.rowSpacing) {
             ForEach(ChatMessageGroup.rows(messages)) { group in
                 ChatMessageView(group: group, assistant: main.name,
                                 openConversation: workspace.showPrimaryChat, homeStrip: true) {

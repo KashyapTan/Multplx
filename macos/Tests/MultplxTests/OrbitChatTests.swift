@@ -79,8 +79,30 @@ import Testing
         #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: nil) == 175)
         #expect(OrbitHomeChat.transcriptHeight(25, inputHeight: 62, maximumHeight: 175) == 25)
         #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: 175) == 105)
-        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 142, maximumHeight: 175) == 44)
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 142, maximumHeight: 175) == 25)
+        #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 142, maximumHeight: 144) == 22)
         #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: 300) == 175)
+    }
+
+    @Test func homeFitsTheComposerAndReferenceAtFractionalZoom() {
+        // A single recent pair and the empty composer occupy 149.5 backing
+        // pixels on a 1x screen at 130%. The scroll document needs 150.
+        for scale: CGFloat in [1.3, 2.6] {
+            let margin = WorkspaceDockLayout.preferredGutter
+            let plainInset = OrbitHomeChat.bottomInset(margin, transcript: 45, inputHeight: 62,
+                                                       maximumHeight: 137, displayScale: scale)
+            let plain = OrbitHomeChat.viewportHeight(115, transcript: 45, inputHeight: 62,
+                                                     maximumHeight: 137 - plainInset, displayScale: scale)
+            #expect(plain * scale == ceil(115 * scale))
+            let inset = OrbitHomeChat.bottomInset(margin, transcript: 45, inputHeight: 97,
+                                                  maximumHeight: 137, displayScale: scale)
+            let recent = OrbitHomeChat.transcriptHeight(45, inputHeight: 97, maximumHeight: 137 - inset)
+            let dock = OrbitHomeChat.viewportHeight(115, transcript: recent, inputHeight: 97,
+                                                    maximumHeight: 137 - inset, displayScale: scale)
+            #expect(inset > 0 && inset < plainInset && plainInset <= margin)
+            #expect(recent >= 22 && recent < 23)
+            #expect(recent + 8 + 97 <= dock && dock + inset <= 137)
+        }
     }
 
     @Test func homeFitsTheCurrentRowsWhenTheMeasuredDockPredatesAChatReply() {
@@ -154,11 +176,13 @@ import Testing
         // SwiftUI has already laid out an overflowing document.
         let multiline = String(repeating: "Long draft line.\n", count: 12)
         draft.text = multiline
-        let dock = OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false),
-                                 maximumHeight: 150)
-            .environment(workspace).environment(host).environment(\.accessibilityEnabled, true)
+        func dock(height: CGFloat) -> some View {
+            OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(false),
+                          maximumHeight: height)
+                .environment(workspace).environment(host).environment(\.accessibilityEnabled, true)
+        }
         let wide: CGFloat = 540
-        let view = HostedView(dock, width: wide, height: 300)
+        let view = HostedView(dock(height: 150), width: wide, height: 300)
         defer { view.close() }
         let editor = try #require(view.views(NSTextView.self).first { $0.isEditable })
         let scroll = try #require(editor.enclosingScrollView?.enclosingScrollView)
@@ -187,6 +211,17 @@ import Testing
             let trailing = composer.maxX - send.maxX
             #expect(trailing > 0 && abs(leading - trailing) < 1)
         }
+        // A smaller viewport must follow the footer when a tall draft was
+        // already at the end. Keep the same native editor and its scroll view.
+        view.host.rootView = dock(height: 125)
+        try await view.wait(for: "footer after shrinking the overflowing dock") {
+            view.host.layoutSubtreeIfNeeded()
+            guard let document = scroll.documentView else { return false }
+            let bounds = scroll.contentView.bounds
+            return bounds.height <= 125 && abs(bounds.maxY - document.frame.maxY) < 1
+        }
+        #expect(editor.window === view.window && editor.string == multiline)
+        #expect(editor.enclosingScrollView?.enclosingScrollView === scroll)
     }
 
     @Test func homeRetainsTheLastFourMessagesInDeliveryOrder() {
