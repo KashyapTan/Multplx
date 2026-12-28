@@ -309,6 +309,18 @@ final class ChatUITests: WorkspaceUITestCase {
         dismissChatAppearance(in: app)
         XCTAssertLessThanOrEqual(composer.frame.width, 424)
         primary(app)
+        try checkChatColumns(app, readingWidth: 880)
+        func focusTranscript() throws {
+            // Compare both reading preferences against the same full viewport,
+            // even if either side was already collapsed on a smaller display.
+            for panel in ["agent-threads", "agent-rail"] {
+                let close = app.buttons[panel + "-close"]
+                if close.exists { close.click() }
+                try requireSetup(app.buttons[panel + "-open"].existsOrWait(timeout: 5),
+                                 "Missing control to show " + panel)
+            }
+        }
+        try focusTranscript()
         let expanded = composer.frame
         let defaultTextHeight = response.frame.height
         let sheet = agentWindow(app)
@@ -342,6 +354,7 @@ final class ChatUITests: WorkspaceUITestCase {
         reviewWindow(app, named: "P04 Chat appearance")
         dismissChatAppearance(in: app)
         primary(app)
+        try focusTranscript()
         XCTAssertEqual(composer.frame.width, min(expanded.width, 600), accuracy: 2)
         XCTAssertEqual(composer.frame.midX, expanded.midX, accuracy: 2)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
@@ -350,6 +363,7 @@ final class ChatUITests: WorkspaceUITestCase {
         app.launch()
         try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         primary(app)
+        try focusTranscript()
         XCTAssertEqual(composer.frame.width, min(sheet.frame.width - 48, 600), accuracy: 2)
         XCTAssertGreaterThan(response.frame.height, defaultTextHeight)
         closeSheet(app)
@@ -1003,6 +1017,14 @@ extension ChatUITests {
         let delegated = cards.allElementsBoundByIndex
         XCTAssertEqual(delegated.map(\.label).sorted(), ["leaf", "scope"])
         XCTAssertEqual(Set(delegated.map(\.identifier)).count, 2)
+        // Carry the exact board identities through to the tree, including the
+        // leaf's owner. A same-named button in the right panel cannot satisfy this.
+        func thread(_ name: String) throws -> XCUIElement {
+            let key = try XCTUnwrap(delegated.first { $0.label == name }).identifier.dropFirst("task-row-".count)
+            return app.buttons["agent-thread-" + key]
+        }
+        let coordinator = try thread("scope")
+        let worker = try thread("leaf")
         assertNoCreationForm()
         if !leaf.isSelected { leaf.click() }
         try taskChatButton(for: leaf, model: "Codex, fixture", in: app).click()
@@ -1015,6 +1037,53 @@ extension ChatUITests {
         XCTAssertTrue(rows.firstMatch.existsOrWait(timeout: 8))
         expect(element("graph-message-recipient", app), NSPredicate(format: "value == %@", "To leaf"))
         reviewWindow(app, named: "P40 Delegated worker Timeline")
+        let head = button("agent-thread-graph:orchestrator", app)
+        XCTAssertTrue(button("agent-threads-tree", app).isSelected)
+        try requireSetup(worker.existsOrWait(timeout: 5) && coordinator.exists, "Missing nested threads")
+        XCTAssertTrue(worker.isSelected)
+        XCTAssertLessThan(head.frame.maxY, coordinator.frame.midY)
+        XCTAssertLessThan(coordinator.frame.maxY, worker.frame.midY)
+        expect(head, NSPredicate(format: "value CONTAINS %@", "Head orchestrator"))
+        expect(coordinator, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@ AND value CONTAINS %@",
+                                        "Sub-orchestrator", "Codex", "fixture"))
+        button("agent-threads-status", app).click()
+        let working = button("agent-threads-group-working", app)
+        XCTAssertTrue(button("agent-threads-status", app).isSelected)
+        XCTAssertTrue(worker.isSelected && timeline.isSelected)
+        working.click()
+        try requireSetup(worker.waitForNonExistence(timeout: 5), "Collapsed group still exposes its worker")
+        XCTAssertTrue(head.isHittable && timeline.isSelected)
+        working.click()
+        try requireSetup(worker.existsOrWait(timeout: 5) && worker.isSelected, "Expanded group lost selection")
+        let search = button("agent-threads-search", app)
+        search.click()
+        let query = element("agent-threads-query", app)
+        try requireSetup(query.existsOrWait(timeout: 5) && query.isHittable && ownsForeground(app), "No thread search")
+        query.click()
+        query.typeText("leaf")
+        try requireSetup(working.waitForNonExistence(timeout: 5) && worker.isSelected, "Search did not filter the group")
+        XCTAssertTrue(timeline.isSelected)
+        search.click()
+        try requireSetup(working.existsOrWait(timeout: 5) && worker.isSelected, "Search lost grouped selection")
+        button("agent-threads-tree", app).click()
+        button("agent-tab-chat", app).click()
+        draft("Leaf notes", in: app, worker: true)
+
+        func switchTo(_ target: XCUIElement, _ name: String, expecting text: String) throws {
+            try requireSetup(target.isHittable && ownsForeground(app), "Thread is unavailable")
+            target.click()
+            transcript(app, recipient: name)
+            XCTAssertTrue(target.isSelected)
+            let editor = element(name == "Orchestrator" ? "chat-composer" : "worker-composer", app)
+            expect(editor, NSPredicate(format: "value == %@", text))
+        }
+        try switchTo(coordinator, "scope", expecting: "")
+        draft("Scope notes", in: app, worker: true)
+        try switchTo(head, "Orchestrator", expecting: "")
+        draft("Main notes", in: app)
+        try switchTo(worker, "leaf", expecting: "Leaf notes")
+        try switchTo(coordinator, "scope", expecting: "Scope notes")
+        try switchTo(head, "Orchestrator", expecting: "Main notes")
         try await observed(["hello", "delegate", "coordinate", "investigate"])
     }
 

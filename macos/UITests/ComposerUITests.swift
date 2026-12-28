@@ -809,6 +809,18 @@ extension ChatUITests {
         selectWorker("Researcher", in: app)
         let reply = element("chat-answer-field", app)
         try requireSetup(reply.existsOrWait(timeout: 8), "Missing the worker’s question")
+        button("agent-threads-status", app).click()
+        let needsMe = button("agent-threads-group-needsMe", app)
+        let researcher = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", "Researcher")).element
+        expect(needsMe, NSPredicate(format: "value == %@", "1, Expanded"))
+        XCTAssertTrue(researcher.isSelected)
+        needsMe.click()
+        try requireSetup(researcher.waitForNonExistence(timeout: 5), "Needs me retained the collapsed thread")
+        XCTAssertTrue(reply.exists)
+        needsMe.click()
+        try requireSetup(researcher.existsOrWait(timeout: 5) && researcher.isSelected, "Lost question thread")
+        button("agent-threads-tree", app).click()
         button("chat-choice-0", app).click()
         expect(reply, NSPredicate(format: "value == %@", "Monday"))
 
