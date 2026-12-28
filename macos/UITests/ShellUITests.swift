@@ -470,13 +470,39 @@ extension MultplxUITests {
         let original = ["Writer", assignment("private note", name: "Writer"), "private note"]
         let before = try await observed(original)
         primary(app)
+
+        // The @ button must give its picker keyboard focus on its own. Send
+        // keys to the app so targeting the search field cannot mask a focus bug.
+        let reference = button("chat-composer-reference", app)
+        try requireSetup(reference.isHittable && reference.isEnabled && ownsForeground(app)
+                         && editor.value as? String == "", "Cannot open references on an empty draft")
+        reference.click()
+        try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists && writers.count == 2
+                         && current.isSelected && !earlier.isSelected, "Expected Current then Earlier in the picker")
+        try press(.downArrow)
+        try requireSetup(earlier.wait(for: \.isSelected, toEqual: true, timeout: 5) && !current.isSelected,
+                         "The picker did not receive Down immediately after opening")
+        try press(.return)
+        try requireSetup(remove.existsOrWait(timeout: 5) && suggestions.waitForNonExistence(timeout: 5),
+                         "Return did not attach the highlighted chat and dismiss the picker")
+        expect(chip, NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Earlier", "Earlier"))
+        XCTAssertEqual(editor.value as? String, "")
+        remove.click()
+        try requireSetup(chip.waitForNonExistence(timeout: 5), "Picker reference was not removed")
+        try await observed(original)
+
         draft("Keep @Writer", in: app)
         try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists, "Missing one of the same-named chats")
         XCTAssertEqual(writers.count, 2)
         // Extend a matching query into a miss. A late answer for the shorter
         // token must not be available for selection or consume the draft.
         editor.typeText("xyz")
-        try requireSetup(element("composer-chats-empty", app).existsOrWait(timeout: 8), "Missing empty state")
+        // AppKit can merge this text into the Chats heading. Match the
+        // visible message within the picker in either accessibility layout.
+        let noMatches = "No matching chats."
+        let empty = suggestions.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", noMatches, noMatches)).firstMatch
+        try requireSetup(empty.existsOrWait(timeout: 8), "Missing empty state")
         XCTAssertEqual(writers.count, 0)
         try press(.escape)
         try requireSetup(suggestions.waitForNonExistence(timeout: 5), "Escape left suggestions open")
