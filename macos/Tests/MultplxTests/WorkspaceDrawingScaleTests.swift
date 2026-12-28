@@ -48,6 +48,8 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async 
     func check() async throws {
         let sample = view.host.rootView
         let backing = view.window.backingScaleFactor
+        view.window.display()
+        CATransaction.flush()
         try await view.wait(for: "native label resolution at \(sample.zoom)× on \(backing)×") {
             view.window.displayIfNeeded()
             let text = labels(root)
@@ -60,7 +62,9 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async 
         #expect(editor.font?.pointSize == 16)
         let frame = editor.convert(editor.bounds, to: view.host)
         #expect(abs(frame.width - 180 * sample.zoom) < 1)
-        #expect(view.host.hitTest(CGPoint(x: frame.midX, y: frame.midY)) === editor)
+        let center = view.host.convert(CGPoint(x: frame.midX, y: frame.midY), to: view.host.superview)
+        let hit = view.host.hitTest(center)
+        #expect(hit === editor || hit?.isDescendant(of: editor) == true)
     }
 
     for percent in WorkspaceZoom.levels + [100] {
