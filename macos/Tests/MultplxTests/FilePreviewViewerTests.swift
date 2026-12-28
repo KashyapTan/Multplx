@@ -245,8 +245,28 @@ struct FilePreviewViewerTests {
             let text = try #require(view.views(NSTextView.self).first)
             let layout = try #require(text.layoutManager)
             let container = try #require(text.textContainer)
+
+            // AppKit can finish a release on the next turn even when the current
+            // selection or document already matches an immediate assertion.
+            @MainActor final class Turn { var finished = false }
+            @MainActor func finishDispatch() async throws {
+                let turn = Turn()
+                RunLoop.main.perform(inModes: [.default]) {
+                    MainActor.assumeIsolated { turn.finished = true }
+                }
+                try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
+            }
+
+            @MainActor func click(_ position: CGPoint, draggingTo drag: CGPoint? = nil,
+                                  releasingAt release: CGPoint? = nil) async throws {
+                try view.clickMessage(position, draggingTo: drag, releasingAt: release)
+                try await finishDispatch()
+            }
+
             @MainActor func point(_ label: String, fromLeft offset: CGFloat? = nil,
                                   selectedOnly: Bool = false) throws -> CGPoint {
+                view.host.layoutSubtreeIfNeeded()
+                layout.ensureLayout(for: container)
                 let labelRange = (text.string as NSString).range(of: label)
                 try #require(labelRange.location != NSNotFound)
                 let range = selectedOnly ? NSIntersectionRange(labelRange, text.selectedRange()) : labelRange
@@ -255,10 +275,26 @@ struct FilePreviewViewerTests {
                 let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
                 let origin = text.textContainerOrigin
                 let x = offset.map { rect.minX + $0 } ?? rect.midX
-                return text.convert(CGPoint(x: x + origin.x, y: rect.midY + origin.y), to: view.host)
+                let position = CGPoint(x: x, y: rect.midY)
+                let hit = layout.glyphIndex(for: position, in: container)
+                try #require(hit < layout.numberOfGlyphs)
+                let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: hit, length: 1), in: container)
+                try #require(glyphRect.contains(position))
+                let character = layout.characterIndexForGlyph(at: hit)
+                if let offset {
+                    // Test the last glyph on the left and the first on the right.
+                    try #require(character == range.location + (offset < 0 ? -1 : 0))
+                } else {
+                    try #require(NSLocationInRange(character, range), "Missed the glyphs of \(label)")
+                }
+                let local = CGPoint(x: x + origin.x, y: rect.midY + origin.y)
+                try #require(text.visibleRect.contains(local))
+                try #require(view.host.hitTest(text.convert(local, to: view.host.superview)) === text)
+                return text.convert(local, to: view.host)
             }
 
             try #require(view.window.makeFirstResponder(text))
+            try await finishDispatch()
             let first = (text.string as NSString).range(of: "Overview")
             try #require(first.location != NSNotFound)
             text.setSelectedRange(NSRange(location: first.location, length: 0))
@@ -268,16 +304,16 @@ struct FilePreviewViewerTests {
 
             let start = try point("Overview")
             let end = try point("Other")
-            try view.clickMessage(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
+            try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
             #expect(!previews.isPresented)
             text.setSelectedRange(.init(location: 0, length: 0))
-            try view.clickMessage(start, draggingTo: end)
+            try await click(start, draggingTo: end)
             try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
             #expect(!previews.isPresented)
 
             // A click on selected text can move slightly without becoming a drag.
             let press = try point("Other", selectedOnly: true)
-            try view.clickMessage(press, releasingAt: CGPoint(x: press.x + 1, y: press.y))
+            try await click(press, releasingAt: CGPoint(x: press.x + 1, y: press.y))
             try await view.wait(for: "selected receipt link") { previews.current != nil }
             #expect(previews.current?.request.path == "/tmp/Second/Notes.txt")
             previews.close()
@@ -286,24 +322,26 @@ struct FilePreviewViewerTests {
             // Moving even a point across consecutive links must never follow the other one.
             let left = try point("Right", fromLeft: -1)
             let right = try point("Right", fromLeft: 1)
-            try view.clickMessage(left, releasingAt: right)
+            try await click(left, releasingAt: right)
             #expect(!previews.isPresented, "Changing links between press and release must cancel the click")
-            try view.clickMessage(start, draggingTo: CGPoint(x: start.x + 1, y: start.y))
+            try await click(start, draggingTo: CGPoint(x: start.x + 1, y: start.y))
             #expect(!previews.isPresented, "A small drag within a link must still count as a drag")
 
-            for (label, position, folder) in [
-                ("Other", try point("Other"), "Second"),
-                ("Repeat", try point("Repeat"), "First"),
-                ("Overview", start, "First"),
-                ("Left", left, "First"),
-                ("Right", right, "Second")
-            ] {
-                try view.clickMessage(position)
-                try await view.wait(for: "receipt file opened for \(label)") { previews.current != nil }
-                #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt")
+            @MainActor func open(_ label: String, at position: CGPoint, folder: String,
+                                 line: Int = #line) async throws {
+                try await click(position)
+                try await view.wait(for: "receipt file opened for \(label)", line: line) { previews.current != nil }
+                #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(label)")
                 #expect(!previews.canGoBack)
                 previews.close()
             }
+            try await open("Other", at: point("Other"), folder: "Second")
+            try await open("Repeat", at: point("Repeat"), folder: "First")
+            try await open("Overview", at: point("Overview"), folder: "First")
+            try await open("Left edge", at: point("Right", fromLeft: -1), folder: "First")
+            try await open("Right edge", at: point("Right", fromLeft: 1), folder: "Second")
+            try await open("Left", at: point("Left"), folder: "First")
+            try await open("Right", at: point("Right"), folder: "Second")
 
             @MainActor func trackedClick(_ point: CGPoint, draggingTo drag: CGPoint? = nil,
                                          releasingAt release: CGPoint? = nil, line: Int = #line) throws {
@@ -316,32 +354,30 @@ struct FilePreviewViewerTests {
                 try #require(route.contains("tracked-up") && route.contains("routed-up"),
                              "Missing synchronous release at \(line) \(route)")
             }
-            @MainActor func finishDispatch() async {
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.main.async { continuation.resume() }
-                }
-            }
 
             try trackedClick(end)
+            try await finishDispatch()
             try await view.wait(for: "synchronously tracked receipt click") { previews.current != nil }
             #expect(previews.current?.request.path == "/tmp/Second/Notes.txt")
             #expect(!previews.canGoBack)
             previews.close()
 
             try trackedClick(left, releasingAt: right)
-            await finishDispatch()
+            try await finishDispatch()
             #expect(!previews.isPresented)
             try trackedClick(start, draggingTo: end)
-            await finishDispatch()
+            try await finishDispatch()
             #expect(!previews.isPresented)
 
             try trackedClick(end)
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
-            await finishDispatch()
+            try await finishDispatch()
             #expect(!previews.isPresented)
 
+            // This pair deliberately shares one turn to supersede the queued release.
             try trackedClick(end)
             try view.clickMessage(start)
+            try await finishDispatch()
             try await view.wait(for: "superseding receipt click") { previews.current != nil }
             #expect(previews.current?.request.path == "/tmp/First/Notes.txt")
             #expect(!previews.canGoBack)
@@ -350,7 +386,7 @@ struct FilePreviewViewerTests {
             try trackedClick(end)
             releasedText = text
             view.window.contentView = nil
-            await finishDispatch()
+            try await finishDispatch()
             #expect(!previews.isPresented)
         }
         let deadline = ContinuousClock.now + .seconds(3)
