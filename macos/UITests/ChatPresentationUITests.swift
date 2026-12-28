@@ -1238,6 +1238,16 @@ extension ChatUITests {
         button("side-chat-close", app).click()
         XCTAssertTrue(side.waitForNonExistence(timeout: 5))
         transcript(app, recipient: "Orchestrator")
+        // The text view has focus after selection. The shortcut must use that
+        // new range, even with another unsent side question in history.
+        answer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 10)).doubleClick()
+        try requireSetup(ownsForeground(app), "Lost focus before selecting the reply")
+        app.typeKey("a", modifierFlags: .command)
+        _ = try requireMessageAction("chat-selection-ask", in: app)
+        app.typeKey("s", modifierFlags: [.shift, .command])
+        expect(side, NSPredicate(format: "value CONTAINS %@", "Received: " + prompt))
+        button("side-chat-close", app).click()
+        XCTAssertTrue(side.waitForNonExistence(timeout: 5))
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Leave this draft alone"))
         try await observed([prompt])
     }
