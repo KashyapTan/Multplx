@@ -279,7 +279,8 @@ impl History {
 
 impl State {
     fn in_scope(&self, scope: Option<&Target>, origin: &Target) -> bool {
-        self.in_selected_session(&origin.conversation_id)
+        !origin.is_side_chat()
+            && self.in_selected_session(&origin.conversation_id)
             && scope.is_none_or(|s| s.conversation_id == origin.conversation_id)
     }
 
@@ -296,7 +297,8 @@ impl State {
     }
 
     pub(super) fn session_questions(&self, session: &str) -> Vec<Question> {
-        let includes = |t: &Target| self.session_of(&t.conversation_id) == Some(session);
+        let includes =
+            |t: &Target| !t.is_side_chat() && self.session_of(&t.conversation_id) == Some(session);
         let mut questions = self.tree.questions_matching(includes);
         for q in &mut questions {
             if q.status == "pending" && self.check_reporting_route(&q.target).is_err() {

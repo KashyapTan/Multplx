@@ -104,7 +104,8 @@ impl Chat {
     }
 
     fn has_edit_assignment(&self) -> bool {
-        self.agent.role == "implementer" && self.agent.project_id.is_some()
+        (self.agent.role == "implementer" || self.agent.target.is_side_chat())
+            && self.agent.project_id.is_some()
     }
 
     pub(super) fn check_project(
@@ -116,6 +117,10 @@ impl Chat {
             // SelectProject changes delegation context. Main always starts
             // and recovers in its private scratch directory, never a lease.
             agent.role == "orchestrator" && agent.parent_id.is_none() && checkout.is_none()
+        } else if agent.target.is_side_chat() {
+            agent.role == "side_chat"
+                && agent.parent_id.is_none()
+                && checkout.map(|c| &c.project_id) == agent.project_id.as_ref()
         } else {
             agent.parent_id.is_some()
                 && agent.role != "orchestrator"
@@ -547,6 +552,7 @@ impl Host {
         for p in &mut snapshot.providers {
             if state.role_support(p) {
                 p.roles = ROLES.map(String::from).into();
+                p.roles.push("side_chat".into());
             }
         }
         for agent in &mut snapshot.agents {

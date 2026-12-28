@@ -222,12 +222,13 @@ impl Host {
         state: &State,
         t: &Target,
     ) -> Result<(PathBuf, Option<crate::projects::Checkout>), Fault> {
-        let checkout = state.projects.checkout(t)?;
+        let workspace = state.workspace_target(t)?;
+        let checkout = state.projects.checkout(workspace)?;
         state.chats[&t.conversation_id].check_project(checkout.as_ref())?;
         let path = checkout
             .as_ref()
             .map(|c| c.path.clone())
-            .unwrap_or_else(|| self.scratch_path(t));
+            .unwrap_or_else(|| self.scratch_path(workspace));
         // No allocation or recreation on a recovery path.
         if !path.is_dir() || path.canonicalize().ok().as_ref() != Some(&path) {
             return Err(UNSAFE.to_owned().into());

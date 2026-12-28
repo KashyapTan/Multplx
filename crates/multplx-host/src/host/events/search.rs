@@ -150,6 +150,7 @@ impl State {
             .into_iter()
             .flatten()
             .chain(subject)
+            .filter(|c| !c.agent.target.is_side_chat())
             .flat_map(|chat| {
                 let agent = &chat.agent;
                 let origin = &agent.target;
@@ -375,6 +376,9 @@ impl State {
                 continue;
             };
             if !public(&row.text) || !public(&row.source) {
+                continue;
+            }
+            if row.origin.is_side_chat() {
                 continue;
             }
             let cid = &row.origin.conversation_id;

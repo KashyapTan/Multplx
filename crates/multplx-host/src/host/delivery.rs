@@ -102,7 +102,19 @@ impl Host {
         edit: bool,
     ) -> Result<Reply, Fault> {
         let state = self.store.state();
-        let chat = &state.chats[&target.conversation_id];
+        // The initial send addresses its source, before a side target exists.
+        // A negative result still fences the same global app request ID.
+        let side = format!("side-{request_id}");
+        let chat = if !edit
+            && state
+                .side_chats
+                .get(&side)
+                .is_some_and(|b| b.source == target.conversation_id)
+        {
+            &state.chats[&side]
+        } else {
+            &state.chats[&target.conversation_id]
+        };
         let submission_state = chat.submission_state(request_id);
         let retained = submission_state.is_some();
         let accepted = if edit {

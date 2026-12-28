@@ -170,10 +170,23 @@ impl Tree {
     /// A session has its own top-level inbox, authority and children while
     /// sharing the workspace scheduler. No parent link connects sessions.
     pub(crate) fn add_session(&mut self, target: &Target, now_ms: u64) -> Result<()> {
+        self.add_root(target, now_ms, true)
+    }
+
+    /// Own queue and reservation, no assignment, reporting route, workspace
+    /// history entry or shared authority with the conversation being read.
+    pub(crate) fn add_side_chat(&mut self, target: &Target, now_ms: u64) -> Result<()> {
+        self.add_root(target, now_ms, false)
+    }
+
+    fn add_root(&mut self, target: &Target, now_ms: u64, workspace: bool) -> Result<()> {
         target.validate()?;
         let first = &self.nodes[&self.root].target;
-        if !target.is_main()
-            || self.nodes.contains_key(&target.conversation_id)
+        if !(if workspace {
+            target.is_main()
+        } else {
+            target.is_side_chat()
+        }) || self.nodes.contains_key(&target.conversation_id)
             || target.home_id != first.home_id
             || target.owner_id != first.owner_id
             || target.epoch != first.epoch
@@ -182,7 +195,9 @@ impl Tree {
         {
             return Err("Invalid session root.".into());
         }
-        self.session_order.push(target.conversation_id.clone());
+        if workspace {
+            self.session_order.push(target.conversation_id.clone());
+        }
         self.nodes.insert(
             target.conversation_id.clone(),
             Node::new(target.clone(), None, None, now_ms),
@@ -441,6 +456,9 @@ impl Tree {
         now_ms: u64,
     ) -> Result<Vec<Target>> {
         parent.validate()?;
+        if parent.is_side_chat() {
+            return Err("Side chats cannot delegate.".into());
+        }
         check_id(request_id)?;
         let owner = self.node(parent)?;
         let id = key("batch", &[parent.lease_id(), request_id]);

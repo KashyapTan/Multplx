@@ -98,6 +98,11 @@ pub enum Command {
         #[serde(default = "default_reference_limit")]
         limit: u16,
     },
+    /// Atomically start a separate conversation with one human question.
+    StartSideChat {
+        target: Target,
+        text: String,
+    },
     /// Request.id is also the stable client message ID.
     Send {
         target: Target,
@@ -800,6 +805,7 @@ impl Command {
             | Self::ReadWorkspaceSessions { target, .. }
             | Self::SearchChatReferences { target, .. }
             | Self::SearchWorkspace { target, .. }
+            | Self::StartSideChat { target, .. }
             | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
             | Self::InspectEdit { target, .. }
@@ -1093,6 +1099,11 @@ pub struct Snapshot {
     pub observed_at_ms: u64,
     #[serde(default)]
     pub agents: Vec<Agent>,
+    /// App-only conversations outside the assignment graph and Inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub side_chats: Vec<Agent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub side_questions: Vec<Question>,
     #[serde(default)]
     pub questions: Vec<Question>,
     #[serde(default)]
@@ -1754,6 +1765,7 @@ impl Request {
                     return Err("Use a separate receipt lookup ID".into());
                 }
             }
+            Command::StartSideChat { text, .. } => nonempty(text)?,
             Command::Send {
                 text,
                 attachments,
@@ -2304,10 +2316,14 @@ impl Target {
                     }))
     }
 
+    pub(crate) fn is_side_chat(&self) -> bool {
+        self.task_id == "side_chat" && self.conversation_id.starts_with("side-")
+    }
+
     /// A separate lease and scratch space for each additional root. Wire
     /// home_id remains the workspace identity used by app settings and setup.
     pub(crate) fn lease_id(&self) -> &str {
-        if self.is_main() && self.conversation_id != "main" {
+        if self.is_side_chat() || self.is_main() && self.conversation_id != "main" {
             &self.conversation_id
         } else {
             &self.home_id

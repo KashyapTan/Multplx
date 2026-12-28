@@ -46,7 +46,7 @@ impl Chat {
 
     // A sent row means Ready recorded intent, even before provider Started.
     // Keep in-flight text private until its final disposition is known.
-    fn visible(&self, row: &Message) -> bool {
+    pub(super) fn visible(&self, row: &Message) -> bool {
         (match row.role.as_str() {
             "user" if !self.routed.contains(&row.id) => {
                 matches!(
@@ -166,6 +166,9 @@ impl State {
     }
 
     fn metadata(&self, chat: &Chat) -> Option<ChatReference> {
+        if chat.agent.target.is_side_chat() {
+            return None;
+        }
         let agent = &chat.agent;
         let cid = &agent.target.conversation_id;
         let root = self.session_of(cid)?;
@@ -407,6 +410,13 @@ impl State {
         {
             return Err(INVALID.into());
         }
+        if actor.is_side_chat() {
+            if handle != "source" {
+                return Err(INVALID.into());
+            }
+            let source = self.side_source(actor).map_err(|_| INVALID)?;
+            return source.reference_page(&handle, before.as_deref(), true);
+        }
         let scope = recipient(actor);
         let source = chat
             .references
@@ -416,7 +426,7 @@ impl State {
             .find(|cid| chat.handle(cid) == handle)
             .ok_or(INVALID)?;
         let source = self.chats.get(source).ok_or(INVALID)?;
-        source.reference_page(&handle, before.as_deref())
+        source.reference_page(&handle, before.as_deref(), false)
     }
 }
 
@@ -426,18 +436,35 @@ const PAGE_ROWS: usize = 20;
 impl Chat {
     // Walk backwards from a pinned message, even if the source acquired more
     // rows. Long messages span multiple UTF-8-safe chunks, newest first.
-    fn reference_page(&self, handle: &str, before: Option<&str>) -> Result<Value, String> {
+    fn reference_page(
+        &self,
+        handle: &str,
+        before: Option<&str>,
+        side: bool,
+    ) -> Result<Value, String> {
         let anchor =
             |row: &Message, offset: &str| key("older", &[handle, &row.role, &row.id, offset]);
         let cursor =
             |row: &Message, offset: usize| format!("{}.{offset}", anchor(row, &offset.to_string()));
-        let mut rows = self.agent.messages.iter().rev();
+        let visible = |row: &Message| {
+            if side {
+                self.side_visible(row)
+            } else {
+                self.visible(row)
+            }
+        };
+        let source = if side {
+            self.side_rows()
+        } else {
+            &self.agent.messages
+        };
+        let mut rows = source.iter().rev();
         let mut first = None;
         if let Some(token) = before {
             let (pin, offset) = token.rsplit_once('.').ok_or(INVALID)?;
             let row = rows.find(|row| anchor(row, offset) == pin).ok_or(INVALID)?;
             let end = offset.parse::<usize>().map_err(|_| INVALID)?;
-            if end == 0 || !row.text.is_char_boundary(end) || !self.visible(row) {
+            if end == 0 || !row.text.is_char_boundary(end) || !visible(row) {
                 return Err(INVALID.into());
             }
             first = Some((row, end));
@@ -447,7 +474,7 @@ impl Chat {
         let mut next = None;
         for (row, end) in first
             .into_iter()
-            .chain(rows.filter(|m| self.visible(m)).map(|m| (m, m.text.len())))
+            .chain(rows.filter(|m| visible(m)).map(|m| (m, m.text.len())))
         {
             if messages.len() == PAGE_ROWS || bytes < 4 {
                 next = Some(cursor(row, end));
