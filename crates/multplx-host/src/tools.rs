@@ -109,7 +109,11 @@ pub(crate) fn side_reference(
         crate::application::Request::Inspect {
             operation,
             arguments,
-        } if operation == "read_chat_reference" => Ok(arguments),
+        } if operation == "read_chat_reference"
+            && arguments.get("handle").and_then(Value::as_str) == Some("source") =>
+        {
+            Ok(arguments)
+        }
         _ => Err("Side Chat can only read its source conversation.".into()),
     }
 }

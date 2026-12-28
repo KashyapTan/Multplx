@@ -46,7 +46,7 @@ fn registrations(role: &str) -> Vec<(Capability, Value)> {
     if role == "side_chat" {
         return vec![tool(
             Operation::Application,
-            r#"Read the source conversation. Encode request as one JSON string {"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"<source handle>"}}. To read older messages include the returned before cursor in arguments."#,
+            r#"Read the source conversation. Encode request as one JSON string {"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"source"}}. To read older messages pass next_before as before in arguments."#,
             object(json!({"request":text(32768)}), &["request"]),
         )];
     }

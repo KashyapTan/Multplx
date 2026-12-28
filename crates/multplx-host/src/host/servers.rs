@@ -252,10 +252,10 @@ fn account_probes_and_saved_session_verification_exclude_even_enabled_servers() 
     prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
     assert_eq!(approved.mcp_servers.len(), 1);
 
-    let mut verify = approved.clone();
-    verify.role = "side_chat".into();
-    prepare(&host.home, &mut verify, Purpose::Turn).unwrap();
-    assert!(verify.mcp_servers.is_empty());
+    let mut side = approved.clone();
+    side.role = "side_chat".into();
+    prepare(&host.home, &mut side, Purpose::Turn).unwrap();
+    assert!(side.mcp_servers.is_empty());
     let mut verify = approved.clone();
     verify.resume = Some("prior-session".into());
     prepare(&host.home, &mut verify, Purpose::Verification).unwrap();

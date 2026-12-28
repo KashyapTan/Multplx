@@ -34,6 +34,81 @@ fn navigate(host: &mut Host, id: &str, destination: Option<&str>) -> Target {
 }
 
 #[test]
+fn side_chat_cannot_be_targeted_by_id_or_call_assignment_tools() {
+    let (_tmp, mut host, main) = fixture();
+    let id = "99ca851a-2f06-48ae-ad01-5c5f16c73e62";
+    handle(
+        &mut host,
+        id,
+        Command::StartSideChat {
+            target: main.clone(),
+            text: "Private clarification".into(),
+        },
+    );
+    let cid = format!("side-{id}");
+    let target = host.store.state().chats[&cid].agent.target.clone();
+    let side = start(&mut host, target);
+    for op in ["agents", "list_peers"] {
+        let view = agent(
+            &mut host,
+            &main,
+            op,
+            json!({"action":"inspect","operation":op}),
+        );
+        let visible = view.to_string();
+        assert!(!visible.contains(&cid) && !visible.contains("Private clarification"));
+        denied(
+            &mut host,
+            &side,
+            op,
+            json!({"action":"inspect","operation":op}),
+        );
+    }
+    let peers = host
+        .store
+        .state()
+        .list_peers(&main, &Default::default())
+        .unwrap();
+    assert_eq!(peers["peers"], json!([]));
+    assert!(host.store.state().peer_actor(&side).is_err());
+    for op in ["review_session", "hide_from_graph", "cancel", "resume"] {
+        denied(
+            &mut host,
+            &main,
+            op,
+            json!({"action":"invoke","operation":op,
+            "arguments":{"conversation_id":cid}}),
+        );
+    }
+    denied(
+        &mut host,
+        &side,
+        "send",
+        json!({"action":"invoke","operation":"send_peer",
+        "arguments":{"peer_id":"main","request_id":"send","text":"Wake up"}}),
+    );
+    let cursor = host.store.cursor();
+    for (name, args) in [
+        ("mx_ask", json!({"text":"Decide?"})),
+        ("mx_inspect", json!({})),
+        ("mx_list_capabilities", json!({})),
+        (
+            "mx_delegate",
+            json!({"items":[{"id":"q","name":"Help","role":"researcher","text":"Check"}]}),
+        ),
+        (
+            "mx_report_status",
+            json!({"status":"progress","text":"Checking"}),
+        ),
+    ] {
+        assert!(host.call(&side, name, name, args).is_err());
+    }
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(host.store.state().chats[MAIN].queue.items().is_empty());
+    assert!(host.store.state().tree.children(&main).unwrap().is_empty());
+}
+
+#[test]
 fn background_review_only_accepts_decisions_after_returning_to_its_graph() {
     let (_tmp, mut host, main) = fixture();
     call(
