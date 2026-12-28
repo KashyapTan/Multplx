@@ -274,6 +274,7 @@ impl State {
             turn_id: None,
         };
         let agent = Agent {
+            side_source_unavailable: false,
             target,
             name: "Orchestrator".into(),
             role: "orchestrator".into(),
@@ -752,6 +753,8 @@ impl Host {
                             .source
                             .clone(),
                     );
+                    agent.side_source_unavailable = state.side_source(&agent.target).is_err()
+                        || agent.question_account_matches != Some(true);
                     agent.can_compact = false;
                 } else if include_history {
                     state.project_references(chat, &mut agent);

@@ -350,6 +350,7 @@ impl State {
                 grants.bind(target, &item.text);
             }
             let agent = Agent {
+                side_source_unavailable: false,
                 target: target.clone(),
                 name: item.name,
                 role: item.role,

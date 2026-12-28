@@ -849,6 +849,7 @@ impl Host {
                 let a = &chat.agent;
                 chat.queue.ready()
                     && !a.archived
+                    && !state.preparing_side_checkout(&a.target)
                     && state.check_reporting_route(&a.target).is_ok()
                     && !state.setup_pending(&a.provider, true)
                     && state.upgrades.blocked(&a.provider).is_none()
@@ -1721,6 +1722,14 @@ impl Host {
                     projects: result,
                     library: access,
                 } = *pair;
+                // A side question may already be waiting for this exact
+                // workspace. Reconsider it as soon as preparation settles.
+                self.schedule |= self
+                    .store
+                    .state()
+                    .side_chats
+                    .values()
+                    .any(|b| b.source == target.conversation_id);
                 if let Err(error) = self.prepared(&target, result, access) {
                     let mut state = self.store.state().clone();
                     let chat = state.chat(&target)?;

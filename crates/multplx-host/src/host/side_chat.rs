@@ -254,6 +254,22 @@ impl State {
         }
     }
 
+    /// An assigned folder is not usable until its owner adopts the first
+    /// reservation. Wait only for that handoff, never for the source turn.
+    pub(super) fn preparing_side_checkout(&self, target: &Target) -> bool {
+        self.side_chats
+            .get(&target.conversation_id)
+            .and_then(|b| self.chats.get(&b.source))
+            .is_some_and(|source| {
+                !source.agent.target.is_main()
+                    && source.agent.project_id.is_some()
+                    && source
+                        .execution
+                        .as_ref()
+                        .is_some_and(|run| run.prelaunch && run.lost.is_none())
+            })
+    }
+
     pub(super) fn check_side_work(&self, target: &Target) -> Result<(), String> {
         if self.side_chats.iter().any(|(id, b)| {
             let chat = &self.chats[id];
@@ -295,8 +311,13 @@ impl State {
             Command::Resume { .. } => {
                 self.side_source(target)?;
             }
-            Command::Answer { question_id, .. } if question_id.starts_with("codex-input.") => {}
-            Command::Decide { .. }
+            Command::Answer { question_id, .. } if question_id.starts_with("codex-input.") => {
+                self.side_source(target)?;
+            }
+            Command::Decide { allow: true, .. } => {
+                self.side_source(target)?;
+            }
+            Command::Decide { allow: false, .. }
             | Command::Stop { .. }
             | Command::Hold { .. }
             | Command::Delete { .. }

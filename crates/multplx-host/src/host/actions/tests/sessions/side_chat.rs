@@ -205,6 +205,7 @@ fn side_worker_has_the_same_permissions_without_a_reporting_route_or_inbox_entry
     assert_eq!(prefs.model.as_deref(), Some("test"));
     let actor = start(&mut host, side.target);
     let mut state = host.store.state().clone();
+    assert!(state.check_side_work(&worker).is_err());
     let approval = Question {
         id: "permission".into(),
         target: actor.clone(),
@@ -240,13 +241,16 @@ fn reopening_uses_creation_order_and_cannot_bypass_a_permission_reduction() {
     assert_eq!(sides[0].target.conversation_id, "side-z");
     assert_eq!(sides[1].target.conversation_id, "side-a");
     let mut state = host.store.state().clone();
+    assert!(!sides[0].side_source_unavailable);
     let first = &sides[0].target;
     assert_eq!(state.chats["side-z"].permission(), FileAccess::FullAccess);
+    state.chat(&main).unwrap().agent.project_id = Some("delegation-default".into());
     assert!(state.side_source(first).is_ok());
     state.chat(&main).unwrap().assigned_permission = Some(FileAccess::ReadOnly);
     assert!(state.side_source(first).is_err());
     assert!(state.check_submission_workspace(first).is_err());
     host.store.commit(state).unwrap();
+    assert!(host.snapshot().side_chats[0].side_source_unavailable);
     assert!(
         host.handle(&request(
             "retry",
@@ -310,4 +314,30 @@ fn pre_submission_progress_includes_counts_without_input_or_queued_drafts() {
     assert!(!input.contains("private-"));
     let context: Value = serde_json::from_str(&input).unwrap();
     assert_eq!(context["current_progress"]["running_steps"], 1);
+}
+
+#[test]
+fn side_waits_for_checkout_adoption_but_not_for_the_worker_to_finish() {
+    let (_tmp, mut host, main) = fixture();
+    let worker = delegate(&mut host, &main);
+    let active = start(&mut host, worker);
+    let mut state = host.store.state().clone();
+    let source = state.chat(&active).unwrap();
+    source.agent.project_id = Some("project".into());
+    source.execution.as_mut().unwrap().prelaunch = true;
+    host.store.commit(state).unwrap();
+    apply(&mut host, &open("early", &active));
+    let mut state = host.store.state().clone();
+    let side = state.chats["side-early"].agent.target.clone();
+    assert_eq!(state.workspace_target(&side).unwrap(), &active);
+    assert!(state.preparing_side_checkout(&side));
+    state
+        .chat(&active)
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .prelaunch = false;
+    assert!(!state.preparing_side_checkout(&side));
+    assert!(state.chats[&active.conversation_id].execution.is_some());
 }

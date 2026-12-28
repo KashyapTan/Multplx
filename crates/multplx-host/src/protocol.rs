@@ -1222,6 +1222,9 @@ fn default_reference_limit() -> u16 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    /// Keep stale side history readable, with stop and recovery still available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side_source_unavailable: bool,
     // App projection only. Never include source metadata in a provider snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_reference: Option<ChatReference>,
