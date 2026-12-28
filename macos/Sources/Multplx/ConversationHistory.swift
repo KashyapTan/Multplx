@@ -191,7 +191,7 @@ private struct SessionPanel: View {
 
     private func close() {
         guard !busy else { return }
-        workspace.sheet = nil
+        workspace.cancelSessionPanel()
     }
 
     private func refresh() {

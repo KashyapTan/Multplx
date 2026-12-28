@@ -1,0 +1,303 @@
+import SwiftUI
+
+extension AgentThreadStatus {
+    var color: Color {
+        switch self {
+        case .needsMe: .orange
+        case .working: .blue
+        case .waiting: AstraStyle.muted
+        case .done: .green
+        }
+    }
+
+    fileprivate var icon: String {
+        switch self {
+        case .needsMe: "circle-alert"
+        case .working: "circle-dot"
+        case .waiting: "circle-dashed"
+        case .done: "circle-check"
+        }
+    }
+}
+
+struct AgentThreadMark: View {
+    let status: AgentThreadStatus
+
+    var body: some View {
+        AstraIcon(status.icon, size: 14).foregroundStyle(status.color)
+    }
+}
+
+struct AgentThreadNavigation {
+    enum Mode: String, CaseIterable {
+        case tree = "Tree", status = "Status"
+    }
+
+    var mode = Mode.tree
+    var collapsed = Set<AgentThreadStatus>()
+    var searching = false
+    var query = ""
+
+    var search: String { searching ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
+
+    func matches(_ row: AgentThreads.Row) -> Bool {
+        search.isEmpty || [row.node.title, row.agent.name, row.agent.id, row.role, row.node.statusLabel,
+                           row.node.task?.project.displayName ?? ""].contains { $0.localizedStandardContains(search) }
+    }
+}
+
+struct AgentThreadsSidebar: View {
+    let workspace: Workspace
+    let scope: AgentWorkspaceScope
+    @Binding var navigation: AgentThreadNavigation
+    let select: (NativeTarget) -> Void
+    let close: () -> Void
+    @FocusState private var focusedSearch: Bool
+    @State private var highlighted: String?
+
+    private var selection: String? { scope.changed ? nil : scope.node.id }
+
+    var body: some View {
+        let threads = AgentThreads(model: scope.model, state: workspace.host.snapshot)
+        let results = navigation.search.isEmpty ? threads.rows : threads.rows.filter(navigation.matches)
+        VStack(spacing: 0) {
+            heading
+            if navigation.searching { search(results) }
+            modes
+            list(results)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(AstraStyle.rail)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-threads")
+        .onChange(of: workspace.threadSearchRequest) { focusedSearch = true }
+    }
+
+    private var heading: some View {
+        HStack(spacing: 2) {
+            AstraIconButton("Hide threads", icon: "panel-left", action: close)
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .accessibilityIdentifier("agent-threads-close")
+            Text("Threads").font(.astra(size: 15, weight: .semibold)).padding(.leading, 3)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            AstraIconButton("Search threads", icon: "search", selected: navigation.searching, help: "Search threads (⌘F)") {
+                if navigation.searching { endSearch() }
+                else { navigation.searching = true }
+            }
+            .accessibilityIdentifier("agent-threads-search")
+            if !workspace.demo {
+                AstraIconButton("New session", icon: "new-session", action: workspace.showNewSession)
+                    .disabled(workspace.setupHomeID != nil || workspace.store.counts == nil || !workspace.host.hasLiveSnapshot)
+                    .accessibilityIdentifier("agent-threads-new")
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 59)
+    }
+
+    private func endSearch() {
+        highlighted = nil
+        focusedSearch = false
+        navigation.query = ""
+        navigation.searching = false
+    }
+
+    private func search(_ results: [AgentThreads.Row]) -> some View {
+        HStack(spacing: 6) {
+            AstraIcon("search", size: 13).foregroundStyle(AstraStyle.muted)
+            TextField("Search threads", text: $navigation.query)
+                .textFieldStyle(.plain).focused($focusedSearch)
+                .accessibilityIdentifier("agent-threads-query")
+                .onAppear { focusedSearch = true }
+                .onChange(of: navigation.query) { highlighted = results.first?.id }
+                .onKeyPress(.downArrow) { move(1, in: results) }
+                .onKeyPress(.upArrow) { move(-1, in: results) }
+                .onSubmit {
+                    if let row = results.first(where: { $0.id == highlighted }) ?? results.first {
+                        select(row.agent.target)
+                    }
+                }
+                .onExitCommand(perform: endSearch)
+            AstraIconButton("Close search", icon: "x", size: 12, action: endSearch)
+        }
+        .padding(.horizontal, 8).frame(height: 34)
+        .background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 17).padding(.bottom, 9)
+    }
+
+    private func move(_ offset: Int, in results: [AgentThreads.Row]) -> KeyPress.Result {
+        guard !results.isEmpty else { return .handled }
+        let index = results.firstIndex(where: { $0.id == highlighted }) ?? -1
+        highlighted = results[max(0, min(index + offset, results.count - 1))].id
+        return .handled
+    }
+
+    private var modes: some View {
+        HStack(spacing: 0) {
+            ForEach(AgentThreadNavigation.Mode.allCases, id: \.self) { mode in
+                let active = navigation.mode == mode
+                Button { navigation.mode = mode } label: {
+                    HStack(spacing: 7) {
+                        AstraIcon(mode == .tree ? "list-tree" : "list", size: 13)
+                        Text(mode.rawValue).font(.astra(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(active ? AstraStyle.text : AstraStyle.muted)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(active ? AstraStyle.line : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("agent-threads-" + mode.rawValue.lowercased())
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3).background(AstraStyle.base, in: RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, 17).padding(.bottom, 12)
+    }
+
+    private func list(_ rows: [AgentThreads.Row]) -> some View {
+        let searching = !navigation.search.isEmpty
+        let grouped = navigation.mode == .status && !searching
+        let groups = Dictionary(grouping: rows.filter { !$0.node.isRoot }, by: \.status)
+        let selectedGroup = rows.first { $0.id == selection && !$0.node.isRoot }?.status
+        return ScrollViewReader { proxy in
+            AstraScrollView(gutter: .reserved) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if rows.isEmpty {
+                        Text("No matching threads").foregroundStyle(AstraStyle.muted).padding(12)
+                    } else if grouped {
+                        if let head = rows.first(where: { $0.node.isRoot }) {
+                            button(head, tree: false)
+                        }
+                        ForEach(AgentThreadStatus.allCases, id: \.self) { status in
+                            if let group = groups[status] {
+                                section(status, count: group.count)
+                                if !navigation.collapsed.contains(status) {
+                                    ForEach(group) { row in button(row, tree: false) }
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(rows) { row in button(row, tree: !searching) }
+                    }
+                }
+                .padding(.leading, 10).padding(.bottom, 16)
+            }
+            .onChange(of: selectedGroup, initial: true) {
+                if let selectedGroup { navigation.collapsed.remove(selectedGroup) }
+            }
+            .onChange(of: selection, initial: true) {
+                if let selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: highlighted) {
+                if let highlighted { proxy.scrollTo(highlighted) }
+            }
+            .onChange(of: navigation.mode) {
+                if let selectedGroup { navigation.collapsed.remove(selectedGroup) }
+                if let selection { proxy.scrollTo(selection) }
+            }
+        }
+    }
+
+    private func section(_ status: AgentThreadStatus, count: Int) -> some View {
+        let closed = navigation.collapsed.contains(status)
+        return Button {
+            if closed { navigation.collapsed.remove(status) }
+            else { navigation.collapsed.insert(status) }
+        } label: {
+            HStack(spacing: 7) {
+                AstraIcon(closed ? "chevron-right" : "chevron-down", size: 12)
+                Text(status.rawValue)
+                Text("\(count)").monospacedDigit()
+            }
+            .font(.astra(size: 11.5, weight: .medium)).foregroundStyle(AstraStyle.muted)
+            .padding(.leading, 9).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.top, 10)
+        .accessibilityLabel(status.rawValue)
+        .accessibilityIdentifier("agent-threads-group-" + String(describing: status))
+        .accessibilityValue("\(count), " + (closed ? "Collapsed" : "Expanded"))
+    }
+
+    private func button(_ row: AgentThreads.Row, tree: Bool) -> some View {
+        let active = row.id == selection
+        let depth = tree ? min(row.depth, 3) : 0
+        let title = row.node.title
+        let detail = [row.role, row.status.rawValue, row.node.statusLabel, row.modelDescription].joined(separator: " · ")
+        return Button { select(row.agent.target) } label: {
+            HStack(spacing: 8) {
+                OrbitAvatar(index: scope.model.orbitIndex(for: row.id), size: 33)
+                    .contentShape(Rectangle())
+                    .overlay(alignment: .bottomTrailing) {
+                        if let provider = row.provider {
+                            ProviderMark(provider: provider, size: 12)
+                                .frame(width: 16, height: 16)
+                                .background(AstraStyle.rail, in: Circle())
+                                .offset(x: 4, y: 4)
+                                .help(row.modelDescription)
+                        }
+                    }
+                    .modifier(ChatReferenceDrag(agent: row.agent))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title).font(.astra(size: 12.5, weight: active ? .semibold : .medium))
+                    Text(verbatim: row.role).font(.astra(size: 11)).foregroundStyle(AstraStyle.muted)
+                }
+                .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                AgentThreadMark(status: row.status)
+            }
+            .padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .onKeyPress(.return) {
+            select(row.agent.target)
+            return .handled
+        }
+        .astraSelection(active)
+        .overlay {
+            if focusedSearch, highlighted == row.id {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.muted)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 32)
+        .background {
+            if depth > 0 { AgentThreadGuides(row: row, depth: depth) }
+        }
+        .id(row.id)
+        .help(title + " · " + detail)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: detail))
+        .accessibilityIdentifier("agent-thread-" + row.id)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct AgentThreadGuides: View {
+    let row: AgentThreads.Row
+    let depth: Int
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Path { path in
+            let x = CGFloat(depth - 1) * 32 + 24
+            for level in row.continuing where level < depth - 1 {
+                let guide = CGFloat(level) * 32 + 24
+                path.move(to: CGPoint(x: guide, y: 0))
+                path.addLine(to: CGPoint(x: guide, y: 56))
+            }
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: 20))
+            path.addQuadCurve(to: CGPoint(x: x + 8, y: 28), control: CGPoint(x: x, y: 28))
+            if !row.isLast {
+                path.move(to: CGPoint(x: x, y: 20))
+                path.addLine(to: CGPoint(x: x, y: 56))
+            }
+        }
+        .stroke(AstraStyle.muted.opacity(0.45), lineWidth: max(1 / scale, 0.8))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

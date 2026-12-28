@@ -11,14 +11,23 @@ struct AgentConversationHeader<Options: View>: View {
     let editing: Bool
     let close: () -> Void
     var handoff: AgentHandoff?
+    var threadControls: AgentThreadControls?
     @ViewBuilder let options: () -> Options
     @FocusState private var focusedTab: AgentWorkspaceTab?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
+                if let open = threadControls?.openThreads {
+                    AstraIconButton("Show threads", icon: "panel-left-open", action: open)
+                        .keyboardShortcut("s", modifiers: [.command, .control])
+                        .accessibilityIdentifier("agent-threads-open")
+                }
                 Button { optionsOpen.toggle() } label: {
                     HStack(spacing: 7) {
+                        if let index = threadControls?.avatar, index >= 0 {
+                            OrbitAvatar(index: index, size: 33)
+                        }
                         Text(verbatim: title)
                             .font(.astra(size: 17, weight: .semibold))
                             .lineLimit(1).truncationMode(.middle)
@@ -46,10 +55,15 @@ struct AgentConversationHeader<Options: View>: View {
                 if let handoff, tab == .transcript {
                     AgentHandoffButton(review: handoff)
                 }
+                if let open = threadControls?.openRail {
+                    AstraIconButton("Show Tasks and Git", icon: "panel-left-open", action: open)
+                        .scaleEffect(x: -1, y: 1)
+                        .accessibilityIdentifier("agent-rail-open")
+                }
                 WorkspaceToolbarButton(symbol: "x", label: "Close conversation", action: close)
                     .foregroundStyle(AstraStyle.muted)
                     .background(Circle().fill(AstraStyle.card))
-                    .keyboardShortcut(editing || optionsOpen ? nil : .cancelAction)
+                    .keyboardShortcut(editing || optionsOpen || threadControls?.interceptsEscape == true ? nil : .cancelAction)
             }
             HStack(spacing: 22) {
                 ForEach(AgentWorkspaceTab.tabs) { section in

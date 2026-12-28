@@ -385,6 +385,126 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func threadSwitchKeepsEachDraftAndRefusesStaleSourcesOrDestinations() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let snapshot = fixture.snapshot
+        let main = AgentFixture.target("main")
+        let leaf = AgentFixture.target("leaf")
+        let scope = AgentFixture.target("scope")
+        let mainEditor = workspace.chat.drafts.drafts(for: main)
+        let leafEditor = workspace.chat.drafts.drafts(for: leaf)
+        mainEditor.draft.text = "Orchestrator only"
+        leafEditor.draft.text = "Reviewer only"
+        workspace.showPrimaryChat()
+        let first = try #require(workspace.sheet?.agent)
+        #expect(!workspace.openThread(AgentFixture.target("leaf", turn: "old"), from: first, in: snapshot))
+        #expect(workspace.sheet?.agent === first)
+        #expect(workspace.openThread(leaf, from: first, in: snapshot))
+        let second = try #require(workspace.sheet?.agent)
+        #expect(second.node.hostAgent?.target == leaf)
+        #expect(!workspace.openThread(scope, from: first, in: snapshot))
+        #expect(workspace.openThread(scope, from: second, in: snapshot))
+        let third = try #require(workspace.sheet?.agent)
+        #expect(workspace.openThread(main, from: third, in: snapshot))
+        #expect(workspace.sheet?.agent?.node.isRoot == true)
+        #expect(workspace.chat.drafts.drafts(for: main) === mainEditor)
+        #expect(workspace.chat.drafts.drafts(for: leaf) === leafEditor)
+        #expect(mainEditor.draft.text == "Orchestrator only")
+        #expect(leafEditor.draft.text == "Reviewer only")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func threadNavigationRefusesToHideANonDurableComposerDraft() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let selection = try #require(workspace.sheet?.agent)
+        let main = AgentFixture.target("main")
+        let editor = workspace.chat.drafts.drafts(for: main)
+        editor.draft.text = "Unsaved main draft"
+        ChatDrafts.flushPendingWrites()
+        let file = try ChatDraftKey(main).file(in: fixture.scratch.appending(path: "Drafts"))
+        try FileManager.default.moveItem(at: file, to: fixture.scratch.appending(path: "moved"))
+        #expect(!workspace.openThread(AgentSample.target, from: selection, in: fixture.snapshot))
+        #expect(workspace.sheet?.agent === selection)
+        #expect(editor.draft.text == "Unsaved main draft")
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func sidebarModeSurvivesConversationSwitchAndSessionCancellation() async throws {
+        let domain = "AgentThreads.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let size = CGSize(width: 1250, height: 760)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        func element(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id }
+        }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { element(id)?.isEnabled == true }
+            try #require(element(id)).press()
+        }
+        let leaf = "agent-thread-" + PortfolioTask.key(for: AgentSample.target)
+        try await press("agent-threads-status")
+        let group = "agent-threads-group-needsMe"
+        try await view.wait(for: "question group") { element(group) != nil }
+        try await press(leaf)
+        try await view.wait(for: "switch to reviewer") {
+            workspace.sheet?.agent?.node.hostAgent?.target == AgentSample.target && element(group) != nil
+        }
+        #expect(element(leaf)?.value.contains("Claude · observed") == true)
+        try await press("agent-tab-timeline")
+        let selection = try #require(workspace.sheet?.agent)
+        try await view.wait(for: "Timeline") { selection.workspaceTab == .timeline }
+        try await press("agent-threads-new")
+        try await view.wait(for: "New session attached") { workspace.sessionOrigin === selection }
+        workspace.cancelSessionPanel()
+        try await view.wait(for: "return to reviewer") {
+            element(group)?.isEnabled == true && workspace.sheet?.agent === selection
+        }
+        #expect(selection.workspaceTab == .timeline)
+        try await press("agent-threads-close")
+        try await press("agent-threads-open")
+        try await view.wait(for: "retain grouping") { element(group)?.isEnabled == true }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func sessionPanelCancellationRetainsTheMountedSelectionOnlyWithinItsSession() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let leaf = AgentFixture.target("leaf")
+        try #require(workspace.showAgent(leaf))
+        let editor = workspace.chat.drafts.drafts(for: leaf)
+        editor.draft.text = "Stay here"
+        let selection = try #require(workspace.sheet?.agent)
+        selection.workspaceTab = .timeline
+        workspace.showNewSession()
+        #expect(workspace.sessionOrigin === selection)
+        workspace.cancelSessionPanel()
+        #expect(workspace.sheet?.agent === selection)
+        #expect(selection.workspaceTab == .timeline)
+        #expect(editor.draft.text == "Stay here")
+        workspace.showNewSession()
+        workspace.displayedSessionID = "another"
+        workspace.cancelSessionPanel()
+        #expect(workspace.sheet == nil)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func agentNavigationExposesOnlyConversationTimelineTaskAndFiles() {
         #expect(AgentWorkspaceTab.tabs.map(\.rawValue) == ["Chat", "Timeline"])
         #expect(AgentWorkspaceTab.destinations == [.task, .files])
