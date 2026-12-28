@@ -203,9 +203,9 @@ final class ChatUITests: WorkspaceUITestCase {
             // Designer also sent a regular HTML code example. Only the explicit preview gets a card.
             if name == "Designer" {
                 if !toggle.isHittable { window.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: 1600) }
-                let sample = reply.staticTexts.matching(NSPredicate(
-                    format: "value CONTAINS %@", "<code>Example only</code>")).firstMatch
-                try requireSetup(sample.existsOrWait(timeout: 5), "The ordinary HTML sample should stay text")
+                // The literal code is selectable. The rendered HTML heading also
+                // appears as text in XCTest, but its value is a numeric level.
+                try await requirePreviewText("<code>Example only</code>", in: reply, exact: true, timeout: .seconds(5))
             }
             try requireSetup(app.buttons.matching(identifier: "inline-visualization-toggle").count == 1,
                              "Expected exactly one inline preview")
@@ -221,8 +221,7 @@ final class ChatUITests: WorkspaceUITestCase {
             let switcher = button("inline-visualization-source", app)
             switcher.click()
             expect(switcher, NSPredicate(format: "label == %@", "Show preview"))
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", source))
-                .firstMatch.existsOrWait(timeout: 5))
+            try await requirePreviewText(source, in: reply, timeout: .seconds(5))
             XCTAssertFalse(element("chat-message-tray", app).exists)
             button("inline-visualization-copy", app).click()
             XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.contains(source) == true)
