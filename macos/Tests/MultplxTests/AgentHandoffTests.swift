@@ -252,6 +252,22 @@ extension AgentHandoffTests {
         let close = try #require(header.first { $0.label == "Close conversation" }?.frame)
         #expect(icon.maxX <= close.minX && close.minX - icon.maxX < 18)
         #expect(AstraResources.icon("handoff") != nil)
+        #expect(AstraResources.icon("side-chat") != nil)
+        // The side editor must coexist with the original busy assignment.
+        // Dismissing it must preserve that editor and the handoff recipient.
+        let editor = try #require(view.views(NSTextView.self).first { $0.isEditable && $0.string == draft.text })
+        try await view.pressWidget("Open Side Chat")
+        try await view.wait(for: "separate side editor") {
+            view.views(NSTextView.self).contains { $0.isEditable && $0 !== editor && $0.string.isEmpty } &&
+                view.widgetElements().contains { $0.id == "side-chat-close" }
+        }
+        try await view.pressWidget("Close side chat")
+        try await view.wait(for: "original assignment and draft") {
+            visible("opus") && !view.widgetElements().contains { $0.id == "side-chat-close" }
+        }
+        #expect(view.views(NSTextView.self).contains { $0 === editor && $0.string == draft.text })
+        #expect(workspace.sheet?.agent === selection)
+        #expect(await peer.writes.isEmpty)
         let hit = WorkspaceSearchHit(id: "earlier", sessionID: "main", conversationID: source.id, sourceID: "old",
                                      kind: "message", speaker: source.name, agentName: source.name,
                                      sessionTitle: "Orders", projectName: nil, timestampMs: nil,
@@ -261,13 +277,15 @@ extension AgentHandoffTests {
         try await view.wait(for: "read-only result") {
             view.widgetElements().contains { $0.label == "Show chat" }
         }
-        #expect(!view.widgetElements().contains { $0.id == "agent-handoff" })
+        #expect(!view.widgetElements().contains { $0.id == "agent-handoff" || $0.id == "agent-side-chat-open" })
         try await view.pressWidget("Show chat")
         try await view.wait(for: "live chat with handoff") {
             visible("opus") && view.widgetElements().contains { $0.id == "agent-handoff" }
         }
         selection.workspaceTab = .timeline
-        try await view.wait(for: "no handoff outside chat") { !view.widgetElements().contains { $0.id == "agent-handoff" } }
+        try await view.wait(for: "no conversation actions in Timeline") {
+            !view.widgetElements().contains { $0.id == "agent-handoff" || $0.id == "agent-side-chat-open" }
+        }
         selection.workspaceTab = .transcript
         try await view.wait(for: "header and draft") { visible("opus") }
         try await preview(view, name: "conversation")
