@@ -630,6 +630,57 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func sideChatReplacesTheAccessibleRailAcrossDockAndDrawerTransitions() async throws {
+        let domain = "AgentPanels.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let fixture = try await AgentWorkspaceFixture(defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        try #require(workspace.showAgent(AgentFixture.target("leaf")))
+        let size = CGSize(width: 1105, height: 730)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+
+        func visible(_ id: String) -> Bool { view.widgetElements().contains { $0.id == id && $0.isEnabled } }
+        func hiddenRail() -> Bool {
+            !view.widgetElements().contains {
+                $0.id == "agent-thread-rail" || ($0.id.hasPrefix("agent-rail-") && $0.id != "agent-rail-divider")
+                    || $0.value == "No past tasks." || $0.label == "No past tasks."
+            }
+        }
+        try await view.wait(for: "active Tasks and Git") { visible("agent-rail-close") }
+        let parent = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" })
+        try await view.selectAstraMenu("agent-rail-tasks-filter", option: "History · 0")
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "docked Side Chat") { visible("side-chat-close") }
+        #expect(hiddenRail())
+        #expect(visible("agent-tab-timeline") && parent.isEditable)
+        let side = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "side-chat-composer" })
+        // The same windows and editors cross both size thresholds.
+        workspace.zoom.set(130)
+        try await view.wait(for: "drawer isolates parent") { !parent.isEditable && visible("side-chat-close") }
+        #expect(hiddenRail())
+        #expect(!view.widgetElements().contains { $0.id == "agent-tab-timeline" || $0.id == "worker-composer" })
+        #expect(side.isEditable && view.window.firstResponder !== parent)
+        workspace.zoom.reset()
+        try await view.wait(for: "parent available beside Side Chat") { parent.isEditable && visible("agent-tab-timeline") }
+        #expect(hiddenRail())
+        try await view.clickButton("Close side chat")
+        try await view.wait(for: "original filter restored") {
+            view.widgetElements().contains { $0.id == "agent-rail-tasks-filter" && $0.isEnabled && $0.value == "History, 0" }
+        }
+        #expect(visible("agent-rail-close"))
+        #expect(!view.widgetElements().contains { $0.id.hasPrefix("side-chat-") })
+        #expect(view.views(NSTextView.self).contains { $0 === parent })
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func sidebarModeSurvivesConversationSwitchAndSessionCancellation() async throws {
         let domain = "AgentThreads.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))

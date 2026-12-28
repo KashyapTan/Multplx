@@ -83,9 +83,7 @@ struct AgentThreadsShell<Conversation: View>: View {
                 rail(side: side, width: width)
             }
             .environment(\.sideChatPresented, layout.sideChat)
-            .disabled(layout.threadsDrawer)
-            .allowsHitTesting(!layout.threadsDrawer)
-            .accessibilityHidden(layout.threadsDrawer)
+            .agentPanelCovered(layout.threadsDrawer)
             .overlay(alignment: .leading) {
                 if layout.threadsDrawer {
                     AstraModalBackdrop { panels.drawer = nil }
@@ -168,15 +166,12 @@ struct AgentThreadsShell<Conversation: View>: View {
             // Keep existing filters and scroll positions. Disable the covered
             // widget so its live GitHub reader pauses while Side Chat is open.
             let tasks = panels.layout(width: width, parent: nil, preferredWidth: CGFloat(taskWidth))
-            if !side || tasks.rail {
+            if !side || panels.showRail {
                 AgentThreadRail(workspace: workspace, scope: scope, inspector: $railInspector,
-                                select: select, close: closeTasks)
+                                select: select, covered: side, close: closeTasks)
                     .frame(width: side ? tasks.railWidth : nil)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
                     .opacity(side ? 0 : 1)
-                    .disabled(side)
-                    .allowsHitTesting(!side)
-                    .accessibilityHidden(side)
             }
             if side {
                 SideChatPane(workspace: workspace, scope: scope, close: closeSideChat)
