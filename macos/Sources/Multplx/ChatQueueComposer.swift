@@ -149,7 +149,8 @@ struct ChatQueueComposer: View {
                 guard drafts.current === message, message.deliveryID == id,
                       held.id == drafts.heldID, !drafts.managing else { throw NativeHostError.stale }
                 drafts.endOperation(for: target)
-                try await controller.edit(held, target: target, text: text, attachments: files, id: id)
+                try await controller.edit(held, target: target, text: text, attachments: files, id: id,
+                                          chatReferences: message.chatReferences)
                 drafts.finishEditing(held.id)
             }
             // A separate AppKit editor and undo history for each message.
@@ -269,6 +270,12 @@ struct ChatPendingMessages: View {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                                 Text(verbatim: item.text).lineLimit(1).help(item.text)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                let chats = agent.references(for: item.clientMessageID)
+                                if !chats.isEmpty {
+                                    AstraLabel("\(chats.count)", icon: "messages-square")
+                                        .help(chats.map(\.title).joined(separator: ", "))
+                                        .accessibilityLabel("Referenced chats " + chats.map(\.title).joined(separator: ", "))
+                                }
                                 let skill = item.attachments.first(where: ChatAttachment.isSkillReference)
                                 attachments(skill: skill.map { ChatAttachment(reference: $0).name },
                                             total: item.attachments.count)
@@ -339,10 +346,10 @@ struct ChatPendingMessages: View {
                 switch self {
                 case .hold:
                     let result = try await controller.hold(item, target: target)
-                    guard result.held, controller.agent(for: target)?.queue.contains(result) == true else {
+                    guard result.held, let current = controller.agent(for: target), current.queue.contains(result) else {
                         throw NativeHostError.stale
                     }
-                    drafts.beginEditing(result)
+                    drafts.beginEditing(result, chatReferences: current.references(for: result.clientMessageID))
                 case .cancel:
                     try await controller.cancelEdit(item, target: target)
                     if controller.agent(for: target) != nil { drafts.finishEditing(item.id) }
@@ -383,7 +390,7 @@ private struct PreviousChatDrafts: View {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(inputs, id: \.selfID) { input in
                                 if input.hasContent || input.unconfirmed {
-                                    inputRow(input.text, files: input.attachments)
+                                    inputRow(input.text, files: input.attachments, chats: input.chatReferences)
                                     if input.deliveryID != nil {
                                         Button("Check delivery") {
                                             controller.checkDraftDelivery(input, for: agent.target, earlier: true)
@@ -394,7 +401,7 @@ private struct PreviousChatDrafts: View {
                                 }
                             }
                             ForEach(prior.deliveries) { delivery in
-                                inputRow(delivery.text, files: delivery.attachments)
+                                inputRow(delivery.text, files: delivery.attachments, chats: delivery.chatReferences)
                                 if let detail = delivery.detail { Text(detail).foregroundStyle(.orange) }
                                 if delivery.state == .failed {
                                     Button("Remove failed message", role: .destructive) {
@@ -422,11 +429,11 @@ private struct PreviousChatDrafts: View {
             }
     }
 
-    private func inputRow(_ text: String, files: [ChatAttachment]) -> some View {
+    private func inputRow(_ text: String, files: [ChatAttachment], chats: [ChatReference]) -> some View {
         VStack(alignment: .leading) {
             Divider()
             if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
-            if !files.isEmpty { AttachmentRow(attachments: files) }
+            if !files.isEmpty || !chats.isEmpty { AttachmentRow(attachments: files, chats: chats) }
         }
     }
 }

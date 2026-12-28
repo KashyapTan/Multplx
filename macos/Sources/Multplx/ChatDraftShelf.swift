@@ -342,10 +342,11 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     }
 
     /// The caller must verify the new held token in the refreshed projection.
-    func beginEditing(_ item: NativeQueueItem) {
+    func beginEditing(_ item: NativeQueueItem, chatReferences: [ChatReference] = []) {
         guard item.held, edit == nil, !draft.busy else { return }
         let buffer = MessageDraft()
         buffer.text = item.text
+        buffer.chatReferences = chatReferences
         buffer.attachments = item.attachments.map(ChatAttachment.init(reference:))
         observe(buffer)
         heldID = item.id
@@ -443,9 +444,7 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
             if lstat(directory.path, &info) != 0 && errno == ENOENT { return DraftCounts() }
             flushPendingWrites()
             guard let archive = try archive(for: key, file: file) else { return DraftCounts() }
-            let saved = ([archive.draft] + archive.alternates).filter {
-                !$0.text.isEmpty || !$0.files.isEmpty || $0.deliveryID != nil || $0.missingAttachment
-            }
+            let saved = ([archive.draft] + archive.alternates).filter(\.containsInput)
             return DraftCounts(count: saved.count, heldID: archive.heldID)
         } catch {
             return DraftCounts(storageProblem: true)
@@ -479,7 +478,7 @@ extension ChatDrafts {
         let claim: Claim? = source.map { .draft(SavedMessage($0)) } ?? failedID.map(Claim.retry)
         if let source {
             guard source === draft, !source.busy, !source.unconfirmed,
-                  source.attachments == delivery.attachments,
+                  source.attachments == delivery.attachments, source.chatReferences == delivery.chatReferences,
                   source.text.trimmingCharacters(in: .whitespacesAndNewlines) == delivery.text else {
                 throw NativeHostError.stale
             }
@@ -487,6 +486,7 @@ extension ChatDrafts {
             source.changed = nil
             source.text = ""
             source.attachments = []
+            source.chatReferences = []
             source.error = nil
             observe(source)
         } else if let failedID {
@@ -537,6 +537,7 @@ extension ChatDrafts {
         let buffer = MessageDraft()
         buffer.text = delivery.text
         buffer.attachments = delivery.attachments
+        buffer.chatReferences = delivery.chatReferences
         buffer.missingAttachment = delivery.missingAttachment
         observe(buffer)
         draft = buffer
@@ -552,12 +553,13 @@ extension ChatDrafts {
     /// An edit can leave the queue before the next snapshot. A confirmed
     /// receipt is then our only copy of the revised prompt. A newer host
     /// row always wins, and an already settled delivery stays removed.
-    func retainEdit(_ id: String, text: String, files: [String], in agent: NativeAgent) {
+    func retainEdit(_ id: String, text: String, files: [String], chatReferences: [ChatReference] = [], in agent: NativeAgent) {
         guard storage?.key == ChatDraftKey(agent.target),
               !agent.queue.contains(where: { $0.clientMessageID == id }),
               !agent.messages.contains(where: { $0.role == "user" && $0.id == id }),
               let index = deliveries.firstIndex(where: { $0.id == id }) else { return }
-        deliveries[index] = deliveries[index].projected(text: text, files: files, state: .accepted)
+        deliveries[index] = deliveries[index].projected(text: text, files: files, state: .accepted,
+                                                         chatReferences: chatReferences)
         save(immediate: false)
     }
 
@@ -582,12 +584,14 @@ extension ChatDrafts {
                 return nil
             }
             if let row = queued[item.id] {
-                return item.projected(text: row.text, files: row.attachments, state: .queued)
+                return item.projected(text: row.text, files: row.attachments, state: .queued,
+                                      chatReferences: agent.references(for: item.id))
             }
             if let row = reserved[item.id] {
                 let uncertain = SteerStatus(rawValue: row.status) == .unconfirmed
                 let state: ChatDeliveryState = uncertain ? (item.state == .checking ? .checking : .uncertain) : .accepted
-                return item.projected(text: row.text, files: row.attachments, state: state)
+                return item.projected(text: row.text, files: row.attachments, state: state,
+                                      chatReferences: agent.references(for: item.id))
             }
             return item
         }

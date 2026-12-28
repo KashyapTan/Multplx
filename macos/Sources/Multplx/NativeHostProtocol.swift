@@ -151,6 +151,10 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
     var promptSuggestion: NativePromptSuggestion?
+    // This address is for an eligible source. The dictionary belongs to
+    // user rows in this destination, including messages still in the queue.
+    var chatReference: ChatReference?
+    var chatReferences: [String: [ChatReference]]?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
     /// Completion of this revision only. Older hosts may not report a time.
@@ -193,6 +197,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
+        case chatReference = "chat_reference", chatReferences = "chat_references"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"

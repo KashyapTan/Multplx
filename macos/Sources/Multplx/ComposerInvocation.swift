@@ -15,6 +15,15 @@ struct ComposerToken: Equatable {
         let token = before[start...]
         guard let marker = token.first, "/@$".contains(marker), token.utf8.count <= 129,
               token.dropFirst().allSatisfy(Self.allowed) else { return nil }
+        // A mention in a code span or fenced example is literal text.
+        if marker == "@" {
+            let prefix = text[..<start]
+            let line = prefix.reversed().prefix(while: { !$0.isNewline }).reversed()
+            guard !line.starts(with: "    "), !line.starts(with: "\t"),
+                  line.filter({ $0 == "`" }).count.isMultiple(of: 2),
+                  !prefix.contains("```") || prefix.components(separatedBy: "```").count % 2 == 1,
+                  !prefix.contains("~~~") || prefix.components(separatedBy: "~~~").count % 2 == 1 else { return nil }
+        }
         self.marker = marker
         query = String(token.dropFirst())
         range = NSRange(start..<cursor, in: text)
@@ -29,11 +38,13 @@ struct ComposerToken: Equatable {
 /// mentions are visible, editable requests and never trigger a call here.
 enum ComposerInvocation: Equatable, Sendable {
     case attach(String)
+    case chat(ChatReference)
     case request(String)
 
     var label: String {
         switch self {
         case .attach: "Attach"
+        case .chat: "Reference"
         case .request(let syntax): syntax.contains(" ") ? "Mention" : syntax
         }
     }
@@ -50,6 +61,14 @@ enum ComposerInvocation: Equatable, Sendable {
             body.removeSubrange(range)
         }
         switch self {
+        case .chat(let chat):
+            guard chat.valid, token == nil || token?.marker == "@" else { throw NativeHostError.stale }
+            if !message.chatReferences.contains(where: { $0.id == chat.id }) {
+                guard message.chatReferences.count < ChatReference.limit else {
+                    throw ChatFailure.unavailable("Remove a chat reference to add another. You can attach up to four.")
+                }
+                message.chatReferences.append(chat)
+            }
         case .attach(let reference):
             guard ChatAttachment.skillName(reference) != nil else { throw NativeHostError.stale }
             if let existing = message.attachments.first(where: \.isSkill) {
@@ -115,15 +134,18 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
 
     struct Selection: Sendable {
         let reference: String?
+        let chatIDs: [String]
         let prefix: String
 
         init(_ draft: MessageDraft?) {
+            chatIDs = draft?.chatReferences.map(\.id) ?? []
             reference = draft?.attachments.first(where: \.isSkill)?.reference
             prefix = String(draft?.text.prefix(256) ?? "")
         }
 
         func contains(_ choice: ComposerChoice) -> Bool {
             switch choice.invocation {
+            case .chat(let chat): chatIDs.contains(chat.id)
             case .attach(let handle): handle == reference
             case .request(let syntax): ComposerInvocation.contains(syntax, in: prefix)
             case nil: false
@@ -217,7 +239,7 @@ struct ComposerChoice: Identifiable, Equatable, Sendable {
             switch choice.invocation {
             case .attach(let reference): references[reference] = choice.id
             case .request(let syntax): commands[syntax] = choice.id
-            case nil: break
+            case nil, .chat: break
             }
         }
         var recent = [String]()

@@ -79,6 +79,7 @@ struct OrbitHomeChat: View {
         // The tray overlaps the native graph. Keep it outside the dock's
         // accessibility group so only its own bounds take priority there.
         .chatMessageSurface(compact: true)
+        .chatReferenceSurface()
         .modelRequestSheet(decisions: controller.modelDecisions)
     }
 

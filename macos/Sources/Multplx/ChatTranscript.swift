@@ -6,6 +6,7 @@ struct ChatMessage: Identifiable, Equatable {
     let role: Role
     var text: String
     var attachments: [ChatAttachment] = []
+    var chatReferences: [ChatReference] = []
     var images: [ChatImageItem] = []
     var model: String?
     var timestamp: Date?
@@ -99,7 +100,8 @@ enum ChatTranscript {
                 if steer == nil { group = message.id }
                 let inspection = steer == .unconfirmed ? deliveries.first { $0.id == message.id } : nil
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
-                                        attachments: attachments, model: message.recordedModel,
+                                        attachments: attachments, chatReferences: agent.references(for: message.id),
+                                        model: message.recordedModel,
                                         timestamp: message.recordedDate, status: message.status,
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },
                                         deliveryDetail: inspection?.detail))
@@ -167,7 +169,7 @@ enum ChatTranscript {
             guard let id = item.clientMessageID, !localIDs.contains(id), seen.insert(id).inserted else { continue }
             rows.append(ChatMessage(id: id, role: .user, text: item.text,
                                     attachments: item.attachments.map(ChatAttachment.init(reference:)),
-                                    status: item.held ? "held" : "queued"))
+                                    chatReferences: agent.references(for: id), status: item.held ? "held" : "queued"))
         }
         for delivery in deliveries where seen.insert(delivery.id).inserted {
             rows.append(delivery.row(in: agent))

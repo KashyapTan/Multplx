@@ -1,0 +1,221 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension ChatReference {
+    var title: String {
+        role == "orchestrator" ? sessionTitle : name
+    }
+
+    var day: String? {
+        guard !currentSession, updatedAtMs > 0, updatedAtMs < 253_402_300_800_000 else { return nil }
+        return Date(timeIntervalSince1970: Double(updatedAtMs) / 1000).formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    var context: String {
+        let source = currentSession ? "Current" : "Earlier"
+        let detail = role == "orchestrator" ? name : sessionTitle
+        var parts = [source, detail, state.capitalized]
+        if !currentSession, updatedAtMs > 0, updatedAtMs < 253_402_300_800_000 {
+            let date = Date(timeIntervalSince1970: Double(updatedAtMs) / 1000)
+            parts.append(date.formatted(date: .abbreviated, time: .shortened))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var choice: ComposerChoice {
+        ComposerChoice(id: "chat:" + id, name: title, summary: context, source: "Chat",
+                       skill: false, assigned: false, invocation: .chat(self), path: nil, reason: nil)
+    }
+
+    var help: String {
+        "\(title)\n\(context)\nThis agent can read the referenced chat on demand, including later messages."
+    }
+}
+
+extension ComposerChoice {
+    var chat: ChatReference? {
+        guard case .chat(let reference) = invocation else { return nil }
+        return reference
+    }
+}
+
+private struct ChatReferenceAvatar: View {
+    let chat: ChatReference
+    let size: CGFloat
+    @Environment(Workspace.self) private var workspace: Workspace?
+
+    private var orbit: Int? {
+        if chat.role == "orchestrator" { return 0 }
+        guard chat.currentSession, let snapshot = workspace?.store.snapshot,
+              let task = snapshot.tasks.first(where: { $0.nativeAgent?.chatReference?.id == chat.id })
+        else { return nil }
+        return snapshot.orbitIndices?[task.id]
+    }
+
+    var body: some View {
+        if let orbit, orbit >= 0 { OrbitAvatar(index: orbit, size: size) }
+        else { AstraAvatar(role: chat.role, id: chat.id, size: size) }
+    }
+}
+
+struct ChatReferenceEntry: View {
+    let chat: ChatReference
+    let selected, highlighted: Bool
+    let choose: () -> Void
+
+    @ViewBuilder private var status: some View {
+        if selected {
+            AstraIcon("check", size: 14)
+        } else if let day = chat.day {
+            Text(verbatim: day).font(.astra(size: 11)).foregroundStyle(.secondary)
+        } else {
+            switch chat.state {
+            case "completed": AstraIcon("circle-check", size: 13).foregroundStyle(.green)
+            case "blocked", "waiting", "failed": AstraIcon("circle-alert", size: 13).foregroundStyle(.orange)
+            default:
+                Circle().strokeBorder(lineWidth: 1).frame(width: 13, height: 13)
+                    .overlay { if ["busy", "starting"].contains(chat.state) { Circle().frame(width: 5, height: 5) } }
+                    .foregroundStyle(chat.currentSession ? Color.blue : Color.secondary)
+            }
+        }
+    }
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 8) {
+                ChatReferenceAvatar(chat: chat, size: 29)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: chat.name).font(.astra(size: 12, weight: .semibold))
+                    Text(verbatim: chat.sessionTitle).font(.astra(size: 11)).foregroundStyle(.secondary)
+                }.lineLimit(1)
+                Spacer(minLength: 0)
+                status.fixedSize()
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(highlighted ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "\(chat.title), Chat, \(chat.context)" + (selected ? ", Attached" : "")))
+        .accessibilityHint("Attach this chat for on-demand reading, including later messages.")
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+        .accessibilityIdentifier("composer-chat-" + chat.title)
+        .help(chat.help)
+    }
+}
+
+struct ChatReferenceChip: View {
+    let chat: ChatReference
+    let remove: ((ChatReference) -> Void)?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ChatReferenceAvatar(chat: chat, size: 20)
+            Text(verbatim: chat.title)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 150, alignment: .leading)
+                .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
+                .accessibilityIdentifier("chat-reference")
+            if let day = chat.day {
+                Text(verbatim: day).font(.astra(size: 11)).foregroundStyle(.secondary).fixedSize()
+            }
+            if let remove {
+                AstraIconButton("Remove chat reference \(chat.title), \(chat.context)", icon: "x", size: 12) {
+                    remove(chat)
+                }
+                .accessibilityIdentifier("chat-reference-remove")
+            }
+        }
+        .font(.astra(size: 11, weight: .medium))
+        .padding(.leading, 9).padding(.trailing, remove == nil ? 9 : 3)
+        .frame(height: 25)
+        .foregroundStyle(AstraStyle.text)
+        .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        .help(chat.help)
+    }
+}
+
+/// This type has no plain-text representation. A drop must match both the
+/// current app projection and the exact address of a still-shareable row.
+struct ChatReferenceDrop: Codable, Transferable {
+    let id: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "app.multplx.chat-reference"))
+            .visibility(.ownProcess)
+    }
+
+    @MainActor func resolve(host: NativeHostStore?, recipient: NativeAgent?) -> ChatReference? {
+        guard let host, host.hasLiveSnapshot, let state = host.snapshot, !state.readOnly, let recipient,
+              state.agents.contains(where: {
+                  $0.target == recipient.target && !$0.archived && $0.reportingBlocker == nil
+              }),
+              let source = state.agents.first(where: { $0.chatReference?.id == id }),
+              source.id != recipient.id, let chat = source.chatReference, chat.currentSession, chat.valid
+        else { return nil }
+        return chat
+    }
+}
+
+struct ChatReferenceDrag: ViewModifier {
+    let agent: NativeAgent
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let chat = agent.chatReference {
+            content.draggable(ChatReferenceDrop(id: chat.id))
+                .help("Drag to another chat’s composer to reference \(chat.title)")
+        } else {
+            content
+        }
+    }
+}
+
+private struct PresentsChatReferences: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var presentsChatReferences: Bool {
+        get { self[PresentsChatReferences.self] }
+        set { self[PresentsChatReferences.self] = newValue }
+    }
+}
+
+struct ChatReferenceAnchor: PreferenceKey {
+    struct Item {
+        let bounds: Anchor<CGRect>
+        let menu: ComposerSuggestions
+    }
+
+    static var defaultValue: Item? { nil }
+    static func reduce(value: inout Item?, nextValue: () -> Item?) {
+        if let item = nextValue() { value = item }
+    }
+}
+
+extension View {
+    /// Place the picker outside the measured draft and the bounded Home
+    /// scroller so filtering never moves the editor or clips the first hit.
+    func chatReferenceSurface() -> some View {
+        environment(\.presentsChatReferences, true)
+            .overlayPreferenceValue(ChatReferenceAnchor.self) { item in
+                if let item {
+                    GeometryReader { proxy in
+                        let row = proxy[item.bounds]
+                        if row.intersects(CGRect(origin: .zero, size: proxy.size)) {
+                            item.menu
+                                .padding(6)
+                                .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 15))
+                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(AstraStyle.line))
+                                .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: min(438, row.width), height: max(0, row.minY - 8), alignment: .bottomLeading)
+                                .offset(x: row.minX, y: min(0, row.minY - 8))
+                        }
+                    }
+                }
+            }
+    }
+}

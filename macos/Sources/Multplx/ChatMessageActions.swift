@@ -160,8 +160,8 @@ struct ChatMessageActions: View {
                     }
                     .frame(maxHeight: 160)
                 }
-                if !request.message.attachments.isEmpty {
-                    AttachmentRow(attachments: request.message.attachments)
+                if !request.message.attachments.isEmpty || !request.message.chatReferences.isEmpty {
+                    AttachmentRow(attachments: request.message.attachments, chats: request.message.chatReferences)
                 }
                 if let error {
                     AstraLabel(error, icon: "circle-alert")

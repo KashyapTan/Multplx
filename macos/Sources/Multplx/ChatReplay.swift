@@ -37,6 +37,7 @@ struct ChatReplay {
     func matches(_ message: ChatMessage) -> Bool {
         message.id == original.id && message.role == original.role && message.text == original.text
             && message.attachments == original.attachments && message.hasUnrestorableInput == original.hasUnrestorableInput
+            && message.chatReferences.map(\.id) == original.chatReferences.map(\.id)
             && message.status == original.status
     }
 

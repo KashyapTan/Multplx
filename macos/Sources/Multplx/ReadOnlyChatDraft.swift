@@ -15,7 +15,7 @@ struct ReadOnlyChatDraft: Identifiable, Equatable {
         return ([drafts.draft] + drafts.alternates).compactMap { input in
             guard !input.busy, input.deliveryID == nil, !input.text.isEmpty else { return nil }
             return Self(id: ObjectIdentifier(input), text: input.text,
-                        hasAttachments: input.missingAttachment || !input.attachments.isEmpty,
+                        hasAttachments: input.missingAttachment || !input.attachments.isEmpty || !input.chatReferences.isEmpty,
                         session: state.workspaceSessionID)
         }
     }

@@ -45,6 +45,7 @@ struct ComposerBackdrop: View {
 @Observable final class MessageDraft {
     var text = "" { didSet { changed?() } }
     var attachments: [ChatAttachment] = [] { didSet { changed?() } }
+    var chatReferences: [ChatReference] = [] { didSet { changed?() } }
     var deliveryID: String? { didSet { changed?() } }
     var missingAttachment = false { didSet { changed?() } }
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
@@ -55,7 +56,7 @@ struct ComposerBackdrop: View {
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
-    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty }
+    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || !chatReferences.isEmpty }
     @ObservationIgnored var changed: (() -> Void)?
     @ObservationIgnored var archiveVersion: UUID? = UUID()
     // A saved draft releases staged files only after its archive transaction.
@@ -66,6 +67,7 @@ struct ComposerBackdrop: View {
             for attachment in attachments { store.discard(attachment) }
         }
         attachments.removeAll()
+        chatReferences.removeAll()
     }
 }
 
@@ -148,6 +150,7 @@ struct MessageComposer: View {
     }
     @State private var focused = false
     @State private var tools = ComposerTools()
+    @Environment(\.presentsChatReferences) private var presentsChatReferences
 
     private struct ToolRequest: Equatable {
         let target: NativeTarget
@@ -157,6 +160,11 @@ struct MessageComposer: View {
         let presented: Bool
         let refresh: UUID?
         let nativeRevision, applicationRevision: UInt64?
+    }
+
+    private var chatSearch: ChatReferencePage.Search? {
+        guard isEnabled, !tools.presented else { return nil }
+        return ChatReferencePage.Search(host: host, agent: recipient, token: tools.token, anchors: tools.chatAnchors)
     }
 
     private var request: ToolRequest? {
@@ -169,12 +177,14 @@ struct MessageComposer: View {
     }
 
     var body: some View {
+        let popup = presentsChatReferences && tools.token?.marker == "@" && isEnabled
+            ? ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact) : nil
         VStack(alignment: .leading, spacing: 10) {
-            if tools.token != nil {
-                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select)
+            if tools.token != nil && popup == nil && isEnabled {
+                ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact)
                     .padding(8)
                     .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
-            } else if let recipient, let active = ComposerToolHistory.active(recipient) {
+            } else if tools.token == nil, let recipient, let active = ComposerToolHistory.active(recipient) {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
@@ -184,8 +194,9 @@ struct MessageComposer: View {
             if recipient?.provider == "claude" {
                 claudeNotice
             }
-            if !attachments.isEmpty {
-                AttachmentRow(attachments: attachments, onRemove: remove)
+            if !attachments.isEmpty || !content.chatReferences.isEmpty {
+                AttachmentRow(attachments: attachments, onRemove: remove, chats: content.chatReferences,
+                              onRemoveChat: removeChat)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
                     .transition(.identity)
@@ -282,11 +293,30 @@ struct MessageComposer: View {
             }
         }
         .font(.astra(.body))
+        .anchorPreference(key: ChatReferenceAnchor.self, value: .bounds) { bounds in
+            popup.map { ChatReferenceAnchor.Item(bounds: bounds, menu: $0) }
+        }
         .onChange(of: busy) { _, value in onBusyChanged(value) }
-        .onChange(of: busy || !draft.isEmpty || !attachments.isEmpty, initial: true) { _, hasDraft in
+        .onChange(of: isEnabled) { _, enabled in if !enabled { tools.update(nil) } }
+        .onChange(of: busy || content.hasContent, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
         .task(id: request) { await tools.load(host: host, agent: recipient, draft: content) }
+        .task(id: chatSearch) { [chatSearch] in
+            await tools.findChats(chatSearch, host: host, agent: recipient)
+        }
+        .dropDestination(for: ChatReferenceDrop.self, action: { items, _ in
+            guard items.count == 1, let chat = items.first?.resolve(host: host, recipient: recipient),
+                  visible, isEnabled, modelEditor == nil, !tools.open, !busy, !content.unconfirmed else { return false }
+            do {
+                try ComposerInvocation.chat(chat).apply(to: content)
+                focusRequest += 1
+                return true
+            } catch {
+                content.error = error.localizedDescription
+                return false
+            }
+        })
         .onAppear { visible = true }
         .onDisappear {
             visible = false
@@ -452,13 +482,27 @@ struct MessageComposer: View {
 
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
-              let recipient, recipient.target == tools.target, let host, host.hasLiveSnapshot, tools.context == LibraryContext(host),
+              let recipient, let host, host.hasLiveSnapshot,
               host.snapshot?.agents.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
               }) == true, tools.results.contains(choice) else { return }
         do {
-            try action.apply(to: content, replacing: tools.replacement)
+            if let chat = choice.chat {
+                guard let search = chatSearch, tools.chatSearch == search, let editor = editorControl.view,
+                      !editor.hasMarkedText(), editor.string == content.text,
+                      ComposerToken(editor.string, selection: editor.selectedRange()) == search.token
+                else { throw NativeHostError.stale }
+                try ChatReference.validate([chat], for: recipient)
+                try action.apply(to: content, replacing: search.token)
+                // Preserve surrounding prose and the original insertion point.
+                editor.breakUndoCoalescing()
+                editor.insertText("", replacementRange: search.token.range)
+                editor.breakUndoCoalescing()
+            } else {
+                guard recipient.target == tools.target, tools.context == LibraryContext(host) else { return }
+                try action.apply(to: content, replacing: tools.replacement)
+            }
         } catch {
             content.error = error.localizedDescription
         }
@@ -560,6 +604,13 @@ struct MessageComposer: View {
         }
     }
 
+    private func removeChat(_ chat: ChatReference) {
+        guard !busy, !content.unconfirmed else { return }
+        content.chatReferences.removeAll { $0.id == chat.id }
+        content.error = nil
+        focusRequest += 1
+    }
+
     private func remove(_ attachment: ChatAttachment) {
         guard !busy else { return }
         attachments.removeAll { $0.id == attachment.id }
@@ -592,6 +643,8 @@ private struct ComposerSendStyle: ButtonStyle {
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
+    var chats: [ChatReference] = []
+    var onRemoveChat: ((ChatReference) -> Void)? = nil
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -630,6 +683,9 @@ struct AttachmentRow: View {
 
     private var chips: some View {
         HStack(spacing: 6) {
+            ForEach(chats) { chat in
+                ChatReferenceChip(chat: chat, remove: onRemoveChat)
+            }
             ForEach(attachments) { attachment in
                 if attachment.isSkill {
                     skillChip(attachment)
@@ -881,7 +937,10 @@ private struct ComposerTextInput: NSViewRepresentable {
         override var acceptsFirstResponder: Bool { isEditable && super.acceptsFirstResponder }
         override var canBecomeKeyView: Bool { isEditable && super.canBecomeKeyView }
 
-        func dismissInlineSuggestion() -> Bool { handlePrompt(insert: false) }
+        func dismissInlineSuggestion() -> Bool {
+            guard isEditable, !hasMarkedText(), let coordinator = delegate as? Coordinator else { return false }
+            return coordinator.parent.onCompletion(#selector(NSResponder.cancelOperation(_:))) || handlePrompt(insert: false)
+        }
 
         func handlePrompt(insert: Bool) -> Bool {
             guard isEditable, string.isEmpty, !hasMarkedText(), !isHiddenOrHasHiddenAncestor,

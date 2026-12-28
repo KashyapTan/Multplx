@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 
 /// Load on demand. A presentation owns one snapshot, even as the user types,
@@ -6,7 +7,22 @@ import SwiftUI
     enum Tab: String, CaseIterable { case all = "All", skills = "Skills", tools = "Tools", history = "History" }
 
     var presented = false
-    var token: ComposerToken? { didSet { if oldValue != token { filter() } } }
+    var token: ComposerToken? {
+        didSet {
+            guard token != oldValue else { return }
+            chatAnchors = []
+            resetChats()
+            filter()
+        }
+    }
+    private(set) var chatSearch: ChatReferencePage.Search?
+    private(set) var chatAnchors = [String]()
+    private(set) var nextChats: String?
+    private(set) var chatWarning: String?
+    private(set) var findingChats = false
+    private var chatChoices = [ComposerChoice]()
+    private var chatRequest = UUID()
+    private var navigated = false
     private var openingToken: ComposerToken?
     var replacement: ComposerToken? { presented ? openingToken : token }
     private(set) var needsDiscovery = false
@@ -187,47 +203,105 @@ import SwiftUI
         replace(with: replacement)
     }
 
+    private func resetChats() {
+        chatRequest = UUID()
+        chatChoices = []
+        chatSearch = nil
+        nextChats = nil
+        chatWarning = nil
+        findingChats = false
+        navigated = false
+    }
+
+    func chatPage(older: Bool) {
+        if older, let nextChats { chatAnchors.append(nextChats) }
+        else if !older, !chatAnchors.isEmpty { chatAnchors.removeLast() }
+        else { return }
+        resetChats()
+        filter()
+    }
+
+    func findChats(_ search: ChatReferencePage.Search?, host: NativeHostStore?, agent: NativeAgent?,
+                   debounce: Bool = true) async {
+        guard !Task.isCancelled, token?.marker == "@", search == nil || search?.token == token else { return }
+        resetChats()
+        filter()
+        guard let search, let host, let agent else {
+            chatWarning = "Chat references are unavailable here."
+            return
+        }
+        let request = chatRequest
+        chatSearch = search
+        findingChats = true
+        defer { if request == chatRequest { findingChats = false } }
+        do {
+            if debounce && !search.token.query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+            guard request == chatRequest else { return }
+            let page = try await ChatReferencePage.read(search, host: host, agent: agent)
+            guard request == chatRequest, search.token == token else { return }
+            let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : nil
+            chatChoices = page.rows.map { $0.choice }
+            nextChats = page.before
+            filter()
+            restoreSelection(selected)
+        } catch {
+            guard !Task.isCancelled, request == chatRequest else { return }
+            chatWarning = "Couldn’t load chats. Type @ again to retry."
+        }
+    }
+
     private func replace(with replacement: ComposerIndex) {
         let selected = results.indices.contains(highlight) ? results[highlight].id : nil
         index = replacement
         filter()
-        if let selected, let position = matches.firstIndex(where: {
-            replacement.entries[$0].choice.id == selected && replacement.entries[$0].choice.enabled
-        }) {
+        restoreSelection(selected)
+    }
+
+    private func restoreSelection(_ id: String?) {
+        guard let id else { return }
+        if let position = (0..<count).first(where: { choice(at: $0)?.id == id && choice(at: $0)?.enabled == true }) {
             move(to: position)
         }
+    }
+
+    private func choice(at position: Int) -> ComposerChoice? {
+        if position < chatChoices.count { return chatChoices[position] }
+        return index?.entries[matches[position - chatChoices.count]].choice
     }
 
     private func filter() {
         let term = token?.query ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
         let skills = token == nil && (tab == .skills || tab == .tools) ? tab == .skills : nil
         matches = index?.matches(term, skills: skills) ?? []
-        count = matches.count
+        count = chatChoices.count + matches.count
         offset = 0
         highlight = 0
         updatePage()
     }
 
     private func updatePage() {
-        guard let index else { results = []; return }
-        results = matches.dropFirst(offset).prefix(Self.pageSize).map { index.entries[$0].choice }
+        results = (offset..<min(count, offset + Self.pageSize)).compactMap(choice(at:))
     }
 
     private func move(to position: Int) {
-        guard matches.indices.contains(position) else { return }
+        guard (0..<count).contains(position) else { return }
         let next = position / Self.pageSize * Self.pageSize
         if next != offset { offset = next; updatePage() }
         highlight = position - offset
     }
 
-    func page(_ direction: Int) { move(to: offset + Self.pageSize * direction) }
+    func page(_ direction: Int) {
+        navigated = true
+        move(to: offset + Self.pageSize * direction)
+    }
 
     func advance(_ amount: Int) {
-        guard let index, !matches.isEmpty else { return }
+        guard count > 0 else { return }
+        navigated = true
         let position = offset + highlight
-        for step in 1...matches.count {
-            let next = (position + amount * step + matches.count) % matches.count
-            if index.entries[matches[next]].choice.enabled { move(to: next); return }
+        for step in 1...count {
+            let next = (position + amount * step + count) % count
+            if choice(at: next)?.enabled == true { move(to: next); return }
         }
     }
 
@@ -326,11 +400,21 @@ struct ComposerSuggestions: View {
     let draft: MessageDraft
     let inline: Bool
     let select: (ComposerChoice) -> Void
+    var compact = false
+
+    private var showChats: Bool { inline && tools.token?.marker == "@" }
+
+    private var resultHeight: CGFloat? {
+        guard inline else { return nil }
+        if !showChats { return CGFloat(min(tools.results.count, 3) * 51) }
+        let label = tools.results.first?.chat == nil ? 62 : 30
+        return CGFloat(min(compact ? 170 : 318, label + tools.results.count * 51))
+    }
 
     var body: some View {
         let rows = tools.results
         VStack(alignment: .leading, spacing: 5) {
-            if tools.loading && !tools.hasChoices {
+            if !showChats && tools.loading && !tools.hasChoices {
                 HStack { ProgressView().controlSize(.small); Text("Loading skills and tools…") }
             } else {
                 if tools.discovering {
@@ -339,26 +423,43 @@ struct ComposerSuggestions: View {
                 if let warning = tools.warning {
                     Text(warning).font(.astra(.caption)).foregroundStyle(.orange)
                 }
-                if rows.isEmpty && tools.warning == nil && !tools.discovering {
+                if !showChats && rows.isEmpty && tools.warning == nil && !tools.discovering {
                     Text(!tools.hasChoices ? "Add skills or tools in Settings." : "No matching skills or tools.")
                         .foregroundStyle(.secondary)
-                } else if !rows.isEmpty {
+                } else if showChats || !rows.isEmpty {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(spacing: 3) {
+                                if showChats && tools.offset == 0 { chatsHeader }
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                                    entry(row, highlighted: tools.highlight == index && row.enabled)
+                                    if showChats && row.chat == nil && (index == 0 || rows[index - 1].chat != nil) {
+                                        Text("Skills and tools").font(.astra(.caption, weight: .medium))
+                                            .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
+                                    }
+                                    Group {
+                                        if let chat = row.chat {
+                                            ChatReferenceEntry(chat: chat, selected: row.selected(in: draft),
+                                                               highlighted: tools.highlight == index) { select(row) }
+                                        } else {
+                                            entry(row, highlighted: tools.highlight == index && row.enabled)
+                                        }
+                                    }.id(row.id)
+                                }
+                                if showChats && tools.loading && !tools.hasChoices {
+                                    Text("Loading skills and tools…").foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        .frame(height: inline ? CGFloat(min(rows.count, 3) * 51) : nil)
+                        .frame(height: resultHeight)
                         // A position can name a different command after filtering or paging.
                         // Keep scroll targets and accessibility actions tied to the same item.
                         .onChange(of: tools.highlight) { _, index in
                             if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
                         }
                         .onChange(of: rows.first?.id) { _, first in
-                            if let first { proxy.scrollTo(first, anchor: .top) }
+                            if showChats && tools.offset == 0 && tools.highlight == 0 {
+                                proxy.scrollTo("chats-header", anchor: .top)
+                            } else if let first { proxy.scrollTo(first, anchor: .top) }
                         }
                     }
                 }
@@ -378,7 +479,19 @@ struct ComposerSuggestions: View {
                         .buttonStyle(.link)
                         .accessibilityIdentifier("composer-tool-discover")
                 }
-                if inline {
+                if showChats {
+                    Divider()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            AstraIcon("messages-square", size: 13)
+                            Text("Read on demand, including new messages")
+                            Spacer(minLength: 6)
+                            Text("↩ Choose")
+                        }
+                        Text("Read on demand, including new messages")
+                    }
+                    .font(.astra(size: 11)).foregroundStyle(.secondary).padding(5)
+                } else if inline {
                     Text("↑↓ Browse    ↩ Choose    Esc Keep typing").font(.astra(.caption)).foregroundStyle(.secondary)
                 }
             }
@@ -386,6 +499,34 @@ struct ComposerSuggestions: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-suggestions")
+        .background {
+            if showChats { AstraModalAnchor(.overlay) { tools.update(nil) }.accessibilityHidden(true) }
+        }
+    }
+
+    private var chatsHeader: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Text("Chats").font(.astra(.caption, weight: .medium))
+                Spacer(minLength: 4)
+                if !tools.chatAnchors.isEmpty {
+                    Button("Newer") { tools.chatPage(older: false) }
+                }
+                if tools.nextChats != nil {
+                    Button("Older") { tools.chatPage(older: true) }
+                }
+            }
+            .buttonStyle(.link)
+            if let issue = tools.chatWarning {
+                Text(issue).foregroundStyle(.orange).accessibilityIdentifier("composer-chats-error")
+            } else if tools.findingChats {
+                Text("Finding chats…")
+            } else if tools.results.first?.chat == nil {
+                Text("No matching chats.").accessibilityIdentifier("composer-chats-empty")
+            }
+        }
+        .foregroundStyle(.secondary).font(.astra(.caption))
+        .id("chats-header")
     }
 
     private func entry(_ row: ComposerChoice, highlighted: Bool) -> some View {

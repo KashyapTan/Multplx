@@ -241,7 +241,9 @@ struct ChatMessageView<Actions: View>: View {
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .help(expanded ? "Collapse prompt" : "Show full prompt")
             }
-            if expanded && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
+            if !message.chatReferences.isEmpty || (expanded && !message.attachments.isEmpty) {
+                AttachmentRow(attachments: expanded ? message.attachments : [], chats: message.chatReferences)
+            }
             if message.needsRecovery {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { status; actions() }
