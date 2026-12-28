@@ -261,6 +261,9 @@ impl Tree {
                     return None;
                 }
                 node = self.nodes.get(parent)?;
+                if assignment.task.parent_home.as_deref() != Some(node.target.lease_id()) {
+                    return None;
+                }
             } else {
                 return (node.assignment.is_none()
                     && node.worker_session.is_some() == node.target.is_worker_thread()

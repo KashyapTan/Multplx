@@ -136,7 +136,7 @@ fn workspace_switch_and_restart_restore_exact_threads_and_fence_other_contexts()
 }
 
 #[test]
-fn worker_creation_fails_closed_and_only_conversation_actions_are_available() {
+fn worker_creation_fails_closed_and_rejects_assignment_or_main_only_commands() {
     let (_tmp, mut host, main) = fixture();
     let mut create = thread("fresh", &main, None);
     let cursor = host.store.cursor();
@@ -224,7 +224,22 @@ fn worker_creation_fails_closed_and_only_conversation_actions_are_available() {
     let child = delegate(&mut host, &main);
     let mut tree = host.store.state().tree.clone();
     let item = tree.item(&child).unwrap().unwrap().clone();
-    assert!(tree.batch(&target, "attempt", &[item], now()).is_err());
+    let batch = request(
+        "attempt",
+        Command::Batch {
+            target: target.clone(),
+            items: vec![item],
+        },
+    );
+    assert!(host.handle(&batch).is_err());
+    assert!(
+        host.store
+            .state()
+            .tree
+            .children(&target)
+            .unwrap()
+            .is_empty()
+    );
     assert!(tree.replace(&child, &target, "attempt", true).is_err());
     state.chat(&target).unwrap().agent.role = "orchestrator".into();
     assert!(state.validate_sessions().is_err());
@@ -270,8 +285,11 @@ fn project_and_worker_defaults_are_frozen_before_any_checkout_or_launch() {
     let target = &worker.target;
     let prefs = worker.preferences.unwrap();
     assert_eq!(prefs.permission, FileAccess::WorkspaceEdit);
-    assert_eq!(prefs.worker_permission, None);
-    assert_eq!(prefs.worker_permission_limit, None);
+    assert_eq!(prefs.worker_permission, Some(FileAccess::WorkspaceEdit));
+    assert_eq!(
+        prefs.worker_permission_limit,
+        Some(FileAccess::WorkspaceEdit)
+    );
     assert_eq!(prefs.model.as_deref(), Some("chosen"));
     assert_eq!(prefs.effort.as_deref(), Some("medium"));
     assert_eq!(worker.project_id.as_ref(), Some(&project));
@@ -433,3 +451,6 @@ fn first_project_send_accepts_only_reviewed_skills_and_rechecks_the_worker_check
         .unwrap();
     assert!(deliver(&state).is_err());
 }
+
+#[path = "worker_threads/delegation.rs"]
+mod delegation;

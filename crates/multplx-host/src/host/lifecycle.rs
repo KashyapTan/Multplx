@@ -251,7 +251,7 @@ impl Host {
                 let previous = state.tree.parent(target)?.ok_or_else(|| {
                     Fault(
                         "blocked",
-                        "The main conversation cannot be transferred.".into(),
+                        "Only delegated assignments can be transferred.".into(),
                     )
                 })?;
                 if previous == parent || target.conversation_id == parent.conversation_id {

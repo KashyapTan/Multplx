@@ -921,7 +921,7 @@ impl Host {
                     && req
                         .command
                         .target()
-                        .is_some_and(|subject| self.store.state().tree.same_authority(t, subject))
+                        .is_some_and(|subject| self.store.state().same_session(t, subject))
             }) && matches!(
                 req.command,
                 Command::SetPreferences { .. }

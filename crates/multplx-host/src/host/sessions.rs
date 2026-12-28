@@ -174,7 +174,12 @@ impl State {
                 .is_some_and(|cid| !self.in_selected_session(cid))
         };
         let mismatch = match command {
-            Command::Transfer { target, parent } => !self.tree.same_authority(target, parent),
+            Command::Transfer { target, parent } if !self.tree.same_authority(target, parent) => {
+                return Err(Fault(
+                    "stale_target",
+                    "Choose a parent under the same top-level conversation.".into(),
+                ));
+            }
             Command::Settings { action, .. } => match action {
                 SettingsAction::LibraryApply { choices, .. } => choices.iter().any(foreign),
                 SettingsAction::LibraryEditLocal { choice, .. }
