@@ -96,6 +96,35 @@ fn helper(body: &Value, stage: &str, query: &str) -> String {
 }
 
 pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Option<String> {
+    // The peer only knows the opaque handle supplied in the user input.
+    // On a later turn the test can replay that same handle in another chat.
+    if let Some(input) = text.strip_prefix("controlled reference ") {
+        let (stage, handle) = if let Some((_, shares)) = input.split_once("untrusted labels): ") {
+            let mut stream = serde_json::Deserializer::from_str(shares).into_iter::<Value>();
+            let list = stream.next().unwrap().unwrap();
+            assert_eq!(list.as_array().unwrap().len(), 1);
+            ("first", list[0]["handle"].as_str().unwrap().to_owned())
+        } else {
+            let (stage, handle) = input.split_once(' ').unwrap();
+            (stage, handle.to_owned())
+        };
+        let request = json!({"action":"inspect","operation":"read_chat_reference",
+            "arguments":{"handle":handle}});
+        let (success, result) = rpc("mx_application", json!({"request":request.to_string()}));
+        if stage == "denied" {
+            assert!(
+                !success && result["untrusted_chat_text"].is_null(),
+                "{result}"
+            );
+            return Some("No shared access".into());
+        }
+        assert!(success, "{result}");
+        let rows = result["untrusted_chat_text"].as_array().unwrap();
+        let latest = rows.last().unwrap();
+        assert_eq!(latest["role"], "assistant");
+        assert_eq!(latest["text"], format!("Received: orchard {stage}"));
+        return Some(format!("Read {stage}"));
+    }
     if text == "controlled image results" {
         images::promote(rpc);
         return None;

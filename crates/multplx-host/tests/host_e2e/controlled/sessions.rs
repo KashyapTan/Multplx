@@ -329,3 +329,102 @@ fn interrupted_shutdown_keeps_hidden_uncertain_root_reachable_for_reconciliation
     lab.no_children();
     assert_eq!(lab.inputs(), ["wait"]);
 }
+
+// Real search, delivery and provider reads across session boundaries. The
+// scripted peer receives no state or transcript through the test harness.
+fn chat_reference(provider: &str) {
+    let lab = Lab::new();
+    let mut host = if provider == "codex" {
+        lab.connected()
+    } else {
+        let mut host = accounts::adopt(&lab, provider);
+        let ready = accounts::verified(&mut host, &lab, provider);
+        host.accept(accounts::select(&ready, provider));
+        host
+    };
+    host.queue("orchard first");
+    let source = host.idle();
+    let fresh = create(&mut host, &source);
+    assert_eq!(agent(&fresh, "main")["provider"], provider);
+    let target = main_target(&fresh);
+    let picker = host.ask(json!({"op":"search_chat_references","target":target,
+        "query":"Orchard","limit":20}));
+    assert_eq!(picker["type"], "settings", "{picker}");
+    let selected = &picker["value"]["chat_references"][0];
+    assert_eq!(selected["current_session"], false, "{picker}");
+    let id = selected["id"].as_str().unwrap();
+    assert_eq!(lab.inputs(), ["orchard first"]);
+    let text = "controlled reference read";
+    let request = json!({"op":"send","mode":"queue","target":target,
+        "id":"share","text":text,"chat_reference_ids":[id]});
+    let receipt = host.accept(request.clone());
+    let read = host.idle();
+    assert_eq!(host.accept(request), receipt);
+    assert_eq!(prompts(&read), [text]);
+    assert_eq!(
+        agent(&read, "main")["chat_references"]["share"][0]["id"],
+        id
+    );
+    let answered = |snapshot: &Value, expected: &str| {
+        let messages = &agent(snapshot, "main")["messages"];
+        assert!(
+            messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["role"] == "assistant"
+                    && row["status"] == "completed"
+                    && row["text"].as_str().is_some_and(|s| s.ends_with(expected))),
+            "{messages}"
+        );
+        assert!(!messages.to_string().contains("orchard"));
+    };
+    answered(&read, "Read first");
+    let inputs = lab.inputs();
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs[1].starts_with(text) && inputs[1].contains("read_chat_reference"));
+    assert!(!inputs[1].contains("orchard") && !inputs[1].contains(id));
+
+    if provider == "codex" {
+        // Replaying a handle as plain text should only work in its original
+        // recipient. The source changes after the first tool call.
+        let handle = inputs[1]
+            .split_once("\"handle\":\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        select(&mut host, &source);
+        host.queue("orchard later");
+        host.idle();
+        select(&mut host, &read);
+        host.queue(&format!("controlled reference later {handle}"));
+        let updated = host.idle();
+        answered(&updated, "Read later");
+        create(&mut host, &updated);
+        host.queue(&format!("controlled reference denied {handle}"));
+        answered(&host.idle(), "No shared access");
+        assert_eq!(lab.inputs().len(), 5);
+    }
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn codex_chat_reference_is_live_and_scoped_to_the_recipient() {
+    chat_reference("codex");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn claude_chat_reference_uses_the_sdk_tool() {
+    chat_reference("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn cursor_chat_reference_uses_the_private_bridge() {
+    chat_reference("cursor");
+}
