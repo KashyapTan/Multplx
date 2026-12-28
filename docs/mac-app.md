@@ -269,14 +269,14 @@ Check the outcome there before retrying.
 Compacting keeps the same session, local history and drafts.
 Cursor does not support manual compaction in Multplx.
 
-Drag the graph to look around or choose **Recenter**.
+Drag the graph to look around. Click the **Multplx** logo or name at the top left to recenter it.
 Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
 
 ### Start an individual thread
 
-Choose **+** beside the Multplx logo on Home or **New Thread** in the **Threads** sidebar.
+Choose **+** at the top right of Home or **New Thread** in the **Threads** sidebar.
 The new chat opens in the current session with an empty history and its own draft.
 It uses the session’s project when one is selected, or a private workspace otherwise.
 Check the model and reasoning effort in the composer before sending your first message.
@@ -284,9 +284,13 @@ Creating a thread leaves the model idle.
 After you send a message, its opening words become the thread title.
 Other agents see a label such as **Thread 1** in their directory.
 
-An individual thread has no parent, so its node on Home has no connecting line.
-Select it there or in **Threads** to continue.
-The worker answers you directly and cannot delegate work or automatically report to the orchestrator.
+Select the thread on Home or in **Threads** to continue.
+It answers you directly and has no parent.
+It can delegate parts of your request when useful.
+Those agents appear under the thread on the graph and report back to it.
+The orchestrator receives no automatic updates from that branch.
+[Session permissions](#session-permissions) and approval requirements still apply.
+
 After the first message, it can [exchange messages with other agents](#how-agents-message-each-other) in the session.
 Use [@ references](#reference-another-chat) to share a conversation with it.
 
@@ -361,7 +365,7 @@ A message cannot override a pause, approve an action for you, transfer an assign
 ### Hand off an assignment
 
 To change course or continue after a [usage limit](#costs-and-limits), open a worker’s or sub-orchestrator’s chat on the graph.
-The main orchestrator’s own chat has no Handoff control.
+Handoff is available for assignments only. The orchestrator and individual threads have no parent assignment to transfer.
 
 1. Choose **Handoff** (**⌃⌘H**) beside the close button.
 2. Pick a model from a connected account and set the reasoning effort if available.
@@ -372,7 +376,8 @@ Multplx verifies that the previous turn stopped before starting a fresh provider
 The task, checkout, conversation and permissions stay in place.
 The new model receives the brief, your direction, answers awaiting a reply and selected excerpts from recent progress, guidance and decisions.
 Drafts, attachments and tool approvals stay out of the handoff.
-Multplx queues a notice for the main orchestrator and, if different, the agent’s direct parent.
+Multplx notifies the agent’s direct parent.
+For nested assignments it also notifies the conversation that started that branch, either the orchestrator or an individual thread.
 
 If Handoff is unavailable, wait for any active tools to finish and resolve pending approvals in **Inbox**.
 For an unconfirmed handoff, choose **Check status** and review the conversation before trying again.
@@ -491,7 +496,7 @@ The default of 8 now allows eight background agents plus the main orchestrator.
 The orchestrator stays available even at 1.
 Each active worker, including an individual thread, or delegated coordinator uses one spot across all sessions.
 Idle agents, saved chats and queued requests use none.
-At 1, a coordinator must finish its turn before its child can use the same spot.
+At 1, an individual thread or delegated coordinator must finish its turn before its child can use the same spot.
 
 Increasing the number lets eligible work start immediately and can increase usage.
 Lowering it lets current work finish.

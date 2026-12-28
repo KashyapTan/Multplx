@@ -176,7 +176,7 @@ private final class IsolatedHost {
         #expect(agent.messages.isEmpty && agent.queue.isEmpty && agent.target.sessionID == nil)
         let node = try #require(graph.byID[PortfolioTask.key(for: agent.target)])
         #expect(!node.isRoot && node.parentID == nil && node.chatRecipient != nil)
-        #expect(AgentSettings(agent: agent, snapshot: snapshot).workerAccess == nil)
+        #expect(AgentSettings(agent: agent, snapshot: snapshot).workerAccess != nil)
         let key = SHA256.hash(data: Data(agent.id.utf8)).map { String(format: "%02x", $0) }.joined()
         let folder = home.appending(path: "artifacts/scratch/" + key)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
