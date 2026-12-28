@@ -3,9 +3,9 @@ import CoreGraphics
 struct GraphLayout: Equatable {
     struct Branch: Equatable {
         let id: String
-        var parentID: String?
+        let parentID: String?
         var isHistorical: Bool
-        var isIndividual = false
+        var usesHostParent = false
     }
 
     struct Placement: Equatable, Identifiable {
@@ -50,14 +50,14 @@ struct GraphLayout: Equatable {
         var children: [String: [String]] = [:]
         var assigned: Set<String> = []
         for branch in branches where branch.id != rootID && assigned.insert(branch.id).inserted {
-            // Individual threads are separate roots. Missing or invalid
-            // assignment parents still use the existing recovery path.
-            if branch.isIndividual {
+            // A host branch is independent if its parent is absent or hidden.
+            // Keep its subtree outside the orchestrator's collapse and history.
+            let declared = branch.parentID.flatMap { records[$0] }?.id
+            if branch.usesHostParent && declared == nil && branch.parentID != rootID {
                 roots.append(branch.id)
                 continue
             }
-            let parent = branch.parentID.flatMap { records[$0] }?.id ?? rootID
-            children[parent, default: []].append(branch.id)
+            children[declared ?? rootID, default: []].append(branch.id)
         }
 
         // A disconnected or circular branch remains reachable with a single edge back to the root.

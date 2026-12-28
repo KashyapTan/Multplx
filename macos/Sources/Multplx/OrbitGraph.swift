@@ -180,21 +180,13 @@ struct OrbitFilters: Equatable {
         collapsed.remove(node.id)
     }
 
-    // The older card view can place an unresolved native task at the root.
-    // Keep it reachable here without claiming the orchestrator is its parent.
-    static func branch(_ node: GraphNode) -> GraphLayout.Branch {
-        var branch = node.branch
-        if let task = node.task, task.nativeAgent != nil { branch.parentID = task.parentKey }
-        return branch
-    }
-
     func scene(_ model: GraphModel) -> OrbitScene {
         scene(branches: branches(model))
     }
 
     fileprivate func branches(_ model: GraphModel) -> [GraphLayout.Branch] {
         model.displayedNodes.map { node in
-            var branch = Self.branch(node)
+            var branch = node.branch
             if branch.id == revealed { branch.isHistorical = false }
             return branch
         }

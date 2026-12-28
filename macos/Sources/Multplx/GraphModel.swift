@@ -32,7 +32,7 @@ struct GraphNode: Identifiable {
 
     var isRoot: Bool { id == GraphModel.rootID }
     var branch: GraphLayout.Branch {
-        .init(id: id, parentID: parentID, isHistorical: isHistorical, isIndividual: hostAgent?.isIndividual == true)
+        .init(id: id, parentID: parentID, isHistorical: isHistorical, usesHostParent: task?.nativeAgent != nil)
     }
 
     var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent }
@@ -87,8 +87,8 @@ struct GraphModel {
             }
         }
 
-        func parentForTask(_ task: PortfolioTask) -> String {
-            if task.nativeTarget != nil { return task.parentKey ?? Self.rootID }
+        func parentForTask(_ task: PortfolioTask) -> String? {
+            if task.nativeTarget != nil { return task.parentKey }
             let ownerHome = task.ownerHome ?? snapshot.home
             if let parentID = task.parentID {
                 let address = TaskAddress(home: task.parentHome ?? ownerHome, id: parentID)
@@ -148,7 +148,7 @@ struct GraphModel {
                 label = task.statusLabel
             }
             return GraphNode(
-                id: task.id, parentID: individual ? nil : parentForTask(task), title: task.title,
+                id: task.id, parentID: parentForTask(task), title: task.title,
                 subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.displayName)",
                 role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
                 status: status, statusLabel: label,

@@ -53,6 +53,78 @@ struct IndividualThreadGraphTests {
         #expect(OrbitFilters(scope: emptyID).scene(model).bodies.map(\.id) == [emptyID])
     }
 
+    @Test func independentDelegationsKeepTheirOwnPathsAndHitTargets() throws {
+        var native = AgentFixture.snapshot()
+        let first = Self.thread(1), second = Self.thread(2)
+        native.agents[1].parentID = first.id
+        native.agents[3].parentID = second.id
+        let mainChild = NativeAgent(target: AgentFixture.target("main-child"), name: "Main child",
+                                    role: "tester", provider: "codex", state: "idle", parentID: "main")
+        native.agents += [second, first, mainChild]
+        let snapshot = try PortfolioSnapshot(native: native, home: AgentFixture.home)
+        let model = GraphModel(snapshot)
+        let firstID = PortfolioTask.key(for: first.target), secondID = PortfolioTask.key(for: second.target)
+        let scope = PortfolioTask.key(for: native.agents[1].target)
+        let leaf = PortfolioTask.key(for: native.agents[2].target)
+        let other = PortfolioTask.key(for: native.agents[3].target)
+        let direct = PortfolioTask.key(for: mainChild.target)
+        let root = GraphModel.rootID
+        let layout = GraphLayout(rootID: root, branches: model.nodes.map(\.branch))
+        #expect(layout[root]?.visibleChildren == 1 && layout[direct]?.parentID == root)
+        #expect(layout[firstID]?.parentID == nil && layout[scope]?.parentID == firstID)
+        #expect(layout[secondID]?.parentID == nil && layout[other]?.parentID == secondID)
+        #expect(layout[scope]?.visibleChildren == 1 && layout[leaf]?.parentID == scope)
+        let scene = OrbitFilters().scene(model)
+        let child = try #require(scene.indices[leaf])
+        let peer = try #require(scene.indices[other])
+        #expect(Set(scene.path(to: child).map { scene.bodies[$0].id }) == [firstID, scope, leaf])
+        #expect(Set(scene.path(to: peer).map { scene.bodies[$0].id }) == [secondID, other])
+        var camera = OrbitCamera()
+        camera.pan = .init(10, 14)
+        camera.magnify(1.15)
+        for time in [0.0, 1.5, 100, 500] {
+            let points = scene.project(at: time, camera: camera, size: CGSize(width: 850, height: 327))
+            for index in points.indices {
+                #expect(OrbitScene.hit(points[index].center, in: points) == index)
+            }
+        }
+        let folded = OrbitFilters(collapsed: [root, firstID]).scene(model)
+        #expect(Set(folded.indices.keys) == [root, firstID, secondID, other])
+        let focused = OrbitFilters(scope: firstID).scene(model)
+        #expect(focused.bodies.map(\.id) == [firstID, scope, leaf])
+
+        // Removing a worker from the graph never links its children to Main,
+        // even when Main is collapsed. Only the visible edges survive.
+        let hidden = GraphModel(snapshot, visibility: [first.target: true])
+        let detached = GraphLayout(rootID: root, branches: hidden.displayedNodes.map(\.branch), collapsed: [root])
+        #expect(detached[scope]?.parentID == nil && detached[leaf]?.parentID == scope)
+        let visible = OrbitFilters(collapsed: [root]).scene(hidden)
+        let detachedChild = try #require(visible.indices[leaf])
+        #expect(Set(visible.path(to: detachedChild).map { visible.bodies[$0].id }) == [scope, leaf])
+        #expect(visible.indices[firstID] == nil && visible.indices[direct] == nil)
+    }
+
+    @Test func earlierDelegationCanBeRevealedUnderItsArchivedWorker() throws {
+        var native = AgentFixture.snapshot()
+        var thread = Self.thread(1)
+        thread.archived = true
+        native.agents[3].parentID = thread.id
+        native.agents[3].archived = true
+        native.agents.append(thread)
+        let model = GraphModel(try PortfolioSnapshot(native: native, home: AgentFixture.home))
+        let root = GraphModel.rootID
+        let worker = PortfolioTask.key(for: thread.target)
+        let child = PortfolioTask.key(for: native.agents[3].target)
+        var filters = OrbitFilters(collapsed: [root, worker])
+        #expect(filters.scene(model).indices[worker] == nil)
+        filters.reveal(child, in: model)
+        let scene = filters.scene(model)
+        #expect(filters.collapsed == [root] && !filters.includeHistory)
+        #expect(scene.bodies.map(\.id) == [root, worker, child])
+        #expect(scene.bodies.last?.parent == scene.indices[worker])
+        #expect(scene.children[0].isEmpty)
+    }
+
     @Test func historyAndVisibilityKeepStandaloneTopology() throws {
         var archived = Self.thread(1)
         archived.archived = true
