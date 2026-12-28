@@ -25,7 +25,7 @@ pub(super) fn create(host: &mut Host, before: &Value) -> Value {
     fresh
 }
 
-fn select(host: &mut Host, destination: &Value) -> Value {
+pub(super) fn select(host: &mut Host, destination: &Value) -> Value {
     let from = host.read("snapshot");
     let id = &destination["workspace_session_id"];
     let receipt = host.accept(json!({

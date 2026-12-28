@@ -8,7 +8,7 @@ fn connect(lab: &Lab, host: &mut Host, provider: &str) {
     accounts::verified(host, lab, provider);
 }
 
-fn inputs(lab: &Lab, recipient: &Value) -> Vec<String> {
+pub(super) fn inputs(lab: &Lab, recipient: &Value) -> Vec<String> {
     let session = &recipient["target"]["session_id"];
     assert!(session.is_string());
     lab.events()
@@ -18,7 +18,7 @@ fn inputs(lab: &Lab, recipient: &Value) -> Vec<String> {
         .collect()
 }
 
-fn idle(s: &Value, task: &str) -> bool {
+pub(super) fn idle(s: &Value, task: &str) -> bool {
     find(s, task).is_some_and(|a| {
         assert_ne!(a["state"], "failed", "{a}");
         a["state"] == "idle" && a["queue"] == json!([]) && a["target"]["session_id"].is_string()
@@ -427,15 +427,23 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     assert_eq!(inventories.len(), 2);
     for event in inventories {
         let tools = event["data"].as_array().unwrap();
-        for expected in ["mx_application", "mx_ask", "mx_reply"] {
+        for expected in [
+            "mx_application",
+            "mx_ask",
+            "mx_reply",
+            "mx_inspect",
+            "mx_delegate",
+            "mx_send",
+            "mx_revise",
+            "mx_deliver",
+            "mx_cancel",
+            "mx_read_evidence",
+            "mx_cleanup",
+            "mx_wait",
+        ] {
             assert!(tools.contains(&json!(expected)));
         }
-        for denied in [
-            "mx_delegate",
-            "mx_report_status",
-            "mx_record_evidence",
-            "mx_deliver",
-        ] {
+        for denied in ["mx_report_status", "mx_record_evidence", "mx_start_hold"] {
             assert!(!tools.contains(&json!(denied)));
         }
     }

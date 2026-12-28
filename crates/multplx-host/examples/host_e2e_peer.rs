@@ -859,6 +859,14 @@ impl Peer {
                 self.text = "two provider results".into();
                 self.finish("completed");
             }
+            "thread fixture inspect" => self.tool("mx_inspect", json!({})),
+            text if text.starts_with("thread fixture direct ") => {
+                let binding = text.strip_prefix("thread fixture direct ").unwrap();
+                self.tool(
+                    "mx_send",
+                    json!({"binding":binding, "text":"Check details"}),
+                );
+            }
             "wait" if self.controls.join("event-only-wait").exists() => {
                 self.tool("mx_wait", json!({"trigger":"later-correlation"}))
             }
@@ -994,6 +1002,10 @@ impl Peer {
         let call = self.call.take().unwrap();
         assert_eq!(id, &call);
         self.record("tool-result", result.clone());
+        if self.text.starts_with("thread fixture ") {
+            // The test checks success and denial on the actual provider wire.
+            return self.finish("completed");
+        }
         if call.ends_with("-refs") {
             let view: Value =
                 serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
