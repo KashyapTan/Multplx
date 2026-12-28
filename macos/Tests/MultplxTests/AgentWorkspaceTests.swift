@@ -631,6 +631,78 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test(arguments: [100, 130])
+    func escapeAfterSelectingSideHistoryKeepsBothFollowUpDrafts(zoom: Int) async throws {
+        let domain = "SideHistory.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(408, forKey: MacPreference.agentSideChatWidth.rawValue)
+        var state = AgentFixture.snapshot()
+        let parent = try #require(state.agents.first { $0.id == "leaf" })
+        func topic(_ id: String, _ name: String) -> NativeAgent {
+            let target = NativeTarget(homeID: state.homeID, ownerID: state.ownerID, epoch: 1, conversationID: id,
+                taskID: "side_chat", attemptID: "a", generation: 1, revision: 1,
+                executionID: "exec-" + id, sessionID: "session-" + id, turnID: nil)
+            var agent = NativeAgent(target: target, name: name, role: "side_chat",
+                                    provider: parent.provider, state: "idle", parentID: parent.id)
+            agent.messages = [NativeMessage(id: id + "-reply", role: "assistant", text: "Done.", status: "completed")]
+            return agent
+        }
+        let first = topic("side-a", "Earlier topic")
+        state.sideChats = [first]
+        let fixture = try await AgentWorkspaceFixture(state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.zoom.set(zoom)
+        let draft = workspace.chat.drafts.drafts(for: parent.target).draft
+        draft.text = "Parent draft"
+        let a = workspace.chat.drafts.drafts(for: first.target).draft
+        a.text = "Earlier follow-up"
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(parent.target))
+        func editor() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "side-chat-composer" }
+        }
+        func focused(_ text: String) -> Bool {
+            editor()?.string == text && view.window.firstResponder === editor()
+        }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "original follow-up focused") { focused(a.text) }
+        try await view.clickButton("New side chat")
+        try await view.wait(for: "new question focused") { focused("") }
+        let source = SideChats.Source(parent.target, in: state)
+        let id = try #require(workspace.chat.sideChats.selected[source])
+        let second = topic(id, "Latest topic")
+        let b = workspace.chat.drafts.drafts(for: second.target).draft
+        b.text = "Latest follow-up"
+        var next = NativeHostSnapshot(ownerID: state.ownerID, homeID: state.homeID, cursor: state.cursor + 1,
+                                      service: state.service, readOnly: false, observedAtMs: state.observedAtMs)
+        next.agents = state.agents
+        next.sideChats = [first, second]
+        await fixture.peer.publish(next)
+        await workspace.host.refresh()
+        try await view.wait(for: "latest follow-up focused") { focused(b.text) }
+        try await view.selectAstraMenu("side-chat-history", option: first.name)
+        try await view.wait(for: "prior follow-up focused") { focused(a.text) }
+        #expect(!AstraModalMonitor.hasPopover(in: view.window))
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "first Escape closed Side Chat") { editor() == nil }
+        try await view.clickButton("Open Side Chat")
+        try await view.wait(for: "same follow-up focused") { focused(a.text) }
+        try await view.clickButton("Close side chat")
+        try await view.wait(for: "close button retained original chat") { editor() == nil }
+        #expect(a.text == "Earlier follow-up" && b.text == "Latest follow-up")
+        #expect(draft.text == "Parent draft" && workspace.sheet?.agent?.node.hostAgent?.id == parent.id)
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func threadSearchOwnsEscapeWhileADockedSideQuestionIsOpen() async throws {
         let domain = "SideSearch.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))

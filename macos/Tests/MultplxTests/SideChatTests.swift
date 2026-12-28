@@ -1,4 +1,6 @@
 import Foundation
+import ScrollChrome
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -13,6 +15,46 @@ import Testing
                                 state: state, parentID: parent.id, paused: paused)
         agent.messages = [NativeMessage(id: "answer", role: "assistant", text: "One\nTwo", status: "completed")]
         return agent
+    }
+
+    @Test(arguments: [false, true])
+    func editingASideQueueItemTakesEscapeBeforePanelDismissal(docked: Bool) async throws {
+        let main = ChatFixture.agent()
+        var active = side("side-edit", parent: main)
+        let held = NativeQueueItem(id: "later@4", text: "Queued", held: true, routed: false)
+        active.queue = [held]
+        var snapshot = ChatFixture.projection([main])
+        snapshot.sideChats = [active]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let host = try #require(chat.host)
+        let drafts = chat.drafts.drafts(for: active.target)
+        drafts.draft.text = "Keep this follow-up"
+        drafts.beginEditing(held)
+        var closes = 0
+        let close = { closes += 1 }
+        let view = HostedView(ZStack {
+            if !docked { AstraModalBackdrop(close: close) }
+            ChatQueueComposer(controller: chat, agent: active, canSend: true,
+                              onDraftStateChanged: { _ in }, dismissDockedSideChat: docked ? close : nil)
+        }.environment(host), width: 408, height: 280)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        func focused(_ text: String) -> Bool {
+            let field = view.window.firstResponder as? NSTextView
+            return field?.accessibilityIdentifier() == "side-chat-composer" && field?.string == text
+        }
+        try await view.wait(for: "held side edit") { focused(held.text) }
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        try #require(AstraModalMonitor.route(escape))
+        try await view.wait(for: "follow-up draft restored") { focused("Keep this follow-up") }
+        #expect(closes == 0)
+        try #require(AstraModalMonitor.route(escape))
+        #expect(closes == 1)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["cancel_edit"])
+        #expect(writes.map(\.target) == [active.target])
     }
 
     @Test func askingAboutBusyWorkerStartsOnceAndTargetsOnlySideAfterward() async throws {

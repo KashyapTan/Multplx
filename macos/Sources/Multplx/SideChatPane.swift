@@ -34,7 +34,7 @@ struct SideChatPane: View {
                 if let active {
                     SideConversation(controller: workspace.chat, source: source, parent: scope.target,
                                      agent: active, questions: workspace.chat.questions(for: active),
-                                     writable: current && !active.archived)
+                                     writable: current && !active.archived, dismissDocked: docked ? close : nil)
                         .id(active.id)
                 } else if let draft {
                     Spacer(minLength: 0)
@@ -137,6 +137,7 @@ private struct SideConversation: View {
     let agent: NativeAgent
     let questions: [NativeQuestion]
     let writable: Bool
+    let dismissDocked: (() -> Void)?
     @State private var notice: String?
     private var canContinue: Bool { writable && agent.sideSourceUnavailable != true }
 
@@ -155,7 +156,7 @@ private struct SideConversation: View {
                 ChatSessionControls(controller: controller, agent: agent, writable: writable)
                 ChatQueueComposer(controller: controller, agent: agent,
                                   canSend: canContinue && controller.canDisplaySend(agent),
-                                  onDraftStateChanged: { _ in })
+                                  onDraftStateChanged: { _ in }, dismissDockedSideChat: dismissDocked)
                     .disabled(!writable)
             }
             .padding(12)
