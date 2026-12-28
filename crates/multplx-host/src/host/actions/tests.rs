@@ -557,6 +557,9 @@ mod review_tests;
 #[path = "tests/routing.rs"]
 mod routing;
 
+#[path = "tests/peers.rs"]
+mod peers;
+
 #[path = "tests/model_choices.rs"]
 mod model_choices;
 

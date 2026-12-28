@@ -654,6 +654,25 @@ impl QueueState {
         });
     }
 
+    /// Retain both dedupe indexes when a pending host route is no longer
+    /// addressed to this assignment. Never consume a draft or active turn.
+    pub(crate) fn discard_first_route(
+        &mut self,
+        id: &str,
+        routed: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        if !self.ready()
+            || !self
+                .pending
+                .front()
+                .is_some_and(|p| p.message.id == id && p.unsent_route(routed, &self.requests))
+        {
+            return Err("Pending route changed.".into());
+        }
+        self.pending.pop_front();
+        Ok(())
+    }
+
     pub(crate) fn pending_count(&self) -> usize {
         self.pending.len()
     }
@@ -668,9 +687,17 @@ impl QueueState {
     /// Move only proven internal queue entries into history. Neither the
     /// active ticket nor user drafts, edits and retry receipts are consumed.
     pub(crate) fn take_unsent_routes(&mut self, routed: &BTreeSet<String>) -> Vec<Message> {
+        self.take_routes_matching(routed, |_| true)
+    }
+
+    pub(crate) fn take_routes_matching(
+        &mut self,
+        routed: &BTreeSet<String>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Vec<Message> {
         let mut history = Vec::new();
         self.pending.retain(|p| {
-            if p.unsent_route(routed, &self.requests) {
+            if p.unsent_route(routed, &self.requests) && matches(&p.message.id) {
                 history.push(p.message.clone());
                 false
             } else {

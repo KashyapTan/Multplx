@@ -24,12 +24,14 @@ impl Chat {
     }
 
     pub(super) fn steer_status(&mut self, id: &str, status: SteerStatus) -> bool {
+        let peer = self.routed.contains(id) && id.starts_with("peer-in-");
+        let role = if peer { "system" } else { "user" };
         let Some(row) = self
             .agent
             .messages
             .iter_mut()
             .rev()
-            .find(|m| m.role == "user" && m.id == id)
+            .find(|m| m.role == role && m.id == id)
         else {
             return false;
         };
@@ -41,7 +43,7 @@ impl Chat {
             _ => return false,
         }
         .into();
-        if status == SteerStatus::Accepted {
+        if !peer && status == SteerStatus::Accepted {
             self.accept_references(id);
         }
         true
@@ -51,7 +53,10 @@ impl Chat {
         self.agent.can_steer = false;
         self.agent.can_interrupt_and_follow_up = false;
         for row in &mut self.agent.messages {
-            if row.role == "user"
+            if (row.role == "user"
+                || row.role == "system"
+                    && row.id.starts_with("peer-in-")
+                    && self.routed.contains(&row.id))
                 && matches!(row.status.as_str(), "steer_pending" | "steer_submitted")
             {
                 row.status = "steer_unconfirmed".into();

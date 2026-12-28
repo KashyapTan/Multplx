@@ -390,6 +390,9 @@ fn main() {
                 if text == "wait" {
                     continue;
                 }
+                if text == "controlled busy cursor" {
+                    wait_for_release(&trace, "hold-cursor-turn");
+                }
                 if let Some((name, args)) = tool(text) {
                     let result = invoke(name, args);
                     assert_eq!(result["isError"], false, "{result}");

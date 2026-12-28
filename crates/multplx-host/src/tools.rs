@@ -65,8 +65,15 @@ pub(crate) fn sdk_submission(role: &str, name: &str, args: &Value) -> Option<Sdk
             let Action::Application(request) = application_action(role, args).ok()? else {
                 return None;
             };
-            if matches!(&*request, Request::Inspect { operation, .. } if operation == "read_chat_reference")
-            {
+            let conversation = match &*request {
+                Request::Inspect { operation, .. } => matches!(
+                    operation.as_str(),
+                    "read_chat_reference" | "list_peers" | "peer_status"
+                ),
+                Request::Invoke { operation, .. } => operation == "send_peer",
+                _ => false,
+            };
+            if conversation {
                 return Some(SdkSubmission::Conversation);
             }
         }

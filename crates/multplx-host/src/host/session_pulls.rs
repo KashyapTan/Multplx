@@ -36,12 +36,23 @@ fn insert(rows: &mut Mentions, url: String, source: Source) {
 }
 
 fn message_links(rows: &mut Mentions, chat: &Chat, row: &Message, order: usize) {
-    if !(matches!(row.role.as_str(), "user" | "assistant")
-        || row.role == "system" && chat.routed.contains(&row.id) && !row.id.starts_with("notice-"))
-    {
-        return;
-    }
-    for (url, end) in links(&row.text) {
+    let text = match row.role.as_str() {
+        "user" | "assistant" => row.text.as_str(),
+        // Count a visible peer mention once, at its original sender.
+        // The recipient label and every in-transit copy are excluded.
+        "system" if row.id.starts_with("peer-out-") => {
+            row.text.split_once('\n').map_or("", |(_, body)| body)
+        }
+        "system"
+            if chat.routed.contains(&row.id)
+                && !row.id.starts_with("notice-")
+                && !row.id.starts_with("peer-in-") =>
+        {
+            row.text.as_str()
+        }
+        _ => return,
+    };
+    for (url, end) in links(text) {
         // A trailing number split across deltas is not yet a PR number.
         if end == row.text.len()
             && row.role == "assistant"
@@ -119,7 +130,9 @@ impl Transcript {
         // Submitted assignment and user messages can be waiting for a busy
         // provider. Queue edits and removals must not enter the stable cache.
         let mut queued = |id: &str, text: &str| {
-            if !(id.starts_with("notice-") && chat.routed.contains(id)) {
+            if !((id.starts_with("notice-") || id.starts_with("peer-in-"))
+                && chat.routed.contains(id))
+            {
                 for (url, _) in links(text) {
                     insert(
                         rows,

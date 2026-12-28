@@ -372,7 +372,9 @@ struct ChatMessageRows<Actions: View>: View {
 
     @ViewBuilder private func content(_ group: ChatMessageGroup) -> some View {
         let handoff = group.first.role == .handoff
-        if handoff || (group.first.role == .recovery && group.first.status == "interrupted") {
+        if case .peer(let peer) = group.first.role {
+            PeerMessageRow(peer: peer, text: group.first.text, timestamp: group.first.timestamp)
+        } else if handoff || (group.first.role == .recovery && group.first.status == "interrupted") {
             let warning = !handoff || group.first.status == "failed"
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 AstraIcon(warning ? "circle-alert" : "handoff", size: 14)

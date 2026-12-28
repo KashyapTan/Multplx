@@ -682,6 +682,9 @@ impl State {
                 let message =
                     self.tree
                         .report(actor, id, &status, &text, evidence_id.as_deref())?;
+                if status == "failed" {
+                    self.chat(actor)?.cancel_queued_peers();
+                }
                 if matches!(status.as_str(), "blocked" | "failed") {
                     self.history.issue(actor, id, events::Reporter::Agent);
                 }
@@ -738,6 +741,7 @@ impl State {
             .target
             .clone();
         let done = self.timing.complete(&actor)?;
+        self.chat(&actor)?.cancel_queued_peers();
         let message = if done.interrupted {
             self.history.issue(&actor, &done.id, events::Reporter::Host);
             self.tree
@@ -805,7 +809,13 @@ impl Host {
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
             if name == "mx_application" {
-                self.authorize_application(actor, &args)?;
+                // Store::lookup already matched this exact operation and
+                // payload. A peer receipt grants no settings authority.
+                if saved.status == "peer" {
+                    self.store.state().peer_actor(actor)?;
+                } else {
+                    self.authorize_application(actor, &args)?;
+                }
             }
             // Generic receipt IDs span a whole provider session. A retry must
             // never return an earlier execution's image inventory or claim
@@ -852,14 +862,36 @@ impl Host {
         if name == "mx_application" {
             // Reuse the closed application envelope on old and new provider
             // sessions. A live read never writes or replays a tool receipt.
-            if let Action::Application(request) = &invocation.action
-                && let crate::application::Request::Inspect {
-                    operation,
-                    arguments,
-                } = request.as_ref()
-                && operation == "read_chat_reference"
-            {
-                return Ok(Some(self.store.state().read_reference(actor, arguments)?));
+            if let Action::Application(request) = &invocation.action {
+                use crate::application::Request::{Inspect, Invoke};
+                let state = self.store.state();
+                match request.as_ref() {
+                    Inspect {
+                        operation,
+                        arguments,
+                    } if operation == "read_chat_reference" => {
+                        return Ok(Some(state.read_reference(actor, arguments)?));
+                    }
+                    Inspect {
+                        operation,
+                        arguments,
+                    } if operation == "list_peers" => {
+                        return Ok(Some(state.list_peers(actor, arguments)?));
+                    }
+                    Inspect {
+                        operation,
+                        arguments,
+                    } if operation == "peer_status" => {
+                        return Ok(Some(state.peer_status(actor, arguments)?));
+                    }
+                    Invoke {
+                        operation,
+                        arguments,
+                    } if operation == "send_peer" => {
+                        return self.send_peer(actor, &key, &intent, arguments).map(Some);
+                    }
+                    _ => {}
+                }
             }
             self.authorize_application(actor, &args)?;
         }

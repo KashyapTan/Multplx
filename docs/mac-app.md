@@ -303,6 +303,18 @@ The agent can read messages on demand once they’re final, so tell it what to l
 Drafts, queued messages, unfinished replies, attachments and private provider records stay out of the reference.
 A reference doesn’t send the transcript automatically or let the agent message the other chat.
 
+### How agents message each other
+
+Agents can message each other directly within one session, even across projects and providers.
+For example, a reviewer can ask the agent writing the tests which case failed.
+The reviewer can search by name or assignment and check who’s available.
+The test writer can reply without you linking the agents or relaying the question.
+Messages identify the sender and share text without granting access to the other conversation.
+
+A message can wake an idle agent or reach a busy agent during its turn or through its queue.
+Extra turns count toward [provider usage](#costs-and-limits).
+A message cannot override a pause, approve an action for you, transfer an assignment or reopen completed work.
+
 ### Hand off an assignment
 
 To change course or continue after a [usage limit](#costs-and-limits), open a worker’s or sub-orchestrator’s chat on the graph.

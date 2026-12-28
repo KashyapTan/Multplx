@@ -15,7 +15,7 @@ fn complete_exit(exit: &ExitProof) -> bool {
 impl Chat {
     /// The brief survives a change of parent, owner, or execution attempt.
     /// Only a new accepted revision can replace the reopening instruction.
-    pub(super) fn reopening_input(&self) -> Option<&str> {
+    pub(in crate::host) fn reopening_input(&self) -> Option<&str> {
         let target = &self.agent.target;
         let (opened, id) = self.follow_up.as_ref()?;
         (opened.home_id == target.home_id
@@ -23,6 +23,21 @@ impl Chat {
             && opened.task_id == target.task_id
             && opened.revision == target.revision)
             .then_some(id)
+    }
+
+    pub(in crate::host) fn reopening_delivered(&self, text: &str) -> bool {
+        self.reopening_input().is_none_or(|id| {
+            self.agent.messages.iter().any(|row| {
+                row.role == "user"
+                    && row.id == id
+                    && row.text == text
+                    && self.queue.accepted_send(id)
+                    && matches!(
+                        row.status.as_str(),
+                        "sent" | "completed" | "interrupted" | "failed"
+                    )
+            })
+        })
     }
 
     pub(super) fn turn_source(&self) -> Result<Source, Fault> {
@@ -132,18 +147,7 @@ impl Host {
         // A direct message reopening a closed assignment also became the
         // stored brief. Never expose its old copy while the original is an
         // unsent, changed or deleted draft.
-        if let Some(id) = chat.reopening_input()
-            && !chat.agent.messages.iter().any(|row| {
-                row.role == "user"
-                    && row.id == id
-                    && row.text == item.text
-                    && chat.queue.accepted_send(id)
-                    && matches!(
-                        row.status.as_str(),
-                        "sent" | "completed" | "interrupted" | "failed"
-                    )
-            })
-        {
+        if !chat.reopening_delivered(&item.text) {
             return Err(blocked(
                 "The follow-up that reopened this task is unsent or changed. Send it first or ask the parent to revise the assignment.",
             ));

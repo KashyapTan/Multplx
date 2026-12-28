@@ -1,7 +1,7 @@
 import Foundation
 
 struct ChatMessage: Identifiable, Equatable {
-    enum Role { case user, assistant, recovery, handoff }
+    enum Role: Equatable { case user, assistant, recovery, handoff, peer(PeerAttribution) }
     let id: String
     let role: Role
     var text: String
@@ -34,13 +34,17 @@ extension NativeMessage {
         }
     }
 
+    func hasSystemMarker(_ prefix: String) -> Bool {
+        guard role == "system", id.hasPrefix(prefix), id.utf8.count == prefix.utf8.count + 64 else { return false }
+        return id.utf8.suffix(64).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     // Only the host's public status and notification records are notices.
     // A routed continuation or tool result stays in the normal activity feed.
     fileprivate var isHandoffNotice: Bool {
         guard role == "system", ["completed", "failed", "sent", "queued"].contains(status) else { return false }
         let prefix = id.hasPrefix("handoff-notice-") ? "handoff-notice-" : "handoff-"
-        guard id.hasPrefix(prefix), id.utf8.count == prefix.utf8.count + 64 else { return false }
-        return id.utf8.suffix(64).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        return hasSystemMarker(prefix)
     }
 
     // A verified child command denial is recorded on its parent. Only the
@@ -71,7 +75,7 @@ enum ChatTranscript {
     /// activity and recovery notices remain in the full scoped conversation.
     static func recent(_ messages: [ChatMessage]) -> [ChatMessage] {
         Array(messages.lazy.filter {
-            $0.role != .recovery && $0.role != .handoff &&
+            ($0.role == .user || $0.role == .assistant) &&
                 (!$0.text.isEmpty || !$0.attachments.isEmpty || !$0.images.isEmpty || $0.localDelivery != nil)
         }.suffix(4))
     }
@@ -90,6 +94,14 @@ enum ChatTranscript {
         var group = "initial"
         var imageRows = [String: [Int]]()
         for message in agent.messages where seen.insert(message.id).inserted {
+            if let peer = message.peerNotice {
+                if let work { rows.append(work.row) }
+                work = nil
+                let text = ActivityText.clean(String(peer.body)) ?? "Message unavailable"
+                rows.append(ChatMessage(id: message.id, role: .peer(peer.attribution), text: text,
+                                        timestamp: message.recordedDate, status: message.status))
+                continue
+            }
             let attachments = message.attachments.map(ChatAttachment.init(reference:))
             switch message.role {
             case "user":

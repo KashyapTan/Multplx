@@ -28,7 +28,7 @@ pub(super) struct Intent {
 /// into a successor. Old execution receipts remain in the original chat.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Transfer {
-    id: String,
+    pub(super) id: String,
     source: Target,
     provider: String,
     model: Option<String>,
@@ -301,6 +301,7 @@ impl State {
         self.tree
             .handoff_model(target, &intent.provider, &intent.model)?;
         let chat = self.chat(target)?;
+        chat.cancel_queued_peers();
         let (hold_saved, superseded) = chat.queue.prioritize_handoff(
             &input,
             previous.as_deref(),

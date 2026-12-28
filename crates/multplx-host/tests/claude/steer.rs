@@ -364,3 +364,17 @@ fn usage_detail_matches_only_the_current_result_and_retains_reported_zero() {
         [ended(&turn, End::Completed)]
     );
 }
+
+#[test]
+fn peer_steer_does_not_claim_a_human_origin() {
+    let (mut adapter, turn) = running();
+    let output = adapter.handle(request(&turn, "peer-in-note")).unwrap();
+    let [Output::Send(frame), submitted] = output.as_slice() else {
+        panic!()
+    };
+    assert!(frame.get("origin").is_none());
+    assert_eq!(
+        *submitted,
+        receipt(&turn, "peer-in-note", SteerStatus::Submitted)
+    );
+}

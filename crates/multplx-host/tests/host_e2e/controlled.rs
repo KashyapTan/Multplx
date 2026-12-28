@@ -25,6 +25,9 @@ mod library;
 #[path = "controlled/cli.rs"]
 mod cli;
 
+#[path = "controlled/peers.rs"]
+mod peers;
+
 #[path = "controlled/personal.rs"]
 mod personal;
 

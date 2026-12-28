@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 #[path = "assignment.rs"]
 mod assignment;
 
+#[path = "peers.rs"]
+mod peers;
+
 #[path = "images.rs"]
 pub mod images;
 
@@ -131,6 +134,9 @@ pub fn run(text: &str, mut rpc: impl FnMut(&str, Value) -> (bool, Value)) -> Opt
     }
     if let Some(stage) = text.strip_prefix("assignment ") {
         return Some(assignment::run(stage, rpc));
+    }
+    if let Some(answer) = peers::run(text, &mut rpc) {
+        return Some(answer);
     }
     if text == "Review two servers." {
         // Only propose. The human decisions and any inventory changes must

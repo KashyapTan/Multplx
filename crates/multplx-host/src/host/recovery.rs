@@ -297,10 +297,7 @@ impl Host {
             || !matching_turn
             || !chat.exits.contains_key(&target.execution_id)
             || (dispatch.tools.is_empty() && !chat.isolated_input(ticket))
-            || !chat
-                .queue
-                .pending_notices(&chat.routed)
-                .is_some_and(|pending| state.tree.verified_notices(target, pending))
+            || !state.verified_pending_routes(target)
         {
             return Err(Fault(
                 "blocked",

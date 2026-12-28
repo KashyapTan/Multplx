@@ -182,10 +182,14 @@ impl Adapter {
             return rejected();
         };
         let uuid = uuid(&Sha256::digest(format!("{session}\0{id}")), 8);
-        let frame = json!({"type":"user", "session_id":session, "uuid":uuid,
+        let mut frame = json!({"type":"user", "session_id":session, "uuid":uuid,
             "client_composed":true,"parent_tool_use_id":null,
-            "priority":"next","origin":{"kind":"human"},
-            "message":{"role":"user","content":content}});
+            "priority":"next","message":{"role":"user","content":content}});
+        // As for ordinary start frames, a quoted host route does not
+        // represent a human. The peer namespace is reserved at intake.
+        if !id.starts_with("peer-in-") {
+            frame["origin"] = json!({"kind":"human"});
+        }
         if serde_json::to_vec(&frame).map_or(true, |bytes| {
             bytes.len() >= crate::protocol::MAX_FRAME_BYTES
         }) {
