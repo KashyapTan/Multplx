@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -628,6 +629,75 @@ struct AgentWorkspaceTests {
         #expect(workspace.chat.drafts.drafts(for: designer) === draft)
         #expect(draft.draft.text == "Retain these notes")
         #expect(await fixture.peer.writes.isEmpty)
+    }
+
+    @Test func escapeAfterQuotingASelectedAnswerClosesOnlySideChat() async throws {
+        let domain = "QuotedAnswer.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(287, forKey: MacPreference.agentTaskRailWidth.rawValue)
+        defaults.set(408, forKey: MacPreference.agentSideChatWidth.rawValue)
+        var state = AgentFixture.snapshot()
+        let text = "Coordinate field inspections. Collect the harvest."
+        let index = try #require(state.agents.firstIndex { $0.id == "scope" })
+        state.agents[index].messages = [NativeMessage(id: "1", role: "assistant", text: text, status: "completed")]
+        let fixture = try await AgentWorkspaceFixture(id: "scope", state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let target = state.agents[index].target
+        let draft = workspace.chat.drafts.drafts(for: target).draft
+        let original = "Lead draft stays here"
+        draft.text = original
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try #require(workspace.showAgent(target))
+        func editor(_ id: String) -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == id }
+        }
+        func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        try await view.wait(for: "original draft focused") {
+            editor("worker-composer")?.string == original && view.window.firstResponder === editor("worker-composer")
+        }
+        let parent = try #require(editor("worker-composer"))
+        for (zoom, phrase) in [(100, "Coordinate field"), (100, "inspections"), (130, text)] {
+            workspace.zoom.set(zoom)
+            try await view.wait(for: "selectable answer") { editor("chat-answer-text") != nil }
+            let answer = try #require(editor("chat-answer-text"))
+            try #require(view.window.makeFirstResponder(answer))
+            answer.setSelectedRange((text as NSString).range(of: phrase))
+            let shortcut = try key(1, "S", [.command, .shift])
+            try #require(view.window.performKeyEquivalent(with: shortcut))
+            try await view.wait(for: "quote with keyboard focus") {
+                editor("side-chat-composer")?.string == SideChats.quote(phrase) &&
+                    view.window.firstResponder === editor("side-chat-composer")
+            }
+            let side = try #require(editor("side-chat-composer"))
+            #expect(parent.isEditable == (zoom == 100))
+            #expect(side.undoManager !== parent.undoManager)
+            let escape = try key(53, "\u{1b}")
+            let modified = try key(53, "\u{1b}", .option)
+            #expect(!AstraModalMonitor.route(modified))
+            if phrase == "inspections" {
+                side.setMarkedText("中", selectedRange: NSRange(location: 1, length: 0), replacementRange: side.selectedRange())
+                try #require(side.hasMarkedText())
+                #expect(!AstraModalMonitor.route(escape))
+                side.unmarkText()
+            }
+            // Exercise the local event route before SwiftUI tries any window shortcut.
+            try #require(AstraModalMonitor.route(escape))
+            try await view.wait(for: "returned to the unchanged conversation") {
+                editor("side-chat-composer") == nil && editor("worker-composer") === parent && parent.isEditable
+            }
+            #expect(parent.string == original && draft.text == original)
+            #expect(await fixture.peer.writes.isEmpty)
+        }
     }
 
     @Test func sideChatReplacesTheAccessibleRailAcrossDockAndDrawerTransitions() async throws {

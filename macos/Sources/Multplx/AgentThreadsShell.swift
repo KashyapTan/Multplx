@@ -81,7 +81,7 @@ struct AgentThreadsShell<Conversation: View>: View {
                         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 }
             } panel: {
-                rail(side: side, width: width)
+                rail(layout: layout, width: width)
             }
             .environment(\.sideChatPresented, layout.sideChat)
             .disabled(layout.threadsDrawer)
@@ -164,8 +164,9 @@ struct AgentThreadsShell<Conversation: View>: View {
         .frame(width: width)
     }
 
-    private func rail(side: Bool, width: CGFloat) -> some View {
-        ZStack(alignment: .trailing) {
+    private func rail(layout: AgentThreadLayout, width: CGFloat) -> some View {
+        let side = layout.sideChat
+        return ZStack(alignment: .trailing) {
             // Keep existing filters and scroll positions. Disable the covered
             // widget so its live GitHub reader pauses while Side Chat is open.
             let tasks = panels.layout(width: width, parent: nil, preferredWidth: CGFloat(taskWidth))
@@ -177,7 +178,7 @@ struct AgentThreadsShell<Conversation: View>: View {
                     .opacity(side ? 0 : 1)
             }
             if side {
-                SideChatPane(workspace: workspace, scope: scope, close: closeSideChat)
+                SideChatPane(workspace: workspace, scope: scope, docked: layout.rail, close: closeSideChat)
             }
         }
     }
