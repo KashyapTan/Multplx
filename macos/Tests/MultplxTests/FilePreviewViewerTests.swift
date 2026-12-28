@@ -230,8 +230,9 @@ struct FilePreviewViewerTests {
     /// Exercise the receipt recognizer's public admission callback directly.
     /// The tracker takes the release synchronously, without asking AppKit to
     /// arbitrate a second gesture for an invisible window.
+    @discardableResult
     private func admitPress<Content: View>(at start: CGPoint, draggingTo end: CGPoint? = nil,
-                                           text: NSTextView, in view: HostedView<Content>) throws {
+                                           text: NSTextView, in view: HostedView<Content>) throws -> NSGestureRecognizer {
         let recognizer = try #require(text.gestureRecognizers.first {
             $0.delaysPrimaryMouseButtonEvents && $0.delegate === $0 && $0.target == nil && $0.action == nil
         })
@@ -258,7 +259,9 @@ struct FilePreviewViewerTests {
         }
         try #require(admitted && received === up)
         let route = view.window.lastMessageRoute
-        try #require(route.contains("routed-up") && route.contains("routed-drag") == (drag != nil))
+        try #require(route.contains("tracked-up") && route.contains("routed-up"))
+        try #require(route.contains("routed-drag") == (drag != nil))
+        return recognizer
     }
 
     private enum ReceiptInteraction {
@@ -421,10 +424,15 @@ struct FilePreviewViewerTests {
 
             case .trackedShortDrag:
                 let moved = CGPoint(x: start.x + 1, y: start.y)
-                try admitPress(at: start, draggingTo: moved, text: text, in: view)
+                // A manually admitted press bypasses AppKit's mouse-down dispatch.
+                // Keep both presses on the same recognizer and delivery path.
+                // The native selection and first click run together in .selection.
+                let dragRecognizer = try admitPress(at: start, draggingTo: moved, text: text, in: view)
                 try await finishDispatch()
                 #expect(!previews.isPresented)
-                try await click(end)
+                let clickRecognizer = try admitPress(at: end, text: text, in: view)
+                try #require(clickRecognizer === dragRecognizer)
+                try await finishDispatch()
                 try await expectDocument("Second")
 
             case let .open(label, offset, folder):
