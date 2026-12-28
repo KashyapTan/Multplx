@@ -447,7 +447,9 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     );
 
     for (sender, recipient) in [(&author, &reader), (&reader, &author)] {
-        let source = agent(&ready, sender);
+        // A wake starts a fresh execution. Always send to the current target.
+        let current = host.read("snapshot");
+        let source = agent(&current, sender);
         let destination = agent(&ready, recipient);
         // Peer labels do not disclose the user’s first message.
         let name = agent(&blank, recipient)["name"].as_str().unwrap();
@@ -463,6 +465,20 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
         assert!(main_target(&delivered)["session_id"].is_null());
         assert_eq!(agent(&delivered, "main")["messages"], json!([]));
         assert_eq!(delivered["evidence"], json!([]));
+    }
+
+    // Delegated work is still owned by main alongside both independent workers.
+    host.main(batch("Check the schedule"));
+    let mixed = host.until(|s| idle(s, "leaf"));
+    assert_eq!(
+        agent(&mixed, "leaf")["parent_id"],
+        main_target(&mixed)["conversation_id"]
+    );
+    assert_eq!(mixed["agents"].as_array().unwrap().len(), 4);
+    for task in [&author, &reader] {
+        let worker = agent(&mixed, task);
+        assert_eq!(worker["target"]["home_id"], mixed["home_id"]);
+        assert!(worker["parent_id"].is_null());
     }
 
     // Peer IDs remain scoped to the original workspace session.

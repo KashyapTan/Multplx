@@ -270,6 +270,8 @@ fn project_and_worker_defaults_are_frozen_before_any_checkout_or_launch() {
     let target = &worker.target;
     let prefs = worker.preferences.unwrap();
     assert_eq!(prefs.permission, FileAccess::WorkspaceEdit);
+    assert_eq!(prefs.worker_permission, None);
+    assert_eq!(prefs.worker_permission_limit, None);
     assert_eq!(prefs.model.as_deref(), Some("chosen"));
     assert_eq!(prefs.effort.as_deref(), Some("medium"));
     assert_eq!(worker.project_id.as_ref(), Some(&project));

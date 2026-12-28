@@ -605,6 +605,7 @@ impl Host {
                 .or_else(|| defaults.as_ref().err().cloned());
             let chat = &state.chats[&agent.target.conversation_id];
             let permissions = chat.choices(state.projects.assigned(&agent.target));
+            let can_delegate = !agent.target.is_worker_thread();
             agent.preferences = Some(Preferences {
                 providers,
                 options: agent.model_options(&selection, chat.assigned_effort.as_ref()),
@@ -614,8 +615,10 @@ impl Host {
                 permissions,
                 worker_permission: state
                     .default_permission
+                    .filter(|_| can_delegate)
                     .map(|p| chat.delegation_permission(p)),
-                worker_permission_limit: Some(chat.delegation_permission(FullAccess)),
+                worker_permission_limit: can_delegate
+                    .then(|| chat.delegation_permission(FullAccess)),
                 can_reduce_access: reason.is_none() && reduce_only,
                 editable: reason.is_none() && !reduce_only,
                 revision: chat.preference_revision(),

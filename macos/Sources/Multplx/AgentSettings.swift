@@ -34,7 +34,7 @@ enum AgentPermission: String, CaseIterable, Identifiable, Sendable {
 
     var defaultDetail: String {
         self == .workspaceEdit
-            ? "Implementers can edit their assigned checkout. Other sessions start with Read only."
+            ? "Implementers and individual threads can edit their assigned checkout. Sessions without a checkout start with Read only."
             : detail
     }
 
@@ -136,7 +136,7 @@ struct AgentSettings: Identifiable, Sendable {
 
     var permission: AgentPermission? { preferences.flatMap { AgentPermission(rawValue: $0.permission) } }
 
-    var workerAccess: WorkerAccess? { WorkerAccess(preferences) }
+    var workerAccess: WorkerAccess? { agent.isIndividual ? nil : WorkerAccess(preferences) }
 
     var availablePermissions: [AgentPermission] {
         AgentPermission.allCases.filter { preferences?.permissions.contains($0.rawValue) == true }

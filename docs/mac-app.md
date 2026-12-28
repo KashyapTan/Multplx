@@ -489,7 +489,7 @@ In **Settings → Preferences → Agents**, type or paste a positive whole numbe
 The workspace keeps your saved number across restarts and upgrades.
 The default of 8 now allows eight background agents plus the main orchestrator.
 The orchestrator stays available even at 1.
-Each active worker or delegated coordinator uses one spot across all sessions.
+Each active worker, including an individual thread, or delegated coordinator uses one spot across all sessions.
 Idle agents, saved chats and queued requests use none.
 At 1, a coordinator must finish its turn before its child can use the same spot.
 
@@ -751,7 +751,7 @@ Existing conversations keep their permissions, even before their first message.
   Agents can run commands, change files outside the assigned checkout and use the network without asking first.
   A separate checkout and a role's tool list do not confine file access.
   Your provider, organization and macOS can still restrict operations or require approval.
-- **Workspace edit** requests edits in an implementer's assigned checkout.
+- **Workspace edit** allows implementers and individual threads to edit their assigned checkout.
   Sessions without a qualifying checkout start with **Read only**.
 - **Read only** lets agents inspect files without permission to edit them.
 
