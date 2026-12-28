@@ -38,7 +38,7 @@ struct AgentThreadLayout: Equatable {
 struct AgentThreadSplit<Content: View, Panel: View>: View {
     let layout: AgentThreadLayout
     let dismiss: () -> Void
-    @Binding var preferredWidth: Double
+    @Binding var preferredWidth: Int
     @ViewBuilder let content: Content
     @ViewBuilder let panel: Panel
 
@@ -68,7 +68,7 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
 
     private func move(_ distance: CGFloat) {
         let width = layout.resized(by: distance)
-        if width != layout.railWidth { preferredWidth = Double(width) }
+        if width != layout.railWidth { preferredWidth = Int(width.rounded()) }
     }
 
     private func divider(_ width: CGFloat) -> some View {

@@ -51,8 +51,8 @@ struct AgentThreadsShell<Conversation: View>: View {
     let selection: GraphAgentSelection
     @ViewBuilder let conversation: (AgentThreadControls) -> Conversation
 
-    @AppStorage("agentTaskRailWidth") private var taskWidth = 0.0
-    @AppStorage("agentSideChatWidth") private var sideWidth = 0.0
+    @AppStorage(MacPreference.agentTaskRailWidth.rawValue) private var taskWidth = 0
+    @AppStorage(MacPreference.agentSideChatWidth.rawValue) private var sideWidth = 0
     @State private var panels = AgentThreadPanels()
     @State private var sideFocus = WorkspaceOverlayFocus()
     @State private var railInspector: WidgetInspector?
@@ -68,7 +68,7 @@ struct AgentThreadsShell<Conversation: View>: View {
         GeometryReader { area in
             let width = max(0, area.size.width)
             let side = panels.sideChat == selection.id && parent != nil
-            let layout = panels.layout(width: width, parent: parent, preferredWidth: side ? sideWidth : taskWidth)
+            let layout = panels.layout(width: width, parent: parent, preferredWidth: CGFloat(side ? sideWidth : taskWidth))
             AgentThreadSplit(layout: layout, dismiss: side ? closeSideChat : closeTasks,
                              preferredWidth: side ? $sideWidth : $taskWidth) {
                 HStack(spacing: 0) {
@@ -167,7 +167,7 @@ struct AgentThreadsShell<Conversation: View>: View {
         ZStack(alignment: .trailing) {
             // Keep existing filters and scroll positions. Disable the covered
             // widget so its live GitHub reader pauses while Side Chat is open.
-            let tasks = panels.layout(width: width, parent: nil, preferredWidth: taskWidth)
+            let tasks = panels.layout(width: width, parent: nil, preferredWidth: CGFloat(taskWidth))
             if !side || tasks.rail {
                 AgentThreadRail(workspace: workspace, scope: scope, inspector: $railInspector,
                                 select: select, close: closeTasks)

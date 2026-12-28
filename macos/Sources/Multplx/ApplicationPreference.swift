@@ -7,6 +7,7 @@ enum MacPreference: String, CaseIterable {
     case chatTextSize, chatReadingWidth, orbitReduceMotion, alertsEnabled
     case workspaceTheme, menuBarAttention, workspaceZoom, busyFollowUp
     case chatTextRGB, chatBackgroundRGB
+    case agentTaskRailWidth, agentSideChatWidth
 
     static let busyModes = ["queue", "steer"]
 
@@ -21,6 +22,10 @@ enum MacPreference: String, CaseIterable {
         case .chatReadingWidth:
             .choice("chat.reading_width", ChatReadingWidth.comfortable.rawValue,
                     ChatReadingWidth.allCases.map(\.rawValue), "Conversation width")
+        case .agentTaskRailWidth:
+            .size("chat.task_rail_width", 0, 0...32768, "Preferred Tasks and Git panel width in points. Use 0 for automatic.")
+        case .agentSideChatWidth:
+            .size("chat.side_chat_width", 0, 0...32768, "Preferred Side Chat width in points. Use 0 for automatic.")
         case .orbitReduceMotion:
             .toggle("graph.pause_orbits", "Pause orbits. macOS Reduce Motion and VoiceOver take precedence.")
         case .notificationSounds:
