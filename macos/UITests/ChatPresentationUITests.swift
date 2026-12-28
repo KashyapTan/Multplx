@@ -1146,7 +1146,7 @@ extension ChatUITests {
         }
         let open = app.buttons["agent-side-chat-open"]
         let panel = element("side-chat-pane", app)
-        let side = element("side-chat-composer", app)
+        let side = app.textViews["side-chat-composer"]
         let editor = element("chat-composer", app)
         let note = "Keep this private note"
         let question = "Why now?"
@@ -1159,30 +1159,47 @@ extension ChatUITests {
         let wasVisible = rail.exists
         let originalWidth = rail.exists ? rail.frame.width : 0
         button("agent-side-chat-open", app).click()
-        try requireSetup(side.existsOrWait(timeout: 5) && side.isHittable, "Missing side composer")
+        try requireSetup(side.existsOrWait(timeout: 5) && side.isEnabled &&
+                         side.wait(for: \.isHittable, toEqual: true, timeout: 5), "Missing side composer")
         XCTAssertFalse(rail.exists)
         try await observed(["wait"])
 
         let divider = element("agent-rail-divider", app)
         try requireSetup(divider.existsOrWait(timeout: 5), "Missing right panel divider")
-        func drag(_ points: CGFloat) {
+        func drag(_ points: CGFloat) throws -> CGRect {
+            let before = panel.frame
             let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             handle.click(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: points, dy: 0)))
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let delta = before.width - panel.frame.width
+                return points > 0 ? delta > 15 : delta < -15
+            }, object: nil)
+            let result = XCTWaiter.wait(for: [moved], timeout: 5)
+            try requireSetup(result == .completed,
+                             "Dragging \(points) points did not resize Side Chat from \(before) to \(panel.frame)")
+            let after = panel.frame
+            XCTAssertEqual(after.maxX, before.maxX, accuracy: 2)
+            XCTAssertTrue(after.contains(side.frame))
+            return after
         }
+        // At 936 points the default 380-point pane can grow by only 15.
+        // Shrink first so both physical drags have room to travel.
         let initial = panel.frame
-        drag(-60)
-        let wide = panel.frame
-        XCTAssertGreaterThan(wide.width, initial.width + 15)
-        XCTAssertEqual(wide.maxX, initial.maxX, accuracy: 2)
-        drag(60)
-        XCTAssertLessThan(panel.frame.width, wide.width - 15)
-        XCTAssertEqual(panel.frame.maxX, wide.maxX, accuracy: 2)
-        XCTAssertTrue(side.isHittable && panel.frame.contains(side.frame))
+        let narrow = try drag(60)
+        XCTAssertLessThan(narrow.width, initial.width - 15)
+        let wide = try drag(-60)
+        XCTAssertGreaterThan(wide.width, narrow.width + 15)
+        XCTAssertTrue(side.isHittable)
         reviewWindow(app, named: "Side Chat during the first turn")
 
         side.click()
-        side.typeText(question)
-        button("side-chat-send", app).click()
+        try requireSetup(ownsForeground(app), "Lost focus after clicking the resized editor")
+        app.typeText(question)
+        expect(side, NSPredicate(format: "value == %@", question))
+        XCTAssertEqual(editor.value as? String, note)
+        let sendQuestion = button("side-chat-send", app)
+        expect(sendQuestion, NSPredicate(format: "enabled == true"))
+        sendQuestion.click()
         let add = app.buttons["side-chat-add"]
         try requireSetup(add.existsOrWait(timeout: 20) && add.isEnabled, "Missing side answer")
         XCTAssertTrue(button("chat-stop", app).isEnabled)
@@ -1246,11 +1263,19 @@ extension ChatUITests {
         let ask = try requireMessageAction("chat-selection-ask", in: app)
         XCTAssertEqual(ask.label, "Ask in Side Chat")
         ask.click()
-        let side = element("side-chat-composer", app)
+        let side = app.textViews["side-chat-composer"]
         expect(side, NSPredicate(format: "value CONTAINS %@ AND NOT (value CONTAINS %@)", "Received", "orchard"))
-        XCTAssertTrue(side.isHittable)
+        try requireSetup(side.wait(for: \.isHittable, toEqual: true, timeout: 5) && side.isEnabled,
+                         "Quoted side editor is not reachable")
         XCTAssertTrue(agentWindow(app).frame.contains(side.frame))
+        XCTAssertTrue(element("side-chat-pane", app).frame.contains(side.frame))
         XCTAssertFalse(element("chat-message-tray", app).exists)
+        let quote = try XCTUnwrap(side.value as? String)
+        side.click()
+        try requireSetup(ownsForeground(app), "Lost focus after clicking the quoted editor")
+        app.typeKey(XCUIKeyboardKey.downArrow.rawValue, modifierFlags: .command)
+        app.typeText("Why?")
+        expect(side, NSPredicate(format: "value == %@", quote + "Why?"))
         reviewWindow(app, named: "Unsent selection in narrow Side Chat")
         button("side-chat-close", app).click()
         XCTAssertTrue(side.waitForNonExistence(timeout: 5))
@@ -1263,6 +1288,11 @@ extension ChatUITests {
         _ = try requireMessageAction("chat-selection-ask", in: app)
         app.typeKey("s", modifierFlags: [.shift, .command])
         expect(side, NSPredicate(format: "value CONTAINS %@", "Received: " + prompt))
+        // A shortcut must focus the new draft without an editor click.
+        let reply = try XCTUnwrap(side.value as? String)
+        try requireSetup(ownsForeground(app), "Lost focus after quoting with the keyboard")
+        app.typeText("When?")
+        expect(side, NSPredicate(format: "value == %@", reply + "When?"))
         button("side-chat-close", app).click()
         XCTAssertTrue(side.waitForNonExistence(timeout: 5))
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Leave this draft alone"))
