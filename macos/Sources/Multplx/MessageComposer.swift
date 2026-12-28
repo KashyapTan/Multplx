@@ -211,6 +211,9 @@ struct MessageComposer: View {
                               onRemoveChat: removeChat)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
+                    // Use the extra space around the 24pt hit area for the
+                    // visible gap, leaving 2pt between interactive regions.
+                    .padding(.bottom, -8)
                     .transition(.identity)
             }
 
@@ -726,6 +729,68 @@ private struct ComposerSendStyle: ButtonStyle {
     }
 }
 
+/// Keep the full button targets in one non-overlapping row. Only the
+/// visible bezel, thumbnail and title are compact. Sent rows keep their size.
+private struct DraftChip<Label: View>: View {
+    var height: CGFloat = 14
+    let removeLabel: String
+    let removeID: String
+    let remove: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        HStack(spacing: 0) {
+            label()
+            // The glyph occupies 14pt. The rest of the button extends
+            // into the space after the chip, never over the preview.
+            Button(action: remove) {
+                AstraIcon("x", size: 9).frame(width: 14)
+                    .frame(width: 24, height: 24, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .astraSelection(false)
+            .focusable(enabled)
+            .onKeyPress(keys: [.space, .return], phases: .down) { key in
+                guard enabled, key.modifiers.isEmpty else { return .ignored }
+                remove()
+                return .handled
+            }
+            .accessibilityLabel(Text(verbatim: removeLabel))
+            .accessibilityIdentifier(removeID)
+            .help(Text(verbatim: removeLabel))
+        }
+        .foregroundStyle(AstraStyle.text)
+        .background {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(AstraStyle.rail)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AstraStyle.line))
+                .frame(height: height)
+                .padding(.trailing, 10)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct DraftChipLabel<Icon: View>: View {
+    let name: String
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        HStack(spacing: 2) {
+            icon()
+            Text(verbatim: name)
+                .font(.astra(size: 9, weight: .medium))
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: 60, alignment: .leading)
+        }
+        .padding(.leading, 3)
+        .frame(minWidth: 24, minHeight: 24)
+        .contentShape(Rectangle())
+    }
+}
+
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
@@ -753,13 +818,9 @@ struct AttachmentRow: View {
                 .frame(maxWidth: 155, alignment: .leading)
                 .accessibilityLabel("Skill \(attachment.name)")
                 .accessibilityIdentifier("chat-skill")
-            if let onRemove {
-                AstraIconButton("Remove skill \(attachment.name)", icon: "x", size: 12) { onRemove(attachment) }
-                    .accessibilityIdentifier("chat-skill-remove")
-            }
         }
         .font(.astra(size: 13, weight: .medium))
-        .padding(.leading, 9).padding(.trailing, onRemove == nil ? 9 : 3)
+        .padding(.horizontal, 9)
         .frame(height: 28)
         .foregroundStyle(AstraStyle.text)
         .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))
@@ -768,12 +829,32 @@ struct AttachmentRow: View {
     }
 
     private var chips: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: onRemove == nil ? 6 : 1) {
             ForEach(chats) { chat in
-                ChatReferenceChip(chat: chat, remove: onRemoveChat)
+                if let onRemoveChat {
+                    DraftChip(height: 12.5, removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
+                              removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
+                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: 9) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
+                            .accessibilityIdentifier("chat-reference")
+                            .help(chat.help)
+                    }
+                } else {
+                    ChatReferenceChip(chat: chat)
+                }
             }
             ForEach(attachments) { attachment in
-                if attachment.isSkill {
+                if attachment.isSkill, let onRemove {
+                    DraftChip(removeLabel: "Remove skill \(attachment.name)", removeID: "chat-skill-remove",
+                              remove: { onRemove(attachment) }) {
+                        DraftChipLabel(name: attachment.name) { AstraIcon("skill", size: 9) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Skill \(attachment.name)")
+                            .accessibilityIdentifier("chat-skill")
+                            .help("Skill · \(attachment.name)")
+                    }
+                } else if attachment.isSkill {
                     skillChip(attachment)
                 } else {
                     AttachmentChip(attachment: attachment, onRemove: onRemove)
@@ -791,36 +872,52 @@ private struct AttachmentChip: View {
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     var body: some View {
-        HStack(spacing: 3) {
-            Button {
-                // A saved handle is opaque. Explain it in place so the
-                // replay editor and its unsent text remain on screen.
-                if attachment.url == nil {
-                    unavailable = true
-                } else {
-                    previews?.open(FilePreviewRequest(attachment: attachment))
-                }
-            } label: { contents }
-            .buttonStyle(.plain)
-            .astraSelection(false)
-            .disabled(attachment.url != nil && previews == nil)
-            .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
-                Text(FilePreviewFailure.attachment.localizedDescription)
-                    .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
-            }
-            .help("Preview \(attachment.name)")
-            .accessibilityLabel("Preview \(attachment.name)")
-            .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        Group {
             if let onRemove {
-                AstraIconButton("Remove \(attachment.name)", icon: "x", size: 14) { onRemove(attachment) }
-                    .foregroundStyle(AstraStyle.muted)
+                DraftChip(height: 18, removeLabel: "Remove \(attachment.name)", removeID: "draft-file-remove",
+                          remove: { onRemove(attachment) }) {
+                    previewButton {
+                        DraftChipLabel(name: attachment.name) {
+                            if let preview {
+                                Image(decorative: preview, scale: 1).resizable().scaledToFill()
+                                    .frame(width: 13, height: 13).clipShape(RoundedRectangle(cornerRadius: 3))
+                            } else {
+                                AstraIcon(attachment.isImage ? "image" : "file-text", size: 13)
+                            }
+                        }
+                    }
+                }
+            } else {
+                previewButton { contents }
+                    .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             }
         }
         .task(id: attachment.id) {
             guard attachment.isImage else { return }
             preview = await Task.detached(priority: .utility) { attachment.preview(maxPixelSize: 72) }.value
         }
+    }
+
+    private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button {
+            // A saved handle is opaque. Explain it in place so the
+            // replay editor and its unsent text remain on screen.
+            if attachment.url == nil {
+                unavailable = true
+            } else {
+                previews?.open(FilePreviewRequest(attachment: attachment))
+            }
+        } label: { label() }
+        .buttonStyle(.plain)
+        .astraSelection(false)
+        .disabled(attachment.url != nil && previews == nil)
+        .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
+            Text(FilePreviewFailure.attachment.localizedDescription)
+                .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
+        }
+        .help("Preview \(attachment.name)")
+        .accessibilityLabel("Preview \(attachment.name)")
     }
 
     private var contents: some View {

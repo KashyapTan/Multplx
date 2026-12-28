@@ -60,7 +60,7 @@ extension ComposerChoice {
     }
 }
 
-private struct ChatReferenceAvatar: View {
+struct ChatReferenceAvatar: View {
     let chat: ChatReference
     let size: CGFloat
     @Environment(Workspace.self) private var workspace: Workspace?
@@ -132,7 +132,6 @@ struct ChatReferenceEntry: View {
 
 struct ChatReferenceChip: View {
     let chat: ChatReference
-    let remove: ((ChatReference) -> Void)?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -145,15 +144,9 @@ struct ChatReferenceChip: View {
             if let day = chat.day {
                 Text(verbatim: day).font(.astra(size: 11)).foregroundStyle(.secondary).fixedSize()
             }
-            if let remove {
-                AstraIconButton("Remove chat reference \(chat.title), \(chat.context)", icon: "x", size: 12) {
-                    remove(chat)
-                }
-                .accessibilityIdentifier("chat-reference-remove")
-            }
         }
         .font(.astra(size: 11, weight: .medium))
-        .padding(.leading, 9).padding(.trailing, remove == nil ? 9 : 3)
+        .padding(.horizontal, 9)
         .frame(height: 25)
         .foregroundStyle(AstraStyle.text)
         .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 8))

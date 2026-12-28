@@ -1,0 +1,102 @@
+import SwiftUI
+import Testing
+@testable import Multplx
+
+@MainActor @Suite(.serialized)
+struct DraftChipTests {
+    private let earlier = ChatReference(id: "earlier", name: "Orchestrator", role: "orchestrator",
+                                        sessionTitle: "Writer", state: "completed",
+                                        updatedAtMs: 1_770_000_000_000, currentSession: false)
+
+    @Test func compactChipsKeepSeparateFullSizeActionsAboveEveryEditor() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = root.appending(path: "Workspace")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let store = ChatAttachmentStore(home: home)
+        let note = root.appending(path: "Project notes.txt")
+        try Data("Fixture".utf8).write(to: note)
+        let file = try store.importAttachment(.file(note))
+        let image = try store.importAttachment(.image(ChatImageFixture.raster()))
+        let digest = String(repeating: "a", count: 64)
+        let skill = ChatAttachment(reference: "skill_\(digest)_\(digest)_oncall")
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        let worker = ChatFixture.agent("Worker")
+        let host = NativeHostStore(home: home, transport: ChatPeer(ChatFixture.projection([main, worker])))
+        await host.refresh()
+        for (compact, agent) in [(true, main), (false, main), (false, worker)] {
+            let id = agent.id == main.id ? "chat-composer" : "worker-composer"
+            let previews = FilePreviewNavigation()
+            let draft = MessageDraft()
+            draft.text = "Keep the prompt"
+            draft.chatReferences = [earlier]
+            draft.attachments = [skill, file, image]
+            let composer = MessageComposer(placeholder: "Message", editorID: id,
+                                           retainedDraft: draft, recipient: agent, compact: compact) { _, _ in
+                Issue.record("A draft attachment action must not submit")
+            }
+            let view = HostedView(composer.environment(host).environment(previews)
+                .environment(\.accessibilityEnabled, true), width: 424, height: 152)
+            defer { view.close() }
+            func node(_ id: String) -> HostedWidgetElement? {
+                view.widgetElements().first { $0.id == id }
+            }
+            try await view.wait(for: "mounted attachment actions") { node("chat-skill-remove") != nil }
+            let tray = try #require(node("draft-attachments")?.frame)
+            let editor = try #require(node(id + "-container")?.frame)
+            #expect(tray.height == 24 && tray.width < 350)
+            #expect((1...3).contains(tray.minY - editor.maxY))
+            let labels = view.widgetElements().filter { $0.role == .button &&
+                ($0.label.hasPrefix("Remove ") || $0.label.hasPrefix("Preview ")) }
+            let targets = labels.compactMap(\.frame).sorted { $0.minX < $1.minX }
+            #expect(targets.count == 6)
+            #expect(targets.allSatisfy { $0.width >= 24 && $0.height >= 24 && $0.minY > editor.maxY })
+            for (left, right) in zip(targets, targets.dropFirst()) { #expect(left.maxX <= right.minX) }
+            let reference = try #require(node("chat-reference"))
+            #expect(reference.label.contains("Writer") && reference.label.contains("Earlier"))
+            try await view.pressWidget("Preview Project notes.txt")
+            #expect(previews.current?.request.attachment == file)
+            previews.close()
+            try await view.pressWidget("Preview Pasted Image.png")
+            #expect(previews.current?.request.attachment == image)
+            previews.close()
+            // Click the visible glyph, not the center of its extended target.
+            let close = try #require(node("chat-reference-remove")?.frame)
+            let point = view.window.convertPoint(fromScreen: CGPoint(x: close.minX + 7, y: close.midY))
+            try view.click(view.host.convert(point, from: nil))
+            try await view.wait(for: "removed reference") { draft.chatReferences.isEmpty }
+            try await view.clickButton("Remove skill oncall")
+            try await view.wait(for: "removed skill") { draft.attachments == [file, image] }
+            #expect(draft.text == "Keep the prompt" && !draft.busy)
+        }
+    }
+
+    @Test func overflowReachesLastAttachmentWithoutTruncatingItsActions() async throws {
+        let files = (1...8).map { index in
+            ChatAttachment(id: UUID(), name: "Long reference document \(index).txt",
+                           url: URL(fileURLWithPath: "/tmp/fixture-\(index)"), isImage: false, byteCount: 1)
+        }
+        let previews = FilePreviewNavigation()
+        var removed: ChatAttachment?
+        let view = HostedView(AttachmentRow(attachments: files, onRemove: { removed = $0 })
+            .environment(previews).environment(\.accessibilityEnabled, true), width: 246, height: 60)
+        defer { view.close() }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let document = try #require(scroll.documentView)
+        try #require(document.bounds.width > scroll.contentView.bounds.width)
+        let last = try #require(files.last)
+        scroll.contentView.scroll(to: CGPoint(x: document.bounds.width - scroll.contentView.bounds.width, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        func action(_ label: String) -> HostedWidgetElement? {
+            view.widgetElements(scanVisibleContent: true).first {
+                $0.label == label && $0.frame.map { scroll.accessibilityFrame().contains($0) } == true
+            }
+        }
+        try await view.wait(for: "last removal in full") { action("Remove " + last.name) != nil }
+        try #require(action("Preview " + last.name)).press()
+        #expect(previews.current?.request.attachment == last)
+        previews.close()
+        try #require(action("Remove " + last.name)).press()
+        #expect(removed == last && !previews.isPresented)
+    }
+}
