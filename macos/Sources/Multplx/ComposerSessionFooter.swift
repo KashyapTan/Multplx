@@ -70,7 +70,7 @@ struct ComposerSelectorLabel: View {
     var provider: ChatHarness? = nil
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: ComposerMetrics.selectorSpacing) {
             if let provider { ProviderMark(provider: provider, size: ComposerMetrics.iconSize) }
             Text(verbatim: value).lineLimit(1).truncationMode(.middle)
             AstraIcon("chevron-down", size: ComposerMetrics.chevronSize)
@@ -118,16 +118,16 @@ struct ComposerSessionFooter: View {
         let current = review
         let connected = host.hasLiveSnapshot && ProviderAccount(current?.provider).status == .connected
         let usage = connected ? current?.agent.contextWindow : nil
-        HStack(spacing: 3) {
+        HStack(spacing: ComposerMetrics.selectorSpacing) {
             if let current {
                 settings(current)
             } else {
                 Spacer(minLength: 0)
             }
-            AstraIconButton("Context window", icon: "chart-pie", size: ComposerMetrics.iconSize, selected: showContext) {
+            AstraIconButton("Context window", icon: "chart-pie", size: ComposerMetrics.iconSize,
+                            minimumTarget: ComposerMetrics.controlSize, selected: showContext) {
                 showContext.toggle()
             }
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
             .accessibilityIdentifier(editorID + "-context")
             .accessibilityValue(usage?.percentageSummary ?? "Unavailable")
             .astraPopover(isPresented: $showContext, arrowEdge: .bottom) {

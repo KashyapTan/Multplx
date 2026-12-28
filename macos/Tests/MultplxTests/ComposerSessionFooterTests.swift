@@ -181,7 +181,7 @@ struct ComposerSessionFooterTests {
         let store = NativeHostStore(home: root.appending(path: "home"), transport: ChatPeer(snapshot))
         await store.refresh()
         for dark in [false, true] {
-            let menus = HStack(spacing: 3) {
+            let menus = HStack(spacing: ComposerMetrics.controlSpacing) {
                 ComposerAddMenu(editorID: "test", pickFiles: {}, showTools: {})
                 ComposerSessionFooter(host: store, recipient: main, draft: MessageDraft(),
                                       editorID: "test", writable: true, modelEditor: .constant(nil))
@@ -206,11 +206,13 @@ struct ComposerSessionFooterTests {
                 if !value.isEmpty { #expect(item.value == value) }
                 let screen = try #require(item.frame)
                 let frame = host.convert(view.window.convertFromScreen(screen), from: nil)
-                #expect(frame.width >= 24 && frame.height >= 24)
+                #expect(frame.width >= floor(ComposerMetrics.controlSize))
+                #expect(abs(frame.height - ComposerMetrics.controlSize) < 1)
                 // Count ink columns, excluding the chevron. AX alone missed
                 // the black 24pt SVG that AppKit substituted for the label.
-                let end = frame.maxX - (value.isEmpty ? 0 : ComposerMetrics.chevronSize + 3)
-                let start = frame.minX + (id == "test-model" ? ComposerMetrics.iconSize + 3 : 0)
+                let gap = ComposerMetrics.selectorSpacing
+                let end = frame.maxX - (value.isEmpty ? 0 : ComposerMetrics.chevronSize + gap)
+                let start = frame.minX + (id == "test-model" ? ComposerMetrics.iconSize + gap : 0)
                 let columns = Int(ceil(start * scale))..<Int(floor(end * scale))
                 let ink = columns.filter { x in
                     (0..<rep.pixelsHigh).contains { y in
@@ -219,19 +221,83 @@ struct ComposerSessionFooterTests {
                     }
                 }
                 let width = CGFloat(ink.count) / scale
-                if value.isEmpty { #expect(width >= 5 && width <= 11) }
+                if value.isEmpty { #expect(width >= 6 && width <= ceil(ComposerMetrics.iconSize)) }
                 else { #expect(width > 12) }
             }
         }
     }
 
+    @Test func narrowFootersKeepSeparateTargetsForReferencesAndAnActiveTurn() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var main = ChatFixture.agent()
+        let model = "a-long-model-name-that-needs-truncation"
+        main.preferences = NativePreferences(model: model, permission: "read_only", permissions: ["read_only"],
+                                             editable: true, revision: 1, providers: ["codex"])
+        var snapshot = ChatFixture.projection([main])
+        snapshot.workspaceSessionID = main.id
+        snapshot.workspaceSessions = [.init(id: main.id, title: "Today", updatedAtMs: 1,
+                                            activeCount: 1, pendingCount: 0)]
+        snapshot.providers[0].models = [model]
+        snapshot.providers[0].efforts = [model: ["high"]]
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        let draft = chat.drafts.drafts(for: main.target).draft
+        draft.text = "Keep this draft"
+
+        for compact in [true, false] {
+            let zoom: CGFloat = 1.3
+            let content = ChatQueueComposer(controller: chat, agent: main, canSend: true,
+                                            onDraftStateChanged: { _ in }, compact: compact, stopTarget: main.target)
+                .workspaceScale(zoom)
+                .environment(host).environment(\.accessibilityEnabled, true)
+            let view = HostedView(content, width: 332 * zoom, height: 180)
+            defer { view.close() }
+            let leading = compact ? ["add", "reference"] : ["attach", "reference", "tools"]
+            let controls = leading + ["model", "effort", "context", "send"]
+            let ids = controls.map { "chat-composer-" + $0 } + ["chat-stop"]
+            let parts = view.widgetElements(scanVisibleContent: true)
+            var previous: CGRect?
+            for id in ids {
+                let frame = try #require(parts.first { $0.id == id }?.frame)
+                #expect(abs(frame.height - ComposerMetrics.controlSize * zoom) < 1)
+                #expect(frame.width >= floor(ComposerMetrics.controlSize * zoom))
+                if let previous { #expect(previous.maxX < frame.minX) }
+                let local = view.host.convert(view.window.convertFromScreen(frame), from: nil)
+                #expect(view.host.bounds.contains(local))
+                previous = frame
+            }
+            draft.sending = true
+            try await view.wait(for: "sending indicator at the footer size") {
+                view.views(NSProgressIndicator.self).contains { progress in
+                    let frame = progress.convert(progress.bounds, to: view.host)
+                    return progress.accessibilityLabel() == "Sending"
+                        && abs(frame.height - ComposerMetrics.progressDiameter * zoom) < 1
+                        && view.host.bounds.contains(frame)
+                }
+            }
+            draft.sending = false
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func homeRemainsInsideReservedRailsAtEveryFittedSize() throws {
         #expect(ComposerMetrics.homeWidth > 396)
         #expect(ComposerMetrics.actionDiameter < ComposerMetrics.controlSize)
-        #expect(ComposerMetrics.controlSize >= 24)
-        #expect(ComposerMetrics.footerHeight == 18)
-        #expect(ComposerMetrics.actionDiameter == 14.25)
-        #expect(ComposerMetrics.iconSize == 9.75)
+        let dimensions: [(CGFloat, CGFloat)] = [
+            (ComposerMetrics.controlSize, 24), (ComposerMetrics.footerHeight, 18),
+            (ComposerMetrics.actionDiameter, 14.25), (ComposerMetrics.iconSize, 9.75),
+            (ComposerMetrics.controlFontSize, 8.25), (ComposerMetrics.controlSpacing, 4),
+            (ComposerMetrics.selectorSpacing, 3), (ComposerMetrics.chevronSize, 7.5),
+            (ComposerMetrics.footerGap, 2), (ComposerMetrics.footerInset, 8),
+            (ComposerMetrics.bottomInset, 6), (ComposerMetrics.progressDiameter, 16)
+        ]
+        for (current, previous) in dimensions {
+            #expect(abs(current / previous - 1.15) < 0.0001)
+        }
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: false, increasedContrast: false) == 0.42)
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: true, increasedContrast: false) == 1)
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: false, increasedContrast: true) == 1)

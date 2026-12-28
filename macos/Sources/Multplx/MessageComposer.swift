@@ -5,13 +5,26 @@ import SwiftUI
 enum ComposerMetrics {
     static let homeWidth: CGFloat = 424
     static let minimumEditorHeight: CGFloat = 28
-    // Draw a shorter visual row inside the same keyboard and pointer targets.
-    static let controlSize: CGFloat = 24
-    static let footerHeight: CGFloat = 18
-    static let iconSize: CGFloat = 9.75
-    static let chevronSize: CGFloat = 7.5
-    static let actionDiameter: CGFloat = 14.25
-    @MainActor static var controlFont: Font { .astra(size: 8.25, weight: .medium) }
+    static let editorTopInset: CGFloat = 8
+    static let verticalTextInset: CGFloat = 6
+
+    // Size the footer in layout points so fonts, artwork and hit targets
+    // share the same metrics at every workspace zoom and backing scale.
+    static func footer(_ points: CGFloat) -> CGFloat { points * 1.15 }
+    static let controlSize = footer(24)
+    static let footerHeight = footer(18)
+    static let controlSpacing = footer(4)
+    static let selectorSpacing = footer(3)
+    static let footerGap = footer(2)
+    static let footerInset = footer(8)
+    static let bottomInset = footer(6)
+    static let iconSize = footer(9.75)
+    static let chevronSize = footer(7.5)
+    static let actionDiameter = footer(14.25)
+    static let progressDiameter = footer(16)
+    static let controlFontSize = footer(8.25)
+    @MainActor static var controlFont: Font { .astra(size: controlFontSize, weight: .medium) }
+    static let minimumHeight = editorTopInset + minimumEditorHeight + footerGap + footerHeight + bottomInset
 
     static func fillOpacity(reduceTransparency: Bool, increasedContrast: Bool) -> Double {
         reduceTransparency || increasedContrast ? 1 : 0.42
@@ -20,9 +33,6 @@ enum ComposerMetrics {
     static func hintColor(_ scheme: ColorScheme) -> Color {
         Color(white: scheme == .dark ? 200 / 255 : 84 / 255)
     }
-
-    static let controlSpacing: CGFloat = 4
-    static let verticalTextInset: CGFloat = 6
 }
 
 /// Only the surface is translucent. Keep text and controls above it opaque.
@@ -204,8 +214,8 @@ struct MessageComposer: View {
                     .transition(.identity)
             }
 
-            VStack(spacing: 2) {
-                editor.padding(.horizontal, 6)
+            VStack(spacing: ComposerMetrics.footerGap) {
+                editor.padding(.horizontal, 14)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     if let recipient {
                         if !compact {
@@ -233,8 +243,10 @@ struct MessageComposer: View {
                     else if busy { sendingProgress }
                 }
                 .frame(height: ComposerMetrics.footerHeight)
+                .padding(.horizontal, ComposerMetrics.footerInset)
             }
-            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 6)
+            .padding(.top, ComposerMetrics.editorTopInset)
+            .padding(.bottom, ComposerMetrics.bottomInset)
             .background { ComposerBackdrop() }
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
@@ -425,7 +437,8 @@ struct MessageComposer: View {
     @ViewBuilder private var referenceButton: some View {
         if let host, let recipient, let state = host.snapshot, state.workspaceSessionID != nil,
            !state.readOnly, !recipient.archived, recipient.reportingBlocker == nil {
-            AstraIconButton("Reference a chat", icon: "at-sign", size: 12,
+            AstraIconButton("Reference a chat", icon: "at-sign", size: ComposerMetrics.footer(12),
+                            minimumTarget: ComposerMetrics.controlSize,
                             selected: tools.showingChats, help: "Reference a chat") {
                 guard isEnabled, visible, !busy, !content.unconfirmed, modelEditor == nil,
                       !tools.presented, let editor = editorControl.view, !editor.hasMarkedText(),
@@ -436,7 +449,6 @@ struct MessageComposer: View {
                 tools.update(nil)
                 tools.chatFilter = ""
             }
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
             .foregroundStyle(AstraStyle.text)
             .disabled(!host.hasLiveSnapshot || busy || content.unconfirmed || content.changingSettings)
             .accessibilityIdentifier(editorID + "-reference")
@@ -449,25 +461,24 @@ struct MessageComposer: View {
             ComposerAddMenu(editorID: editorID, pickFiles: pickFiles, showTools: tools.show)
         } else {
             AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
+                            minimumTarget: ComposerMetrics.controlSize,
                             help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
-                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
                 .accessibilityIdentifier(editorID + "-tools")
         }
     }
 
     private var attachButton: some View {
-        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize, action: pickFiles)
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize,
+                        minimumTarget: ComposerMetrics.controlSize, action: pickFiles)
             .foregroundStyle(AstraStyle.text)
             .disabled(busy || content.unconfirmed)
             .accessibilityIdentifier(editorID + "-attach")
     }
 
     private var sendingProgress: some View {
-        ProgressView()
-            .controlSize(.small)
+        ComposerProgress(label: content.sending ? "Sending" : "Adding attachments")
+            .frame(width: ComposerMetrics.progressDiameter, height: ComposerMetrics.progressDiameter)
             .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-            .accessibilityLabel(content.sending ? "Sending" : "Adding attachments")
     }
 
     @ViewBuilder private var sendButton: some View {
@@ -482,7 +493,7 @@ struct MessageComposer: View {
                     Text(verbatim: sendLabel)
                         .font(ComposerMetrics.controlFont)
                         .fixedSize()
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, ComposerMetrics.controlSpacing)
                         .frame(height: ComposerMetrics.controlSize)
                         .contentShape(Rectangle())
                 }
@@ -498,7 +509,8 @@ struct MessageComposer: View {
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 stop.perform()
             } label: {
-                RoundedRectangle(cornerRadius: 1).frame(width: 6, height: 6)
+                RoundedRectangle(cornerRadius: ComposerMetrics.footer(1))
+                    .frame(width: ComposerMetrics.footer(6), height: ComposerMetrics.footer(6))
             }
             .buttonStyle(ComposerSendStyle())
             .disabled(!stop.enabled)
@@ -511,7 +523,7 @@ struct MessageComposer: View {
             sendingProgress
         } else {
             Button(action: submit) {
-                AstraIcon("arrow-up", size: 9)
+                AstraIcon("arrow-up", size: ComposerMetrics.footer(9))
             }
             .buttonStyle(ComposerSendStyle())
             .keyboardShortcut(.return, modifiers: .command)
@@ -667,6 +679,33 @@ struct MessageComposer: View {
         } else if !content.archived {
             store.discard(attachment)
         }
+    }
+}
+
+// SwiftUI's small ProgressView keeps a fixed 16 pt spinner inside a larger
+// frame. Give the native indicator the footer's actual drawing dimensions.
+private struct ComposerProgress: NSViewRepresentable {
+    let label: String
+
+    func makeNSView(context: Context) -> NSProgressIndicator {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isIndeterminate = true
+        indicator.startAnimation(nil)
+        return indicator
+    }
+
+    func updateNSView(_ indicator: NSProgressIndicator, context: Context) {
+        indicator.setAccessibilityLabel(label)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSProgressIndicator, context: Context) -> CGSize? {
+        CGSize(width: ComposerMetrics.progressDiameter, height: ComposerMetrics.progressDiameter)
+    }
+
+    static func dismantleNSView(_ indicator: NSProgressIndicator, coordinator: ()) {
+        indicator.stopAnimation(nil)
     }
 }
 

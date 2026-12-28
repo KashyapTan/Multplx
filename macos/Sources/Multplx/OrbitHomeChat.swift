@@ -47,7 +47,7 @@ struct OrbitHomeChat: View {
     private static let compactRowHeight: CGFloat = 22
     private static let rowSpacing: CGFloat = 3
     @State private var recentHeight: CGFloat = 0
-    @State private var inputHeight: CGFloat = 62
+    @State private var inputHeight: CGFloat = ceil(ComposerMetrics.minimumHeight)
     @State private var dockHeight: CGFloat?
 
     init(workspace: Workspace, snapshot: PortfolioSnapshot, hasDraft: Binding<Bool>, maximumHeight: CGFloat? = nil,
