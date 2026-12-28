@@ -78,18 +78,28 @@ final class ChatUITests: WorkspaceUITestCase {
         let end = origin.withOffset(CGVector(dx: row * 3, dy: row * 2.5))
         dashboard.click(forDuration: 0.15, thenDragTo: end)
 
-        // The very first click after the drag must open the other link once.
-        let after = try lineHeight()
-        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: after, dy: after * 4.5)).click()
-        let notes = reader.textViews["file-preview-text"]
-        try requireSetup(notes.existsOrWait(timeout: 5) && reader.staticTexts["Notes.txt"].exists &&
-                         (notes.value as? String)?.contains("Keep the old build available.") == true,
-                         "First click after selecting Dashboard did not open Notes.txt")
-        try requireSetup(ownsForeground(app) && back.isHittable, "Missing Back from Notes.txt")
-        back.click()
-        try requireSetup(back.waitForNonExistence(timeout: 5) && text.existsOrWait(timeout: 5) &&
-                         text.value as? String == expected,
-                         "One Back should restore the original release receipt")
+        func openNotesAndReturn(_ action: String) throws {
+            let height = try lineHeight()
+            let notes = reader.textViews["file-preview-text"]
+            let heading = reader.staticTexts["Notes.txt"]
+            try requireSetup(!notes.exists && !heading.exists, "Notes still present before " + action)
+            text.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: height, dy: height * 4.5)).click()
+
+            try requireSetup(notes.existsOrWait(timeout: 5) && heading.exists && !text.exists &&
+                             (notes.value as? String)?.trimmingCharacters(in: .newlines) == "Keep the old build available.",
+                             action + " did not open Notes.txt")
+            try requireSetup(ownsForeground(app) && back.isHittable, "Missing Back from Notes.txt")
+            back.click()
+            try requireSetup(back.waitForNonExistence(timeout: 5) && notes.waitForNonExistence(timeout: 5) &&
+                             !heading.exists && text.existsOrWait(timeout: 5) && text.value as? String == expected,
+                             "One Back should restore the original release receipt after " + action)
+        }
+
+        // These are separate physical interactions. The restored receipt has
+        // no selection and must open the document on its very first click.
+        try openNotesAndReturn("First click after selecting Dashboard")
+        try openNotesAndReturn("First click on the restored receipt")
     }
 
     @MainActor

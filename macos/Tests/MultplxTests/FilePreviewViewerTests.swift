@@ -216,21 +216,18 @@ struct FilePreviewViewerTests {
         }
     }
 
-    /// A native control can dequeue mouse-up while the window still dispatches mouse-down.
-    private final class ReceiptTracker: NSGestureRecognizer {
-        override func mouseDown(with event: NSEvent) {
-            super.mouseDown(with: event)
-            let release = event.window?.nextEvent(matching: .leftMouseUp, until: .distantPast,
-                                                  inMode: .eventTracking, dequeue: true)
-            // A tracker that takes the release must consume the original down too.
-            state = release == nil ? .failed : .ended
-        }
+    /// An unrelated press must cancel a queued receipt action, even when it
+    /// does not start another gesture on the receipt.
+    private final class OtherTarget: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
     }
 
     private enum ReceiptInteraction {
         case selection, adjacentRelease, shortDrag, admittedClick, trackedShortDrag
         case open(String, fromLeft: CGFloat? = nil, folder: String)
         case trackedClick, trackedCancellation, lostFocus, superseded, detached
+        case repeatedDestination, modified, unrelatedPress
     }
 
     @Test func receiptPointerUsesTheSelectedOccurrenceAndPreservesTextSelection() async throws {
@@ -249,10 +246,13 @@ struct FilePreviewViewerTests {
         try await exercise(.open("Right", fromLeft: 1, folder: "Second"))
         try await exercise(.open("Left", folder: "First"))
         try await exercise(.open("Right", folder: "Second"))
+        try await exercise(.repeatedDestination)
+        try await exercise(.modified)
         try await exercise(.trackedClick)
         try await exercise(.trackedCancellation)
         try await exercise(.lostFocus)
         try await exercise(.superseded)
+        try await exercise(.unrelatedPress)
         try await exercise(.detached)
     }
 
@@ -343,8 +343,19 @@ struct FilePreviewViewerTests {
                 try await click(point(label, fromLeft: offset))
                 try await expectDocument(folder)
 
+            case .repeatedDestination:
+                try await click(start, releasingAt: point("Repeat"))
+                #expect(!previews.isPresented, "The same URL at two positions is still two different links")
+
+            case .modified:
+                for flags: NSEvent.ModifierFlags in [.shift, .command, .option, .control] {
+                    try admitPress(at: start, modifiers: flags, expectedAdmission: false)
+                    try await finishDispatch()
+                    #expect(!previews.isPresented, "Modified press opened a document")
+                }
+
             case .trackedClick:
-                try trackedClick(end)
+                try admitPress(at: end, releasingAt: CGPoint(x: end.x + 1, y: end.y))
                 try await finishDispatch()
                 try await expectDocument("Second")
 
@@ -352,7 +363,8 @@ struct FilePreviewViewerTests {
                 try await checkTrackedCancellation(from: start, to: end)
 
             case .lostFocus:
-                try trackedClick(end)
+                try admitPress(at: end)
+                try #require(!previews.isPresented)
                 NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
                 try await finishDispatch()
                 #expect(!previews.isPresented)
@@ -360,8 +372,14 @@ struct FilePreviewViewerTests {
             case .superseded:
                 try await checkSupersession(from: end, to: start)
 
+            case .unrelatedPress:
+                try checkUnrelatedPress(at: end)
+                try await finishDispatch()
+                #expect(!previews.isPresented)
+
             case .detached:
-                try trackedClick(end)
+                try admitPress(at: end)
+                try #require(!previews.isPresented)
                 lifetime.detachedText = text
                 view.window.contentView = nil
                 try await finishDispatch()
@@ -376,7 +394,7 @@ struct FilePreviewViewerTests {
             text.moveRightAndModifySelection(nil)
             #expect(text.selectedRange() == NSRange(location: first.location, length: 1))
             #expect(!previews.isPresented)
-            try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
+            try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y), expectedAdmission: false)
             #expect(!previews.isPresented)
             text.setSelectedRange(.init(location: 0, length: 0))
             try await drag(from: start, to: end)
@@ -391,9 +409,7 @@ struct FilePreviewViewerTests {
 
         private func checkTrackedShortDrag(from start: CGPoint, to end: CGPoint) async throws {
             let moved = CGPoint(x: start.x + 1, y: start.y)
-            // A manually admitted press bypasses AppKit's mouse-down dispatch.
-            // Keep both presses on the same recognizer and delivery path.
-            // The native selection and first click run together in .selection.
+            // Both presses must reach the same recognizer on this receipt.
             let dragRecognizer = try admitPress(at: start, draggingTo: moved)
             try await finishDispatch()
             #expect(!previews.isPresented)
@@ -405,20 +421,32 @@ struct FilePreviewViewerTests {
 
         private func checkTrackedCancellation(from start: CGPoint, to end: CGPoint) async throws {
             let left = try point("Right", fromLeft: -1)
-            try trackedClick(left, releasingAt: point("Right", fromLeft: 1))
+            try admitPress(at: left, releasingAt: point("Right", fromLeft: 1))
             try await finishDispatch()
             #expect(!previews.isPresented)
-            try trackedClick(start, draggingTo: end)
+            try admitPress(at: start, draggingTo: end)
             try await finishDispatch()
             #expect(!previews.isPresented)
         }
 
         private func checkSupersession(from first: CGPoint, to second: CGPoint) async throws {
             // This pair deliberately shares one turn to supersede the queued release.
-            try trackedClick(first)
-            try view.clickMessage(second)
+            try admitPress(at: first)
+            try #require(!previews.isPresented)
+            try admitPress(at: second, delivery: .ordinary)
             try await finishDispatch()
             try await expectDocument("First")
+        }
+
+        private func checkUnrelatedPress(at point: CGPoint) throws {
+            try admitPress(at: point)
+            try #require(!previews.isPresented)
+            let other = OtherTarget(frame: view.host.bounds)
+            view.host.addSubview(other)
+            defer { other.removeFromSuperview() }
+            try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)) === other)
+            try view.clickMessage(point)
+            try #require(view.window.lastMessageRoute.contains(" down"))
         }
 
         // AppKit can finish a release on the next turn even when the current
@@ -433,8 +461,10 @@ struct FilePreviewViewerTests {
             try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
         }
 
-        private func click(_ position: CGPoint, releasingAt release: CGPoint? = nil) async throws {
-            try view.clickMessage(position, releasingAt: release)
+        private func click(_ position: CGPoint, releasingAt release: CGPoint? = nil,
+                           expectedAdmission: Bool = true) async throws {
+            try admitPress(at: position, releasingAt: release, delivery: .ordinary,
+                           expectedAdmission: expectedAdmission)
             try await finishDispatch()
         }
 
@@ -473,36 +503,31 @@ struct FilePreviewViewerTests {
             return text.convert(local, to: view.host)
         }
 
-        private func trackedClick(_ point: CGPoint, draggingTo drag: CGPoint? = nil,
-                                  releasingAt release: CGPoint? = nil, line: Int = #line) throws {
-            let tracker = ReceiptTracker(target: nil, action: nil)
-            text.addGestureRecognizer(tracker)
-            defer { text.removeGestureRecognizer(tracker) }
-            try view.clickMessage(point, draggingTo: drag, releasingAt: release)
-            // AppKit may track the release before the helper sees mouse-down.
-            let route = view.window.lastMessageRoute
-            try #require(route.contains("tracked-up") && route.contains("routed-up"),
-                         "Missing synchronous release at \(line) \(route)")
-        }
-
         private func expectDocument(_ folder: String) async throws {
             try await view.wait(for: "receipt \(interaction)", line: line) { previews.current != nil }
             #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(interaction)")
             #expect(!previews.canGoBack, "Repeated activation for \(interaction)")
         }
 
-        /// Exercise the receipt recognizer's public admission callback directly.
-        /// The tracker takes the release synchronously, without asking AppKit to
-        /// arbitrate a second gesture for an invisible window.
+        private enum ReleaseDelivery { case ordinary, tracked }
+
+        /// An invisible window can consume a down for activation. Start every
+        /// receipt click at the installed delegate and deliver a real release
+        /// either through the application or a synchronous tracker. The signed
+        /// UI test exercises physical down/up delivery on a foreground window.
         @discardableResult
-        private func admitPress(at start: CGPoint, draggingTo end: CGPoint? = nil) throws -> NSGestureRecognizer {
+        private func admitPress(at start: CGPoint, draggingTo end: CGPoint? = nil,
+                                releasingAt release: CGPoint? = nil, delivery: ReleaseDelivery = .tracked,
+                                modifiers: NSEvent.ModifierFlags = [], expectedAdmission: Bool = true) throws
+            -> NSGestureRecognizer {
             let recognizer = try #require(text.gestureRecognizers.first {
                 $0.delaysPrimaryMouseButtonEvents && $0.delegate === $0 && $0.target == nil && $0.action == nil
             })
+            try #require(recognizer.isEnabled && recognizer.view === text)
             func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
                 try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)) === text)
                 let event = try #require(NSEvent.mouseEvent(
-                    with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
+                    with: type, location: view.host.convert(point, to: nil), modifierFlags: modifiers,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
                 try #require(event.window === view.window)
@@ -510,20 +535,34 @@ struct FilePreviewViewerTests {
             }
             let down = try mouse(.leftMouseDown, start)
             let drag = try end.map { try mouse(.leftMouseDragged, $0) }
-            let up = try mouse(.leftMouseUp, end ?? start)
-            var admitted = false
+            let up = try mouse(.leftMouseUp, release ?? end ?? start)
+            var admission: Bool?
+            var peeked: NSEvent?
             var received: NSEvent?
             view.window.sendClick(down: down, drag: drag, up: up, pointerOnly: true) { event in
-                guard event === down else { return }
-                admitted = recognizer.delegate?.gestureRecognizer?(
-                    recognizer, shouldAttemptToRecognizeWith: event) == true
-                received = view.window.nextEvent(matching: .leftMouseUp, until: .distantPast,
-                                                 inMode: .eventTracking, dequeue: true)
+                if event === down {
+                    admission = recognizer.delegate?.gestureRecognizer?(
+                        recognizer, shouldAttemptToRecognizeWith: event)
+                    if delivery == .tracked {
+                        peeked = view.window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                                       inMode: .eventTracking, dequeue: false)
+                        received = view.window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                                         inMode: .eventTracking, dequeue: true)
+                    }
+                } else {
+                    if event === up { received = event }
+                    NSApplication.shared.sendEvent(event)
+                }
             }
-            try #require(admitted && received === up)
+            try #require(admission == expectedAdmission && received === up)
             let route = view.window.lastMessageRoute
-            try #require(route.contains("tracked-up") && route.contains("routed-up"))
-            try #require(route.contains("routed-drag") == (drag != nil))
+            switch delivery {
+            case .ordinary:
+                try #require(route.contains(" up") && !route.contains("tracked-up"))
+            case .tracked:
+                try #require(peeked === up && route.contains("tracked-up") && route.contains("routed-up"))
+                try #require(route.contains("routed-drag") == (drag != nil))
+            }
             return recognizer
         }
     }
