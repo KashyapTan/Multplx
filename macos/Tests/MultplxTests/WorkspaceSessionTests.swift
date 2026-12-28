@@ -577,6 +577,44 @@ private actor SessionPeer: NativeHostTransport {
 }
 
 extension NativeSessionTests {
+    @Test @MainActor func newSessionRetainsTheOriginatingSurfaceAndPriorDraft() async throws {
+        for fromChat in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { ChatDrafts.flushPendingWrites(); try? FileManager.default.removeItem(at: root) }
+            let suite = "ThreadSession.\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let peer = SessionPeer()
+            let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+            let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+            await host.refresh()
+            let worker = SessionPeer.question.target
+            let draft = workspace.chat.drafts.drafts(for: worker)
+            draft.draft.text = "Prior worker draft"
+            if fromChat { try #require(workspace.showAgent(worker)) }
+            workspace.showNewSession()
+            try #require(workspace.sheet?.id == WorkspaceSheet.newSession.id)
+            let panel = HostedView(NewSessionView(workspace: workspace).defaultAppStorage(defaults)
+                .environment(\.accessibilityEnabled, true), width: 530, height: 320)
+            defer { panel.close() }
+            try await panel.pressWidget("Start new session")
+            try await panel.wait(for: "verified fresh session") {
+                workspace.displayedSessionID == SessionPeer.second.id && workspace.sheet?.id != WorkspaceSheet.newSession.id
+            }
+            let current = try #require(workspace.chat.main?.target)
+            if fromChat {
+                #expect(workspace.sheet?.agent?.node.hostAgent?.target == current)
+                #expect(workspace.sheet?.agent?.workspaceTab == .transcript)
+            } else {
+                #expect(workspace.sheet == nil)
+            }
+            #expect(workspace.sessionOrigin == nil)
+            #expect(draft.draft.text == "Prior worker draft")
+            #expect(workspace.chat.drafts.drafts(for: current).draft.text.isEmpty)
+            #expect(await peer.writes == ["create_workspace_session"])
+        }
+    }
+
     @Test @MainActor func orbitShellHistoryRecoversFromARejectedSessionGraph() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -468,6 +468,10 @@ struct AgentWorkspaceTests {
         defer { fixture.close() }
         let workspace = fixture.workspace
         workspace.showPrimaryChat()
+        let main = try #require(workspace.chat.main?.target)
+        let editor = workspace.chat.drafts.drafts(for: main)
+        editor.draft.text = "Draft for the orchestrator"
+        defer { ChatDrafts.flushPendingWrites() }
         let size = CGSize(width: 1250, height: 760)
         let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
                                restoreStatusItem: { "" }, inWindow: true)
@@ -492,6 +496,9 @@ struct AgentWorkspaceTests {
             workspace.sheet?.agent?.node.hostAgent?.target == AgentSample.target && element(group) != nil
         }
         #expect(element(leaf)?.value.contains("Claude · observed") == true)
+        let head = "agent-thread-" + GraphModel.rootID
+        try await view.wait(for: "inactive orchestrator draft") { element(head)?.value.contains("Draft") == true }
+        #expect(element(leaf)?.value.contains("Draft") == false)
         try await press("agent-tab-timeline")
         let selection = try #require(workspace.sheet?.agent)
         try await view.wait(for: "Timeline") { selection.workspaceTab == .timeline }

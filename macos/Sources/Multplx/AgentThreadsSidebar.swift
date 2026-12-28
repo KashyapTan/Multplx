@@ -203,8 +203,12 @@ struct AgentThreadsSidebar: View {
             .onChange(of: selection, initial: true) {
                 if let selection { proxy.scrollTo(selection) }
             }
-            .onChange(of: navigation.revealRequest) {
-                if let selection { proxy.scrollTo(selection) }
+            .task(id: navigation.revealRequest) { @MainActor in
+                guard navigation.revealRequest > 0, let selection else { return }
+                // The newly expanded section needs a layout pass before
+                // ScrollViewReader can resolve its lazy row.
+                await Task.yield()
+                if !Task.isCancelled { proxy.scrollTo(selection) }
             }
             .onChange(of: highlighted) {
                 if let highlighted { proxy.scrollTo(highlighted) }
@@ -241,7 +245,12 @@ struct AgentThreadsSidebar: View {
         let active = row.id == selection
         let depth = tree ? min(row.depth, 3) : 0
         let title = row.node.title
-        let detail = [row.role, row.status.rawValue, row.node.statusLabel, row.modelDescription].joined(separator: " · ")
+        // Only observe inactive, already loaded shelves. Listing a session
+        // must not open every archive or subscribe to the active keystrokes.
+        let counts = active ? nil : workspace.chat.drafts.loadedCounts(ChatDraftKey(row.agent.target))
+        let hasDraft = (counts?.count ?? 0) > 0 || counts?.heldID != nil
+        let detail = [row.role, row.status.rawValue, row.node.statusLabel, row.modelDescription,
+                      hasDraft ? "Draft" : nil].compactMap { $0 }.joined(separator: " · ")
         return Button { select(row.agent.target) } label: {
             HStack(spacing: 8) {
                 OrbitAvatar(index: scope.model.orbitIndex(for: row.id), size: 33)
@@ -262,6 +271,7 @@ struct AgentThreadsSidebar: View {
                 }
                 .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
+                if hasDraft { AstraIcon("pencil", size: 12).foregroundStyle(AstraStyle.muted) }
                 AgentThreadMark(status: row.status)
             }
             .padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())

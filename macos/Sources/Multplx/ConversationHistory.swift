@@ -213,11 +213,17 @@ private struct SessionPanel: View {
         busy = true
         problem = nil
         let sourceSheet = workspace.sheet?.id
+        // A successful switch discards the old selection and its editor.
+        // Carry only the presentation preference across the host request.
+        let openChat = creating && workspace.sessionOrigin != nil
         Task {
             defer { busy = false }
             do {
                 try await workspace.chat.workspaceSelection.perform(intent, host: host, chat: workspace.chat)
                 guard sourceSheet == workspace.sheet?.id else { return }
+                if openChat, let main = host.snapshot?.main?.target,
+                   main.conversationID != intent.expectedWorkspaceSessionID,
+                   main.conversationID == workspace.displayedSessionID, workspace.showAgent(main) { return }
                 workspace.sheet = nil
             } catch {
                 problem = error.localizedDescription
