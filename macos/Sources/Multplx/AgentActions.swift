@@ -129,7 +129,8 @@ enum AgentAction: String, CaseIterable, Identifiable {
         guard !snapshot.readOnly, target.ownerID == snapshot.ownerID,
               let agent = snapshot.chatAgents.first(where: { $0.target == target }), !agent.handoffPending else { return [] }
         if agent.role == "side_chat" {
-            return !agent.archived && sessionActions(agent, in: snapshot).contains(.resume) ? [.resume] : []
+            guard !agent.archived, agent.sideSourceUnavailable != true else { return [] }
+            return sessionActions(agent, in: snapshot).contains(.resume) ? [.resume] : []
         }
         let worker = target.taskID != "main"
         if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }

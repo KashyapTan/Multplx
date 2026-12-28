@@ -24,22 +24,32 @@ extension Workspace {
     struct Source: Hashable {
         let session: String?
         let assignment: ChatDraftKey
+        // A handoff can leave the assignment untouched while replacing the
+        // recipient. Never present an old quote to the new account.
+        private let provider, handoff, account, authSource: String?
 
         init(_ target: NativeTarget, in snapshot: NativeHostSnapshot) {
             session = snapshot.workspaceSessionID
             assignment = ChatDraftKey(target)
+            let parent = snapshot.agents.first { $0.target == target }
+            let info = snapshot.providers.first { $0.id == parent?.provider }
+            provider = parent?.provider
+            handoff = parent?.handoffID
+            account = info?.account
+            authSource = info?.authSource
         }
 
         func history(in snapshot: NativeHostSnapshot) -> [NativeAgent] {
             guard session == snapshot.workspaceSessionID,
-                  snapshot.agents.contains(where: { ChatDraftKey($0.target) == assignment }) else { return [] }
+                  let parent = snapshot.agents.first(where: { ChatDraftKey($0.target) == assignment }),
+                  Source(parent.target, in: snapshot) == self else { return [] }
             return snapshot.sideChats.filter { $0.parentID == assignment.conversation }
         }
     }
 
     struct Draft: Identifiable {
         let id = UUID().uuidString
-        let message = MessageDraft()
+        var message = MessageDraft()
         var conversationID: String { "side-" + id }
     }
 
@@ -59,7 +69,7 @@ extension Workspace {
             if let current = selected[source], drafts[source]?.contains(where: {
                 $0.conversationID == current && $0.message.hasContent
             }) == true { return }
-            let history = source.history(in: snapshot)
+            let history = source.history(in: snapshot).filter { !$0.archived && $0.sideSourceUnavailable != true }
             if let agent = history.first(where: { $0.id == selected[source] }) ?? history.last {
                 select(agent.id, for: source)
                 return
@@ -117,19 +127,26 @@ extension Workspace {
             if checking {
                 let query = ChatController.Inspection(target: parent, requestID: draft.id)
                 let receipt: NativeReceipt = try await host.request("inspect_send", query)
-                if receipt.status == "not_saved" { message.deliveryID = nil }
-                else if receipt.status == "removed" {
+                switch receipt.status {
+                case "not_saved":
+                    // Inspection claims the old request ID to reject a delayed
+                    // first Send. Only a later user submission can use this new ID.
+                    guard let index = drafts[source]?.firstIndex(where: { $0.id == draft.id }) else { return }
+                    message.deliveryID = nil
+                    let replacement = Draft(message: message)
+                    drafts[source]?[index] = replacement
+                    if selected[source] == draft.conversationID { selected[source] = replacement.conversationID }
+                case "removed":
                     drafts[source]?.removeAll { $0.id == draft.id }
                     if selected[source] == draft.conversationID { new(for: source) }
+                case "saved": break
+                default: throw NativeHostError.unresolved
                 }
-                else if receipt.status != "saved" { throw NativeHostError.unresolved }
             } else {
                 guard agent.allowsConversation, !agent.handoffPending, chat.providerReady(agent),
                       chat.usageDeniedUntil(agent) == nil,
-                      let account = before.providers.first(where: { $0.id == agent.provider }),
-                      let latest = current.providers.first(where: { $0.id == agent.provider }),
-                      account.account == latest.account, account.version == latest.version,
-                      account.authSource == latest.authSource else {
+                      before.providers.first(where: { $0.id == agent.provider })?.version ==
+                          current.providers.first(where: { $0.id == agent.provider })?.version else {
                     throw NativeHostError.stale
                 }
                 message.deliveryID = draft.id
@@ -156,7 +173,7 @@ extension Workspace {
               selected[source] == side.conversationID,
               let current = snapshot.agents.first(where: { $0.target == parent }), current.allowsConversation,
               let agent = source.history(in: snapshot).first(where: { $0.target == side }),
-              message.role == .assistant, !message.text.isEmpty,
+              agent.sideSourceUnavailable != true, message.role == .assistant, !message.text.isEmpty,
               chat.transcript(for: agent).contains(message) else { throw NativeHostError.stale }
         let drafts = chat.drafts.drafts(for: parent)
         let draft = drafts.draft

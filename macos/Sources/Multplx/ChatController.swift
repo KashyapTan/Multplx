@@ -355,7 +355,9 @@ struct ChatActionScope: Hashable {
     }
 
     func canDisplaySend(_ agent: NativeAgent) -> Bool {
-        agent.reportingBlocker == nil && self.agent(for: agent.target)?.reportingBlocker == nil &&
+        guard let current = self.agent(for: agent.target),
+              current.sideSourceUnavailable != true, agent.sideSourceUnavailable != true else { return false }
+        return agent.reportingBlocker == nil && current.reportingBlocker == nil &&
             canDisplayQueue(agent.target) && !agent.paused && providerReady(agent) && usageDeniedUntil(agent) == nil
             && ["idle", "starting", "busy", "blocked", "completed", "queued", "waiting"].contains(agent.state)
     }

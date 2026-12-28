@@ -159,11 +159,24 @@ extension SideChatTests {
         await state.start(draft, for: source, parent: main.target, chat: chat)
         #expect(draft.message.unconfirmed)
         #expect(draft.message.text == "Explain?")
+        await peer.restoreReply(status: "not_saved")
         await state.start(draft, for: source, parent: main.target, chat: chat)
         let writes = await peer.writes
         #expect(writes.map(\.op) == ["start_side_chat", "inspect_send"])
         #expect(writes.last?.text == nil)
         #expect(!state.writing)
+        let retry = try #require(state.drafts[source]?.first)
+        #expect(retry.id != draft.id && retry.message === draft.message)
+        #expect(!retry.message.unconfirmed && retry.message.text == "Explain?")
+        #expect(state.selected[source] == retry.conversationID)
+        var after = ChatFixture.projection([main], cursor: 3)
+        after.sideChats = [side(retry.conversationID, parent: main)]
+        await peer.afterWrite(after)
+        await state.start(retry, for: source, parent: main.target, chat: chat)
+        let retried = await peer.writes
+        #expect(retried.map(\.op) == ["start_side_chat", "inspect_send", "start_side_chat"])
+        #expect(retried.last?.id == retry.id)
+        #expect(state.drafts[source]?.isEmpty == true)
     }
 
     @Test func sessionSwitchCannotRebindAPendingFirstQuestion() async throws {
@@ -197,5 +210,39 @@ extension SideChatTests {
         let switched = SideChats.Source(worker.target, in: changed)
         #expect(state.drafts[switched]?.first?.message.text == "")
         #expect(state.drafts[source]?.first?.message.text == "From the first session")
+    }
+}
+
+extension SideChatTests {
+    @Test func handoffAndAccountChangesNeverRetargetAnUnsentQuote() async throws {
+        let worker = ChatFixture.agent("worker")
+        let before = ChatFixture.projection([ChatFixture.agent(), worker])
+        let (chat, peer) = try await ChatFixture.open(before)
+        let source = SideChats.Source(worker.target, in: before)
+        let state = chat.sideChats
+        state.open(worker.target, in: before, selection: "original quote")
+        let original = try #require(state.drafts[source]?.first)
+        var changed = before
+        changed.providers[0].account = "different"
+        #expect(source != SideChats.Source(worker.target, in: changed))
+        changed = before
+        changed.agents[1].handoffID = "new handoff"
+        var stale = side("side-original", parent: worker)
+        stale.sideSourceUnavailable = true
+        changed.sideChats = [stale]
+        let newSource = SideChats.Source(worker.target, in: changed)
+        #expect(source != newSource)
+        await peer.restart(with: changed)
+        await chat.refresh()
+        await chat.refresh()
+        try #require(chat.snapshot == changed)
+        state.open(worker.target, in: changed, selection: nil)
+        #expect(newSource.history(in: changed) == [stale])
+        #expect(state.selected[newSource] != stale.id)
+        #expect(state.drafts[newSource]?.first?.message.text == "")
+        await state.start(original, for: source, parent: worker.target, chat: chat)
+        #expect(original.message.text == "> original quote\n\n")
+        #expect(!chat.canDisplaySend(stale))
+        #expect(await peer.writes.isEmpty)
     }
 }

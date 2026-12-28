@@ -207,10 +207,12 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var handoffUnavailable, handoffID: String?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
+    var sideSourceUnavailable: Bool?
     var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
+        case sideSourceUnavailable = "side_source_unavailable"
         case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
         case chatReference = "chat_reference", chatReferences = "chat_references"

@@ -32,7 +32,8 @@ struct SideChatPane: View {
                 Divider()
                 if let active {
                     SideConversation(controller: workspace.chat, source: source, parent: scope.target,
-                                     agent: active, writable: current && !active.archived)
+                                     agent: active, questions: workspace.chat.questions(for: active),
+                                     writable: current && !active.archived)
                         .id(active.id)
                 } else if let draft {
                     Spacer(minLength: 0)
@@ -124,12 +125,14 @@ private struct SideConversation: View {
     let source: SideChats.Source
     let parent: NativeTarget
     let agent: NativeAgent
+    let questions: [NativeQuestion]
     let writable: Bool
     @State private var notice: String?
+    private var canContinue: Bool { writable && agent.sideSourceUnavailable != true }
 
     var body: some View {
         VStack(spacing: 0) {
-            ChatPendingMessages(controller: controller, agent: agent).disabled(!writable)
+            ChatPendingMessages(controller: controller, agent: agent).disabled(!canContinue)
                 .padding(.horizontal, 12)
             transcript
             VStack(spacing: 4) {
@@ -137,11 +140,11 @@ private struct SideConversation: View {
                     Text(notice).font(.astra(.callout)).accessibilityIdentifier("side-chat-notice")
                 }
                 SideChatNotice(controller: controller, agent: agent)
-                ChatSessionControls(controller: controller, agent: agent, writable: writable)
+                ChatSessionControls(controller: controller, agent: agent, writable: canContinue)
                 ChatQueueComposer(controller: controller, agent: agent,
-                                  canSend: writable && controller.canDisplaySend(agent),
+                                  canSend: canContinue && controller.canDisplaySend(agent),
                                   onDraftStateChanged: { _ in })
-                    .disabled(!writable)
+                    .disabled(!writable || (!canContinue && !agent.canInterrupt))
             }
             .padding(12)
         }
@@ -159,12 +162,12 @@ private struct SideConversation: View {
             VStack(alignment: .leading, spacing: 14) {
                 if agent.historyTruncated { EarlierMessagesNotice() }
                 ChatMessageRows(messages: messages, assistant: "Side Chat", lazyHistorySpacing: 14,
-                                addToChat: writable ? onAdd : nil) { message in
-                    if writable, message.localDelivery != nil {
+                                addToChat: canContinue ? onAdd : nil) { message in
+                    if canContinue, message.localDelivery != nil {
                         ConversationMessageActions(controller: controller, agent: agent, message: message)
                     }
                 }
-                ForEach(controller.questions(for: agent), id: \.chatIdentity) { question in
+                ForEach(questions, id: \.chatIdentity) { question in
                     ChatPromptView(question: question, agent: agent, controller: controller)
                         .disabled(!writable && question.status != "uncertain")
                 }
