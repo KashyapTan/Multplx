@@ -654,7 +654,10 @@ struct AgentWorkspaceTests {
                     || $0.value == "No past tasks." || $0.label == "No past tasks."
             }
         }
-        try await view.wait(for: "active Tasks and Git") { visible("agent-rail-close") }
+        let thread = "agent-thread-" + PortfolioTask.key(for: AgentFixture.target("leaf"))
+        try await view.wait(for: "active Tasks and Git beside the selected thread") {
+            visible("agent-rail-close") && visible(thread)
+        }
         let parent = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" })
         try await view.selectAstraMenu("agent-rail-tasks-filter", option: "History · 0")
         try await view.clickButton("Open Side Chat")
@@ -675,7 +678,7 @@ struct AgentWorkspaceTests {
         try await view.wait(for: "original filter restored") {
             view.widgetElements().contains { $0.id == "agent-rail-tasks-filter" && $0.isEnabled && $0.value == "History, 0" }
         }
-        #expect(visible("agent-rail-close"))
+        #expect(visible("agent-rail-close") && visible(thread))
         #expect(!view.widgetElements().contains { $0.id.hasPrefix("side-chat-") })
         #expect(view.views(NSTextView.self).contains { $0 === parent })
         #expect(await fixture.peer.writes.isEmpty)

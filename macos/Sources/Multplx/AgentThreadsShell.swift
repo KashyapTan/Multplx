@@ -77,13 +77,16 @@ struct AgentThreadsShell<Conversation: View>: View {
                         Divider()
                     }
                     conversation(controls(width: width, layout: layout))
+                        .agentPanelCovered(layout.coversConversation, identifier: "agent-conversation")
                         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 }
             } panel: {
                 rail(side: side, width: width)
             }
             .environment(\.sideChatPresented, layout.sideChat)
-            .agentPanelCovered(layout.threadsDrawer)
+            .disabled(layout.threadsDrawer)
+            .allowsHitTesting(!layout.threadsDrawer)
+            .accessibilityHidden(layout.threadsDrawer)
             .overlay(alignment: .leading) {
                 if layout.threadsDrawer {
                     AstraModalBackdrop { panels.drawer = nil }

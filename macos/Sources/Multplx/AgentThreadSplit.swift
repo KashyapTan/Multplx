@@ -36,8 +36,10 @@ struct AgentThreadLayout: Equatable {
 extension View {
     /// A hidden container can still expose disabled AppKit children under
     /// the window's accessibility group. Drop its children and identifier
-    /// together while keeping the SwiftUI subtree mounted.
-    func agentPanelCovered(_ covered: Bool, identifier: String = "") -> some View {
+    /// together while keeping the SwiftUI subtree mounted. Apply only to
+    /// individual panes. Grouping the entire split can hide the rows of
+    /// otherwise visible scroll views from accessibility.
+    func agentPanelCovered(_ covered: Bool, identifier: String) -> some View {
         disabled(covered)
             .allowsHitTesting(!covered)
             .accessibilityElement(children: covered ? .ignore : .contain)
@@ -65,7 +67,9 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
         ZStack(alignment: .trailing) {
             content
                 .padding(.trailing, layout.rail ? width + 1 : 0)
-                .agentPanelCovered(layout.railDrawer)
+                .disabled(layout.railDrawer)
+                .allowsHitTesting(!layout.railDrawer)
+                .accessibilityHidden(layout.railDrawer)
             if layout.railDrawer { AstraModalBackdrop(close: dismiss) }
             if layout.rail || layout.railDrawer {
                 panel
