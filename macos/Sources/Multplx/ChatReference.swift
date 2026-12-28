@@ -53,11 +53,15 @@ struct ChatReferencePage: Decodable, Sendable {
         let session: String
         let permission: String?
         let context: LibraryContext
-        let token: ComposerToken
+        let token: ComposerToken?
+        let query: String
         let anchors: [String]
 
-        @MainActor init?(host: NativeHostStore?, agent: NativeAgent?, token: ComposerToken?, anchors: [String]) {
-            guard let token, token.marker == "@", let host, host.hasLiveSnapshot, let state = host.snapshot,
+        @MainActor init?(host: NativeHostStore?, agent: NativeAgent?, token: ComposerToken?, anchors: [String],
+                         filter: String? = nil) {
+            guard token?.marker == "@" || (token == nil && filter != nil),
+                  let query = token?.query ?? filter, query.utf8.count <= 256,
+                  let host, host.hasLiveSnapshot, let state = host.snapshot,
                   let session = state.workspaceSessionID, !state.readOnly, let agent, !agent.archived,
                   agent.reportingBlocker == nil, state.agents.contains(where: {
                       $0.target == agent.target && $0.preferences?.permission == agent.preferences?.permission
@@ -68,6 +72,7 @@ struct ChatReferencePage: Decodable, Sendable {
             permission = agent.preferences?.permission
             context = LibraryContext(host)
             self.token = token
+            self.query = query
             self.anchors = anchors
         }
     }
@@ -83,10 +88,11 @@ struct ChatReferencePage: Decodable, Sendable {
 
     @MainActor static func read(_ search: Search, host: NativeHostStore, agent: NativeAgent) async throws -> Self {
         func current() -> Bool {
-            Search(host: host, agent: agent, token: search.token, anchors: search.anchors) == search
+            Search(host: host, agent: agent, token: search.token, anchors: search.anchors,
+                   filter: search.token == nil ? search.query : nil) == search
         }
         guard current(), let source = host.snapshot else { throw NativeHostError.stale }
-        let request = Request(target: search.target, query: search.token.query, before: search.anchors.last)
+        let request = Request(target: search.target, query: search.query, before: search.anchors.last)
         let reply: Reply = try await host.request("search_chat_references", request, decodeInBackground: true)
         try Task.checkCancellation()
         let page = reply.value

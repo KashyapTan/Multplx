@@ -144,12 +144,13 @@ struct MessageComposer: View {
     // Return can still reach the text view while a popover owns the selection.
     @State private var modelEditor: AgentSettings?
     private var ready: Bool {
-        modelEditor == nil && !busy && !content.changingSettings && !content.unconfirmed
+        modelEditor == nil && tools.chatFilter == nil && !busy && !content.changingSettings && !content.unconfirmed
             && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
     @State private var focused = false
     @State private var tools = ComposerTools()
+    @State private var referenceSelection: NSRange?
     @Environment(\.presentsChatReferences) private var presentsChatReferences
 
     private struct ToolRequest: Equatable {
@@ -164,11 +165,12 @@ struct MessageComposer: View {
 
     private var chatSearch: ChatReferencePage.Search? {
         guard isEnabled, !tools.presented else { return nil }
-        return ChatReferencePage.Search(host: host, agent: recipient, token: tools.token, anchors: tools.chatAnchors)
+        return ChatReferencePage.Search(host: host, agent: recipient, token: tools.token,
+                                        anchors: tools.chatAnchors, filter: tools.chatFilter)
     }
 
     private var request: ToolRequest? {
-        guard tools.open, !tools.presented || tools.tab != .history, let recipient else { return nil }
+        guard tools.open, tools.chatFilter == nil, !tools.presented || tools.tab != .history, let recipient else { return nil }
         return ToolRequest(target: recipient.target, provider: recipient.provider, role: recipient.role,
                            projectID: recipient.projectID, permission: recipient.preferences?.permission,
                            context: host.map { LibraryContext($0) }, presented: tools.presented, refresh: tools.refresh,
@@ -177,14 +179,14 @@ struct MessageComposer: View {
     }
 
     var body: some View {
-        let popup = presentsChatReferences && tools.token?.marker == "@" && isEnabled
+        let popup = presentsChatReferences && tools.showingChats && isEnabled
             ? ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact) : nil
         VStack(alignment: .leading, spacing: 10) {
-            if tools.token != nil && popup == nil && isEnabled {
+            if (tools.token != nil || tools.chatFilter != nil) && popup == nil && isEnabled {
                 ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact)
                     .padding(8)
                     .background(AstraStyle.rail, in: RoundedRectangle(cornerRadius: 12))
-            } else if tools.token == nil, let recipient, let active = ComposerToolHistory.active(recipient) {
+            } else if tools.token == nil, tools.chatFilter == nil, let recipient, let active = ComposerToolHistory.active(recipient) {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
@@ -206,7 +208,10 @@ struct MessageComposer: View {
                 editor.padding(.horizontal, 6)
                 HStack(spacing: ComposerMetrics.controlSpacing) {
                     if let recipient {
-                        if !compact { attachButton }
+                        if !compact {
+                            attachButton
+                            referenceButton
+                        }
                         toolsButton
                             .foregroundStyle(AstraStyle.text)
                             .disabled(busy || content.unconfirmed)
@@ -214,6 +219,7 @@ struct MessageComposer: View {
                                      arrowEdge: .bottom) {
                                 ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
                             }
+                        if compact { referenceButton }
                         if let host {
                             ComposerSessionFooter(host: host, recipient: recipient, draft: content,
                                                   editorID: editorID, writable: settingsWritable,
@@ -298,6 +304,16 @@ struct MessageComposer: View {
         }
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: isEnabled) { _, enabled in if !enabled { tools.update(nil) } }
+        .onChange(of: tools.chatFilter != nil) { _, open in
+            guard !open else { return }
+            defer { referenceSelection = nil }
+            guard visible, isEnabled, !tools.presented, modelEditor == nil, let editor = editorControl.view,
+                  editor.isEditable, !editor.hasMarkedText(), editor.window?.firstResponder !== editor else { return }
+            if let selection = referenceSelection, Range(selection, in: editor.string) != nil {
+                editor.setSelectedRange(selection)
+            }
+            focusRequest += 1
+        }
         .onChange(of: busy || content.hasContent, initial: true) { _, hasDraft in
             onDraftStateChanged(hasDraft)
         }
@@ -406,10 +422,30 @@ struct MessageComposer: View {
             .disabled(content.sending || content.unconfirmed)
     }
 
+    @ViewBuilder private var referenceButton: some View {
+        if let host, let recipient, let state = host.snapshot, state.workspaceSessionID != nil,
+           !state.readOnly, !recipient.archived, recipient.reportingBlocker == nil {
+            AstraIconButton("Reference a chat", icon: "at-sign", size: 12,
+                            selected: tools.showingChats, help: "Reference a chat") {
+                guard isEnabled, visible, !busy, !content.unconfirmed, modelEditor == nil,
+                      !tools.presented, let editor = editorControl.view, !editor.hasMarkedText(),
+                      ChatReferencePage.Search(host: host, agent: recipient, token: nil, anchors: [], filter: "") != nil
+                else { return }
+                if tools.showingChats { tools.update(nil); return }
+                referenceSelection = editor.selectedRange()
+                tools.update(nil)
+                tools.chatFilter = ""
+            }
+            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .foregroundStyle(AstraStyle.text)
+            .disabled(!host.hasLiveSnapshot || busy || content.unconfirmed || content.changingSettings)
+            .accessibilityIdentifier(editorID + "-reference")
+        }
+    }
+
     @ViewBuilder private var toolsButton: some View {
         if compact {
-            // Home has room for one leading control. Keep file selection
-            // independent of opening the provider inventory.
+            // Home groups file and tool selection in the existing + menu.
             ComposerAddMenu(editorID: editorID, pickFiles: pickFiles, showTools: tools.show)
         } else {
             AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
@@ -496,15 +532,20 @@ struct MessageComposer: View {
         do {
             if let chat = choice.chat {
                 guard let search = chatSearch, tools.chatSearch == search, let editor = editorControl.view,
-                      !editor.hasMarkedText(), editor.string == content.text,
-                      search.token.contains(editor.selectedRange()), search.token.valid(in: editor.string)
-                else { throw NativeHostError.stale }
+                      !editor.hasMarkedText(), editor.string == content.text else { throw NativeHostError.stale }
                 try ChatReference.validate([chat], for: recipient)
-                try action.apply(to: content, replacing: search.token)
-                // Preserve surrounding prose and the original insertion point.
-                editor.breakUndoCoalescing()
-                editor.insertText("", replacementRange: search.token.range)
-                editor.breakUndoCoalescing()
+                if let token = search.token {
+                    guard token.contains(editor.selectedRange()), token.valid(in: editor.string) else {
+                        throw NativeHostError.stale
+                    }
+                    try action.apply(to: content, replacing: token)
+                    // Preserve surrounding prose and the original insertion point.
+                    editor.breakUndoCoalescing()
+                    editor.insertText("", replacementRange: token.range)
+                    editor.breakUndoCoalescing()
+                } else {
+                    try action.apply(to: content)
+                }
             } else {
                 guard recipient.target == tools.target, tools.context == LibraryContext(host) else { return }
                 try action.apply(to: content, replacing: tools.replacement)

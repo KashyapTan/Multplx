@@ -249,6 +249,87 @@ struct ChatReferenceTests {
         #expect(await peer.peer.writes.isEmpty)
     }
 
+    @Test func referenceButtonKeepsSelectionFocusAndFooterGeometry() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ReferencePeer()
+        let host = NativeHostStore(home: home, transport: peer)
+        await host.refresh()
+        let snapshot = try #require(host.snapshot)
+        let primary = try #require(snapshot.main)
+        let worker = try #require(snapshot.agents.last)
+        #expect(AstraResources.icon("at-sign") != nil)
+        for compact in [true, false] {
+            let draft = MessageDraft()
+            let original = "Before 📝 keep this sentence"
+            draft.text = original
+            let editorID = compact ? "chat-composer" : "worker-composer"
+            let content = MessageComposer(placeholder: "Message", editorID: editorID,
+                                          retainedDraft: draft, recipient: compact ? primary : worker,
+                                          compact: compact) { _, _ in
+                Issue.record("The chat button must never send")
+            }
+            let view = HostedView(VStack { Spacer(); content }.chatReferenceSurface()
+                .environment(host).environment(\.accessibilityEnabled, true), width: 332, height: 470)
+            defer { view.close() }
+            func hits(_ id: String) -> [HostedWidgetElement] {
+                view.widgetElements(scanVisibleContent: true).filter { $0.id == id }
+            }
+            let field = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == editorID })
+            try #require(view.window.makeFirstResponder(field))
+            let selection = (original as NSString).range(of: "keep this")
+            field.setSelectedRange(selection)
+            let anchor = field.accessibilityFrame()
+            let button = try #require(hits(editorID + "-reference").first)
+            let plus = try #require(hits(editorID + (compact ? "-add" : "-attach")).first?.frame)
+            let shape = try #require(button.frame)
+            #expect(hits(editorID + "-reference").count == 1 && button.label == "Reference a chat")
+            #expect(shape.minX >= plus.maxX && abs(shape.midY - plus.midY) < 1)
+            try button.press()
+            try await view.wait(for: "explicit chat results") { !hits("composer-chat-Writer").isEmpty }
+            // The focused SwiftUI field temporarily exposes AppKit’s shared
+            // field editor instead of its own accessibility identifier.
+            try await view.wait(for: "focused chat search") {
+                view.views(NSTextField.self).contains {
+                    $0.placeholderString == "Search chats" && $0.currentEditor() === view.window.firstResponder
+                }
+            }
+            #expect(draft.text == original && draft.chatReferences.isEmpty)
+            #expect(abs(field.accessibilityFrame().midY - anchor.midY) < 1)
+            let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            #expect(AstraModalMonitor.route(escape))
+            try await view.wait(for: "Escape restored the original selection") {
+                hits("composer-chat-Writer").isEmpty && view.window.firstResponder === field
+                    && field.selectedRange() == selection
+            }
+            #expect(field.string == original && draft.text == original && !draft.busy)
+            try #require(hits(editorID + "-reference").first).press()
+            try await view.wait(for: "reopened chat results") { !hits("composer-chat-Writer").isEmpty }
+            let expected: ChatReference
+            if compact {
+                expected = ReferencePeer.releases[1]
+                try await view.wait(for: "search field takes typing") {
+                    view.window.firstResponder is NSTextView && view.window.firstResponder !== field
+                }
+                let search = try #require(view.window.firstResponder as? NSTextView)
+                search.insertText("Release No", replacementRange: search.selectedRange())
+                try await view.wait(for: "multiword button search") {
+                    !hits("composer-chat-Release Notes").isEmpty
+                }
+                search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            } else {
+                expected = second
+                try #require(hits("composer-chat-Writer").first { $0.label.contains("Earlier") }).press()
+            }
+            try await view.wait(for: "focused draft with attached chat") {
+                draft.chatReferences == [expected] && view.window.firstResponder === field
+            }
+            #expect(field.string == original && field.selectedRange() == selection && draft.text == original)
+        }
+        #expect(await peer.peer.writes.isEmpty)
+    }
+
     @Test func multiwordQueryOwnsOnlyTheActiveRange() throws {
         let before = "🌍 例 — ", after = " ensuite 👩🏽‍💻"
         let other = ChatReference(id: "other", name: "Résumé déploiement", role: "reviewer", sessionTitle: "日本語",

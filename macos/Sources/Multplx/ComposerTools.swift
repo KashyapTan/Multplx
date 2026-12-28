@@ -52,9 +52,21 @@ import SwiftUI
     private var lastRole: String?
     private(set) var discoveryStatus: String?
 
-    var open: Bool { presented || token != nil }
+    // The @ button searches separately from the editor. Opening, filtering
+    // and cancelling must not change its selection or draft archive.
+    var chatFilter: String? {
+        didSet {
+            guard chatFilter != oldValue else { return }
+            chatAnchors = []
+            resetChats()
+            filter()
+        }
+    }
+    var showingChats: Bool { chatFilter != nil || token?.marker == "@" }
+    var open: Bool { presented || token != nil || chatFilter != nil }
 
     func show() {
+        chatFilter = nil
         openingToken = token?.chatPhrase == true ? nil : token
         query = openingToken?.query ?? ""
         token = nil
@@ -67,7 +79,9 @@ import SwiftUI
     }
 
     func update(_ next: ComposerToken?) {
-        guard !presented, next != token else { return }
+        guard !presented else { return }
+        if chatFilter != nil { chatFilter = nil }
+        guard next != token else { return }
         // A space following a complete tool/tag ends the invocation when
         // we already know there are no longer matching chat names.
         if let next, next.chatPhrase, next.query.hasSuffix(" "), let token,
@@ -97,7 +111,7 @@ import SwiftUI
         needsDiscovery = false
         warning = nil
         loading = false
-        guard open, !presented || tab != .history else { return }
+        guard open, chatFilter == nil, !presented || tab != .history else { return }
         guard let host, let agent, let current = ExtensionSettings.liveTarget(host) else {
             warning = "Reconnect to load skills and tools."
             return
@@ -231,7 +245,8 @@ import SwiftUI
 
     func findChats(_ search: ChatReferencePage.Search?, host: NativeHostStore?, agent: NativeAgent?,
                    debounce: Bool = true) async {
-        guard !Task.isCancelled, token?.marker == "@", search == nil || search?.token == token else { return }
+        guard !Task.isCancelled, showingChats,
+              search == nil || (search?.token == token && search?.query == (token?.query ?? chatFilter)) else { return }
         resetChats()
         filter()
         guard let search, let host, let agent else {
@@ -244,13 +259,14 @@ import SwiftUI
         findingChats = true
         defer { if request == chatRequest { findingChats = false } }
         do {
-            if debounce && !search.token.query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+            if debounce && !search.query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
             guard request == chatRequest else { return }
             let page = try await ChatReferencePage.read(search, host: host, agent: agent)
             guard request == chatRequest, search.token == token else { return }
             let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : nil
-            let matches = search.token.chatPhrase ? page.rows.filter { $0.matches(search.token.query) } : page.rows
-            if search.token.chatPhrase && matches.isEmpty && page.before == nil && chatAnchors.isEmpty {
+            let phrase = search.token?.chatPhrase == true
+            let matches = phrase ? page.rows.filter { $0.matches(search.query) } : page.rows
+            if phrase && matches.isEmpty && page.before == nil && chatAnchors.isEmpty {
                 update(nil)
                 return
             }
@@ -287,7 +303,7 @@ import SwiftUI
     private func filter() {
         let term = token?.query ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
         let skills = token == nil && (tab == .skills || tab == .tools) ? tab == .skills : nil
-        matches = token?.chatPhrase == true ? [] : index?.matches(term, skills: skills) ?? []
+        matches = chatFilter != nil || token?.chatPhrase == true ? [] : index?.matches(term, skills: skills) ?? []
         count = chatChoices.count + matches.count
         offset = 0
         highlight = 0
@@ -326,7 +342,7 @@ import SwiftUI
     }
 
     func handle(_ selector: Selector, select: (ComposerChoice) -> Void) -> Bool {
-        guard token != nil else { return false }
+        guard token != nil || chatFilter != nil else { return false }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)): update(nil)
         case #selector(NSResponder.moveDown(_:)): advance(1)
@@ -417,7 +433,24 @@ struct ComposerSuggestions: View {
     let select: (ComposerChoice) -> Void
     var compact = false
 
-    private var showChats: Bool { inline && tools.token?.marker == "@" }
+    @FocusState private var filteringChats: Bool
+    private var showChats: Bool { inline && tools.showingChats }
+
+    private var chatField: some View {
+        TextField("Search chats", text: Binding(
+            get: { tools.chatFilter ?? "" },
+            set: { if tools.chatFilter != nil, $0.utf8.count <= 256 { tools.chatFilter = $0 } }
+        ))
+        .textFieldStyle(.roundedBorder).font(.astra(.body))
+        .accessibilityIdentifier("composer-chat-search")
+        .focused($filteringChats)
+        .onAppear { filteringChats = true }
+        .onSubmit { tools.accept(select) }
+        .onMoveCommand { direction in
+            if direction == .up || direction == .down { tools.advance(direction == .down ? 1 : -1) }
+        }
+        .onExitCommand { tools.update(nil) }
+    }
 
     private var resultHeight: CGFloat? {
         guard inline else { return nil }
@@ -429,6 +462,7 @@ struct ComposerSuggestions: View {
     var body: some View {
         let rows = tools.results
         VStack(alignment: .leading, spacing: 5) {
+            if tools.chatFilter != nil { chatField }
             if !showChats && tools.loading && !tools.hasChoices {
                 HStack { ProgressView().controlSize(.small); Text("Loading skills and tools…") }
             } else {
@@ -489,7 +523,7 @@ struct ComposerSuggestions: View {
                     .buttonStyle(.link).font(.astra(.caption))
                     .accessibilityIdentifier("composer-tool-pages")
                 }
-                if inline && tools.needsDiscovery {
+                if inline && tools.chatFilter == nil && tools.needsDiscovery {
                     Button("Discover provider tools…", action: tools.show)
                         .buttonStyle(.link)
                         .accessibilityIdentifier("composer-tool-discover")
