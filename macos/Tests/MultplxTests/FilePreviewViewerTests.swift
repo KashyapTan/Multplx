@@ -245,6 +245,8 @@ struct FilePreviewViewerTests {
             let text = try #require(view.views(NSTextView.self).first)
             let layout = try #require(text.layoutManager)
             let container = try #require(text.textContainer)
+            view.window.simulatesKeyWindow = true
+            try #require(view.window.isKeyWindow && !view.window.canBecomeKey)
 
             // AppKit can finish a release on the next turn even when the current
             // selection or document already matches an immediate assertion.
@@ -257,9 +259,13 @@ struct FilePreviewViewerTests {
                 try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
             }
 
-            @MainActor func click(_ position: CGPoint, draggingTo drag: CGPoint? = nil,
-                                  releasingAt release: CGPoint? = nil) async throws {
-                try view.clickMessage(position, draggingTo: drag, releasingAt: release)
+            @MainActor func click(_ position: CGPoint, releasingAt release: CGPoint? = nil) async throws {
+                try view.clickMessage(position, releasingAt: release)
+                try await finishDispatch()
+            }
+
+            @MainActor func drag(from start: CGPoint, to end: CGPoint) async throws {
+                try view.drag(from: start, to: end)
                 try await finishDispatch()
             }
 
@@ -307,7 +313,7 @@ struct FilePreviewViewerTests {
             try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
             #expect(!previews.isPresented)
             text.setSelectedRange(.init(location: 0, length: 0))
-            try await click(start, draggingTo: end)
+            try await drag(from: start, to: end)
             try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
             #expect(!previews.isPresented)
 
@@ -324,7 +330,7 @@ struct FilePreviewViewerTests {
             let right = try point("Right", fromLeft: 1)
             try await click(left, releasingAt: right)
             #expect(!previews.isPresented, "Changing links between press and release must cancel the click")
-            try await click(start, draggingTo: CGPoint(x: start.x + 1, y: start.y))
+            try await drag(from: start, to: CGPoint(x: start.x + 1, y: start.y))
             #expect(!previews.isPresented, "A small drag within a link must still count as a drag")
 
             @MainActor func open(_ label: String, at position: CGPoint, folder: String,

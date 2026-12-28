@@ -14,7 +14,10 @@ final class HostedWindow: NSWindow {
     // On an inactive titled window, AppKit may use a first click for
     // activation instead of offering it to the text's gesture recognizers.
     // The invisible host must not take focus for a synthetic message click.
-    override var canBecomeKey: Bool { !pointerOnly && super.canBecomeKey }
+    // A test can exercise a focused document without taking keyboard focus.
+    var simulatesKeyWindow = false
+    override var isKeyWindow: Bool { simulatesKeyWindow || super.isKeyWindow }
+    override var canBecomeKey: Bool { !simulatesKeyWindow && !pointerOnly && super.canBecomeKey }
 
     func sendClick(down: NSEvent, drag: NSEvent?, up: NSEvent, pointerOnly: Bool = false,
                    dispatch: (NSEvent) -> Void) {
@@ -139,6 +142,13 @@ final class HostedView<Content: View> {
     /// Send events to this host alone, in the SwiftUI view's coordinates.
     func click(_ point: CGPoint) throws {
         try click(point, draggingTo: nil, dispatch: window.sendEvent)
+    }
+
+    /// Let a native selection loop take its own drag and release. Forwarding
+    /// dequeued events through the app can leave a recognizer tracking the
+    /// previous gesture during the next mouse-down.
+    func drag(from start: CGPoint, to end: CGPoint) throws {
+        try click(start, draggingTo: end, dispatch: window.sendEvent)
     }
 
     /// Message observers need AppKit's normal local-event path, including drag cancellation.
@@ -281,4 +291,13 @@ final class HostedView<Content: View> {
     try view.clickMessage(point, draggingTo: destination)
     verifyDelivery(drag: true)
     #expect(control.takeEvents() == [.trackedDrag, .trackedUp])
+
+    view.window.simulatesKeyWindow = true
+    try view.drag(from: point, to: destination)
+    #expect(control.takeEvents() == [.trackedDrag, .trackedUp])
+    #expect(observed.isEmpty)
+    control.track = false
+    try view.clickMessage(point)
+    verifyDelivery()
+    #expect(control.takeEvents() == [.ordinaryUp])
 }
